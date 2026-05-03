@@ -25,9 +25,17 @@
   "self_service_search_max_results": 5,
   "self_service_cookie_check_mode": "warn",
   "self_service_use_open_api": false,
-  "self_service_open_api_rate_limit_per_minute": 12,
+  "self_service_resource_provider": "hdhive",
+  "self_service_open_api_rate_limit_per_minute": 3,
   "self_service_open_api_no_site_fallback": true,
   "self_service_storage_mode": "any",
+  "pansou_enabled": false,
+  "pansou_base_url": "http://127.0.0.1:8888",
+  "pansou_auth_token": "",
+  "pansou_cloud_types": "115",
+  "pansou_source_type": "all",
+  "pansou_plugins": "",
+  "pansou_channels": "Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie",
   "self_service_public_enabled": false,
   "self_service_public_access_key": "",
   "self_service_public_rate_limit": {
@@ -43,7 +51,13 @@
     "interval_minutes": 60,
     "notify_user_ids": "",
     "on_invalid": "notify",
-    "force_cookie_test": true
+    "force_cookie_test": true,
+    "auto_refresh": true
+  },
+  "hdhive_auth": {
+    "auto_login": false,
+    "username": "",
+    "password": ""
   },
   "hdhive_checkin": {
     "enabled": false,
@@ -106,6 +120,7 @@
     },
     "emby_gap_fill": {
       "enabled": false,
+      "resource_provider": "self_service",
       "base_url": "",
       "api_key": "",
       "user_id": "",
@@ -117,7 +132,21 @@
       "request_cooldown_hours": 24,
       "auto_sync_interval_minutes": 360,
       "auto_sync_cron_expr": "",
-      "notify_user_ids": ""
+      "notify_user_ids": "",
+      "duplicate_source_rules": [
+        {
+          "label": "115",
+          "path": "/CloudNAS/115open/"
+        },
+        {
+          "label": "123",
+          "path": "/CloudNAS/123云盘/"
+        },
+        {
+          "label": "光鸭",
+          "path": "/CloudNAS/guangya/"
+        }
+      ]
     }
   }
 }

@@ -1,0 +1,2160 @@
+{% extends "base.html" %}
+
+{% block title %}Emby 管理{% endblock %}
+
+{% block extra_head %}
+<style>
+    .emby-page {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+    }
+
+    .emby-page .card,
+    .emby-page .card-body {
+        overflow: visible;
+    }
+
+    .emby-hero {
+        border: 1px solid rgba(20, 184, 166, 0.18);
+        background:
+            radial-gradient(circle at 90% 12%, rgba(20, 184, 166, 0.16), transparent 30%),
+            radial-gradient(circle at 12% 18%, rgba(59, 130, 246, 0.12), transparent 26%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.62), rgba(248, 250, 252, 0.34));
+    }
+
+    .emby-kicker {
+        margin-bottom: 0.25rem;
+        color: #0f766e;
+        font-size: 0.72rem;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+
+    .emby-title {
+        margin: 0;
+        color: #0f172a;
+        font-size: 1.45rem;
+        font-weight: 800;
+    }
+
+    .emby-desc {
+        margin: 0.45rem 0 0;
+        color: #64748b;
+        font-size: 0.86rem;
+        line-height: 1.55;
+    }
+
+    .emby-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-top: 0.75rem;
+    }
+
+    .emby-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.32rem;
+        padding: 0.24rem 0.58rem;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.14);
+        color: #475569;
+        font-size: 0.74rem;
+        font-weight: 700;
+    }
+
+    .emby-chip.is-on {
+        background: rgba(20, 184, 166, 0.14);
+        color: #0f766e;
+    }
+
+    .emby-stat {
+        height: 100%;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        background: rgba(255, 255, 255, 0.72);
+    }
+
+    .emby-stat.is-blue {
+        border-color: rgba(59, 130, 246, 0.22);
+        background: linear-gradient(135deg, rgba(239, 246, 255, 0.92), rgba(255, 255, 255, 0.72));
+    }
+
+    .emby-stat.is-green {
+        border-color: rgba(34, 197, 94, 0.22);
+        background: linear-gradient(135deg, rgba(240, 253, 244, 0.92), rgba(255, 255, 255, 0.72));
+    }
+
+    .emby-stat.is-orange {
+        border-color: rgba(249, 115, 22, 0.22);
+        background: linear-gradient(135deg, rgba(255, 247, 237, 0.92), rgba(255, 255, 255, 0.72));
+    }
+
+    .emby-stat.is-pink {
+        border-color: rgba(236, 72, 153, 0.22);
+        background: linear-gradient(135deg, rgba(253, 242, 248, 0.92), rgba(255, 255, 255, 0.72));
+    }
+
+    .emby-stat.is-purple {
+        border-color: rgba(139, 92, 246, 0.22);
+        background: linear-gradient(135deg, rgba(245, 243, 255, 0.92), rgba(255, 255, 255, 0.72));
+    }
+
+    .emby-stat-label {
+        color: #64748b;
+        font-size: 0.76rem;
+        font-weight: 700;
+    }
+
+    .emby-stat-value {
+        margin-top: 0.2rem;
+        color: #0f172a;
+        font-size: 1.45rem;
+        font-weight: 850;
+    }
+
+    .emby-panel {
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        background: rgba(255, 255, 255, 0.68);
+    }
+
+    .emby-panel.is-blue {
+        border-color: rgba(59, 130, 246, 0.2);
+        background: linear-gradient(135deg, rgba(239, 246, 255, 0.78), rgba(255, 255, 255, 0.68));
+    }
+
+    .emby-panel.is-green {
+        border-color: rgba(34, 197, 94, 0.2);
+        background: linear-gradient(135deg, rgba(240, 253, 244, 0.78), rgba(255, 255, 255, 0.68));
+    }
+
+    .emby-panel.is-orange {
+        border-color: rgba(249, 115, 22, 0.2);
+        background: linear-gradient(135deg, rgba(255, 247, 237, 0.78), rgba(255, 255, 255, 0.68));
+    }
+
+    .emby-panel-title {
+        margin: 0;
+        color: #0f172a;
+        font-size: 1rem;
+        font-weight: 800;
+    }
+
+    .emby-report-card .card-body {
+        display: flex;
+        align-items: center;
+        gap: 0.85rem;
+        min-height: 6.5rem;
+    }
+
+    .emby-report-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 3.35rem;
+        height: 3.35rem;
+        border-radius: 1rem;
+        font-size: 1.35rem;
+        color: #0d6efd;
+        background: rgba(13, 110, 253, 0.12);
+        flex: 0 0 auto;
+    }
+
+    .emby-report-icon.is-orange { background: rgba(249, 115, 22, 0.12); color: #ea580c; }
+    .emby-report-icon.is-green { background: rgba(34, 197, 94, 0.14); color: #16a34a; }
+    .emby-report-icon.is-pink { background: rgba(236, 72, 153, 0.12); color: #db2777; }
+    .emby-report-icon.is-purple { background: rgba(139, 92, 246, 0.12); color: #7c3aed; }
+
+    .emby-report-label {
+        color: #64748b;
+        font-size: 0.82rem;
+        font-weight: 800;
+    }
+
+    .emby-report-value {
+        margin-top: 0.25rem;
+        color: #1e293b;
+        font-size: 1.55rem;
+        font-weight: 900;
+        line-height: 1;
+    }
+
+    .emby-report-unit {
+        margin-left: 0.25rem;
+        color: #64748b;
+        font-size: 0.8rem;
+        font-weight: 700;
+    }
+
+    .emby-range-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 0.45rem;
+    }
+
+    .emby-range-toolbar .btn-group .btn {
+        min-width: 3.4rem;
+        font-weight: 800;
+    }
+
+    .emby-trend-chart {
+        position: relative;
+        height: 19rem;
+        padding: 1.6rem 3.2rem 3rem 2.8rem;
+    }
+
+    .emby-trend-plot {
+        position: absolute;
+        inset: 1.6rem 3.2rem 3rem 2.8rem;
+        overflow: hidden;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.55);
+    }
+
+    .emby-trend-bars {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: end;
+        gap: 0.28rem;
+    }
+
+    .emby-trend-bar {
+        min-width: 0.35rem;
+        flex: 1 1 0;
+        border-radius: 0.25rem 0.25rem 0 0;
+        background: #0d6efd;
+        opacity: 0.92;
+    }
+
+    .emby-trend-line {
+        position: absolute;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        pointer-events: none;
+    }
+
+    .emby-trend-axis {
+        position: absolute;
+        left: 2.8rem;
+        right: 3.2rem;
+        bottom: 1.05rem;
+        display: flex;
+        justify-content: space-between;
+        color: #94a3b8;
+        font-size: 0.72rem;
+        font-weight: 700;
+    }
+
+    .emby-trend-y-left,
+    .emby-trend-y-right {
+        position: absolute;
+        top: 1.6rem;
+        bottom: 3rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        color: #94a3b8;
+        font-size: 0.72rem;
+        font-weight: 700;
+    }
+
+    .emby-trend-y-left {
+        left: 0.2rem;
+        align-items: flex-end;
+        width: 2.1rem;
+    }
+
+    .emby-trend-y-right {
+        right: 0.2rem;
+        align-items: flex-start;
+        width: 2.4rem;
+    }
+
+    .emby-trend-y-title {
+        position: absolute;
+        top: 0.2rem;
+        color: #64748b;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .emby-trend-y-title.is-left {
+        left: 2.8rem;
+    }
+
+    .emby-trend-y-title.is-right {
+        right: 3.2rem;
+    }
+
+    .emby-trend-legend {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 1rem;
+        color: #64748b;
+        font-size: 0.78rem;
+        font-weight: 700;
+    }
+
+    .emby-trend-legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+    }
+
+    .emby-trend-legend-bar {
+        width: 1.25rem;
+        height: 0.7rem;
+        border-radius: 0.2rem;
+        background: #0d6efd;
+    }
+
+    .emby-trend-legend-line {
+        position: relative;
+        width: 1.4rem;
+        height: 0.75rem;
+    }
+
+    .emby-trend-legend-line::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 50%;
+        border-top: 2px solid #16a34a;
+    }
+
+    .emby-trend-legend-line::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 0.42rem;
+        height: 0.42rem;
+        border: 2px solid #16a34a;
+        border-radius: 999px;
+        background: #fff;
+        transform: translate(-50%, -50%);
+    }
+
+    .emby-top-list {
+        display: grid;
+        gap: 0.55rem;
+    }
+
+    .emby-top-row {
+        display: grid;
+        grid-template-columns: minmax(5rem, 9rem) 1fr auto;
+        align-items: center;
+        gap: 0.7rem;
+        min-width: 0;
+        color: #475569;
+        font-size: 0.82rem;
+        font-weight: 700;
+    }
+
+    .emby-top-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .emby-top-track {
+        height: 1.15rem;
+        border-radius: 0.32rem;
+        background: rgba(148, 163, 184, 0.16);
+        overflow: hidden;
+    }
+
+    .emby-top-fill {
+        height: 100%;
+        border-radius: inherit;
+        background: #0d6efd;
+    }
+
+    .emby-media-strip {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(8.8rem, 1fr));
+        gap: 0.65rem;
+    }
+
+    .emby-media-rank {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        min-height: 5.2rem;
+        padding: 0.65rem;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 0.55rem;
+        background: rgba(255, 255, 255, 0.66);
+    }
+
+    .emby-media-title {
+        display: -webkit-box;
+        overflow: hidden;
+        color: #1e293b;
+        font-size: 0.82rem;
+        font-weight: 800;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+    }
+
+    .emby-media-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.45rem;
+        margin-top: 0.55rem;
+        color: #64748b;
+        font-size: 0.75rem;
+        font-weight: 800;
+    }
+
+    .emby-path {
+        max-width: 34rem;
+        overflow: hidden;
+        color: #64748b;
+        font-size: 0.78rem;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .emby-version-specs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.28rem;
+        margin-top: 0.25rem;
+    }
+
+    .emby-version-spec {
+        display: inline-flex;
+        align-items: center;
+        min-height: 1.35rem;
+        padding: 0.08rem 0.4rem;
+        border-radius: 999px;
+        background: rgba(15, 118, 110, 0.09);
+        color: #0f766e;
+        font-size: 0.7rem;
+        font-weight: 800;
+    }
+
+    .emby-version-spec.is-soft {
+        background: rgba(100, 116, 139, 0.12);
+        color: #475569;
+    }
+
+    .emby-duplicate-toolbar {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.9rem;
+    }
+
+    .emby-duplicate-toolbar .btn,
+    .emby-duplicate-toolbar .dropdown-toggle {
+        color: #16324f;
+        font-weight: 800;
+    }
+
+    .emby-duplicate-toolbar .btn-primary,
+    .emby-duplicate-toolbar .btn-primary:focus,
+    .emby-duplicate-toolbar .btn-primary:hover {
+        border-color: #1d4ed8;
+        background: #1d4ed8;
+        color: #ffffff;
+        box-shadow: none;
+    }
+
+    .emby-duplicate-toolbar .btn-primary:disabled,
+    .emby-duplicate-toolbar .btn-primary.disabled {
+        --bs-btn-disabled-color: #ffffff;
+        --bs-btn-disabled-bg: #334155;
+        --bs-btn-disabled-border-color: #334155;
+        border-color: #334155;
+        background: #334155;
+        color: #ffffff;
+        -webkit-text-fill-color: #ffffff;
+        opacity: 1;
+    }
+
+    .emby-duplicate-toolbar .btn-primary:disabled i,
+    .emby-duplicate-toolbar .btn-primary:disabled span {
+        color: #ffffff;
+        -webkit-text-fill-color: #ffffff;
+    }
+
+    .emby-duplicate-toolbar .btn-outline-secondary {
+        border-color: rgba(71, 85, 105, 0.24);
+        background: rgba(255, 255, 255, 0.78);
+        color: #16324f;
+    }
+
+    .emby-library-menu {
+        width: min(24rem, calc(100vw - 2rem));
+        max-height: min(22rem, calc(100dvh - 8.5rem));
+        overflow-x: hidden;
+        overflow-y: auto;
+        padding: 0.55rem;
+        z-index: 1085;
+    }
+
+    .emby-year-mode-select {
+        width: 6.8rem;
+        color: #16324f;
+        font-size: 0.82rem;
+        font-weight: 800;
+    }
+
+    .emby-year-select,
+    .emby-year-input {
+        width: 7.25rem;
+        color: #16324f;
+        font-size: 0.82rem;
+        font-weight: 800;
+    }
+
+    .emby-year-exclude-input {
+        width: 12rem;
+        color: #16324f;
+        font-size: 0.82rem;
+        font-weight: 700;
+    }
+
+    .emby-library-option {
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        min-height: 2rem;
+        padding: 0.34rem 0.45rem;
+        border-radius: 0.45rem;
+        color: #334155;
+        font-size: 0.8rem;
+        font-weight: 700;
+        cursor: pointer;
+    }
+
+    .emby-library-option:hover {
+        background: rgba(15, 118, 110, 0.08);
+    }
+
+    .emby-library-option .form-check-input {
+        margin: 0;
+        flex: 0 0 auto;
+    }
+
+    .emby-library-option small {
+        color: #64748b;
+        font-weight: 600;
+    }
+
+    .emby-library-empty {
+        padding: 0.52rem 0.65rem;
+        border: 1px dashed rgba(148, 163, 184, 0.42);
+        border-radius: 0.5rem;
+        color: #64748b;
+        font-size: 0.8rem;
+        background: rgba(248, 250, 252, 0.72);
+    }
+
+    .emby-scan-status {
+        display: none;
+        align-items: center;
+        gap: 0.55rem;
+        margin-top: 0.85rem;
+        padding: 0.65rem 0.8rem;
+        border: 1px solid rgba(14, 165, 233, 0.2);
+        border-radius: 0.65rem;
+        background: rgba(14, 165, 233, 0.08);
+        color: #075985;
+        font-size: 0.82rem;
+        font-weight: 700;
+    }
+
+    .emby-scan-status.is-visible {
+        display: flex;
+    }
+
+    .emby-scan-status.is-loading {
+        border-color: rgba(14, 165, 233, 0.2);
+        background: rgba(14, 165, 233, 0.08);
+        color: #075985;
+    }
+
+    .emby-scan-status.is-success {
+        border-color: rgba(22, 163, 74, 0.22);
+        background: rgba(22, 163, 74, 0.08);
+        color: #166534;
+    }
+
+    .emby-scan-status.is-danger {
+        border-color: rgba(220, 38, 38, 0.22);
+        background: rgba(220, 38, 38, 0.08);
+        color: #991b1b;
+    }
+
+    .emby-bulk-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-top: 0.85rem;
+        padding: 0.55rem 0.65rem;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 0.65rem;
+        background: rgba(248, 250, 252, 0.78);
+    }
+
+    .emby-select-cell {
+        width: 2.25rem;
+    }
+
+    .emby-rule-panel {
+        margin-top: 0.75rem;
+        padding: 0.72rem 0.82rem;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.65rem;
+        background: rgba(255, 255, 255, 0.58);
+    }
+
+    .emby-rule-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.8rem;
+        margin-bottom: 0.62rem;
+    }
+
+    .emby-rule-body {
+        display: grid;
+        gap: 0.58rem;
+    }
+
+    .emby-rule-line {
+        display: grid;
+        grid-template-columns: minmax(12rem, 0.72fr) minmax(24rem, 1.8fr);
+        gap: 0.65rem;
+        align-items: end;
+    }
+
+    .emby-rule-fields {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(8rem, 1fr));
+        gap: 0.58rem;
+        align-items: end;
+    }
+
+    .emby-rule-panel .form-label {
+        margin-bottom: 0.2rem;
+        color: #64748b;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .emby-rule-checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+    }
+
+    .emby-rule-check {
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        min-height: 1.92rem;
+        padding: 0.3rem 0.52rem;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        border-radius: 0.45rem;
+        background: rgba(255, 255, 255, 0.68);
+        color: #334155;
+        font-size: 0.78rem;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+    }
+
+    .emby-rule-check .form-check-input {
+        margin: 0;
+    }
+
+    @media (max-width: 1199.98px) {
+        .emby-rule-line,
+        .emby-rule-fields {
+            grid-template-columns: repeat(2, minmax(10rem, 1fr));
+        }
+    }
+
+    @media (max-width: 767.98px) {
+        .emby-rule-head {
+            align-items: stretch;
+            flex-direction: column;
+        }
+
+        .emby-rule-line,
+        .emby-rule-fields {
+            grid-template-columns: 1fr;
+        }
+
+        .emby-top-row {
+            grid-template-columns: minmax(4rem, 7rem) 1fr auto;
+        }
+    }
+
+    .emby-scan-spinner {
+        width: 1rem;
+        height: 1rem;
+        border: 2px solid rgba(14, 165, 233, 0.24);
+        border-top-color: #0284c7;
+        border-radius: 50%;
+        animation: embyScanSpin 0.8s linear infinite;
+        flex: 0 0 auto;
+    }
+
+    .emby-scan-status.is-success .emby-scan-spinner,
+    .emby-scan-status.is-danger .emby-scan-spinner {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: auto;
+        height: auto;
+        border: 0;
+        border-radius: 0;
+        animation: none;
+    }
+
+    .emby-scan-status.is-success .emby-scan-spinner::before {
+        content: "✓";
+        font-weight: 900;
+    }
+
+    .emby-scan-status.is-danger .emby-scan-spinner::before {
+        content: "!";
+        font-weight: 900;
+    }
+
+    @keyframes embyScanSpin {
+        to { transform: rotate(360deg); }
+    }
+
+    @media (max-width: 767.98px) {
+        .emby-path {
+            max-width: 14rem;
+        }
+
+        .emby-duplicate-toolbar {
+            flex-direction: column;
+        }
+
+        .emby-duplicate-toolbar form,
+        .emby-duplicate-toolbar .btn-group,
+        .emby-duplicate-toolbar .btn,
+        .emby-duplicate-toolbar .emby-year-mode-select,
+        .emby-duplicate-toolbar .emby-year-select,
+        .emby-duplicate-toolbar .emby-year-input,
+        .emby-duplicate-toolbar .emby-year-exclude-input {
+            width: 100%;
+        }
+
+        .emby-rule-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="emby-page">
+    <div class="card emby-hero shadow-sm">
+        <div class="card-body">
+            <div class="d-flex flex-column flex-lg-row justify-content-between gap-3">
+                <div>
+                    <div class="emby-kicker">🎬 MEDIA CONSOLE</div>
+                    <h1 class="emby-title">🍿 Emby 管理</h1>
+                    <p class="emby-desc">集中查看 Emby 连接状态、媒体数据、播放统计、媒体整理和补缺状态。</p>
+                    <div class="emby-chip-row">
+                        <span class="emby-chip {% if base_url %}is-on{% endif %}">
+                            <i class="bi bi-hdd-network"></i>{{ base_url or '未配置 Emby 地址' }}
+                        </span>
+                        <span class="emby-chip {% if has_api_key %}is-on{% endif %}">
+                            <i class="bi bi-key"></i>{{ 'API Key 已配置' if has_api_key else 'API Key 未配置' }}
+                        </span>
+                        <span class="emby-chip {% if user_id %}is-on{% endif %}">
+                            <i class="bi bi-person-check"></i>{{ user_id or '未解析用户' }}
+                        </span>
+                    </div>
+                </div>
+                <div class="d-flex align-items-start gap-2">
+                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('emby_manage', tab='settings') }}">
+                        <i class="bi bi-gear me-1"></i>Emby 配置
+                    </a>
+                </div>
+            </div>
+            {% if connection_error %}
+            <div class="alert alert-warning mt-3 mb-0">
+                <i class="bi bi-exclamation-triangle me-1"></i>{{ connection_error }}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <ul class="nav nav-pills gap-2">
+        <li class="nav-item">
+            <a class="nav-link {% if active_tab == 'dashboard' %}active{% endif %}" href="{{ url_for('emby_manage', tab='dashboard') }}">
+                <i class="bi bi-speedometer2 me-1"></i>📊 数据看板
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link {% if active_tab == 'playback' %}active{% endif %}" href="{{ url_for('emby_manage', tab='playback') }}">
+                <i class="bi bi-play-circle me-1"></i>▶️ 播放统计
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link {% if active_tab == 'duplicates' %}active{% endif %}" href="{% if scan_duplicates %}{{ url_for('emby_manage', tab='duplicates', scan='duplicates') }}{% else %}{{ url_for('emby_manage', tab='duplicates') }}{% endif %}">
+                <i class="bi bi-intersect me-1"></i>🧹 多版本媒体
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link {% if active_tab == 'organize' %}active{% endif %}" href="{% if scan_duplicates %}{{ url_for('emby_manage', tab='organize', scan='duplicates') }}{% else %}{{ url_for('emby_manage', tab='organize') }}{% endif %}">
+                <i class="bi bi-magic me-1"></i>🗂️ 媒体整理
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link {% if active_tab == 'settings' %}active{% endif %}" href="{{ url_for('emby_manage', tab='settings') }}">
+                <i class="bi bi-sliders me-1"></i>⚙️ 配置与补缺
+            </a>
+        </li>
+    </ul>
+
+    {% if active_tab == 'dashboard' %}
+    <div class="row g-3">
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-blue">
+                <div class="card-body">
+                    <div class="emby-stat-label">🎞️ 电影</div>
+                    <div class="emby-stat-value">{{ item_counts.get('MovieCount', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-green">
+                <div class="card-body">
+                    <div class="emby-stat-label">📺 剧集</div>
+                    <div class="emby-stat-value">{{ item_counts.get('SeriesCount', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-orange">
+                <div class="card-body">
+                    <div class="emby-stat-label">🎞️ 分集</div>
+                    <div class="emby-stat-value">{{ item_counts.get('EpisodeCount', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-pink">
+                <div class="card-body">
+                    <div class="emby-stat-label">▶️ 正在播放</div>
+                    <div class="emby-stat-value">{{ playback_stats.get('active_count', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-lg-6">
+            <div class="card emby-panel is-blue h-100">
+                <div class="card-body">
+                    <h2 class="emby-panel-title">🖥️ 服务器信息</h2>
+                    <div class="table-responsive mt-3">
+                        <table class="table table-sm align-middle mb-0">
+                            <tbody>
+                                <tr><th class="text-muted">名称</th><td>{{ system_info.get('ServerName') or system_info.get('Name') or '-' }}</td></tr>
+                                <tr><th class="text-muted">版本</th><td>{{ system_info.get('Version') or '-' }}</td></tr>
+                                <tr><th class="text-muted">系统 ID</th><td class="text-break">{{ system_info.get('Id') or '-' }}</td></tr>
+                                <tr><th class="text-muted">媒体库</th><td>{{ configured_library_ids|join(', ') if configured_library_ids else '全部媒体库' }}</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-6">
+            <div class="card emby-panel is-green h-100">
+                <div class="card-body">
+                    <h2 class="emby-panel-title">🧩 补缺状态</h2>
+                    <div class="table-responsive mt-3">
+                        <table class="table table-sm align-middle mb-0">
+                            <tbody>
+                                <tr><th class="text-muted">任务状态</th><td>{{ '运行中' if scheduler_state.get('running') else '空闲' }}</td></tr>
+                                <tr><th class="text-muted">上次运行</th><td>{{ scheduler_state.get('last_run_at') or '-' }}</td></tr>
+                                <tr><th class="text-muted">下次运行</th><td>{{ scheduler_state.get('next_run_at') or '-' }}</td></tr>
+                                <tr><th class="text-muted">已提交</th><td>{{ submitted_items|length }}</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% elif active_tab == 'playback' %}
+    <div class="emby-range-toolbar">
+        <div class="btn-group btn-group-sm" role="group" aria-label="播放统计时间范围">
+            <a class="btn {% if reporting_days == 7 %}btn-primary{% else %}btn-outline-secondary{% endif %}" href="{{ url_for('emby_manage', tab='playback', days=7) }}">7天</a>
+            <a class="btn {% if reporting_days == 30 %}btn-primary{% else %}btn-outline-secondary{% endif %}" href="{{ url_for('emby_manage', tab='playback', days=30) }}">30天</a>
+            <a class="btn {% if reporting_days == 90 %}btn-primary{% else %}btn-outline-secondary{% endif %}" href="{{ url_for('emby_manage', tab='playback', days=90) }}">90天</a>
+            <a class="btn {% if reporting_days == 365 %}btn-primary{% else %}btn-outline-secondary{% endif %}" href="{{ url_for('emby_manage', tab='playback', days=365) }}">全年</a>
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('emby_manage', tab='playback', days=reporting_days) }}" title="刷新">
+            <i class="bi bi-arrow-clockwise"></i>
+        </a>
+    </div>
+    <div class="row g-3">
+        <div class="col-6 col-xl-3">
+            <div class="card emby-stat is-blue emby-report-card">
+                <div class="card-body">
+                    <span class="emby-report-icon"><i class="bi bi-play-fill"></i></span>
+                    <div>
+                        <div class="emby-report-label">▶️ 播放次数</div>
+                        <div class="emby-report-value">{{ reporting_stats.summary.play_count }}<span class="emby-report-unit">次</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-xl-3">
+            <div class="card emby-stat is-orange emby-report-card">
+                <div class="card-body">
+                    <span class="emby-report-icon is-orange"><i class="bi bi-clock-fill"></i></span>
+                    <div>
+                        <div class="emby-report-label">⏱️ 播放时长</div>
+                        <div class="emby-report-value">{{ reporting_stats.summary.total_hours }}<span class="emby-report-unit">小时</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-xl-3">
+            <div class="card emby-stat is-green emby-report-card">
+                <div class="card-body">
+                    <span class="emby-report-icon is-green"><i class="bi bi-people-fill"></i></span>
+                    <div>
+                        <div class="emby-report-label">🧑‍🤝‍🧑 活跃用户</div>
+                        <div class="emby-report-value">{{ reporting_stats.summary.active_users }}<span class="emby-report-unit">人</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-xl-3">
+            <div class="card emby-stat is-pink emby-report-card">
+                <div class="card-body">
+                    <span class="emby-report-icon is-pink"><i class="bi bi-camera-video-fill"></i></span>
+                    <div>
+                        <div class="emby-report-label">🎥 观看内容</div>
+                        <div class="emby-report-value">{{ reporting_stats.summary.content_count }}<span class="emby-report-unit">部</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% if reporting_stats.error %}
+    <div class="alert alert-warning mb-0">
+        <i class="bi bi-exclamation-triangle me-1"></i>历史播放统计读取失败：{{ reporting_stats.error }}。请确认已安装并启用 Playback Reporting 插件，且当前 API Key 具备管理员权限。
+    </div>
+    {% endif %}
+    <div class="row g-3">
+        <div class="col-xl-6">
+            <div class="card emby-panel is-blue h-100">
+                <div class="card-body">
+                    <h2 class="emby-panel-title">📈 播放趋势</h2>
+                    <div class="text-muted small">最近 {{ reporting_stats.days }} 天，蓝色为播放次数，绿色为播放时长。</div>
+                    {% if reporting_stats.trend %}
+                    <div class="emby-trend-chart">
+                        <div class="emby-trend-y-title is-left">次数</div>
+                        <div class="emby-trend-y-title is-right">小时</div>
+                        <div class="emby-trend-y-left">
+                            <span>180</span><span>150</span><span>120</span><span>90</span><span>60</span><span>30</span><span>0</span>
+                        </div>
+                        <div class="emby-trend-y-right">
+                            <span>25</span><span>20</span><span>15</span><span>10</span><span>5</span><span>0</span>
+                        </div>
+                        <div class="emby-trend-plot">
+                            <div class="emby-trend-bars">
+                                {% for row in reporting_stats.trend %}
+                                <div class="emby-trend-bar" style="height: {{ row.count_height }}%;" title="{{ row.date }}：{{ row.count }} 次 / {{ row.time_hours }} 小时"></div>
+                                {% endfor %}
+                            </div>
+                            <svg class="emby-trend-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                                <polyline fill="none" stroke="#16a34a" stroke-width="2.4" vector-effect="non-scaling-stroke"
+                                    points="{% for row in reporting_stats.trend %}{{ row.time_x }},{{ row.time_y }} {% endfor %}" />
+                            </svg>
+                        </div>
+                        <div class="emby-trend-axis">
+                            <span>{{ reporting_stats.trend[0].label }}</span>
+                            <span>{{ reporting_stats.trend[-1].label }}</span>
+                        </div>
+                        <div class="emby-trend-legend">
+                            <span class="emby-trend-legend-item"><span class="emby-trend-legend-bar"></span>播放次数</span>
+                            <span class="emby-trend-legend-item"><span class="emby-trend-legend-line"></span>时长(小时)</span>
+                        </div>
+                    </div>
+                    {% else %}
+                    <div class="text-center text-muted py-5">暂无历史趋势数据。</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        <div class="col-xl-6">
+            <div class="card emby-panel is-green h-100">
+                <div class="card-body">
+                    <h2 class="emby-panel-title">🏆 用户观看时长 Top 10</h2>
+                    <div class="text-muted small mb-3">按最近 {{ reporting_stats.days }} 天播放时长排序。</div>
+                    {% if reporting_stats.user_top %}
+                    <div class="emby-top-list">
+                        {% for row in reporting_stats.user_top %}
+                        <div class="emby-top-row">
+                            <div class="emby-top-name" title="{{ row.label }}">{{ row.label }}</div>
+                            <div class="emby-top-track">
+                                <div class="emby-top-fill" style="width: {{ row.width }}%;"></div>
+                            </div>
+                            <div>{{ row.time_hours }} 小时</div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <div class="text-center text-muted py-5">暂无用户观看统计。</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="card emby-panel is-orange">
+        <div class="card-body">
+            <h2 class="emby-panel-title">🔥 热门媒体 Top 20</h2>
+            <div class="text-muted small mb-3">合并电影和剧集，按播放次数排序。</div>
+            {% if reporting_stats.media_top %}
+            <div class="emby-media-strip">
+                {% for row in reporting_stats.media_top %}
+                <div class="emby-media-rank">
+                    <div class="emby-media-title" title="{{ row.label }}">{{ loop.index }}. {{ row.label }}</div>
+                    <div class="emby-media-meta">
+                        <span>{{ row.kind or '媒体' }}</span>
+                        <span class="badge text-bg-primary">{{ row.count }}次</span>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="text-center text-muted py-5">暂无热门媒体统计。</div>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-blue">
+                <div class="card-body">
+                    <div class="emby-stat-label">▶️ 正在播放</div>
+                    <div class="emby-stat-value">{{ playback_stats.get('playing_count', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-orange">
+                <div class="card-body">
+                    <div class="emby-stat-label">⏸️ 暂停</div>
+                    <div class="emby-stat-value">{{ playback_stats.get('paused_count', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-purple">
+                <div class="card-body">
+                    <div class="emby-stat-label">⚡ 转码</div>
+                    <div class="emby-stat-value">{{ playback_stats.get('transcoding_count', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-6 col-lg-3">
+            <div class="card emby-stat is-green">
+                <div class="card-body">
+                    <div class="emby-stat-label">🟢 活跃用户</div>
+                    <div class="emby-stat-value">{{ playback_stats.get('user_count', 0) or 0 }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="card emby-panel is-blue">
+        <div class="card-body">
+            <div class="d-flex flex-column flex-lg-row justify-content-between gap-2 mb-3">
+                <div>
+                    <h2 class="emby-panel-title">📡 实时播放</h2>
+                    <div class="text-muted small">来自 Emby 当前会话，显示正在播放或暂停的媒体。</div>
+                </div>
+                <a class="btn btn-outline-secondary btn-sm align-self-start" href="{{ url_for('emby_manage', tab='playback') }}">
+                    <i class="bi bi-arrow-clockwise me-1"></i>刷新
+                </a>
+            </div>
+            {% if playback_error %}
+            <div class="alert alert-warning mb-3">
+                <i class="bi bi-exclamation-triangle me-1"></i>播放统计读取失败：{{ playback_error }}
+            </div>
+            {% endif %}
+            {% if playback_stats.get('sessions') %}
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>用户</th>
+                            <th>媒体</th>
+                            <th>设备</th>
+                            <th>状态</th>
+                            <th>播放方式</th>
+                            <th style="width: 220px;">进度</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for session in playback_stats.get('sessions', []) %}
+                        <tr>
+                            <td class="fw-semibold">{{ session.user }}</td>
+                            <td>
+                                <div class="fw-semibold">{{ session.title }}</div>
+                                <div class="text-muted small">
+                                    {{ session.type }}{% if session.year %} · {{ session.year }}{% endif %}
+                                </div>
+                            </td>
+                            <td>
+                                <div>{{ session.device }}</div>
+                                {% if session.last_activity %}<div class="text-muted small">{{ session.last_activity }}</div>{% endif %}
+                            </td>
+                            <td>
+                                <span class="badge {% if session.status == '暂停' %}text-bg-secondary{% else %}text-bg-success{% endif %}">{{ session.status }}</span>
+                            </td>
+                            <td>
+                                <div>{{ session.method or '-' }}</div>
+                                {% if session.video or session.audio or session.bitrate %}
+                                <div class="text-muted small">
+                                    {{ session.video or '-' }} / {{ session.audio or '-' }}{% if session.bitrate %} · {{ session.bitrate }}{% endif %}
+                                </div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <div class="progress" style="height: 0.45rem;">
+                                    <div class="progress-bar" role="progressbar" style="width: {{ session.progress }}%;" aria-valuenow="{{ session.progress }}" aria-valuemin="0" aria-valuemax="100"></div>
+                                </div>
+                                <div class="text-muted small mt-1">{{ session.position or '0:00' }} / {{ session.runtime or '-' }} · {{ session.progress }}%</div>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="text-center text-muted py-5">
+                <i class="bi bi-play-circle d-block fs-2 mb-2"></i>
+                当前没有播放中的会话。
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% elif active_tab == 'settings' %}
+    {% set emby_gap_enabled = emby_cfg.get('enabled', False) %}
+    {% set emby_gap_only_aired = emby_cfg.get('only_aired', True) %}
+    {% set emby_gap_strict_missing_markers_only = emby_cfg.get('strict_missing_markers_only', False) %}
+    {% set emby_gap_status = scheduler_state.get('last_status', '') %}
+    {% set emby_gap_running = scheduler_state.get('running', False) %}
+    <div class="row g-3">
+        <div class="col-xl-8">
+            <div class="card emby-panel h-100">
+                <div class="card-body">
+                    <div class="d-flex flex-column flex-lg-row justify-content-between gap-2 mb-3">
+                        <div>
+                            <h2 class="emby-panel-title">⚙️ Emby 配置</h2>
+                            <div class="text-muted small">连接、查漏补缺调度、媒体库范围和运行通知都集中在这里。</div>
+                        </div>
+                        <div class="d-flex gap-2">
+                            <form method="post" action="{{ url_for('emby_manage') }}">
+                                <input type="hidden" name="action" value="list_emby_gap_fill">
+                                <button type="submit" class="btn btn-outline-secondary btn-sm">
+                                    <i class="bi bi-list-check me-1"></i>先查漏
+                                </button>
+                            </form>
+                            <form method="post" action="{{ url_for('emby_manage') }}">
+                                <input type="hidden" name="action" value="run_emby_gap_fill">
+                                <button type="submit" class="btn btn-outline-success btn-sm" onclick="return confirm('确认立即执行 Emby 自动查漏补缺吗？');">
+                                    <i class="bi bi-collection-play me-1"></i>立即补缺
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <form method="post" action="{{ url_for('emby_manage') }}">
+                        <input type="hidden" name="action" value="update_emby_settings">
+                        <div class="form-check mb-3">
+                            <input class="form-check-input" type="checkbox" id="drama_emby_gap_fill_enabled" name="drama_emby_gap_fill_enabled"
+                                {% if emby_gap_enabled %}checked{% endif %}>
+                            <label class="form-check-label small" for="drama_emby_gap_fill_enabled">开启 Emby 自动查漏补缺</label>
+                        </div>
+
+                        <div class="row g-2">
+                            <div class="col-md-6">
+                                <label class="form-label small" for="drama_emby_resource_provider">补缺资源库</label>
+                                {% set emby_gap_resource_provider = emby_cfg.get('resource_provider', 'self_service') %}
+                                <select class="form-select form-select-sm" id="drama_emby_resource_provider" name="drama_emby_resource_provider">
+                                    <option value="self_service" {% if emby_gap_resource_provider == 'self_service' %}selected{% endif %}>跟随自助观影配置</option>
+                                    <option value="hdhive" {% if emby_gap_resource_provider == 'hdhive' %}selected{% endif %}>影巢</option>
+                                    <option value="pansou" {% if emby_gap_resource_provider == 'pansou' %}selected{% endif %}>PanSou</option>
+                                    <option value="all" {% if emby_gap_resource_provider == 'all' %}selected{% endif %}>影巢 + PanSou</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small" for="drama_emby_notify_user_ids">运行通知用户</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_notify_user_ids" name="drama_emby_notify_user_ids"
+                                    value="{{ emby_cfg.get('notify_user_ids', '') }}" placeholder="留空复用自助观影通知用户">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small" for="drama_emby_base_url">Emby 地址</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_base_url" name="drama_emby_base_url"
+                                    value="{{ emby_cfg.get('base_url', '') }}" placeholder="http://127.0.0.1:8096">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small" for="drama_emby_api_key">Emby API Key</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_api_key" name="drama_emby_api_key"
+                                    value="{{ emby_cfg.get('api_key', '') }}" placeholder="Emby API Key">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small" for="drama_emby_user_id">Emby 用户 ID</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_user_id" name="drama_emby_user_id"
+                                    value="{{ emby_cfg.get('user_id', '') }}" placeholder="留空自动选取管理员/首个用户">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small" for="drama_emby_library_ids">媒体库 ID</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_library_ids" name="drama_emby_library_ids"
+                                    value="{{ emby_cfg.get('library_ids', '') }}" placeholder="多个用逗号分隔；留空扫描全部库">
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small" for="drama_emby_ignore_list">忽略名单</label>
+                                <textarea class="form-control form-control-sm" id="drama_emby_ignore_list" name="drama_emby_ignore_list" rows="3"
+                                    placeholder="每行一条，例如：series-1 或 Slow Horses:S03">{{ emby_cfg.get('ignore_list', '') }}</textarea>
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small" for="drama_emby_duplicate_source_rules">多版本路径来源规则</label>
+                                <textarea class="form-control form-control-sm" id="drama_emby_duplicate_source_rules" name="drama_emby_duplicate_source_rules" rows="4"
+                                    placeholder="每行一条：名称=路径前缀，例如：115=/CloudNAS/115open/">{{ duplicate_source_rules_text }}</textarea>
+                                <div class="form-text">用于多版本媒体的规则勾选。路径按前缀匹配，不同挂载目录直接改这里。</div>
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_auto_sync_interval_minutes">扫描间隔分钟</label>
+                                <input type="number" min="1" step="1" class="form-control form-control-sm" id="drama_emby_auto_sync_interval_minutes" name="drama_emby_auto_sync_interval_minutes"
+                                    value="{{ emby_cfg.get('auto_sync_interval_minutes', 360) }}">
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_auto_sync_cron_expr">Cron 表达式</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_auto_sync_cron_expr" name="drama_emby_auto_sync_cron_expr"
+                                    value="{{ emby_cfg.get('auto_sync_cron_expr', '') }}" placeholder="15 */6 * * *">
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_max_series">扫描剧集上限</label>
+                                {% set emby_max_series_value = emby_cfg.get('max_series', 0) %}
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_emby_max_series" name="drama_emby_max_series"
+                                    value="{{ '' if (emby_max_series_value|string) in ['0', ''] else emby_max_series_value }}" placeholder="0 表示全部">
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_series_workers">查漏并发数</label>
+                                <input type="number" min="1" max="12" step="1" class="form-control form-control-sm" id="drama_emby_series_workers" name="drama_emby_series_workers"
+                                    value="{{ emby_cfg.get('series_workers', 6) }}">
+                            </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_max_missing_requests">单次提交上限</label>
+                                <input type="number" min="1" step="1" class="form-control form-control-sm" id="drama_emby_max_missing_requests" name="drama_emby_max_missing_requests"
+                                    value="{{ emby_cfg.get('max_missing_requests', 3) }}">
+                            </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_request_cooldown_hours">同季冷却小时</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_emby_request_cooldown_hours" name="drama_emby_request_cooldown_hours"
+                                    value="{{ emby_cfg.get('request_cooldown_hours', 24) }}">
+                            </div>
+                        </div>
+                        <div class="form-check mt-3">
+                            <input class="form-check-input" type="checkbox" id="drama_emby_only_aired" name="drama_emby_only_aired"
+                                {% if emby_gap_only_aired %}checked{% endif %}>
+                            <label class="form-check-label small" for="drama_emby_only_aired">仅处理已播出的缺失剧集</label>
+                        </div>
+                        <div class="form-check mt-2">
+                            <input class="form-check-input" type="checkbox" id="drama_emby_strict_missing_markers_only" name="drama_emby_strict_missing_markers_only"
+                                {% if emby_gap_strict_missing_markers_only %}checked{% endif %}>
+                            <label class="form-check-label small" for="drama_emby_strict_missing_markers_only">严格模式：仅认 Emby 明确缺失标记</label>
+                        </div>
+                        <div class="text-end mt-3">
+                            <button type="submit" class="btn btn-primary btn-sm">
+                                <i class="bi bi-save me-1"></i>保存 Emby 配置
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+        <div class="col-xl-4">
+            <div class="card emby-panel h-100">
+                <div class="card-body">
+                    <h2 class="emby-panel-title">🧩 查漏状态</h2>
+                    <div class="table-responsive mt-3">
+                        <table class="table table-sm align-middle mb-0">
+                            <tbody>
+                                <tr><th class="text-muted">状态</th><td>{{ '运行中' if emby_gap_running else (scheduler_state.get('last_status') or '空闲') }}</td></tr>
+                                <tr><th class="text-muted">说明</th><td>{{ scheduler_state.get('last_message') or '暂无执行记录' }}</td></tr>
+                                <tr><th class="text-muted">上次运行</th><td>{{ scheduler_state.get('last_run_at') or '-' }}</td></tr>
+                                <tr><th class="text-muted">下次运行</th><td>{{ scheduler_state.get('next_run_at') or '-' }}</td></tr>
+                                <tr><th class="text-muted">统计</th><td>扫描 {{ emby_summary.get('scanned', '0') or '0' }}，缺季 {{ emby_summary.get('missing', '0') or '0' }}，待提交 {{ emby_summary.get('pending', '0') or '0' }}</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    {% if missing_items %}
+                    <div class="mt-3">
+                        <div class="small fw-semibold mb-2">最近缺失列表</div>
+                        <div class="list-group list-group-flush border rounded" style="max-height: 420px; overflow:auto;">
+                            {% for item in missing_items %}
+                            <div class="list-group-item">
+                                <div class="fw-semibold small">{{ item.get('title', '未知剧集') }}</div>
+                                <div class="text-muted small">{{ item.get('season_label', '') }} · 缺 {{ item.get('missing_episodes', 0) }} 集{% if item.get('cooldown_active') %} · 冷却中 {{ item.get('cooldown_remaining_hours', 0) }}h{% endif %}</div>
+                                <form action="{{ url_for('emby_manage') }}" method="POST" class="mt-2">
+                                    <input type="hidden" name="action" value="submit_emby_gap_item">
+                                    <input type="hidden" name="emby_series_id" value="{{ item.get('series_id', '') }}">
+                                    <input type="hidden" name="emby_title" value="{{ item.get('title', '') }}">
+                                    <input type="hidden" name="emby_year" value="{{ item.get('year', '') }}">
+                                    <input type="hidden" name="emby_season" value="{{ item.get('season', '') }}">
+                                    <input type="hidden" name="emby_season_label" value="{{ item.get('season_label', '') }}">
+                                    <input type="hidden" name="emby_missing_episodes" value="{{ item.get('missing_episodes', 0) }}">
+                                    <button type="submit" class="btn btn-outline-primary btn-sm w-100" {% if item.get('cooldown_active') %}disabled{% else %}onclick="return confirm('确认提交 {{ item.get('title', '') }} {{ item.get('season_label', '') }} 的补缺申请吗？');"{% endif %}>
+                                        {% if item.get('cooldown_active') %}冷却中{% else %}提交补缺{% endif %}
+                                    </button>
+                                </form>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+    {% elif active_tab in ['duplicates', 'organize'] %}
+    <div class="card emby-panel">
+        <div class="card-body">
+            <div class="emby-duplicate-toolbar">
+                <div>
+                    <h2 class="emby-panel-title">{% if active_tab == 'organize' %}🗂️ 媒体整理{% else %}🧹 多版本媒体{% endif %}</h2>
+                    <div class="text-muted small mt-1">
+                        {% if scan_duplicates %}
+                        {% if active_tab == 'organize' %}
+                        已扫描 {{ duplicate_scanned_count }} 个电影/单集条目，列出 {{ duplicate_groups|length }} 个符合条件的媒体。
+                        {% else %}
+                        已扫描 {{ duplicate_scanned_count }} 个电影/单集条目，发现 {{ duplicate_groups|length }} 个带拆分版本的媒体。
+                        {% endif %}
+                        范围：{% if selected_duplicate_library_ids %}{% for library_id in selected_duplicate_library_ids %}{% set matched = emby_libraries|selectattr('id', 'equalto', library_id)|list %}{{ matched[0]['name'] if matched else library_id }}{% if not loop.last %}、{% endif %}{% endfor %}{% else %}全部媒体库{% endif %}{% if duplicate_year_filter_label %} · {{ duplicate_year_filter_label }}{% endif %}。
+                        {% else %}
+                        {% if active_tab == 'organize' %}
+                        按媒体库、年份、路径来源和媒体参数筛选后批量整理版本。
+                        {% else %}
+                        点击扫描后，只查找 Emby 标记为“拆分版本”的同一个媒体条目。
+                        {% endif %}
+                        {% endif %}
+                    </div>
+                </div>
+                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2" data-emby-scan-form>
+                    <input type="hidden" name="action" value="scan_duplicates">
+                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                    <div class="btn-group">
+                        <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+                            <i class="bi bi-collection me-1"></i>
+                            {% if selected_duplicate_library_ids %}{{ selected_duplicate_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}
+                        </button>
+                        <div class="dropdown-menu dropdown-menu-end emby-library-menu">
+                            <div class="small fw-semibold text-muted px-2 mb-1">扫描媒体库</div>
+                        {% if emby_libraries %}
+                            {% for library in emby_libraries %}
+                            <label class="emby-library-option">
+                                <input class="form-check-input" type="checkbox" name="library_id" value="{{ library['id'] }}" {% if library['id'] in selected_duplicate_library_ids %}checked{% endif %}>
+                                <span>
+                                    {{ library['name'] }}
+                                    {% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}
+                                </span>
+                            </label>
+                            {% endfor %}
+                            <div class="dropdown-divider"></div>
+                            <div class="small text-muted px-2">不勾选时扫描全部媒体库。</div>
+                        {% else %}
+                        <div class="emby-library-empty">未读取到媒体库列表，将按全部媒体库扫描。</div>
+                        {% endif %}
+                        </div>
+                    </div>
+                    <select class="form-select form-select-sm emby-year-mode-select" name="duplicate_year_mode" aria-label="年份筛选模式" data-emby-year-mode>
+                        <option value="" {% if not duplicate_year_filter.mode %}selected{% endif %}>全部</option>
+                        <option value="exact" {% if duplicate_year_filter.mode == 'exact' %}selected{% endif %}>指定</option>
+                        <option value="range" {% if duplicate_year_filter.mode == 'range' %}selected{% endif %}>区间</option>
+                        <option value="exclude" {% if duplicate_year_filter.mode == 'exclude' %}selected{% endif %}>排除</option>
+                    </select>
+                    <select class="form-select form-select-sm emby-year-select" name="duplicate_year" aria-label="指定年份" data-emby-year-control="exact">
+                        <option value="">年份</option>
+                        {% for year in duplicate_year_options %}
+                        <option value="{{ year }}" {% if selected_duplicate_year == year %}selected{% endif %}>{{ year }}</option>
+                        {% endfor %}
+                    </select>
+                    <select class="form-select form-select-sm emby-year-input" name="duplicate_year_from" aria-label="开始年份" data-emby-year-control="range">
+                        <option value="">起始</option>
+                        {% for year in duplicate_year_options %}
+                        <option value="{{ year }}" {% if duplicate_year_filter.year_from == year %}selected{% endif %}>{{ year }}</option>
+                        {% endfor %}
+                    </select>
+                    <select class="form-select form-select-sm emby-year-input" name="duplicate_year_to" aria-label="结束年份" data-emby-year-control="range">
+                        <option value="">结束</option>
+                        {% for year in duplicate_year_options %}
+                        <option value="{{ year }}" {% if duplicate_year_filter.year_to == year %}selected{% endif %}>{{ year }}</option>
+                        {% endfor %}
+                    </select>
+                    <input class="form-control form-control-sm emby-year-exclude-input" name="duplicate_exclude_years" value="{{ duplicate_year_filter.exclude_years_text }}" placeholder="排除年份，如 2020,2021" data-emby-year-control="exclude">
+                    <button type="submit" class="btn btn-primary btn-sm" data-emby-scan-button>
+                        <i class="bi bi-arrow-clockwise me-1" data-emby-scan-icon></i><span data-emby-scan-label>{% if active_tab == 'organize' %}搜索媒体{% else %}重新扫描{% endif %}</span>
+                    </button>
+                </form>
+            </div>
+
+            {% set duplicate_scan_status = (duplicate_scan_state or {}).get('status') or 'idle' %}
+            <div class="emby-scan-status {% if duplicate_scan_status == 'running' %}is-visible is-loading{% elif duplicate_scan_status == 'success' %}is-visible is-success{% elif duplicate_scan_status == 'error' %}is-visible is-danger{% endif %}" id="embyScanStatus" role="status" aria-live="polite">
+                <span class="emby-scan-spinner" aria-hidden="true"></span>
+                <span id="embyScanStatusText">
+                    {% if duplicate_scan_status == 'running' %}
+                    {{ (duplicate_scan_state or {}).get('message') or '扫描正在后台运行，切换页面不会中断。' }}
+                    {% elif duplicate_scan_status == 'success' %}
+                    {{ (duplicate_scan_state or {}).get('message') or '扫描完成。' }}
+                    {% elif duplicate_scan_status == 'error' %}
+                    {{ (duplicate_scan_state or {}).get('message') or '扫描失败。' }}
+                    {% else %}
+                    {% if active_tab == 'organize' %}正在搜索媒体，请稍候...{% else %}正在扫描多版本媒体，请稍候...{% endif %}
+                    {% endif %}
+                </span>
+            </div>
+
+            <div class="alert {% if delete_auth_configured %}alert-success{% else %}alert-warning{% endif %} mt-3 mb-0">
+                <div class="d-flex flex-column flex-xl-row justify-content-between gap-2">
+                    <div>
+                        <div class="fw-bold">🔐 删除认证</div>
+                        <div class="small">
+                            {% if delete_auth_configured %}
+                            已使用 Emby 用户 Token 删除：{{ delete_user_name or '已配置用户' }}。
+                            {% else %}
+                            删除需要 Emby 用户 AccessToken；API Key 通常只能查库，不能可靠触发删除/神医插件。
+                            {% endif %}
+                        </div>
+                    </div>
+                    <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex flex-column flex-md-row gap-2">
+                        <input type="hidden" name="action" value="save_emby_delete_auth">
+                        <input type="hidden" name="tab" value="{{ active_tab }}">
+                        <input type="text" class="form-control form-control-sm" name="emby_delete_username" placeholder="Emby 用户名" autocomplete="username" required>
+                        <input type="password" class="form-control form-control-sm" name="emby_delete_password" placeholder="Emby 密码" autocomplete="current-password" required>
+                        <button type="submit" class="btn btn-sm btn-outline-primary text-nowrap">
+                            <i class="bi bi-key me-1"></i>保存认证
+                        </button>
+                    </form>
+                </div>
+            </div>
+
+            {% if duplicate_scan_error %}
+            <div class="alert alert-warning mt-3 mb-0">{{ duplicate_scan_error }}</div>
+            {% endif %}
+
+            {% if scan_duplicates and duplicate_groups %}
+            <form method="post" action="{{ url_for('emby_manage') }}" id="embyBulkDeleteForm">
+                <input type="hidden" name="action" value="bulk_delete_emby_versions">
+                <input type="hidden" name="tab" value="{{ active_tab }}">
+                {% for library_id in selected_duplicate_library_ids %}
+                <input type="hidden" name="library_id" value="{{ library_id }}">
+                {% endfor %}
+                <input type="hidden" name="duplicate_year_mode" value="{{ duplicate_year_filter.mode }}">
+                <input type="hidden" name="duplicate_year" value="{{ duplicate_year_filter.year }}">
+                <input type="hidden" name="duplicate_year_from" value="{{ duplicate_year_filter.year_from }}">
+                <input type="hidden" name="duplicate_year_to" value="{{ duplicate_year_filter.year_to }}">
+                <input type="hidden" name="duplicate_exclude_years" value="{{ duplicate_year_filter.exclude_years_text }}">
+                <div class="emby-bulk-bar">
+                    <div class="small text-muted">
+                        已选 <span class="fw-bold text-danger" id="embySelectedVersionCount">0</span> 个版本
+                    </div>
+                    <button type="submit" class="btn btn-outline-danger btn-sm" id="embyBulkDeleteButton" disabled>
+                        <i class="bi bi-trash me-1"></i>批量删除所选
+                    </button>
+                </div>
+            </form>
+            <div class="emby-rule-panel">
+                <div class="emby-rule-head">
+                    <div>
+                        <div class="fw-bold">🎯 规则勾选</div>
+                        <div class="small text-muted">{% if active_tab == 'organize' %}在当前搜索结果中，按路径来源、分辨率、码率、大小和音视频特征自动勾选，确认后再批量删除。{% else %}按路径来源、分辨率、码率、大小和音视频特征自动勾选版本，确认后再批量删除。{% endif %}</div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="embyRuleClearButton">清空勾选</button>
+                        <button type="button" class="btn btn-outline-primary btn-sm" id="embyRuleApplyButton">按规则勾选</button>
+                    </div>
+                </div>
+                <div class="emby-rule-body">
+                    <div class="emby-rule-line">
+                    <div>
+                        <label class="form-label">路径来源</label>
+                        <div class="emby-rule-checks">
+                            {% if duplicate_source_rules %}
+                            {% for rule in duplicate_source_rules %}
+                            <label class="emby-rule-check">
+                                <input class="form-check-input" type="checkbox" value="{{ rule.path }}" data-emby-rule-source>
+                                {{ rule.label }}
+                            </label>
+                            {% endfor %}
+                            {% else %}
+                            <span class="small text-muted">未配置路径来源规则，可到“配置与补缺”里添加。</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div>
+                        <label class="form-label">特征</label>
+                        <div class="emby-rule-checks">
+                            <label class="emby-rule-check">
+                                <input class="form-check-input" type="checkbox" value="dolby" data-emby-rule-feature>
+                                Dolby
+                            </label>
+                            <label class="emby-rule-check">
+                                <input class="form-check-input" type="checkbox" value="not-dolby" data-emby-rule-feature>
+                                非 Dolby
+                            </label>
+                            <label class="emby-rule-check">
+                                <input class="form-check-input" type="checkbox" value="hdr" data-emby-rule-feature>
+                                HDR
+                            </label>
+                            <label class="emby-rule-check">
+                                <input class="form-check-input" type="checkbox" value="not-hdr" data-emby-rule-feature>
+                                非 HDR
+                            </label>
+                            <label class="emby-rule-check">
+                                <input class="form-check-input" type="checkbox" value="strm" data-emby-rule-feature>
+                                .strm
+                            </label>
+                            <label class="emby-rule-check">
+                                <input class="form-check-input" type="checkbox" value="not-strm" data-emby-rule-feature>
+                                非 .strm
+                            </label>
+                        </div>
+                    </div>
+                    </div>
+                    <div class="emby-rule-fields">
+                        <div>
+                            <label class="form-label" for="embyRuleMaxHeight">最高分辨率</label>
+                            <select class="form-select form-select-sm" id="embyRuleMaxHeight">
+                                <option value="">不限</option>
+                                <option value="720">720p 及以下</option>
+                                <option value="1080">1080p 及以下</option>
+                                <option value="2160">4K 以下/以内</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="form-label" for="embyRuleMinSize">最小大小 GB</label>
+                            <input type="number" class="form-control form-control-sm" id="embyRuleMinSize" min="0" step="0.1" placeholder="不限">
+                        </div>
+                        <div>
+                            <label class="form-label" for="embyRuleMaxSize">最大大小 GB</label>
+                            <input type="number" class="form-control form-control-sm" id="embyRuleMaxSize" min="0" step="0.1" placeholder="不限">
+                        </div>
+                        <div>
+                            <label class="form-label" for="embyRuleMaxBitrate">最高码率 Mbps</label>
+                            <input type="number" class="form-control form-control-sm" id="embyRuleMaxBitrate" min="0" step="0.1" placeholder="不限">
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="accordion mt-3" id="embyDuplicateAccordion">
+                {% for group in duplicate_groups %}
+                <div class="accordion-item">
+                    <h2 class="accordion-header" id="dupHeading{{ loop.index }}">
+                        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#dupCollapse{{ loop.index }}" aria-expanded="false" aria-controls="dupCollapse{{ loop.index }}">
+                            <span class="fw-bold me-2">{{ group['title'] }}</span>
+                            <span class="text-muted small">{{ group['year'] or '年份未知' }} · {{ group['type'] or 'Media' }} · {{ group['count'] }} {% if active_tab == 'organize' %}个媒体源{% else %}个版本{% endif %}</span>
+                        </button>
+                    </h2>
+                    <div id="dupCollapse{{ loop.index }}" class="accordion-collapse collapse" aria-labelledby="dupHeading{{ loop.index }}" data-bs-parent="#embyDuplicateAccordion">
+                        <div class="accordion-body">
+                            <div class="table-responsive">
+                                <table class="table table-sm align-middle mb-0">
+                                    <thead>
+                                        <tr>
+                                            <th class="emby-select-cell"></th>
+                                            <th>媒体</th>
+                                            <th>版本信息</th>
+                                            <th>路径</th>
+                                            <th class="text-end">操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for item in group['items'] %}
+                                        {% set sources = item.sources if item.sources else [{'name': '默认版本', 'path': item.path, 'resolution': '', 'video_codec': '', 'audio_codec': '', 'audio_channels': '', 'container': '', 'size': '', 'bitrate': '', 'flags': [], 'is_primary': true}] %}
+                                        {% for source in sources %}
+                                        <tr data-emby-version-row>
+                                            <th class="emby-select-cell">
+                                                {% if source.action == 'item' and source.item_id %}
+                                                <input class="form-check-input" type="checkbox" form="embyBulkDeleteForm" name="selected_version"
+                                                    value='{{ {"action": "item", "item_id": source.item_id, "path": (source.path or item.path or ""), "label": (item.name or group["title"]) ~ " / " ~ (source.name or "版本")}|tojson }}'
+                                                    data-path="{{ source.path or item.path or '' }}"
+                                                    data-resolution="{{ source.resolution or '' }}"
+                                                    data-size="{{ source.size or '' }}"
+                                                    data-bitrate="{{ source.bitrate or '' }}"
+                                                    data-flags="{{ source.flags|join(' ') }}"
+                                                    data-emby-version-checkbox>
+                                                {% endif %}
+                                            </th>
+                                            <td>
+                                                <div class="fw-semibold">{{ item.name or group['title'] }}</div>
+                                                <div class="text-muted small">
+                                                    {{ source.name or ('版本 ' ~ loop.index) }}{% if source.is_primary %} · 主版本{% endif %} · {{ item.id }}
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <div class="emby-version-specs">
+                                                    {% if source.resolution %}<span class="emby-version-spec">{{ source.resolution }}</span>{% endif %}
+                                                    {% if source.video_codec %}<span class="emby-version-spec">{{ source.video_codec }}</span>{% endif %}
+                                                    {% for flag in source.flags %}
+                                                    <span class="emby-version-spec">{{ flag }}</span>
+                                                    {% endfor %}
+                                                    {% if source.audio_codec %}<span class="emby-version-spec is-soft">{{ source.audio_codec }}{% if source.audio_channels %} {{ source.audio_channels }}{% endif %}</span>{% endif %}
+                                                    {% if source.container %}<span class="emby-version-spec is-soft">{{ source.container }}</span>{% endif %}
+                                                    {% if source.size %}<span class="emby-version-spec is-soft">{{ source.size }}</span>{% endif %}
+                                                    {% if source.bitrate %}<span class="emby-version-spec is-soft">{{ source.bitrate }}</span>{% endif %}
+                                                    {% if not source.resolution and not source.video_codec and not source.audio_codec and not source.size %}
+                                                    <span class="text-muted small">暂无媒体流详情</span>
+                                                    {% endif %}
+                                                </div>
+                                            </td>
+                                            <td>
+                                                <div class="emby-path" title="{{ source.path or item.path }}">{{ source.path or item.path or '-' }}</div>
+                                            </td>
+                                            <td class="text-end">
+                                                {% if (group['item_count'] <= 1 or active_tab == 'organize') and item.version_count > 1 %}
+                                                    {% if source.action == 'item' and source.item_id %}
+                                                    <form method="post" action="{{ url_for('emby_manage') }}" class="d-inline" data-emby-delete-form data-confirm-text="确认删除这个拆分版本对应的 Emby 条目吗？请先核对该版本路径。">
+                                                        <input type="hidden" name="action" value="delete_emby_item">
+                                                        <input type="hidden" name="tab" value="{{ active_tab }}">
+                                                        <input type="hidden" name="item_id" value="{{ source.item_id }}">
+                                                        <input type="hidden" name="item_name" value="{{ item.name or group['title'] }}">
+                                                        {% for library_id in selected_duplicate_library_ids %}
+                                                        <input type="hidden" name="library_id" value="{{ library_id }}">
+                                                        {% endfor %}
+                                                        <input type="hidden" name="duplicate_year_mode" value="{{ duplicate_year_filter.mode }}">
+                                                        <input type="hidden" name="duplicate_year" value="{{ duplicate_year_filter.year }}">
+                                                        <input type="hidden" name="duplicate_year_from" value="{{ duplicate_year_filter.year_from }}">
+                                                        <input type="hidden" name="duplicate_year_to" value="{{ duplicate_year_filter.year_to }}">
+                                                        <input type="hidden" name="duplicate_exclude_years" value="{{ duplicate_year_filter.exclude_years_text }}">
+                                                        <button type="submit" class="btn btn-outline-danger btn-sm">
+                                                            <i class="bi bi-trash me-1"></i>删除此版本
+                                                        </button>
+                                                    </form>
+                                                    {% else %}
+                                                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled title="这个版本缺少 MediaSource ID，无法安全定位删除。">
+                                                        <i class="bi bi-shield-lock me-1"></i>无法定位
+                                                    </button>
+                                                    {% endif %}
+                                                {% else %}
+                                                <form method="post" action="{{ url_for('emby_manage') }}" class="d-inline" data-emby-delete-form data-confirm-text="确认从 Emby 删除这个媒体条目吗？请先确认路径无误。">
+                                                    <input type="hidden" name="action" value="delete_emby_item">
+                                                    <input type="hidden" name="tab" value="{{ active_tab }}">
+                                                    <input type="hidden" name="item_id" value="{{ item.id }}">
+                                                    <input type="hidden" name="item_name" value="{{ item.name or group['title'] }}">
+                                                    {% for library_id in selected_duplicate_library_ids %}
+                                                    <input type="hidden" name="library_id" value="{{ library_id }}">
+                                                    {% endfor %}
+                                                    <input type="hidden" name="duplicate_year_mode" value="{{ duplicate_year_filter.mode }}">
+                                                    <input type="hidden" name="duplicate_year" value="{{ duplicate_year_filter.year }}">
+                                                    <input type="hidden" name="duplicate_year_from" value="{{ duplicate_year_filter.year_from }}">
+                                                    <input type="hidden" name="duplicate_year_to" value="{{ duplicate_year_filter.year_to }}">
+                                                    <input type="hidden" name="duplicate_exclude_years" value="{{ duplicate_year_filter.exclude_years_text }}">
+                                                    <button type="submit" class="btn btn-outline-danger btn-sm">
+                                                        <i class="bi bi-trash me-1"></i>删除
+                                                    </button>
+                                                </form>
+                                                {% endif %}
+                                            </td>
+                                        </tr>
+                                        {% endfor %}
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% elif scan_duplicates and duplicate_scan_status == 'running' %}
+            <div class="text-center text-muted py-5">
+                <i class="bi bi-hourglass-split d-block fs-2 mb-2"></i>
+                扫描正在后台运行，切换到别的页面也会继续。完成后本页会自动刷新。
+            </div>
+            {% elif scan_duplicates %}
+            <div class="text-center text-muted py-5">
+                <i class="bi bi-check2-circle d-block fs-2 mb-2"></i>
+                {% if active_tab == 'organize' %}未找到符合条件的媒体。{% else %}未发现多版本媒体。{% endif %}
+            </div>
+            {% else %}
+            <div class="text-center text-muted py-5">
+                <i class="bi bi-search d-block fs-2 mb-2"></i>
+                {% if active_tab == 'organize' %}选择媒体库和年份后搜索媒体。{% else %}尚未执行多版本扫描。{% endif %}
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const scanForm = document.querySelector('[data-emby-scan-form]');
+    if (!scanForm) {
+        return;
+    }
+    const scanButton = scanForm.querySelector('[data-emby-scan-button]');
+    const scanLabel = scanForm.querySelector('[data-emby-scan-label]');
+    const scanIcon = scanForm.querySelector('[data-emby-scan-icon]');
+    const scanStatus = document.getElementById('embyScanStatus');
+    const scanStatusText = document.getElementById('embyScanStatusText');
+    const yearMode = scanForm.querySelector('[data-emby-year-mode]');
+    const yearControls = Array.from(scanForm.querySelectorAll('[data-emby-year-control]'));
+    const isOrganizeTab = '{{ active_tab }}' === 'organize';
+    const duplicateScanState = {{ duplicate_scan_state|tojson if duplicate_scan_state else '{}' }};
+    let duplicateScanPollTimer = null;
+    let duplicateScanStatusUrl = {{ (duplicate_scan_status_url or '')|tojson }} || `/emby_scan_status${window.location.search || ''}`;
+
+    function updateYearControls() {
+        const mode = yearMode?.value || '';
+        for (const item of yearControls) {
+            const visible = item.dataset.embyYearControl === mode;
+            item.classList.toggle('d-none', !visible);
+            item.disabled = !visible;
+        }
+    }
+
+    updateYearControls();
+    if (yearMode) {
+        yearMode.addEventListener('change', updateYearControls);
+    }
+
+    function selectedYearLabel() {
+        const mode = yearMode?.value || '';
+        if (mode === 'exact') {
+            const year = scanForm.querySelector('[name="duplicate_year"]')?.value || '';
+            return year ? ` · ${year} 年` : '';
+        }
+        if (mode === 'range') {
+            const start = scanForm.querySelector('[name="duplicate_year_from"]')?.value || '';
+            const end = scanForm.querySelector('[name="duplicate_year_to"]')?.value || '';
+            return (start || end) ? ` · ${start || '1900'}-${end || '至今'} 年` : '';
+        }
+        if (mode === 'exclude') {
+            const excluded = scanForm.querySelector('[name="duplicate_exclude_years"]')?.value || '';
+            return excluded.trim() ? ` · 排除 ${excluded.trim()}` : '';
+        }
+        return '';
+    }
+
+    function selectedLibraryLabel() {
+        const checked = Array.from(scanForm.querySelectorAll('input[name="library_id"]:checked'));
+        const yearLabel = selectedYearLabel();
+        if (!checked.length) {
+            return `全部媒体库${yearLabel}`;
+        }
+        return `${checked.length} 个媒体库${yearLabel}`;
+    }
+
+    scanForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (scanButton) {
+            scanButton.disabled = true;
+        }
+        if (scanLabel) {
+            scanLabel.textContent = isOrganizeTab ? '搜索中...' : '扫描中...';
+        }
+        if (scanIcon) {
+            scanIcon.className = 'bi bi-hourglass-split me-1';
+        }
+        showInlineStatus(`${isOrganizeTab ? '正在搜索' : '正在扫描'} ${selectedLibraryLabel()}，会逐个读取媒体详情，请稍候...`, 'loading');
+        try {
+            const response = await fetch(scanForm.action || '{{ url_for("emby_manage") }}', {
+                method: 'POST',
+                body: new URLSearchParams(new FormData(scanForm)),
+                keepalive: true,
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                },
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || payload.success === false) {
+                throw new Error(payload.message || `HTTP ${response.status}`);
+            }
+            if (payload.status_url) {
+                duplicateScanStatusUrl = payload.status_url;
+            }
+            if (payload.redirect_url) {
+                window.history.replaceState({}, '', payload.redirect_url);
+            }
+            showInlineStatus(payload.message || '扫描正在后台运行，切换页面不会中断。', 'loading');
+            startDuplicateScanPolling();
+        } catch (error) {
+            showInlineStatus(`启动扫描失败：${error.message || error}`, 'danger');
+            if (scanButton) {
+                scanButton.disabled = false;
+            }
+            if (scanLabel) {
+                scanLabel.textContent = isOrganizeTab ? '搜索媒体' : '重新扫描';
+            }
+            if (scanIcon) {
+                scanIcon.className = 'bi bi-arrow-clockwise me-1';
+            }
+        }
+    });
+
+    function setScanButtonRunning() {
+        if (scanButton) {
+            scanButton.disabled = true;
+        }
+        if (scanLabel) {
+            scanLabel.textContent = isOrganizeTab ? '搜索中...' : '扫描中...';
+        }
+        if (scanIcon) {
+            scanIcon.className = 'bi bi-hourglass-split me-1';
+        }
+    }
+
+    function scanStatusUrl() {
+        return duplicateScanStatusUrl || `/emby_scan_status${window.location.search || ''}`;
+    }
+
+    function startDuplicateScanPolling() {
+        setScanButtonRunning();
+        if (duplicateScanPollTimer) {
+            clearInterval(duplicateScanPollTimer);
+        }
+        duplicateScanPollTimer = setInterval(() => {
+            fetch(scanStatusUrl(), { headers: { 'Accept': 'application/json' } })
+                .then((response) => response.json())
+                .then((payload) => {
+                    if (!payload || !payload.found) {
+                        return;
+                    }
+                    const message = payload.message || (payload.status === 'running' ? '扫描正在后台运行，切换页面不会中断。' : '');
+                    if (payload.status === 'running') {
+                        showInlineStatus(message, 'loading');
+                        return;
+                    }
+                    clearInterval(duplicateScanPollTimer);
+                    duplicateScanPollTimer = null;
+                    showInlineStatus(message || (payload.status === 'success' ? '扫描完成。' : '扫描失败。'), payload.status === 'success' ? 'success' : 'danger');
+                    window.location.href = payload.redirect_url || window.location.href;
+                })
+                .catch(() => {});
+        }, 3000);
+    }
+
+    if (duplicateScanState && duplicateScanState.status === 'running') {
+        startDuplicateScanPolling();
+    }
+
+    const bulkForm = document.getElementById('embyBulkDeleteForm');
+    const bulkButton = document.getElementById('embyBulkDeleteButton');
+    const selectedCountEl = document.getElementById('embySelectedVersionCount');
+    const ruleApplyButton = document.getElementById('embyRuleApplyButton');
+    const ruleClearButton = document.getElementById('embyRuleClearButton');
+
+    function getVersionCheckboxes() {
+        return Array.from(document.querySelectorAll('[data-emby-version-checkbox]'));
+    }
+
+    function updateBulkState() {
+        const count = getVersionCheckboxes().filter((item) => item.checked).length;
+        if (selectedCountEl) {
+            selectedCountEl.textContent = String(count);
+        }
+        if (bulkButton) {
+            bulkButton.disabled = count <= 0;
+        }
+        return count;
+    }
+
+    function showInlineStatus(text, tone = 'info') {
+        if (!scanStatus || !scanStatusText) {
+            return;
+        }
+        scanStatus.classList.remove('is-loading', 'is-success', 'is-danger');
+        scanStatus.classList.add('is-visible');
+        if (tone === 'success') {
+            scanStatus.classList.add('is-success');
+        } else if (tone === 'danger') {
+            scanStatus.classList.add('is-danger');
+        } else {
+            scanStatus.classList.add('is-loading');
+        }
+        scanStatusText.textContent = text;
+    }
+
+    function cleanupEmptyGroups() {
+        document.querySelectorAll('#embyDuplicateAccordion .accordion-item').forEach((groupEl) => {
+            if (!groupEl.querySelector('[data-emby-version-row]')) {
+                groupEl.remove();
+            }
+        });
+    }
+
+    function removeVersionRow(row) {
+        if (!row || !row.isConnected) {
+            return false;
+        }
+        row.remove();
+        cleanupEmptyGroups();
+        updateBulkState();
+        return true;
+    }
+
+    function findVersionRowForForm(form) {
+        const directRow = form.closest('[data-emby-version-row]');
+        if (directRow) {
+            return directRow;
+        }
+        const itemId = String(form.querySelector('input[name="item_id"]')?.value || '').trim();
+        if (!itemId) {
+            return null;
+        }
+        const rows = Array.from(document.querySelectorAll('[data-emby-version-row]'));
+        return rows.find((row) => {
+            const deleteForm = row.querySelector('[data-emby-delete-form]');
+            if (deleteForm && String(deleteForm.querySelector('input[name="item_id"]')?.value || '').trim() === itemId) {
+                return true;
+            }
+            const checkbox = row.querySelector('[data-emby-version-checkbox]');
+            if (!checkbox) {
+                return false;
+            }
+            try {
+                const payload = JSON.parse(checkbox.value || '{}');
+                return String(payload.item_id || '').trim() === itemId;
+            } catch (error) {
+                return false;
+            }
+        }) || null;
+    }
+
+    async function postFormJson(form) {
+        const postUrl = '{{ url_for("emby_manage") }}';
+        const resp = await fetch(postUrl, {
+            method: 'POST',
+            body: new FormData(form),
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json',
+            },
+        });
+        let payload = {};
+        try {
+            payload = await resp.json();
+        } catch (error) {
+            let text = '';
+            try {
+                text = await resp.text();
+            } catch (ignored) {
+                text = '';
+            }
+            payload = { message: text ? `HTTP ${resp.status} @ ${postUrl}: ${text.slice(0, 160)}` : `HTTP ${resp.status} @ ${postUrl}` };
+        }
+        if (!resp.ok || payload.success === false) {
+            throw new Error(payload.message || (payload.errors || []).join('；') || `HTTP ${resp.status}`);
+        }
+        return payload;
+    }
+
+    function parseHumanSizeGb(text) {
+        const raw = String(text || '').trim().toLowerCase();
+        const match = raw.match(/([0-9.]+)\s*(tb|gb|mb|kb|b)?/);
+        if (!match) {
+            return 0;
+        }
+        const value = Number.parseFloat(match[1]) || 0;
+        const unit = match[2] || 'gb';
+        if (unit === 'tb') return value * 1024;
+        if (unit === 'gb') return value;
+        if (unit === 'mb') return value / 1024;
+        if (unit === 'kb') return value / 1024 / 1024;
+        return value / 1024 / 1024 / 1024;
+    }
+
+    function parseHumanBitrateMbps(text) {
+        const raw = String(text || '').trim().toLowerCase();
+        const match = raw.match(/([0-9.]+)\s*(mbps|kbps|bps)?/);
+        if (!match) {
+            return 0;
+        }
+        const value = Number.parseFloat(match[1]) || 0;
+        const unit = match[2] || 'mbps';
+        if (unit === 'mbps') return value;
+        if (unit === 'kbps') return value / 1000;
+        return value / 1000 / 1000;
+    }
+
+    function parseHeight(resolution) {
+        const text = String(resolution || '').toLowerCase();
+        const pair = text.match(/(\d{3,4})\s*x\s*(\d{3,4})/);
+        if (pair) {
+            return Number.parseInt(pair[2], 10) || 0;
+        }
+        const p = text.match(/(\d{3,4})p/);
+        return p ? (Number.parseInt(p[1], 10) || 0) : 0;
+    }
+
+    function ruleMatches(item, rule) {
+        const path = String(item.dataset.path || '');
+        const pathLower = path.toLowerCase();
+        const flags = String(item.dataset.flags || '').toLowerCase();
+        if (rule.sources.length && !rule.sources.some((source) => pathLower.startsWith(String(source || '').toLowerCase()))) {
+            return false;
+        }
+        const height = parseHeight(item.dataset.resolution);
+        if (rule.maxHeight && (!height || height > rule.maxHeight)) {
+            return false;
+        }
+        const sizeGb = parseHumanSizeGb(item.dataset.size);
+        if (rule.minSize && (!sizeGb || sizeGb < rule.minSize)) {
+            return false;
+        }
+        if (rule.maxSize && (!sizeGb || sizeGb > rule.maxSize)) {
+            return false;
+        }
+        const bitrateMbps = parseHumanBitrateMbps(item.dataset.bitrate);
+        if (rule.maxBitrate && (!bitrateMbps || bitrateMbps > rule.maxBitrate)) {
+            return false;
+        }
+        for (const feature of rule.features) {
+            if (feature === 'dolby' && !flags.includes('dolby')) return false;
+            if (feature === 'not-dolby' && flags.includes('dolby')) return false;
+            if (feature === 'hdr' && !flags.includes('hdr')) return false;
+            if (feature === 'not-hdr' && flags.includes('hdr')) return false;
+            if (feature === 'strm' && !pathLower.includes('.strm')) return false;
+            if (feature === 'not-strm' && pathLower.includes('.strm')) return false;
+        }
+        return true;
+    }
+
+    function readRule() {
+        return {
+            sources: Array.from(document.querySelectorAll('[data-emby-rule-source]:checked')).map((item) => item.value).filter(Boolean),
+            maxHeight: Number.parseInt(document.getElementById('embyRuleMaxHeight')?.value || '0', 10) || 0,
+            minSize: Number.parseFloat(document.getElementById('embyRuleMinSize')?.value || '0') || 0,
+            maxSize: Number.parseFloat(document.getElementById('embyRuleMaxSize')?.value || '0') || 0,
+            maxBitrate: Number.parseFloat(document.getElementById('embyRuleMaxBitrate')?.value || '0') || 0,
+            features: Array.from(document.querySelectorAll('[data-emby-rule-feature]:checked')).map((item) => item.value),
+        };
+    }
+
+    getVersionCheckboxes().forEach((item) => {
+        item.addEventListener('change', updateBulkState);
+    });
+    updateBulkState();
+
+    if (ruleApplyButton) {
+        ruleApplyButton.addEventListener('click', () => {
+            const rule = readRule();
+            getVersionCheckboxes().forEach((item) => {
+                item.checked = ruleMatches(item, rule);
+            });
+            updateBulkState();
+        });
+    }
+
+    if (ruleClearButton) {
+        ruleClearButton.addEventListener('click', () => {
+            getVersionCheckboxes().forEach((item) => {
+                item.checked = false;
+            });
+            updateBulkState();
+        });
+    }
+
+    if (bulkForm) {
+        bulkForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const count = updateBulkState();
+            if (count <= 0) {
+                return;
+            }
+            if (!confirm(`确认删除选中的 ${count} 个版本吗？`)) {
+                return;
+            }
+            const checked = getVersionCheckboxes().filter((item) => item.checked);
+            if (bulkButton) {
+                bulkButton.disabled = true;
+                bulkButton.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>删除中...';
+            }
+            try {
+                const payload = await postFormJson(bulkForm);
+                checked.forEach((item) => {
+                    removeVersionRow(item.closest('[data-emby-version-row]'));
+                });
+                updateBulkState();
+                showInlineStatus(payload.message || `已删除 ${count} 个版本`, 'success');
+            } catch (error) {
+                showInlineStatus(`删除失败：${error.message}`, 'danger');
+            } finally {
+                if (bulkButton) {
+                    bulkButton.innerHTML = '<i class="bi bi-trash me-1"></i>批量删除所选';
+                    updateBulkState();
+                }
+            }
+        });
+    }
+
+    document.querySelectorAll('[data-emby-delete-form]').forEach((form) => {
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const confirmText = form.dataset.confirmText || '确认删除这个版本吗？';
+            if (!confirm(confirmText)) {
+                return;
+            }
+            const button = form.querySelector('button[type="submit"]');
+            const originalButtonHtml = button ? button.innerHTML : '';
+            if (button) {
+                button.disabled = true;
+                button.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>删除中...';
+            }
+            try {
+                const payload = await postFormJson(form);
+                const removed = removeVersionRow(findVersionRowForForm(form));
+                const successMessage = payload.message || '已删除版本';
+                showInlineStatus(
+                    removed ? successMessage : `${successMessage} 请刷新列表确认。`,
+                    'success'
+                );
+                if (!removed && button) {
+                    button.disabled = false;
+                    button.innerHTML = originalButtonHtml || '<i class="bi bi-trash me-1"></i>删除';
+                }
+            } catch (error) {
+                showInlineStatus(`删除失败：${error.message}`, 'danger');
+                if (button) {
+                    button.disabled = false;
+                    button.innerHTML = originalButtonHtml || '<i class="bi bi-trash me-1"></i>删除';
+                }
+            }
+        });
+    });
+});
+</script>
+{% endblock %}

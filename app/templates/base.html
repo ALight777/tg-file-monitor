@@ -93,6 +93,7 @@
         /* Sidebar Styles */
         .sidebar {
             width: var(--sidebar-width);
+            max-width: var(--sidebar-width);
             height: 100vh;
             height: 100dvh;
             position: fixed;
@@ -108,10 +109,10 @@
             box-shadow: 18px 0 38px rgba(37, 78, 122, 0.1);
             transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
             color: var(--page-ink);
-            padding: 1.5rem 0;
-            overflow: hidden;
-            display: flex;
-            flex-direction: column;
+            padding: 1.5rem 0 0;
+            overflow-x: hidden;
+            overflow-y: hidden;
+            display: block;
         }
 
         .sidebar::before,
@@ -200,15 +201,42 @@
         }
 
         .sidebar .nav {
-            position: relative;
+            position: absolute;
             z-index: 1;
+            top: 6.65rem;
+            right: 0;
+            bottom: 4.6rem;
+            left: 0;
+            display: flex;
+            flex-direction: column;
+            flex-wrap: nowrap;
             gap: 0.15rem;
-            flex: 1 1 auto;
+            height: calc(100dvh - 11.25rem);
+            max-height: calc(100dvh - 11.25rem);
             min-height: 0;
-            overflow-y: auto;
+            min-width: 0;
+            max-width: 100%;
+            overflow-x: hidden;
+            overflow-y: scroll !important;
             overscroll-behavior: contain;
             -webkit-overflow-scrolling: touch;
-            padding-bottom: 0.85rem;
+            padding-bottom: 1rem;
+            padding-right: 0.2rem;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(37, 99, 235, 0.32) transparent;
+        }
+
+        .sidebar .nav::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .sidebar .nav::-webkit-scrollbar-thumb {
+            background: rgba(37, 99, 235, 0.28);
+            border-radius: 999px;
+        }
+
+        .sidebar .nav > * {
+            flex: 0 0 auto;
         }
 
         .sidebar-section-label {
@@ -228,11 +256,16 @@
             padding: 0.75rem 1rem;
             display: flex;
             align-items: center;
+            min-width: 0;
+            max-width: calc(100% - 1.7rem);
+            overflow: hidden;
             color: #4a6178;
             font-weight: 600;
             border: 1px solid transparent;
             border-radius: 0.95rem;
             transition: all 0.2s ease;
+            white-space: nowrap;
+            text-overflow: ellipsis;
         }
 
         .nav-link i {
@@ -248,6 +281,7 @@
             background: rgba(37, 99, 235, 0.08);
             opacity: 1;
             transition: all 0.2s ease;
+            flex: 0 0 1.75rem;
         }
 
         .nav-link:hover {
@@ -292,9 +326,11 @@
         }
 
         .sidebar-footer {
-            position: relative;
+            position: absolute;
             z-index: 1;
-            margin-top: auto;
+            right: 0;
+            bottom: 0;
+            left: 0;
             width: 100%;
             padding: 1rem;
             border-top: 1px solid rgba(125, 160, 190, 0.14);
@@ -687,6 +723,7 @@
             .sidebar {
                 transform: translateX(-100%);
                 width: 280px;
+                max-width: 280px;
             }
 
             .sidebar.active {
@@ -739,7 +776,7 @@
             <span class="badge sidebar-version-badge">v{{ version }}</span>
         </a>
 
-        <nav class="nav flex-column mt-2">
+        <nav class="nav flex-column mt-2" id="sidebarNav">
             <a class="nav-link {% if request.endpoint == 'index' %}active{% endif %}" href="{{ url_for('index') }}">
                 <i class="bi bi-house-door"></i>主页概览
             </a>
@@ -748,10 +785,6 @@
                 href="{{ url_for('manage_config') }}">
                 <i class="bi bi-telegram"></i>Telegram 配置中心
             </a>
-            <a class="nav-link {% if request.endpoint == 'proxy_config' %}active{% endif %}"
-                href="{{ url_for('proxy_config') }}">
-                <i class="bi bi-diagram-3"></i>代理设置
-            </a>
             <a class="nav-link {% if request.endpoint == 'manage_file_config' %}active{% endif %}"
                 href="{{ url_for('manage_file_config') }}">
                 <i class="bi bi-folder2-open"></i>文件同步配置中心
@@ -759,6 +792,12 @@
             <a class="nav-link {% if request.endpoint == 'drama_calendar_settings' %}active{% endif %}"
                 href="{{ url_for('drama_calendar_settings') }}">
                 <i class="bi bi-calendar3"></i>追剧配置中心
+            </a>
+
+            <div class="sidebar-section-label mt-2">媒体管理</div>
+            <a class="nav-link {% if request.endpoint == 'emby_manage' %}active{% endif %}"
+                href="{{ url_for('emby_manage') }}">
+                <i class="bi bi-collection-play"></i>Emby 管理
             </a>
 
             <div class="sidebar-section-label mt-2">运行状态</div>
@@ -821,6 +860,7 @@
     <script>
         // Sidebar Toggle Logic for Mobile
         const sidebar = document.getElementById('sidebar');
+        const sidebarNav = document.getElementById('sidebarNav');
         const overlay = document.getElementById('overlay');
         const toggle = document.getElementById('sidebarToggle');
 
@@ -836,6 +876,18 @@
                 sidebar.classList.remove('active');
                 overlay.classList.remove('active');
             });
+        }
+
+        if (sidebarNav) {
+            sidebarNav.addEventListener('wheel', (event) => {
+                const canScroll = sidebarNav.scrollHeight > sidebarNav.clientHeight;
+                if (!canScroll) {
+                    return;
+                }
+                sidebarNav.scrollTop += event.deltaY;
+                event.preventDefault();
+                event.stopPropagation();
+            }, { passive: false });
         }
 
         // Auto-dismiss flash alerts

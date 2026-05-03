@@ -16,8 +16,9 @@ import datetime
 import shutil
 import requests
 import copy
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import quote_plus, quote
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
+from http.cookies import SimpleCookie
+from urllib.parse import quote_plus, quote, urlencode, unquote, urljoin
 from typing import Tuple, Optional, List
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file
 from telethon.sync import TelegramClient # Using sync version for simpler Flask integration
@@ -58,7 +59,7 @@ app.secret_key = "tg-file-monitor-v0.4.6-rapid-upload-key"
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
-VERSION = "0.5.87"
+VERSION = "0.6.12"
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
@@ -74,6 +75,7 @@ DRAMA_CALENDAR_LOG_FILE = os.path.join(LOG_DIR, 'drama_calendar.log')
 DRAMA_CALENDAR_STATE_FILE = os.path.join(CONFIG_DIR, 'drama_calendar_state.json')
 EMBY_GAP_FILL_LOG_FILE = os.path.join(LOG_DIR, 'emby_gap_fill.log')
 EMBY_GAP_FILL_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_gap_fill_state.json')
+EMBY_DUPLICATE_SCAN_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_duplicate_scan_state.json')
 TV_CHANNEL_FILTERS_FILE = os.path.join(CONFIG_DIR, 'tvchannel_filters.json')
 TV_FILTERS_STATE_KEY = 'tvchannel_filters.json'
 DRAMA_RUN_BUSY_MESSAGE = '当前已有追剧任务在运行（可能是自动调度），请稍后重试。'
@@ -95,14 +97,14 @@ SELF_SERVICE_RECENT_DISPLAY_LIMIT = 8
 SELF_SERVICE_PUBLIC_EMBY_AUTH_TTL_SECONDS = 24 * 60 * 60
 TMDB_SEARCH_CACHE_TTL_SECONDS = 1800
 TMDB_TV_DETAIL_CACHE_TTL_SECONDS = 6 * 60 * 60
-OPEN_API_RESOURCES_CACHE_TTL_SECONDS = 600
-OPEN_API_RESOURCE_DETAIL_CACHE_TTL_SECONDS = 600
-SELF_SERVICE_OPEN_API_SEARCH_CACHE_TTL_SECONDS = 10 * 60
-SELF_SERVICE_OPEN_API_SEARCH_MISS_CACHE_TTL_SECONDS = 2 * 60
+OPEN_API_RESOURCES_CACHE_TTL_SECONDS = 24 * 60 * 60
+OPEN_API_RESOURCES_NEGATIVE_CACHE_TTL_SECONDS = 2 * 60 * 60
+SELF_SERVICE_OPEN_API_SEARCH_CACHE_TTL_SECONDS = 6 * 60 * 60
+SELF_SERVICE_OPEN_API_SEARCH_MISS_CACHE_TTL_SECONDS = 5 * 60
 _TMDB_SEARCH_CACHE_MAX_ITEMS = 1024
 _TMDB_TV_DETAIL_CACHE_MAX_ITEMS = 2048
 _OPEN_API_RESOURCES_CACHE_MAX_ITEMS = 2048
-_OPEN_API_RESOURCE_DETAIL_CACHE_MAX_ITEMS = 2048
+_OPEN_API_RESOURCES_NEGATIVE_CACHE_MAX_ITEMS = 2048
 _SELF_SERVICE_OPEN_API_SEARCH_CACHE_MAX_ITEMS = 1024
 
 _MESSAGE_QUEUE_LOCK = threading.Lock()
@@ -110,22 +112,25 @@ _SELF_SERVICE_RESULT_LOCK = threading.Lock()
 _TMDB_SEARCH_CACHE_LOCK = threading.Lock()
 _TMDB_TV_DETAIL_CACHE_LOCK = threading.Lock()
 _OPEN_API_RESOURCES_CACHE_LOCK = threading.Lock()
-_OPEN_API_RESOURCE_DETAIL_CACHE_LOCK = threading.Lock()
+_OPEN_API_RESOURCES_NEGATIVE_CACHE_LOCK = threading.Lock()
 _SELF_SERVICE_OPEN_API_SEARCH_CACHE_LOCK = threading.Lock()
 _PUBLIC_RATE_LIMIT_LOCK = threading.Lock()
+_EMBY_DUPLICATE_SCAN_LOCK = threading.Lock()
+_EMBY_DUPLICATE_SCAN_THREAD = None
 _PUBLIC_RATE_LIMIT_CACHE = {}
 _TMDB_SEARCH_CACHE = {}
 _TMDB_TV_DETAIL_CACHE = {}
 _OPEN_API_RESOURCES_CACHE = {}
-_OPEN_API_RESOURCE_DETAIL_CACHE = {}
+_OPEN_API_RESOURCES_NEGATIVE_CACHE = {}
 _SELF_SERVICE_OPEN_API_SEARCH_CACHE = {}
 _HDHIVE_OPEN_API_RATE_LIMIT_LOCK = threading.Lock()
 _HDHIVE_OPEN_API_RATE_LIMIT_CACHE = {}
 _HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS = 60
 _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS = 3
-_HDHIVE_OPEN_API_DETAIL_ROUTE_LOCK = threading.Lock()
-_HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE = {}
-_HDHIVE_OPEN_API_DETAIL_ROUTE_TTL_SECONDS = 6 * 60 * 60
+_HDHIVE_OPEN_API_BACKOFF_LOCK = threading.Lock()
+_HDHIVE_OPEN_API_BACKOFF_CACHE = {}
+_HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS = 10 * 60
+_HDHIVE_UNLOCK_SHARED_CACHE_RECENT_REUSE_SECONDS = 7 * 24 * 60 * 60
 
 # Load environment variables from config/.env
 try:
@@ -147,12 +152,56 @@ def _normalize_self_service_storage_mode(mode) -> str:
     return normalized
 
 
-def _normalize_self_service_open_api_rate_limit_per_minute(raw, default: int = 12) -> int:
+def _normalize_self_service_open_api_rate_limit_per_minute(raw, default: int = _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS) -> int:
     try:
         value = int(raw if raw not in (None, "") else default)
     except Exception:
         value = int(default)
-    return max(1, min(value, 120))
+    return max(1, min(value, _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS))
+
+
+def _normalize_self_service_resource_provider(raw) -> str:
+    value = str(raw or "hdhive").strip().lower()
+    aliases = {
+        "影巢": "hdhive",
+        "hdhive": "hdhive",
+        "hive": "hdhive",
+        "pansou": "pansou",
+        "pan_sou": "pansou",
+        "盘搜": "pansou",
+        "all": "all",
+        "both": "all",
+        "全部": "all",
+        "所有": "all",
+    }
+    return aliases.get(value, "hdhive")
+
+
+def _parse_csv_tokens(raw) -> list:
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        candidates = raw
+    else:
+        candidates = re.split(r"[\n,;，；]+", str(raw))
+    result = []
+    seen = set()
+    for item in candidates:
+        token = str(item or "").strip()
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        result.append(token)
+    return result
+
+
+def _self_service_request_type_to_media_type(request_type: str) -> str:
+    normalized = str(request_type or "").strip().lower()
+    if normalized in ("电影", "movie"):
+        return "movie"
+    if normalized in ("电视剧", "tv"):
+        return "tv"
+    return ""
 
 
 _DRAMA_SHORT_DRAMA_KEYWORDS = (
@@ -162,6 +211,11 @@ _DRAMA_SHORT_DRAMA_KEYWORDS = (
     "小程序剧",
     "竖屏剧",
     "微剧",
+)
+
+DEFAULT_PANSOU_CHANNELS = (
+    "Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,"
+    "yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie"
 )
 
 
@@ -187,6 +241,7 @@ def _compose_calendar_blacklist_keywords(raw_keywords, *, exclude_short_drama: b
 def _default_emby_gap_fill_config() -> dict:
     return {
         "enabled": False,
+        "resource_provider": "self_service",
         "base_url": "",
         "api_key": "",
         "user_id": "",
@@ -202,6 +257,14 @@ def _default_emby_gap_fill_config() -> dict:
         "ignore_list": "",
         "tmdb_validate": True,
         "strict_missing_markers_only": False,
+        "delete_access_token": "",
+        "delete_user_id": "",
+        "delete_user_name": "",
+        "duplicate_source_rules": [
+            {"label": "115", "path": "/CloudNAS/115open/"},
+            {"label": "123", "path": "/CloudNAS/123云盘/"},
+            {"label": "光鸭", "path": "/CloudNAS/guangya/"},
+        ],
     }
 
 
@@ -245,9 +308,17 @@ def load_config():
         "self_service_search_max_results": 5,
         "self_service_cookie_check_mode": "warn",
         "self_service_use_open_api": False,
-        "self_service_open_api_rate_limit_per_minute": 12,
+        "self_service_resource_provider": "hdhive",
+        "self_service_open_api_rate_limit_per_minute": 3,
         "self_service_open_api_no_site_fallback": True,
         "self_service_storage_mode": "any",
+        "pansou_enabled": False,
+        "pansou_base_url": "http://127.0.0.1:8888",
+        "pansou_auth_token": "",
+        "pansou_cloud_types": "115",
+        "pansou_source_type": "all",
+        "pansou_plugins": "",
+        "pansou_channels": DEFAULT_PANSOU_CHANNELS,
         "self_service_public_enabled": False,
         "self_service_public_access_key": "",
         "self_service_public_rate_limit": {
@@ -264,6 +335,12 @@ def load_config():
             "notify_user_ids": "",
             "on_invalid": "notify",
             "force_cookie_test": True,
+            "auto_refresh": True,
+        },
+        "hdhive_auth": {
+            "auto_login": False,
+            "username": "",
+            "password": "",
         },
         "hdhive_checkin": {
             "enabled": False,
@@ -429,6 +506,10 @@ def load_config():
                     config["self_service_cookie_check_mode"] = default_config["self_service_cookie_check_mode"]
                 if "self_service_use_open_api" not in config:
                     config["self_service_use_open_api"] = default_config["self_service_use_open_api"]
+                if "self_service_resource_provider" not in config:
+                    config["self_service_resource_provider"] = default_config["self_service_resource_provider"]
+                else:
+                    config["self_service_resource_provider"] = _normalize_self_service_resource_provider(config.get("self_service_resource_provider"))
                 if "self_service_open_api_rate_limit_per_minute" not in config:
                     config["self_service_open_api_rate_limit_per_minute"] = default_config["self_service_open_api_rate_limit_per_minute"]
                 else:
@@ -436,6 +517,8 @@ def load_config():
                         config.get("self_service_open_api_rate_limit_per_minute"),
                         default=default_config["self_service_open_api_rate_limit_per_minute"],
                     )
+                    if str(config.get("self_service_open_api_rate_limit_per_minute") or "").strip() == "2":
+                        config["self_service_open_api_rate_limit_per_minute"] = default_config["self_service_open_api_rate_limit_per_minute"]
                 if "self_service_open_api_no_site_fallback" not in config:
                     config["self_service_open_api_no_site_fallback"] = default_config["self_service_open_api_no_site_fallback"]
                 if "self_service_storage_mode" not in config:
@@ -445,6 +528,22 @@ def load_config():
                     mode = _normalize_self_service_storage_mode(config.get("self_service_storage_mode"))
                     if mode != str(config.get("self_service_storage_mode") or "").strip().lower():
                         config["self_service_storage_mode"] = default_config["self_service_storage_mode"]
+                for key in (
+                    "pansou_enabled",
+                    "pansou_base_url",
+                    "pansou_auth_token",
+                    "pansou_cloud_types",
+                    "pansou_source_type",
+                    "pansou_plugins",
+                    "pansou_channels",
+                ):
+                    if key not in config:
+                        config[key] = default_config[key]
+                config["pansou_enabled"] = bool(config.get("pansou_enabled", False))
+                config["pansou_base_url"] = str(config.get("pansou_base_url") or default_config["pansou_base_url"]).strip().rstrip("/")
+                config["pansou_source_type"] = str(config.get("pansou_source_type") or "all").strip().lower()
+                if config["pansou_source_type"] not in ("all", "tg", "plugin"):
+                    config["pansou_source_type"] = "all"
                 if "self_service_public_enabled" not in config:
                     config["self_service_public_enabled"] = default_config["self_service_public_enabled"]
                 if "self_service_public_access_key" not in config:
@@ -467,6 +566,12 @@ def load_config():
                     merged_monitor = default_config["hdhive_cookie_monitor"].copy()
                     merged_monitor.update(config.get("hdhive_cookie_monitor") or {})
                     config["hdhive_cookie_monitor"] = merged_monitor
+                if "hdhive_auth" not in config or not isinstance(config.get("hdhive_auth"), dict):
+                    config["hdhive_auth"] = default_config["hdhive_auth"].copy()
+                else:
+                    merged_auth = default_config["hdhive_auth"].copy()
+                    merged_auth.update(config.get("hdhive_auth") or {})
+                    config["hdhive_auth"] = merged_auth
                 if "hdhive_checkin" not in config or not isinstance(config.get("hdhive_checkin"), dict):
                     config["hdhive_checkin"] = default_config["hdhive_checkin"].copy()
                 else:
@@ -593,6 +698,18 @@ def load_config():
         _set_115_cookie(config, os.environ.get('COOKIE_115'))
     elif os.environ.get('WEB_115_COOKIE'):
         _set_115_cookie(config, os.environ.get('WEB_115_COOKIE'))
+
+    env_pansou_base_url = (os.environ.get('PANSOU_BASE_URL') or '').strip().rstrip("/")
+    if env_pansou_base_url:
+        config['pansou_base_url'] = env_pansou_base_url
+    env_pansou_enabled = (os.environ.get('PANSOU_ENABLED') or '').strip().lower()
+    if env_pansou_enabled in ('1', 'true', 'yes', 'on'):
+        config['pansou_enabled'] = True
+    elif env_pansou_enabled in ('0', 'false', 'no', 'off'):
+        config['pansou_enabled'] = False
+    env_pansou_auth_token = (os.environ.get('PANSOU_AUTH_TOKEN') or '').strip()
+    if env_pansou_auth_token:
+        config['pansou_auth_token'] = env_pansou_auth_token
     
     # 移除 HDHive 配置
 
@@ -3173,6 +3290,9 @@ _HDHIVE_CHECKIN_ACTION_ID_DEFAULT = "409539c7faa0ad25d3e3e8c21465c10661896ca5a2"
 _HDHIVE_CHECKIN_ACTION_ID = _HDHIVE_CHECKIN_ACTION_ID_DEFAULT
 _HDHIVE_CHECKIN_ACTION_LAST_REFRESH_TS = 0.0
 _HDHIVE_CHECKIN_ACTION_REFRESH_TTL_SECONDS = 6 * 60 * 60
+_HDHIVE_LOGIN_ACTION_ID = ""
+_HDHIVE_LOGIN_ACTION_LAST_REFRESH_TS = 0.0
+_HDHIVE_LOGIN_ACTION_REFRESH_TTL_SECONDS = 6 * 60 * 60
 _HDHIVE_HOME_ROUTER_STATE_JSON = "[]"
 _HDHIVE_HOME_ROUTER_STATE_LAST_REFRESH_TS = 0.0
 _HDHIVE_HOME_ROUTER_STATE_TTL_SECONDS = 30 * 60
@@ -3400,6 +3520,32 @@ def _extract_hdhive_checkin_action_id_from_js(js_text: str) -> str:
     return action_ids[0] if action_ids else ""
 
 
+def _extract_hdhive_login_action_ids_from_js(js_text: str) -> list[str]:
+    if not js_text:
+        return []
+    found: list[str] = []
+    seen = set()
+    pattern = re.compile(
+        r'createServerReference(?:\))?\s*\(\s*["\']([0-9a-f]{40,})["\'](?P<args>[^)]{0,768})\)',
+        re.IGNORECASE,
+    )
+    for match in pattern.finditer(js_text):
+        action_id = match.group(1)
+        args = match.group("args") or ""
+        if not re.search(r'(?:^|,)\s*["\']login["\']\s*$', args):
+            continue
+        if not action_id or action_id in seen:
+            continue
+        seen.add(action_id)
+        found.append(action_id)
+    return found
+
+
+def _extract_hdhive_login_action_id_from_js(js_text: str) -> str:
+    action_ids = _extract_hdhive_login_action_ids_from_js(js_text)
+    return action_ids[0] if action_ids else ""
+
+
 def _extract_hdhive_next_chunk_paths(html_text: str) -> list[str]:
     if not html_text:
         return []
@@ -3534,6 +3680,59 @@ def _refresh_hdhive_checkin_action_id_if_needed(base_url: str, cookie: str = "",
 
     _HDHIVE_CHECKIN_ACTION_LAST_REFRESH_TS = now
     return _HDHIVE_CHECKIN_ACTION_ID
+
+
+def _refresh_hdhive_login_action_id_if_needed(
+    base_url: str,
+    *,
+    html_text: str = "",
+    force_refresh: bool = False,
+) -> str:
+    global _HDHIVE_LOGIN_ACTION_ID, _HDHIVE_LOGIN_ACTION_LAST_REFRESH_TS
+    now = time.time()
+    if (
+        not force_refresh
+        and _HDHIVE_LOGIN_ACTION_ID
+        and (now - _HDHIVE_LOGIN_ACTION_LAST_REFRESH_TS) < _HDHIVE_LOGIN_ACTION_REFRESH_TTL_SECONDS
+    ):
+        return _HDHIVE_LOGIN_ACTION_ID
+
+    base_url = (base_url or "https://hdhive.com").rstrip("/")
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    }
+    candidate_html = html_text or ""
+    if not candidate_html:
+        try:
+            candidate_html = _decode_hdhive_text(
+                _requests_get(f"{base_url}/login", timeout=20, headers=headers, proxy_scope="service").content
+            )
+        except Exception:
+            candidate_html = ""
+
+    inline_ids = _extract_hdhive_login_action_ids_from_js(candidate_html)
+    if inline_ids:
+        _HDHIVE_LOGIN_ACTION_ID = inline_ids[0]
+        _HDHIVE_LOGIN_ACTION_LAST_REFRESH_TS = now
+        return _HDHIVE_LOGIN_ACTION_ID
+
+    for path in _extract_hdhive_next_chunk_paths(candidate_html)[:120]:
+        try:
+            js_text = _decode_hdhive_text(
+                _requests_get(f"{base_url}{path}", timeout=15, headers=headers, proxy_scope="service").content
+            )
+        except Exception:
+            continue
+        action_ids = _extract_hdhive_login_action_ids_from_js(js_text)
+        if action_ids:
+            _HDHIVE_LOGIN_ACTION_ID = action_ids[0]
+            _HDHIVE_LOGIN_ACTION_LAST_REFRESH_TS = now
+            return _HDHIVE_LOGIN_ACTION_ID
+
+    _HDHIVE_LOGIN_ACTION_LAST_REFRESH_TS = now
+    return _HDHIVE_LOGIN_ACTION_ID
 
 
 def _normalize_hdhive_checkin_path(base_url: str, path: str) -> str:
@@ -4104,6 +4303,7 @@ def _hdhive_cookie_monitor_loop():
         monitor_cfg = config.get("hdhive_cookie_monitor") if isinstance(config, dict) else {}
         enabled = bool((monitor_cfg or {}).get("enabled", False))
         force_cookie_test = bool((monitor_cfg or {}).get("force_cookie_test", True))
+        auto_refresh = bool((monitor_cfg or {}).get("auto_refresh", True))
         try:
             interval_minutes = int((monitor_cfg or {}).get("interval_minutes", 60) or 60)
         except Exception:
@@ -4130,7 +4330,8 @@ def _hdhive_cookie_monitor_loop():
                 status = "ok"
                 message = "Open API Key 有效"
             else:
-                status = "invalid"
+                code = str((ping or {}).get("code") or "") if isinstance(ping, dict) else ""
+                status = "site_error" if code in ("NETWORK_ERROR", "429") or code.startswith("5") else "invalid"
                 message = (ping.get("message") if isinstance(ping, dict) else None) or "Open API Key 无效"
         else:
             if not cookie:
@@ -4138,8 +4339,24 @@ def _hdhive_cookie_monitor_loop():
                 message = "未配置 HDHive Cookie"
             else:
                 result = _test_hdhive_cookie(base_url, cookie)
-                status = "ok" if result.get("success") else "invalid"
+                status = str(result.get("status") or ("ok" if result.get("success") else "invalid"))
                 message = result.get("message") or ("Cookie 有效" if status == "ok" else "Cookie 无效")
+                if status == "ok" and auto_refresh and result.get("cookie_refreshed"):
+                    try:
+                        if _persist_hdhive_refreshed_cookie(config, result):
+                            message = f"{message}；已自动刷新 Cookie 并写入配置"
+                    except Exception as e:
+                        message = f"{message}；自动写回 Cookie 失败: {e}"
+                elif status == "invalid":
+                    login_result = _hdhive_auto_login_refresh_cookie(config, reason=message)
+                    if isinstance(login_result, dict) and login_result.get("success") is True:
+                        status = "ok"
+                        message = login_result.get("message") or "HDHive 自动登录成功，已刷新 Cookie"
+                        cookie = str(login_result.get("refreshed_cookie") or "").strip() or cookie
+                    elif isinstance(login_result, dict) and login_result.get("status") not in ("disabled", ""):
+                        login_msg = str(login_result.get("message") or "").strip()
+                        if login_msg:
+                            message = f"{message}；自动登录失败：{login_msg}"
 
         _set_hdhive_cookie_monitor_state(
             enabled=True,
@@ -4160,7 +4377,9 @@ def _hdhive_cookie_monitor_loop():
 
             action = str((monitor_cfg or {}).get("on_invalid", "notify") or "notify").strip().lower()
             action_note = ""
-            if action in ("switch_open_api", "clear_cookie") and last_action_status != status:
+            if status == "site_error":
+                action_note = "站点不可达/被风控，暂不执行失效动作"
+            elif action in ("switch_open_api", "clear_cookie") and last_action_status != status:
                 last_action_status = status
                 if action == "switch_open_api":
                     if (config.get("hdhive_open_api_key") or "").strip():
@@ -4282,6 +4501,404 @@ def _normalize_hdhive_cookie(raw_cookie: str) -> str:
     cleaned = str(raw_cookie).replace('\r', ';').replace('\n', ';').replace('\t', ';')
     cleaned = re.sub(r';{2,}', ';', cleaned)
     return cleaned.strip(' ;')
+
+
+_HDHIVE_COOKIE_ATTR_NAMES = {
+    "domain",
+    "expires",
+    "httponly",
+    "max-age",
+    "path",
+    "samesite",
+    "secure",
+}
+
+
+def _parse_hdhive_cookie_header(cookie_header: str) -> dict:
+    pairs = {}
+    for part in str(cookie_header or "").split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if not name or name.lower() in _HDHIVE_COOKIE_ATTR_NAMES:
+            continue
+        pairs[name] = value.strip()
+    return pairs
+
+
+def _extract_hdhive_set_cookie_pairs(resp) -> dict:
+    pairs = {}
+    now_ts = time.time()
+
+    try:
+        jar = getattr(resp, "cookies", None)
+        if jar:
+            for item in jar:
+                name = str(getattr(item, "name", "") or "").strip()
+                if not name or name.lower() in _HDHIVE_COOKIE_ATTR_NAMES:
+                    continue
+                expires = getattr(item, "expires", None)
+                try:
+                    if expires is not None and float(expires) <= now_ts:
+                        continue
+                except Exception:
+                    pass
+                value = getattr(item, "value", "")
+                if value is None:
+                    continue
+                pairs[name] = str(value)
+    except Exception:
+        pass
+
+    raw_set_cookie_headers: list[str] = []
+    try:
+        raw_headers = getattr(getattr(resp, "raw", None), "headers", None)
+        if raw_headers is not None and hasattr(raw_headers, "get_all"):
+            raw_set_cookie_headers.extend(raw_headers.get_all("Set-Cookie") or [])
+    except Exception:
+        pass
+    try:
+        headers = getattr(resp, "headers", {}) or {}
+        set_cookie = headers.get("Set-Cookie") or headers.get("set-cookie")
+        if set_cookie:
+            raw_set_cookie_headers.append(str(set_cookie))
+    except Exception:
+        pass
+
+    for header_value in raw_set_cookie_headers:
+        if not header_value:
+            continue
+        try:
+            cookie = SimpleCookie()
+            cookie.load(str(header_value))
+            for name, morsel in cookie.items():
+                clean_name = str(name or "").strip()
+                if not clean_name or clean_name.lower() in _HDHIVE_COOKIE_ATTR_NAMES:
+                    continue
+                expires = str(morsel.get("expires") or "").strip().lower()
+                max_age = str(morsel.get("max-age") or "").strip()
+                if max_age == "0" or max_age.startswith("-") or expires in ("thu, 01 jan 1970 00:00:00 gmt", "0"):
+                    continue
+                pairs[clean_name] = str(morsel.value or "")
+        except Exception:
+            first = str(header_value).split(";", 1)[0]
+            if "=" not in first:
+                continue
+            name, value = first.split("=", 1)
+            name = name.strip()
+            if name and name.lower() not in _HDHIVE_COOKIE_ATTR_NAMES:
+                pairs[name] = value.strip()
+
+    return pairs
+
+
+def _merge_hdhive_cookie_header(cookie_header: str, new_pairs: dict) -> str:
+    existing_order: list[str] = []
+    merged = {}
+    for part in str(cookie_header or "").split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if not name or name.lower() in _HDHIVE_COOKIE_ATTR_NAMES:
+            continue
+        if name not in merged:
+            existing_order.append(name)
+        merged[name] = value.strip()
+
+    for raw_name, raw_value in (new_pairs or {}).items():
+        name = str(raw_name or "").strip()
+        if not name or name.lower() in _HDHIVE_COOKIE_ATTR_NAMES:
+            continue
+        if raw_value is None:
+            continue
+        value = str(raw_value)
+        if name not in merged:
+            existing_order.append(name)
+        merged[name] = value
+
+    return "; ".join(f"{name}={merged[name]}" for name in existing_order if name in merged).strip()
+
+
+def _hdhive_cookie_headers_equivalent(left: str, right: str) -> bool:
+    return _parse_hdhive_cookie_header(left) == _parse_hdhive_cookie_header(right)
+
+
+def _hdhive_cookie_text_requires_login(text: str) -> bool:
+    lowered = str(text or "").lower()
+    if not lowered:
+        return False
+    return any(
+        token in lowered
+        for token in (
+            "未登录",
+            "請先登入",
+            "请先登录",
+            "登录后",
+            "login required",
+            "please login",
+            "unauthorized",
+            "unauthenticated",
+            "jwt expired",
+            "token expired",
+            "/login?redirect",
+            "next_redirect",
+        )
+    )
+
+
+def _hdhive_cookie_response_is_site_issue(status_code: int, text: str) -> bool:
+    lowered = str(text or "").lower()
+    if status_code >= 500 or status_code in (408, 425, 429):
+        return True
+    if "attention required" in lowered and "cloudflare" in lowered:
+        return True
+    if "just a moment" in lowered and "cloudflare" in lowered:
+        return True
+    if "cf-chl" in lowered or "cloudflare challenge" in lowered:
+        return True
+    if status_code == 403 and not _hdhive_cookie_text_requires_login(lowered):
+        return True
+    return False
+
+
+def _hdhive_cookie_payload_requires_login(payload: dict, status_code: int, text: str = "") -> bool:
+    parts = [text or ""]
+    if isinstance(payload, dict):
+        for key in ("code", "message", "description", "error"):
+            value = payload.get(key)
+            if isinstance(value, (str, int, float)):
+                parts.append(str(value))
+            elif isinstance(value, dict):
+                for sub_key in ("code", "message", "description"):
+                    sub_value = value.get(sub_key)
+                    if isinstance(sub_value, (str, int, float)):
+                        parts.append(str(sub_value))
+    merged = " ".join(parts)
+    if _hdhive_cookie_text_requires_login(merged):
+        return True
+    if status_code in (401, 403) and isinstance(payload, dict) and payload.get("success") is False:
+        return True
+    return False
+
+
+def _build_hdhive_cookie_test_success(
+    message: str,
+    details: list,
+    cookie: str,
+    set_cookie_pairs: dict,
+) -> dict:
+    result = {
+        "success": True,
+        "status": "ok",
+        "message": message,
+        "details": details,
+    }
+    refreshed = _merge_hdhive_cookie_header(cookie, set_cookie_pairs)
+    if refreshed and not _hdhive_cookie_headers_equivalent(cookie, refreshed):
+        result["cookie_refreshed"] = True
+        result["refreshed_cookie"] = refreshed
+    return result
+
+
+def _persist_hdhive_refreshed_cookie(config: dict, result: dict) -> bool:
+    if not (isinstance(config, dict) and isinstance(result, dict)):
+        return False
+    if result.get("success") is not True or not result.get("cookie_refreshed"):
+        return False
+    refreshed = str(result.get("refreshed_cookie") or "").strip()
+    if not refreshed:
+        return False
+    current = str(config.get("hdhive_cookie") or "").strip()
+    if _hdhive_cookie_headers_equivalent(current, refreshed):
+        return False
+    config["hdhive_cookie"] = refreshed
+    save_config(config)
+    return True
+
+
+def _requests_session_request(
+    session_obj,
+    method: str,
+    url: str,
+    *,
+    config: Optional[dict] = None,
+    proxy_scope: Optional[str] = None,
+    **kwargs,
+):
+    if proxy_scope and "proxies" not in kwargs:
+        proxies = _build_requests_proxies(config, proxy_scope)
+        if proxies:
+            kwargs["proxies"] = proxies
+    return session_obj.request(method, url, **kwargs)
+
+
+def _hdhive_cookie_header_from_session(session_obj) -> str:
+    pairs = []
+    try:
+        for item in session_obj.cookies:
+            name = str(getattr(item, "name", "") or "").strip()
+            value = getattr(item, "value", "")
+            if not name or name.lower() in _HDHIVE_COOKIE_ATTR_NAMES or value is None:
+                continue
+            pairs.append(f"{name}={value}")
+    except Exception:
+        return ""
+    return "; ".join(pairs)
+
+
+def _get_hdhive_auth_config(config: dict) -> dict:
+    cfg = config.get("hdhive_auth") if isinstance(config, dict) else {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    username = (os.environ.get("HDHIVE_USERNAME") or os.environ.get("HDHIVE_LOGIN_USERNAME") or cfg.get("username") or "").strip()
+    password = os.environ.get("HDHIVE_PASSWORD") or os.environ.get("HDHIVE_LOGIN_PASSWORD") or cfg.get("password") or ""
+    env_auto_login = (os.environ.get("HDHIVE_AUTO_LOGIN") or os.environ.get("HDHIVE_LOGIN_AUTO") or "").strip().lower()
+    auto_login = bool(cfg.get("auto_login", False))
+    if env_auto_login in ("1", "true", "yes", "on"):
+        auto_login = True
+    elif env_auto_login in ("0", "false", "no", "off"):
+        auto_login = False
+    return {
+        "auto_login": auto_login,
+        "username": username,
+        "password": str(password or ""),
+    }
+
+
+def _hdhive_login_response_error(parsed, text: str = "") -> str:
+    candidates = []
+    if isinstance(parsed, dict):
+        err = parsed.get("error")
+        if isinstance(err, dict):
+            for key in ("message", "description", "code"):
+                value = err.get(key)
+                if isinstance(value, (str, int, float)):
+                    candidates.append(str(value))
+        elif isinstance(err, (str, int, float)):
+            candidates.append(str(err))
+        response = parsed.get("response")
+        if isinstance(response, dict):
+            for key in ("message", "description", "code"):
+                value = response.get(key)
+                if isinstance(value, (str, int, float)):
+                    candidates.append(str(value))
+    if text:
+        compact = _compact_hdhive_response_text(text, limit=180)
+        if compact:
+            candidates.append(compact)
+    return " ".join(part for part in candidates if part).strip()
+
+
+def _hdhive_login_with_credentials(base_url: str, username: str, password: str, config: Optional[dict] = None) -> dict:
+    base_url = (base_url or "https://hdhive.com").rstrip("/")
+    username = str(username or "").strip()
+    password = str(password or "")
+    if not username or not password:
+        return {"success": False, "status": "missing", "message": "未配置 HDHive 账号或密码"}
+
+    session_obj = requests.Session()
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    try:
+        login_page_resp = _requests_session_request(
+            session_obj,
+            "GET",
+            f"{base_url}/login",
+            timeout=20,
+            headers=headers,
+            config=config,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "status": "site_error", "message": f"HDHive 登录页不可达：{type(e).__name__}: {e}"}
+
+    login_page_text = _decode_hdhive_text(getattr(login_page_resp, "content", b""))
+    status_code = int(getattr(login_page_resp, "status_code", 0) or 0)
+    if _hdhive_cookie_response_is_site_issue(status_code, login_page_text):
+        return {"success": False, "status": "site_error", "message": "HDHive 登录页不可达或被风控拦截"}
+
+    action_id = _refresh_hdhive_login_action_id_if_needed(base_url, html_text=login_page_text)
+    if not action_id:
+        return {"success": False, "status": "site_error", "message": "未能定位 HDHive 登录动作，站点登录页可能已改版"}
+
+    router_state_tree_json = _extract_hdhive_next_router_tree(login_page_text) or "[]"
+    action_args = [{"username": username, "password": password}, "/"]
+    action_headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": "text/x-component",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "next-action": action_id,
+        "next-router-state-tree": router_state_tree_json,
+        "next-url": "/login",
+        "Content-Type": "text/plain;charset=UTF-8",
+        "Origin": base_url,
+        "Referer": f"{base_url}/login",
+    }
+    body = json.dumps(action_args, ensure_ascii=False).encode("utf-8")
+    parsed = None
+    raw_text = ""
+    last_status_code = None
+    for path in ("/login", "/"):
+        try:
+            resp = _requests_session_request(
+                session_obj,
+                "POST",
+                f"{base_url}{path}?_rsc={int(time.time() * 1000)}",
+                data=body,
+                timeout=25,
+                headers=action_headers,
+                allow_redirects=False,
+                config=config,
+                proxy_scope="service",
+            )
+        except Exception as e:
+            raw_text = f"{type(e).__name__}: {e}"
+            continue
+        last_status_code = int(getattr(resp, "status_code", 0) or 0)
+        raw_text = _decode_hdhive_text(getattr(resp, "content", b""))
+        parsed = _parse_next_action_rsc_result_text(raw_text)
+
+        candidate_cookie = _hdhive_cookie_header_from_session(session_obj)
+        if candidate_cookie:
+            check = _test_hdhive_cookie(base_url, candidate_cookie)
+            if check.get("success") is True:
+                check["refreshed_cookie"] = candidate_cookie
+                check["cookie_refreshed"] = True
+                check["message"] = "HDHive 自动登录成功，已获取新 Cookie"
+                return check
+
+        if isinstance(parsed, dict) and parsed.get("error"):
+            break
+        if last_status_code in (301, 302, 303, 307, 308):
+            break
+        if _hdhive_cookie_response_is_site_issue(last_status_code, raw_text):
+            return {"success": False, "status": "site_error", "message": "HDHive 登录动作被站点风控或服务异常拦截"}
+
+    message = _hdhive_login_response_error(parsed, raw_text) or "HDHive 自动登录失败，请检查账号密码或是否需要二次验证"
+    status = "site_error" if _hdhive_response_is_missing_endpoint(status_code=last_status_code, payload=parsed, text=raw_text) else "invalid"
+    return {"success": False, "status": status, "message": message}
+
+
+def _hdhive_auto_login_refresh_cookie(config: dict, *, reason: str = "") -> dict:
+    auth_cfg = _get_hdhive_auth_config(config)
+    if not auth_cfg.get("auto_login"):
+        return {"success": False, "status": "disabled", "message": "未启用 HDHive 账号密码自动登录"}
+    result = _hdhive_login_with_credentials(
+        (config.get("hdhive_base_url") or "https://hdhive.com").strip(),
+        auth_cfg.get("username") or "",
+        auth_cfg.get("password") or "",
+        config=config,
+    )
+    if isinstance(result, dict) and result.get("success") is True:
+        _persist_hdhive_refreshed_cookie(config, result)
+        if reason:
+            result["message"] = f"{reason}；{result.get('message') or 'HDHive 自动登录成功'}"
+    return result
 
 
 def _collect_hdhive_urls_from_text(text: str, base_url: str, results: list, max_results: int) -> None:
@@ -4512,6 +5129,7 @@ def _self_service_open_api_search_cache_set(
     tmdb_ids: list,
     tmdb_calls: int,
     keyword_slug_count: int,
+    diagnostics: Optional[list] = None,
 ) -> None:
     entry = {
         "ts": time.time(),
@@ -4520,6 +5138,7 @@ def _self_service_open_api_search_cache_set(
         "tmdb_ids": [str(x) for x in (tmdb_ids or []) if str(x).strip()],
         "tmdb_calls": int(tmdb_calls or 0),
         "keyword_slug_count": max(0, int(keyword_slug_count or 0)),
+        "diagnostics": [str(x).strip() for x in (diagnostics or []) if str(x).strip()][:5],
     }
     with _SELF_SERVICE_OPEN_API_SEARCH_CACHE_LOCK:
         _SELF_SERVICE_OPEN_API_SEARCH_CACHE[key] = entry
@@ -4754,11 +5373,53 @@ def _normalize_hdhive_test_slug(raw: str) -> str:
     return text.rstrip('/').split('/')[-1]
 
 
-def _test_hdhive_cookie(base_url: str, cookie: str) -> dict:
+def _remember_hdhive_cached_unlocked_url(
+    slug: str,
+    resolved_url: str,
+    *,
+    requested_seasons: Optional[list] = None,
+    title: str = "",
+    episode_hint_text: str = "",
+) -> None:
+    slug = _normalize_hdhive_test_slug(slug or "")
+    normalized_url = str(resolved_url or "").strip()
+    if normalized_url and not normalized_url.startswith("http"):
+        normalized_url = ""
+    if not slug or not normalized_url:
+        return
+    try:
+        import telegram_monitor as tg_monitor
+        title_text = str(title or "").strip()
+        hint_text = str(episode_hint_text or "").strip()
+        marker = ""
+        for marker_source in (title_text, hint_text):
+            if not marker_source:
+                continue
+            try:
+                marker = str(tg_monitor._extract_hdhive_episode_marker(marker_source) or "").strip()
+            except Exception:
+                marker = ""
+            if marker:
+                break
+        if not marker:
+            marker = _format_season_label(requested_seasons or [])
+        if not marker and title_text:
+            marker = _format_season_label(_extract_season_candidates(title_text))
+        tg_monitor._set_hdhive_unlock_episode_entry(
+            slug,
+            episode_marker=marker,
+            title=title_text,
+            resolved_url=normalized_url,
+        )
+    except Exception:
+        return
+
+
+def _test_hdhive_cookie(base_url: str, cookie: str, *, _allow_set_cookie_refresh: bool = True) -> dict:
     base_url = (base_url or "https://hdhive.com").rstrip('/')
     cookie = _normalize_hdhive_cookie(cookie or '')
     if not cookie:
-        return {"success": False, "message": "未配置 Cookie"}
+        return {"success": False, "status": "missing", "message": "未配置 Cookie"}
 
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -4777,15 +5438,26 @@ def _test_hdhive_cookie(base_url: str, cookie: str) -> dict:
         ("user", f"{base_url}/go-api/customer"),
     ]
     details = []
+    set_cookie_pairs = {}
+    saw_reachable_response = False
+    saw_transient_site_issue = False
+    saw_login_required = False
     for name, url in checks:
         try:
             resp = _requests_get(url, timeout=15, headers=headers, proxy_scope="service")
         except Exception as e:
             details.append(f"{name}: {type(e).__name__}")
+            saw_transient_site_issue = True
             continue
-        details.append(f"{name}:{resp.status_code}")
+        status_code = int(getattr(resp, "status_code", 0) or 0)
+        details.append(f"{name}:{status_code}")
+        set_cookie_pairs.update(_extract_hdhive_set_cookie_pairs(resp))
         text = resp.text or ''
         content_type = resp.headers.get('Content-Type', '')
+        if _hdhive_cookie_response_is_site_issue(status_code, text):
+            saw_transient_site_issue = True
+            continue
+        saw_reachable_response = True
         if 'application/json' in content_type or text.strip().startswith('{'):
             try:
                 data = resp.json()
@@ -4795,28 +5467,103 @@ def _test_hdhive_cookie(base_url: str, cookie: str) -> dict:
                 points = _extract_points_from_payload(data)
                 if points is not None:
                     details.append(f"points={points}")
-                    return {"success": True, "message": f"Cookie 有效 (账户积分: {points})", "details": details}
+                    return _build_hdhive_cookie_test_success(
+                        f"Cookie 有效 (账户积分: {points})",
+                        details,
+                        cookie,
+                        set_cookie_pairs,
+                    )
                 if data.get('success') is True:
-                    return {"success": True, "message": "Cookie 有效 (API 成功)", "details": details}
+                    return _build_hdhive_cookie_test_success(
+                        "Cookie 有效 (API 成功)",
+                        details,
+                        cookie,
+                        set_cookie_pairs,
+                    )
                 msg = str(data.get('message') or data.get('description') or '')
-                if msg and ('未登录' in msg or 'login' in msg.lower()):
+                if _hdhive_cookie_payload_requires_login(data, status_code, msg):
+                    saw_login_required = True
                     continue
                 if data.get('data') is not None or data.get('user') is not None:
-                    return {"success": True, "message": "Cookie 有效 (API 返回数据)", "details": details}
+                    return _build_hdhive_cookie_test_success(
+                        "Cookie 有效 (API 返回数据)",
+                        details,
+                        cookie,
+                        set_cookie_pairs,
+                    )
         else:
             points = _extract_hdhive_current_points_from_html(text)
             if points is not None:
                 details.append(f"points={points}")
-                return {"success": True, "message": f"Cookie 有效 (页面积分: {points})", "details": details}
+                return _build_hdhive_cookie_test_success(
+                    f"Cookie 有效 (页面积分: {points})",
+                    details,
+                    cookie,
+                    set_cookie_pairs,
+                )
             if any(token in text for token in ("退出登录", "个人中心", "账户中心", "logout")):
-                return {"success": True, "message": "Cookie 可能有效 (页面已登录)", "details": details}
+                return _build_hdhive_cookie_test_success(
+                    "Cookie 可能有效 (页面已登录)",
+                    details,
+                    cookie,
+                    set_cookie_pairs,
+                )
+            if _hdhive_cookie_text_requires_login(text):
+                saw_login_required = True
 
     points = _hdhive_fetch_points(base_url, cookie)
     if points is not None:
         details.append(f"points={points}")
-        return {"success": True, "message": f"Cookie 有效 (账户积分: {points})", "details": details}
+        return _build_hdhive_cookie_test_success(
+            f"Cookie 有效 (账户积分: {points})",
+            details,
+            cookie,
+            set_cookie_pairs,
+        )
 
-    return {"success": False, "message": "Cookie 无效或登录失效", "details": details}
+    if _allow_set_cookie_refresh and set_cookie_pairs:
+        refreshed_cookie = _merge_hdhive_cookie_header(cookie, set_cookie_pairs)
+        if refreshed_cookie and not _hdhive_cookie_headers_equivalent(cookie, refreshed_cookie):
+            retry = _test_hdhive_cookie(
+                base_url,
+                refreshed_cookie,
+                _allow_set_cookie_refresh=False,
+            )
+            if isinstance(retry, dict) and retry.get("success") is True:
+                retry_details = list(details)
+                retry_details.append("set-cookie refresh validated")
+                retry_details.extend(retry.get("details") or [])
+                retry["details"] = retry_details
+                retry["cookie_refreshed"] = True
+                retry["refreshed_cookie"] = refreshed_cookie
+                retry["message"] = f"{retry.get('message') or 'Cookie 有效'}；已获取新的 Cookie"
+                return retry
+
+    if not saw_reachable_response and saw_transient_site_issue:
+        return {
+            "success": False,
+            "status": "site_error",
+            "message": "HDHive 站点不可达或被风控拦截，暂不判定 Cookie 失效",
+            "details": details,
+        }
+
+    if saw_transient_site_issue and not saw_login_required:
+        return {
+            "success": False,
+            "status": "site_error",
+            "message": "HDHive 部分接口不可达或被风控拦截，暂不判定 Cookie 失效",
+            "details": details,
+        }
+
+    if saw_login_required:
+        return {
+            "success": False,
+            "status": "invalid",
+            "message": "Cookie 已失效（站点可访问但要求重新登录）",
+            "details": details,
+        }
+
+    return {"success": False, "status": "invalid", "message": "Cookie 无效或登录失效", "details": details}
 
 
 def _parse_target_user_ids(raw) -> list:
@@ -4927,11 +5674,44 @@ def _wait_for_hdhive_open_api_slot(url: str, api_key: str, *, max_requests: Opti
         if max_requests is not None else
         _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS
     )
+    cap = max(1, min(cap, _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS))
     while True:
         wait_seconds = _reserve_hdhive_open_api_slot(url, api_key, max_requests=cap)
         if wait_seconds <= 0:
             return
         time.sleep(min(60.0, wait_seconds + 0.05))
+
+
+def _hdhive_open_api_backoff_key(url: str, api_key: str) -> Tuple[str, str]:
+    token = str(api_key or "").strip()
+    base = str(url or "").strip().lower()
+    if "/api/open" in base:
+        base = base.split("/api/open", 1)[0]
+    return base, token
+
+
+def _get_hdhive_open_api_backoff_seconds(url: str, api_key: str, *, now_ts: Optional[float] = None) -> int:
+    key = _hdhive_open_api_backoff_key(url, api_key)
+    if not key[1]:
+        return 0
+    now = float(now_ts) if now_ts is not None else time.time()
+    with _HDHIVE_OPEN_API_BACKOFF_LOCK:
+        until_ts = float(_HDHIVE_OPEN_API_BACKOFF_CACHE.get(key) or 0)
+        if until_ts <= now:
+            _HDHIVE_OPEN_API_BACKOFF_CACHE.pop(key, None)
+            return 0
+        return int(max(1, round(until_ts - now)))
+
+
+def _set_hdhive_open_api_backoff(url: str, api_key: str, seconds: int) -> None:
+    key = _hdhive_open_api_backoff_key(url, api_key)
+    if not key[1]:
+        return
+    wait_seconds = max(1, min(int(seconds or 0), _HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS))
+    with _HDHIVE_OPEN_API_BACKOFF_LOCK:
+        current_until = float(_HDHIVE_OPEN_API_BACKOFF_CACHE.get(key) or 0)
+        new_until = max(current_until, time.time() + wait_seconds)
+        _HDHIVE_OPEN_API_BACKOFF_CACHE[key] = new_until
 
 
 def _parse_retry_after_seconds(value, default_seconds: int = 20) -> int:
@@ -4945,35 +5725,69 @@ def _parse_retry_after_seconds(value, default_seconds: int = 20) -> int:
     return max(1, min(retry_after, 300))
 
 
-def _get_open_api_detail_route_pref(base_url: str) -> str:
-    key = str(base_url or "").strip().rstrip("/").lower()
-    if not key:
-        return ""
-    now = time.time()
-    with _HDHIVE_OPEN_API_DETAIL_ROUTE_LOCK:
-        entry = _HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE.get(key)
-        if not isinstance(entry, dict):
-            return ""
-        ts = float(entry.get("ts") or 0)
-        if (now - ts) > _HDHIVE_OPEN_API_DETAIL_ROUTE_TTL_SECONDS:
-            _HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE.pop(key, None)
-            return ""
-        route = str(entry.get("route") or "").strip().lower()
-        if route in ("legacy", "detail"):
-            return route
-        return ""
+def _open_api_resource_query_negative_cacheable(resp: dict) -> bool:
+    if not isinstance(resp, dict):
+        return False
+    if resp.get("success") is True:
+        return False
+    code = str(resp.get("code") or "").strip().lower()
+    # Cache deterministic business errors only; skip network/429 transient failures.
+    return code in ("400", "404", "not_found", "bad_request", "invalid_argument")
 
 
-def _set_open_api_detail_route_pref(base_url: str, route: str) -> None:
-    key = str(base_url or "").strip().rstrip("/").lower()
-    route_token = str(route or "").strip().lower()
-    if not key or route_token not in ("legacy", "detail"):
-        return
-    with _HDHIVE_OPEN_API_DETAIL_ROUTE_LOCK:
-        _HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE[key] = {
-            "route": route_token,
-            "ts": time.time(),
-        }
+def _describe_hdhive_open_api_failure(resp: dict) -> str:
+    if not isinstance(resp, dict):
+        return "原因: Open API 返回异常响应"
+    code = str(resp.get("code") or "").strip()
+    message = str(resp.get("description") or resp.get("message") or "").strip()
+    compact = re.sub(r"\s+", " ", message)[:120]
+    code_lower = code.lower()
+    msg_lower = compact.lower()
+    suffix = f"（{compact}）" if compact else (f"（code={code}）" if code else "")
+
+    if code == "429" or "rate limit" in msg_lower or "冷却" in compact or "过于频繁" in compact:
+        return f"原因: Open API 风控/冷却{suffix}"
+    if code == "NETWORK_ERROR":
+        return f"原因: Open API 网络异常{suffix}"
+    if "cloudflare" in msg_lower or "attention required" in msg_lower:
+        return f"原因: HDHive 被风控/Cloudflare 拦截{suffix}"
+    if code.startswith("5"):
+        return f"原因: HDHive 服务异常{suffix}"
+    if _open_api_resource_query_negative_cacheable(resp):
+        return f"原因: Open API 参数无效或资源不存在{suffix}"
+    return f"原因: Open API 查询失败{suffix}"
+
+
+def _hdhive_open_api_failure_is_transient(resp: dict) -> bool:
+    if not isinstance(resp, dict):
+        return False
+    code = str(resp.get("code") or "").strip()
+    message = str(resp.get("description") or resp.get("message") or "").strip()
+    lower_message = message.lower()
+    return (
+        code == "429"
+        or code == "NETWORK_ERROR"
+        or code.startswith("5")
+        or "rate limit" in lower_message
+        or "冷却" in message
+        or "过于频繁" in message
+        or "cloudflare" in lower_message
+        or "attention required" in lower_message
+    )
+
+
+def _dedupe_detail_lines(lines: list, max_items: int = 4) -> list:
+    deduped = []
+    seen = set()
+    for item in lines or []:
+        text = str(item or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        deduped.append(text)
+        if len(deduped) >= max_items:
+            break
+    return deduped
 
 
 def _hdhive_open_api_request(
@@ -4995,6 +5809,10 @@ def _hdhive_open_api_request(
         local_rate_limit_per_minute,
         default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
     )
+    local_cap = max(1, min(local_cap, _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS))
+    backoff_seconds = _get_hdhive_open_api_backoff_seconds(url, api_key)
+    if backoff_seconds > 0:
+        return {"success": False, "code": "429", "message": f"Open API 冷却中，请 {backoff_seconds} 秒后重试"}
     max_attempts = 2
     for attempt in range(max_attempts):
         _wait_for_hdhive_open_api_slot(url, api_key, max_requests=local_cap)
@@ -5005,10 +5823,16 @@ def _hdhive_open_api_request(
 
         status_code = int(getattr(resp, "status_code", 0) or 0)
         if status_code == 429:
+            try:
+                rate_data = resp.json()
+            except Exception:
+                rate_data = None
             retry_after = _parse_retry_after_seconds(
-                (getattr(resp, "headers", {}) or {}).get("Retry-After"),
+                ((rate_data or {}).get("retry_after_seconds") if isinstance(rate_data, dict) else None)
+                or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
                 default_seconds=20,
             )
+            _set_hdhive_open_api_backoff(url, api_key, retry_after)
             if attempt < (max_attempts - 1):
                 time.sleep(retry_after)
                 continue
@@ -5019,6 +5843,13 @@ def _hdhive_open_api_request(
         except Exception:
             data = None
         if isinstance(data, dict):
+            code = str(data.get("code") or "").strip()
+            if code == "429":
+                retry_after = _parse_retry_after_seconds(
+                    data.get("retry_after_seconds") or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
+                    default_seconds=20,
+                )
+                _set_hdhive_open_api_backoff(url, api_key, retry_after)
             return data
 
         try:
@@ -5035,6 +5866,20 @@ def _hdhive_open_api_request(
     return {"success": False, "code": "429", "message": "Open API 请求过于频繁，请稍后重试"}
 
 
+def _normalize_hdhive_open_api_resource_query(media_type: str, tmdb_id: str) -> tuple[str, str]:
+    mt = str(media_type or "").strip().lower()
+    tid = str(tmdb_id or "").strip()
+    if ":" in tid:
+        maybe_mt, maybe_tid = tid.split(":", 1)
+        maybe_mt = maybe_mt.strip().lower()
+        maybe_tid = maybe_tid.strip()
+        if maybe_mt in ("movie", "tv") and maybe_tid:
+            if mt not in ("movie", "tv"):
+                mt = maybe_mt
+            tid = maybe_tid
+    return mt, tid
+
+
 def _hdhive_open_api_resources(
     base_url: str,
     api_key: str,
@@ -5043,10 +5888,18 @@ def _hdhive_open_api_resources(
     *,
     local_rate_limit_per_minute: Optional[int] = None,
 ) -> dict:
+    normalized_media_type, normalized_tmdb_id = _normalize_hdhive_open_api_resource_query(media_type, tmdb_id)
+    if normalized_media_type not in ("movie", "tv") or not re.fullmatch(r"\d+", normalized_tmdb_id or ""):
+        return {
+            "success": False,
+            "code": "400",
+            "message": "Open API 资源查询参数无效，已跳过请求",
+            "local_validation": True,
+        }
     cache_key = (
         str(base_url or "").rstrip("/").lower(),
-        str(media_type or "").strip().lower(),
-        str(tmdb_id or "").strip(),
+        normalized_media_type,
+        normalized_tmdb_id,
     )
     cached = _cache_get(
         _OPEN_API_RESOURCES_CACHE,
@@ -5056,8 +5909,16 @@ def _hdhive_open_api_resources(
     )
     if isinstance(cached, dict):
         return cached
+    cached_negative = _cache_get(
+        _OPEN_API_RESOURCES_NEGATIVE_CACHE,
+        _OPEN_API_RESOURCES_NEGATIVE_CACHE_LOCK,
+        cache_key,
+        OPEN_API_RESOURCES_NEGATIVE_CACHE_TTL_SECONDS,
+    )
+    if isinstance(cached_negative, dict):
+        return cached_negative
     api_base = base_url.rstrip("/") + "/api/open"
-    url = f"{api_base}/resources/{media_type}/{tmdb_id}"
+    url = f"{api_base}/resources/{normalized_media_type}/{normalized_tmdb_id}"
     resp = _hdhive_open_api_request(
         "GET",
         url,
@@ -5066,7 +5927,7 @@ def _hdhive_open_api_resources(
     )
     if isinstance(resp, dict) and resp.get("success") is True:
         data = resp.get("data")
-        if isinstance(data, list):
+        if isinstance(data, list) and data:
             _cache_set(
                 _OPEN_API_RESOURCES_CACHE,
                 _OPEN_API_RESOURCES_CACHE_LOCK,
@@ -5074,6 +5935,14 @@ def _hdhive_open_api_resources(
                 resp,
                 max_items=_OPEN_API_RESOURCES_CACHE_MAX_ITEMS,
             )
+    elif _open_api_resource_query_negative_cacheable(resp):
+        _cache_set(
+            _OPEN_API_RESOURCES_NEGATIVE_CACHE,
+            _OPEN_API_RESOURCES_NEGATIVE_CACHE_LOCK,
+            cache_key,
+            resp,
+            max_items=_OPEN_API_RESOURCES_NEGATIVE_CACHE_MAX_ITEMS,
+        )
     return resp
 
 
@@ -5104,113 +5973,6 @@ def _hdhive_open_api_unlock(
         json_body={"slug": slug},
         local_rate_limit_per_minute=local_rate_limit_per_minute,
     )
-
-
-def _hdhive_open_api_resource_detail(
-    base_url: str,
-    api_key: str,
-    slug: str,
-    *,
-    local_rate_limit_per_minute: Optional[int] = None,
-) -> dict:
-    cache_key = (
-        str(base_url or "").rstrip("/").lower(),
-        str(slug or "").strip(),
-    )
-    cached = _cache_get(
-        _OPEN_API_RESOURCE_DETAIL_CACHE,
-        _OPEN_API_RESOURCE_DETAIL_CACHE_LOCK,
-        cache_key,
-        OPEN_API_RESOURCE_DETAIL_CACHE_TTL_SECONDS,
-    )
-    if isinstance(cached, dict):
-        return cached
-
-    api_base = base_url.rstrip("/") + "/api/open"
-    legacy_url = f"{api_base}/resources/{slug}"
-    detail_url = f"{api_base}/resources/detail/{slug}"
-    detail_resp = None
-    legacy_resp = None
-
-    pref = _get_open_api_detail_route_pref(base_url)
-    prefer_detail = pref != "legacy"
-    first_route = "detail" if prefer_detail else "legacy"
-    second_route = "legacy" if prefer_detail else "detail"
-
-    def _call_route(route: str) -> dict:
-        if route == "legacy":
-            return _hdhive_open_api_request(
-                "GET",
-                legacy_url,
-                api_key,
-                local_rate_limit_per_minute=local_rate_limit_per_minute,
-            )
-        return _hdhive_open_api_request(
-            "GET",
-            detail_url,
-            api_key,
-            local_rate_limit_per_minute=local_rate_limit_per_minute,
-        )
-
-    first_resp = _call_route(first_route)
-    if first_route == "detail":
-        detail_resp = first_resp
-    else:
-        legacy_resp = first_resp
-    if isinstance(first_resp, dict) and first_resp.get("success") is True:
-        _set_open_api_detail_route_pref(base_url, first_route)
-        data = first_resp.get("data")
-        if isinstance(data, dict):
-            _cache_set(
-                _OPEN_API_RESOURCE_DETAIL_CACHE,
-                _OPEN_API_RESOURCE_DETAIL_CACHE_LOCK,
-                cache_key,
-                first_resp,
-                max_items=_OPEN_API_RESOURCE_DETAIL_CACHE_MAX_ITEMS,
-            )
-        return first_resp
-
-    second_resp = _call_route(second_route)
-    if second_route == "detail":
-        detail_resp = second_resp
-    else:
-        legacy_resp = second_resp
-    if isinstance(second_resp, dict) and second_resp.get("success") is True:
-        _set_open_api_detail_route_pref(base_url, second_route)
-        data = second_resp.get("data")
-        if isinstance(data, dict):
-            _cache_set(
-                _OPEN_API_RESOURCE_DETAIL_CACHE,
-                _OPEN_API_RESOURCE_DETAIL_CACHE_LOCK,
-                cache_key,
-                second_resp,
-                max_items=_OPEN_API_RESOURCE_DETAIL_CACHE_MAX_ITEMS,
-            )
-        return second_resp
-
-    # Prefer richer error payload (description / non-404) to improve diagnostics.
-    for resp in (detail_resp, legacy_resp):
-        if not isinstance(resp, dict):
-            continue
-        desc = str(resp.get("description") or "").strip()
-        if desc and desc != "Invalid JSON response":
-            return resp
-
-    for resp in (detail_resp, legacy_resp):
-        if not isinstance(resp, dict):
-            continue
-        code = str(resp.get("code") or "").strip()
-        msg = str(resp.get("message") or "").strip()
-        if msg and msg != "Invalid JSON response" and code not in ("404", "NOT_FOUND", "not_found"):
-            return resp
-
-    detail_msg = str((detail_resp or {}).get("message") or (detail_resp or {}).get("description") or "").strip()
-    if detail_msg and detail_msg != "Invalid JSON response":
-        return detail_resp
-    legacy_msg = str((legacy_resp or {}).get("message") or "").strip()
-    if legacy_msg:
-        return legacy_resp
-    return detail_resp if isinstance(detail_resp, dict) else legacy_resp
 
 
 def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
@@ -5338,20 +6100,14 @@ def _prioritize_hdhive_candidates(
         if idx < limit:
             slug = _normalize_hdhive_test_slug(cand)
             if slug:
-                if open_api_key:
-                    try:
-                        detail = _hdhive_open_api_resource_detail(base_url, open_api_key, slug)
-                    except Exception:
-                        detail = None
-                    data = detail.get("data") if isinstance(detail, dict) else None
-                    if isinstance(data, dict):
-                        official = bool(data.get("is_official", False))
-                        unlocked = bool(data.get("already_owned") or data.get("is_unlocked"))
-                        points = _hdhive_open_api_extract_unlock_points(data)
-                        if season_list:
-                            season_match = _resource_match_seasons(data, season_list)
-                        if resolution_preference:
-                            resolution_match = _resource_match_resolution(data, resolution_preference)
+                if isinstance(cand, dict):
+                    official = bool(cand.get("is_official", False))
+                    unlocked = bool(cand.get("already_owned") or cand.get("is_unlocked"))
+                    points = _hdhive_open_api_extract_unlock_points(cand)
+                    if season_list:
+                        season_match = _resource_match_seasons(cand, season_list)
+                    if resolution_preference:
+                        resolution_match = _resource_match_resolution(cand, resolution_preference)
                 if points is None and cookie:
                     try:
                         points = _hdhive_cookie_query_unlock_points(slug, cookie)
@@ -5543,6 +6299,759 @@ def _build_hdhive_full_url(data: dict) -> str:
     return ""
 
 
+def _normalize_pansou_cloud_type(raw) -> str:
+    value = str(raw or "").strip().lower()
+    aliases = {
+        "115网盘": "115",
+        "115云盘": "115",
+        "123网盘": "123",
+        "123云盘": "123",
+        "quark": "quark",
+        "夸克": "quark",
+        "uc网盘": "uc",
+        "阿里": "aliyun",
+        "阿里云盘": "aliyun",
+        "alipan": "aliyun",
+        "百度": "baidu",
+        "百度网盘": "baidu",
+        "天翼": "tianyi",
+        "天翼云盘": "tianyi",
+        "移动": "mobile",
+        "迅雷": "xunlei",
+        "光鸭": "guangya",
+        "磁力": "magnet",
+        "电驴": "ed2k",
+    }
+    return aliases.get(value, value)
+
+
+def _pansou_cloud_types_for_storage(configured: list, storage_mode: str) -> list:
+    configured_types = [_normalize_pansou_cloud_type(item) for item in (configured or [])]
+    configured_types = [item for item in configured_types if item]
+    mode = _normalize_self_service_storage_mode(storage_mode)
+    if mode == "115":
+        return []
+    if mode == "123":
+        return []
+    if mode == "115_123":
+        return []
+    if mode == "any":
+        return []
+    return configured_types
+
+
+_PANSOU_NESTED_115_CACHE_LOCK = threading.Lock()
+_PANSOU_NESTED_115_CACHE = {}
+_PANSOU_NESTED_115_CACHE_TTL_SECONDS = 30 * 60
+
+
+def _extract_pansou_115_urls_from_text(text: str) -> list:
+    raw = str(text or "")
+    if not raw:
+        return []
+    candidates = [
+        raw,
+        html.unescape(raw),
+        unquote(raw),
+        html.unescape(unquote(raw)),
+    ]
+    normalized_chunks = []
+    for candidate in candidates:
+        chunk = str(candidate or "")
+        if not chunk:
+            continue
+        chunk = chunk.replace("\\/", "/").replace("\\u0026", "&").replace("\\u003d", "=")
+        normalized_chunks.append(chunk)
+
+    urls = []
+    seen = set()
+    pattern = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
+    for chunk in normalized_chunks:
+        for match in pattern.finditer(chunk):
+            url = html.unescape(unquote(match.group(0))).strip().rstrip(".,;，。；)")
+            if not _is_115_url(url):
+                continue
+            if url in seen:
+                continue
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def _pansou_detail_page_candidates(base_url: str, html_text: str) -> list:
+    text = str(html_text or "")
+    candidates = []
+    seen = set()
+
+    anchor_re = re.compile(
+        r"<a\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for href, label_html in anchor_re.findall(text):
+        label = re.sub(r"<[^>]+>", "", html.unescape(label_html or "")).strip()
+        href = html.unescape(href or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        if (
+            "查看链接" not in label
+            and "查看资源" not in label
+            and "点击跳转" not in label
+            and "跳转" not in label
+            and "115" not in label
+            and not _is_115_url(href)
+        ):
+            continue
+        absolute = urljoin(base_url, href)
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        candidates.append(absolute)
+
+    for url in _extract_pansou_115_urls_from_text(text):
+        if url not in seen:
+            seen.add(url)
+            candidates.append(url)
+    return candidates[:8]
+
+
+def _pansou_iter_strings(value, *, max_items: int = 200) -> list:
+    found = []
+
+    def _walk(node) -> None:
+        if len(found) >= max_items:
+            return
+        if isinstance(node, str):
+            if node.strip():
+                found.append(node)
+            return
+        if isinstance(node, dict):
+            for key, child in node.items():
+                if isinstance(key, str) and key.strip():
+                    found.append(key)
+                    if len(found) >= max_items:
+                        return
+                _walk(child)
+                if len(found) >= max_items:
+                    return
+            return
+        if isinstance(node, (list, tuple, set)):
+            for child in node:
+                _walk(child)
+                if len(found) >= max_items:
+                    return
+
+    _walk(value)
+    return found[:max_items]
+
+
+def _pansou_extract_urls_from_obj(value) -> list:
+    seen = set()
+    urls = []
+    pattern = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
+    for text in _pansou_iter_strings(value):
+        for match in pattern.finditer(str(text or "")):
+            url = html.unescape(unquote(match.group(0))).strip().rstrip(".,;，。；)")
+            if url and url not in seen:
+                seen.add(url)
+                urls.append(url)
+    return urls
+
+
+def _pansou_telegram_refs_from_obj(value) -> list:
+    refs = []
+    seen = set()
+    strings = _pansou_iter_strings(value)
+    joined = "\n".join(strings)
+    for url in _pansou_extract_urls_from_obj(value):
+        m = re.search(r"https?://t\.me/(?:s/)?([^/\s?#]+)/(\d+)", url, re.IGNORECASE)
+        if m:
+            key = (m.group(1), int(m.group(2)))
+            if key not in seen:
+                seen.add(key)
+                refs.append({"peer": m.group(1), "message_id": int(m.group(2)), "url": url})
+            continue
+        m = re.search(r"https?://t\.me/c/(\d+)/(\d+)", url, re.IGNORECASE)
+        if m:
+            key = (f"-100{m.group(1)}", int(m.group(2)))
+            if key not in seen:
+                seen.add(key)
+                refs.append({"peer": int(f"-100{m.group(1)}"), "message_id": int(m.group(2)), "url": url})
+
+    usernames = []
+    for m in re.finditer(r"@([A-Za-z0-9_]{4,64})", joined):
+        username = m.group(1)
+        if username.lower() not in {item.lower() for item in usernames}:
+            usernames.append(username)
+
+    id_values = []
+    if isinstance(value, dict):
+        def _walk_ids(node):
+            if isinstance(node, dict):
+                for key, child in node.items():
+                    key_text = str(key or "").lower()
+                    if any(token in key_text for token in ("message_id", "msg_id", "messageid", "msgid")):
+                        try:
+                            mid = int(str(child).strip())
+                            if mid > 0 and mid not in id_values:
+                                id_values.append(mid)
+                        except Exception:
+                            pass
+                    _walk_ids(child)
+            elif isinstance(node, (list, tuple, set)):
+                for child in node:
+                    _walk_ids(child)
+        _walk_ids(value)
+
+    for username in usernames[:4]:
+        if username.lower() not in ("lsp115", "tpbox_bot", "sougou115") and "115" not in username:
+            continue
+        for mid in id_values[:4]:
+            key = (username, mid)
+            if key not in seen:
+                seen.add(key)
+                refs.append({"peer": username, "message_id": mid, "url": ""})
+    return refs[:8]
+
+
+def _fetch_telegram_message_button_urls(peer, message_id: int, *, timeout: int = 18) -> list:
+    cfg = load_config()
+    telegram_cfg = cfg.get("telegram") if isinstance(cfg.get("telegram"), dict) else {}
+    api_id = os.environ.get("TELEGRAM_API_ID") or telegram_cfg.get("api_id")
+    api_hash = os.environ.get("TELEGRAM_API_HASH") or telegram_cfg.get("api_hash")
+    if not api_id or not api_hash or not message_id:
+        return []
+    session_name = telegram_cfg.get("session_name") or TELEGRAM_SESSION_NAME
+    session_path = os.path.join(CONFIG_DIR, session_name)
+    client_args = {
+        "session": session_path,
+        "api_id": int(api_id),
+        "api_hash": api_hash,
+    }
+    proxy = _build_telethon_proxy_from_config(cfg)
+    if proxy:
+        client_args["proxy"] = proxy
+    urls = []
+    seen = set()
+    client = TelegramClient(**client_args)
+    try:
+        client.connect()
+        if not client.is_user_authorized():
+            return []
+        msg = client.get_messages(peer, ids=int(message_id))
+        reply_markup = getattr(msg, "reply_markup", None)
+        rows = getattr(reply_markup, "rows", None) if reply_markup else None
+        for row in rows or []:
+            for btn in getattr(row, "buttons", None) or []:
+                btn_url = str(getattr(btn, "url", None) or "").strip()
+                btn_text = str(getattr(btn, "text", None) or "").strip()
+                if not btn_url:
+                    continue
+                if (
+                    "查看资源" not in btn_text
+                    and "查看链接" not in btn_text
+                    and "点击跳转" not in btn_text
+                    and "跳转" not in btn_text
+                    and "115" not in btn_text
+                    and not _is_115_url(btn_url)
+                ):
+                    continue
+                if btn_url not in seen:
+                    seen.add(btn_url)
+                    urls.append(btn_url)
+    except Exception:
+        return []
+    finally:
+        try:
+            client.disconnect()
+        except Exception:
+            pass
+    return urls[:8]
+
+
+def _telegram_message_resource_button_urls(msg) -> list:
+    urls = []
+    seen = set()
+    reply_markup = getattr(msg, "reply_markup", None)
+    rows = getattr(reply_markup, "rows", None) if reply_markup else None
+    for row in rows or []:
+        for btn in getattr(row, "buttons", None) or []:
+            btn_url = str(getattr(btn, "url", None) or "").strip()
+            btn_text = str(getattr(btn, "text", None) or "").strip()
+            if not btn_url:
+                continue
+            if (
+                "查看资源" not in btn_text
+                and "查看链接" not in btn_text
+                and "点击跳转" not in btn_text
+                and "跳转" not in btn_text
+                and "115" not in btn_text
+                and not _is_115_url(btn_url)
+            ):
+                continue
+            if btn_url not in seen:
+                seen.add(btn_url)
+                urls.append(btn_url)
+    return urls[:8]
+
+
+def _pansou_expand_telegram_button_urls(link: dict) -> list:
+    urls = []
+    seen = set()
+    for ref in _pansou_telegram_refs_from_obj(link):
+        for url in _fetch_telegram_message_button_urls(ref.get("peer"), int(ref.get("message_id") or 0)):
+            if url not in seen:
+                seen.add(url)
+                urls.append(url)
+    return urls[:8]
+
+
+def _search_telegram_resource_button_urls(peer: str, keyword: str, *, limit: int = 8) -> list:
+    keyword = str(keyword or "").strip()
+    if not keyword:
+        return []
+    cfg = load_config()
+    telegram_cfg = cfg.get("telegram") if isinstance(cfg.get("telegram"), dict) else {}
+    api_id = os.environ.get("TELEGRAM_API_ID") or telegram_cfg.get("api_id")
+    api_hash = os.environ.get("TELEGRAM_API_HASH") or telegram_cfg.get("api_hash")
+    if not api_id or not api_hash:
+        return []
+    session_name = telegram_cfg.get("session_name") or TELEGRAM_SESSION_NAME
+    session_path = os.path.join(CONFIG_DIR, session_name)
+    client_args = {
+        "session": session_path,
+        "api_id": int(api_id),
+        "api_hash": api_hash,
+    }
+    proxy = _build_telethon_proxy_from_config(cfg)
+    if proxy:
+        client_args["proxy"] = proxy
+    urls = []
+    seen = set()
+    client = TelegramClient(**client_args)
+    try:
+        client.connect()
+        if not client.is_user_authorized():
+            return []
+        for msg in client.iter_messages(peer, search=keyword, limit=max(1, int(limit or 8))):
+            for url in _telegram_message_resource_button_urls(msg):
+                if url not in seen:
+                    seen.add(url)
+                    urls.append(url)
+            if urls:
+                break
+    except Exception:
+        return []
+    finally:
+        try:
+            client.disconnect()
+        except Exception:
+            pass
+    return urls[:8]
+
+
+def _search_telegram_public_resource_button_urls(peer: str, keyword: str, *, timeout: int = 12) -> list:
+    peer = str(peer or "").strip().lstrip("@")
+    keyword = str(keyword or "").strip()
+    if not peer or not keyword:
+        return []
+    url = f"https://t.me/s/{quote(peer, safe='')}?q={quote_plus(keyword)}"
+    try:
+        resp = _requests_get(
+            url,
+            allow_redirects=True,
+            timeout=timeout,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/PanSou)",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
+            proxy_scope="service",
+        )
+    except Exception:
+        return []
+    if not getattr(resp, "ok", False):
+        return []
+    text = getattr(resp, "text", "") or ""
+    candidates = _pansou_detail_page_candidates(getattr(resp, "url", url) or url, text)
+    # Telegram public search may include the channel header and unrelated buttons.
+    # Keep resource/detail links and let the next resolver verify whether they
+    # actually contain a 115 share.
+    result = []
+    seen = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        lower = candidate.lower()
+        if _is_115_url(candidate) or "telegra.ph" in lower or "graph.org" in lower or "t.me/" in lower:
+            seen.add(candidate)
+            result.append(candidate)
+    return result[:8]
+
+
+def _pansou_build_resource_from_url(
+    *,
+    url: str,
+    source_url: str = "",
+    title: str = "",
+    source: str = "pansou",
+    password: str = "",
+) -> dict:
+    full_url = str(url or "").strip()
+    raw_url = full_url
+    if password and full_url.startswith(("http://", "https://")) and "password=" not in full_url and "pwd=" not in full_url:
+        sep = "&" if "?" in full_url else "?"
+        full_url = f"{full_url}{sep}password={quote_plus(password)}"
+    norm_cloud = "115" if _is_115_url(full_url) else ""
+    title_text = str(title or "").strip() or f"PanSou {norm_cloud or '资源'}"
+    return {
+        "title": title_text,
+        "resource_title": title_text,
+        "release_name": title_text,
+        "full_url": full_url,
+        "url": raw_url,
+        "access_code": password,
+        "source": source or "pansou",
+        "provider": "pansou",
+        "storage_type": norm_cloud,
+        "tags": [item for item in ("PanSou", norm_cloud, source) if item],
+        "description": "\n".join(part for part in (
+            f"来源: {source}" if source else "",
+            f"网盘: {norm_cloud}" if norm_cloud else "",
+            f"详情页: {source_url}" if source_url and source_url != raw_url else "",
+        ) if part),
+        "already_owned": True,
+        "is_unlocked": True,
+        "unlock_points": 0,
+    }
+
+
+def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10) -> list:
+    target = str(url or "").strip()
+    if not target.startswith(("http://", "https://")):
+        return []
+    now = time.time()
+    with _PANSOU_NESTED_115_CACHE_LOCK:
+        cached = _PANSOU_NESTED_115_CACHE.get(target)
+        if cached and (now - float(cached.get("ts") or 0)) < _PANSOU_NESTED_115_CACHE_TTL_SECONDS:
+            return list(cached.get("urls") or [])
+
+    urls = []
+    seen = set()
+
+    def _remember(candidate: str) -> None:
+        candidate = str(candidate or "").strip()
+        if not _is_115_url(candidate) or candidate in seen:
+            return
+        seen.add(candidate)
+        urls.append(candidate)
+
+    try:
+        resp = _requests_get(
+            target,
+            allow_redirects=True,
+            timeout=timeout,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/PanSou)",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            },
+            proxy_scope="service",
+        )
+    except Exception:
+        resp = None
+
+    if resp is not None:
+        _remember(getattr(resp, "url", ""))
+        text = getattr(resp, "text", "") or ""
+        for found in _extract_pansou_115_urls_from_text(text):
+            _remember(found)
+        if not urls:
+            for candidate in _pansou_detail_page_candidates(getattr(resp, "url", target) or target, text):
+                if _is_115_url(candidate):
+                    _remember(candidate)
+                    continue
+                try:
+                    nested = _requests_get(
+                        candidate,
+                        allow_redirects=True,
+                        timeout=timeout,
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/PanSou)"},
+                        proxy_scope="service",
+                    )
+                except Exception:
+                    continue
+                _remember(getattr(nested, "url", ""))
+                for found in _extract_pansou_115_urls_from_text(getattr(nested, "text", "") or ""):
+                    _remember(found)
+                if urls:
+                    break
+
+    with _PANSOU_NESTED_115_CACHE_LOCK:
+        _PANSOU_NESTED_115_CACHE[target] = {"ts": now, "urls": list(urls)}
+        if len(_PANSOU_NESTED_115_CACHE) > 256:
+            oldest = sorted(
+                _PANSOU_NESTED_115_CACHE.items(),
+                key=lambda kv: float((kv[1] or {}).get("ts") or 0),
+            )[:64]
+            for key, _ in oldest:
+                _PANSOU_NESTED_115_CACHE.pop(key, None)
+    return urls
+
+
+def _pansou_search_resources(
+    *,
+    base_url: str,
+    keyword: str,
+    max_results: int,
+    auth_token: str = "",
+    cloud_types: Optional[list] = None,
+    source_type: str = "all",
+    plugins: Optional[list] = None,
+    channels: Optional[list] = None,
+    filter_include: Optional[list] = None,
+    filter_exclude: Optional[list] = None,
+    timeout: int = 16,
+) -> tuple[list, str]:
+    base = str(base_url or "").strip().rstrip("/")
+    kw = str(keyword or "").strip()
+    if not base:
+        return [], "未配置 PanSou 地址"
+    if not kw:
+        return [], "缺少 PanSou 搜索关键词"
+    source_type = str(source_type or "all").strip().lower()
+    if source_type not in ("all", "tg", "plugin"):
+        source_type = "all"
+    body = {
+        "kw": kw,
+        "res": "merge",
+        "src": source_type,
+    }
+    normalized_cloud_types = [_normalize_pansou_cloud_type(item) for item in (cloud_types or [])]
+    normalized_cloud_types = [item for item in normalized_cloud_types if item]
+    if normalized_cloud_types:
+        body["cloud_types"] = normalized_cloud_types
+    parsed_plugins = _parse_csv_tokens(plugins)
+    parsed_channels = _parse_csv_tokens(channels)
+    if parsed_plugins:
+        body["plugins"] = parsed_plugins
+    if parsed_channels:
+        body["channels"] = parsed_channels
+    include = _parse_csv_tokens(filter_include)
+    exclude = _parse_csv_tokens(filter_exclude)
+    if include or exclude:
+        body["filter"] = {}
+        if include:
+            body["filter"]["include"] = include
+        if exclude:
+            body["filter"]["exclude"] = exclude
+
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "tg-file-monitor/PanSou",
+    }
+    if auth_token:
+        headers["Authorization"] = f"Bearer {auth_token}"
+
+    candidate_bases = [base]
+    if re.search(r"://(?:127\.0\.0\.1|localhost)(?::\d+)?$", base, re.IGNORECASE):
+        candidate_bases.append("http://pansou:8888")
+
+    payload = None
+    errors = []
+    for candidate_base in candidate_bases:
+        try:
+            resp = _requests_post(
+                f"{candidate_base}/api/search",
+                json=body,
+                headers=headers,
+                timeout=timeout,
+                proxy_scope="service",
+            )
+            if resp.status_code >= 400:
+                errors.append(f"{candidate_base}: HTTP {resp.status_code}: {resp.text[:160]}")
+                continue
+            payload = resp.json()
+            break
+        except Exception as e:
+            errors.append(f"{candidate_base}: {type(e).__name__}: {e}")
+    if payload is None:
+        return [], "PanSou 请求失败：" + "；".join(errors[:2])
+
+    if not isinstance(payload, dict):
+        return [], "PanSou 响应格式异常"
+    payload_code = str(payload.get("code") or "0")
+    if "code" in payload and payload_code not in ("0", ""):
+        return [], str(payload.get("message") or "PanSou 搜索失败")
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    if not isinstance(data, dict):
+        return [], "PanSou data 格式异常"
+
+    merged = data.get("merged_by_type") if isinstance(data.get("merged_by_type"), dict) else {}
+    resources = []
+    seen = set()
+
+    def _append_link(cloud_type: str, link: dict, source_title: str = "") -> None:
+        if not isinstance(link, dict):
+            return
+        raw_urls = []
+        primary_url = str(link.get("url") or "").strip()
+        if primary_url:
+            raw_urls.append(primary_url)
+        for obj_url in _pansou_extract_urls_from_obj(link):
+            if obj_url not in raw_urls:
+                raw_urls.append(obj_url)
+        for button_url in _pansou_expand_telegram_button_urls(link):
+            if button_url not in raw_urls:
+                raw_urls.append(button_url)
+        password = str(link.get("password") or "").strip()
+        norm_cloud = _normalize_pansou_cloud_type(cloud_type or link.get("type"))
+        note = str(link.get("note") or link.get("work_title") or source_title or "").strip()
+        source = str(link.get("source") or "").strip()
+        dt = str(link.get("datetime") or "").strip()
+        source_blob = " ".join([source, note, source_title] + _pansou_iter_strings(link, max_items=80))
+        if (
+            not any("115" in item or "resource" in item.lower() for item in raw_urls)
+            and ("lsp115" in source_blob.lower() or "@lsp115" in source_blob.lower() or "115网盘资源分享频道" in source_blob)
+        ):
+            search_keyword = note or source_title or kw
+            search_keyword = re.sub(r"\s+S\d{1,2}\b", "", str(search_keyword or ""), flags=re.IGNORECASE).strip()
+            for button_url in _search_telegram_resource_button_urls("Lsp115", search_keyword, limit=8):
+                if button_url not in raw_urls:
+                    raw_urls.append(button_url)
+            for button_url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword):
+                if button_url not in raw_urls:
+                    raw_urls.append(button_url)
+        raw_urls = [
+            str(item or "").strip()
+            for item in raw_urls
+            if str(item or "").strip().startswith(("http://", "https://", "magnet:", "ed2k://"))
+        ]
+        if not raw_urls:
+            return
+
+        for url in raw_urls[:12]:
+            current_cloud = norm_cloud
+            should_expand_nested_115 = (
+                url.startswith(("http://", "https://"))
+                and not _is_115_url(url)
+                and (
+                    current_cloud == "115"
+                    or "lsp115" in source_blob.lower()
+                    or "115" in source_blob
+                    or "查看资源" in source_blob
+                    or "查看链接" in source_blob
+                    or "点击跳转" in source_blob
+                    or "跳转" in source_blob
+                    or "telegra.ph" in url.lower()
+                    or "graph.org" in url.lower()
+                )
+            )
+            candidate_urls = [url]
+            if should_expand_nested_115:
+                nested_urls = _resolve_pansou_nested_115_urls(url)
+                if nested_urls:
+                    candidate_urls = nested_urls
+                    current_cloud = "115"
+
+            for candidate_url in candidate_urls:
+                full_url = candidate_url
+                if password and candidate_url.startswith(("http://", "https://")) and "password=" not in candidate_url and "pwd=" not in candidate_url:
+                    sep = "&" if "?" in candidate_url else "?"
+                    full_url = f"{candidate_url}{sep}password={quote_plus(password)}"
+                key = (current_cloud, full_url)
+                if key in seen:
+                    continue
+                seen.add(key)
+                title_text = note or source_title or f"PanSou {current_cloud or '资源'}"
+                resources.append({
+                    "title": title_text,
+                    "resource_title": title_text,
+                    "release_name": title_text,
+                    "full_url": full_url,
+                    "url": candidate_url,
+                    "access_code": password,
+                    "source": source or "pansou",
+                    "provider": "pansou",
+                    "storage_type": current_cloud,
+                    "tags": [item for item in ("PanSou", current_cloud, source) if item],
+                    "description": "\n".join(part for part in (
+                        f"来源: {source}" if source else "",
+                        f"网盘: {current_cloud}" if current_cloud else "",
+                        f"提取码: {password}" if password else "",
+                        f"详情页: {url}" if candidate_url != url else "",
+                        f"时间: {dt}" if dt else "",
+                    ) if part),
+                    "already_owned": True,
+                    "is_unlocked": True,
+                    "unlock_points": 0,
+                })
+
+    for cloud_type, links in merged.items():
+        if not isinstance(links, list):
+            continue
+        for link in links:
+            _append_link(str(cloud_type or ""), link)
+            if len(resources) >= max(max_results * 4, max_results, 20):
+                break
+
+    if not resources:
+        results = data.get("results") if isinstance(data.get("results"), list) else []
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            source_title = str(result.get("title") or "").strip()
+            links = result.get("links") if isinstance(result.get("links"), list) else []
+            if not links:
+                _append_link(str(result.get("type") or ""), result, source_title=source_title)
+                if len(resources) >= max(max_results * 4, max_results, 20):
+                    break
+                continue
+            for link in links:
+                enriched_link = dict(result)
+                if isinstance(link, dict):
+                    enriched_link.update(link)
+                _append_link(str((link or {}).get("type") or result.get("type") or ""), enriched_link, source_title=source_title)
+                if len(resources) >= max(max_results * 4, max_results, 20):
+                    break
+
+    has_requested_115 = "115" in normalized_cloud_types or not normalized_cloud_types
+    has_115_resource = any(_is_115_url(_build_hdhive_full_url(item)) for item in resources if isinstance(item, dict))
+    if has_requested_115 and not has_115_resource:
+        public_urls = []
+        for search_keyword in [kw, re.sub(r"\s+S\d{1,2}\b", "", kw, flags=re.IGNORECASE).strip()]:
+            if not search_keyword:
+                continue
+            for url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword):
+                if url not in public_urls:
+                    public_urls.append(url)
+        for detail_url in public_urls[:8]:
+            nested_urls = [detail_url] if _is_115_url(detail_url) else _resolve_pansou_nested_115_urls(detail_url)
+            for nested_url in nested_urls:
+                if not _is_115_url(nested_url):
+                    continue
+                key = ("115", nested_url)
+                if key in seen:
+                    continue
+                seen.add(key)
+                resources.append(_pansou_build_resource_from_url(
+                    url=nested_url,
+                    source_url=detail_url,
+                    title=kw,
+                    source="Lsp115",
+                ))
+        if public_urls:
+            _append_self_service_log([
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] pansou lsp115 public fallback keyword={kw} detail_urls={len(public_urls)} total_resources={len(resources)}"
+            ])
+
+    if not resources:
+        type_label = "、".join(normalized_cloud_types)
+        if type_label:
+            return [], f"PanSou 未返回 {type_label} 资源（当前已按网盘类型过滤）"
+        return [], "PanSou 未返回可解析资源链接"
+
+    return resources[:max(max_results * 4, max_results, 20)], ""
+
+
 def _resource_guess_storage_mode(item) -> str:
     hits = set()
 
@@ -5673,22 +7182,6 @@ def _build_self_service_interactive_resources(
         seen.add(uniq_key)
 
         merged = dict(base_item)
-        need_detail_fetch = bool(slug and open_api_key and storage_mode != "any" and not _resource_guess_storage_mode(merged))
-        if need_detail_fetch:
-            try:
-                detail_resp = _hdhive_open_api_resource_detail(
-                    base_url,
-                    open_api_key,
-                    slug,
-                    local_rate_limit_per_minute=open_api_local_rate_limit_per_minute,
-                )
-            except Exception:
-                detail_resp = None
-            detail_data = detail_resp.get("data") if isinstance(detail_resp, dict) else None
-            if isinstance(detail_data, dict):
-                for key, value in detail_data.items():
-                    if value not in (None, "", [], {}):
-                        merged[key] = value
 
         full_url = _build_hdhive_full_url(merged)
         url_storage_guess = ""
@@ -5895,7 +7388,7 @@ def _get_self_service_runtime(config: dict) -> dict:
     max_results = max(1, min(max_results, 20))
     open_api_local_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
         config.get("self_service_open_api_rate_limit_per_minute"),
-        default=12,
+        default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
     )
     base_url = (config.get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
     tmdb_key = ""
@@ -5912,12 +7405,20 @@ def _get_self_service_runtime(config: dict) -> dict:
         "hdhive_cookie": (config.get("hdhive_cookie") or "").strip(),
         "hdhive_api_key": (config.get("hdhive_open_api_key") or "").strip(),
         "use_open_api": bool(config.get("self_service_use_open_api", False)),
+        "resource_provider": _normalize_self_service_resource_provider(config.get("self_service_resource_provider")),
         "open_api_local_rate_limit_per_minute": open_api_local_rate_limit,
         "open_api_no_site_fallback": bool(config.get("self_service_open_api_no_site_fallback", True)),
         "allow_open_api_direct": bool(config.get("hdhive_open_api_direct_unlock", False)),
         "storage_mode": _normalize_self_service_storage_mode(config.get("self_service_storage_mode", "any")),
         "base_url": base_url,
         "tmdb_api_key": tmdb_key,
+        "pansou_enabled": bool(config.get("pansou_enabled", False)),
+        "pansou_base_url": str(config.get("pansou_base_url") or "").strip().rstrip("/"),
+        "pansou_auth_token": str(config.get("pansou_auth_token") or "").strip(),
+        "pansou_cloud_types": _parse_csv_tokens(config.get("pansou_cloud_types") or "115"),
+        "pansou_source_type": str(config.get("pansou_source_type") or "all").strip().lower(),
+        "pansou_plugins": _parse_csv_tokens(config.get("pansou_plugins")),
+        "pansou_channels": _parse_csv_tokens(config.get("pansou_channels") or DEFAULT_PANSOU_CHANNELS),
     }
 
 
@@ -6128,7 +7629,7 @@ def _emby_authenticate_public_user(base_url: str, username: str, password: str, 
     account = _normalize_self_service_requester_account(username)
     passwd = str(password or "")
     if not normalized_base:
-        return {}, "Emby 未配置（请先在追剧配置中设置 Emby 地址）。"
+        return {}, "Emby 未配置（请先在 Emby 管理中设置 Emby 地址）。"
     if not account:
         return {}, "请填写 Emby 账户。"
     if not passwd:
@@ -6204,6 +7705,7 @@ def _emby_authenticate_public_user(base_url: str, username: str, password: str, 
             "account": account,
             "name": user_name,
             "id": user_id,
+            "access_token": str(data.get("AccessToken") or data.get("AccessToken".lower()) or "").strip(),
             "verified": True,
         }
         return binding, ""
@@ -6229,20 +7731,27 @@ def _submit_self_service_request(
         return redirect(url_for(endpoint))
 
     effective_use_open_api = bool(runtime.get("use_open_api"))
-    if effective_use_open_api:
+    resource_provider = _normalize_self_service_resource_provider(runtime.get("resource_provider"))
+    wants_hdhive = resource_provider in ("hdhive", "all")
+    wants_pansou = resource_provider in ("pansou", "all")
+    pansou_ready = bool(runtime.get("pansou_enabled") and runtime.get("pansou_base_url"))
+    if wants_hdhive and effective_use_open_api:
         if not runtime.get("hdhive_api_key"):
             flash("未配置 HDHive Open API Key，无法使用 API 搜索。", "error")
             return redirect(url_for(endpoint))
-    else:
+    elif wants_hdhive:
         if not runtime.get("hdhive_cookie"):
             flash("未配置 HDHive Cookie，无法自动解锁/解析。", "error")
             return redirect(url_for(endpoint))
+    if wants_pansou and not pansou_ready:
+        flash("已选择 PanSou 资源库，但未启用或未配置 PanSou 地址。", "error")
+        return redirect(url_for(endpoint))
 
     if not runtime.get("effective_targets"):
         flash(missing_targets_message, "error")
         return redirect(url_for(endpoint))
 
-    if not effective_use_open_api:
+    if wants_hdhive and not effective_use_open_api:
         cookie_check_mode = str(config.get("self_service_cookie_check_mode", "warn") or "warn").lower()
         if cookie_check_mode not in ("strict", "warn", "off"):
             cookie_check_mode = "warn"
@@ -6251,12 +7760,44 @@ def _submit_self_service_request(
                 runtime.get("base_url") or "https://hdhive.com",
                 runtime.get("hdhive_cookie") or "",
             )
-            if not cookie_check.get("success"):
+            if cookie_check.get("success") and cookie_check.get("cookie_refreshed"):
+                monitor_cfg = config.get("hdhive_cookie_monitor") if isinstance(config, dict) else {}
+                if bool((monitor_cfg or {}).get("auto_refresh", True)):
+                    try:
+                        if _persist_hdhive_refreshed_cookie(config, cookie_check):
+                            runtime["hdhive_cookie"] = str(cookie_check.get("refreshed_cookie") or runtime.get("hdhive_cookie") or "")
+                    except Exception:
+                        pass
+            elif not cookie_check.get("success"):
                 msg = cookie_check.get("message") or "Cookie 无效或登录失效"
-                if cookie_check_mode == "strict":
+                status = str(cookie_check.get("status") or "").strip()
+                if status == "invalid":
+                    login_result = _hdhive_auto_login_refresh_cookie(config, reason=msg)
+                    if isinstance(login_result, dict) and login_result.get("success") is True:
+                        runtime["hdhive_cookie"] = str(login_result.get("refreshed_cookie") or runtime.get("hdhive_cookie") or "")
+                    elif isinstance(login_result, dict) and login_result.get("status") not in ("disabled", ""):
+                        login_msg = str(login_result.get("message") or "").strip()
+                        if login_msg:
+                            msg = f"{msg}；自动登录失败：{login_msg}"
+                        if cookie_check_mode == "strict":
+                            flash(f"HDHive Cookie 无效：{msg}，{strict_cookie_message}", "error")
+                            return redirect(url_for(endpoint))
+                        flash(f"HDHive Cookie 可能无效：{msg}，仍尝试提交。", "warning")
+                    elif cookie_check_mode == "strict":
+                        flash(f"HDHive Cookie 无效：{msg}，{strict_cookie_message}", "error")
+                        return redirect(url_for(endpoint))
+                    else:
+                        flash(f"HDHive Cookie 可能无效：{msg}，仍尝试提交。", "warning")
+                elif status == "site_error":
+                    if cookie_check_mode == "strict":
+                        flash(f"HDHive 站点暂不可达：{msg}，{strict_cookie_message}", "error")
+                        return redirect(url_for(endpoint))
+                    flash(f"HDHive 站点暂不可达：{msg}，仍尝试提交。", "warning")
+                elif cookie_check_mode == "strict":
                     flash(f"HDHive Cookie 无效：{msg}，{strict_cookie_message}", "error")
                     return redirect(url_for(endpoint))
-                flash(f"HDHive Cookie 可能无效：{msg}，仍尝试提交。", "warning")
+                else:
+                    flash(f"HDHive Cookie 可能无效：{msg}，仍尝试提交。", "warning")
 
     title = (request.form.get("title") or "").strip()
     if not title:
@@ -6264,6 +7805,9 @@ def _submit_self_service_request(
         return redirect(url_for(endpoint))
 
     request_type = (request.form.get("type") or "").strip()
+    if wants_hdhive and effective_use_open_api and not _self_service_request_type_to_media_type(request_type):
+        flash("Open API 模式下请先选择类型：电影/电视剧（避免电影/电视剧双搜以减少 API 调用）。", "error")
+        return redirect(url_for(endpoint))
     request_year = (request.form.get("year") or "").strip()
     requester_account = _normalize_self_service_requester_account(request.form.get("requester_account") or "")
     requester_binding = {}
@@ -6327,9 +7871,17 @@ def _submit_self_service_request(
         "tmdb_api_key": runtime.get("tmdb_api_key") or "",
         "tmdb_id": "",
         "use_open_api": effective_use_open_api,
-        "open_api_local_rate_limit_per_minute": int(runtime.get("open_api_local_rate_limit_per_minute") or 12),
+        "resource_provider": resource_provider,
+        "open_api_local_rate_limit_per_minute": int(runtime.get("open_api_local_rate_limit_per_minute") or _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS),
         "open_api_no_site_fallback": bool(runtime.get("open_api_no_site_fallback", True)),
         "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
+        "pansou_enabled": bool(runtime.get("pansou_enabled")),
+        "pansou_base_url": runtime.get("pansou_base_url") or "",
+        "pansou_auth_token": runtime.get("pansou_auth_token") or "",
+        "pansou_cloud_types": runtime.get("pansou_cloud_types") or [],
+        "pansou_source_type": runtime.get("pansou_source_type") or "all",
+        "pansou_plugins": runtime.get("pansou_plugins") or [],
+        "pansou_channels": runtime.get("pansou_channels") or [],
         "open_api_direct_unlock": bool(runtime.get("allow_open_api_direct")),
         "unlock_threshold": int(config.get("hdhive_auto_unlock_points_threshold", 0) or 0),
         "storage_mode": runtime.get("storage_mode") or "any",
@@ -7053,7 +8605,7 @@ def _select_emby_delete_candidate(items: list, *, title: str, year: str, request
     return None, f"命中多个同名资源，请补充年份再删除：{hint}"
 
 
-def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 25) -> Tuple[bool, str]:
+def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 25, user_id: str = "") -> Tuple[bool, str]:
     iid = str(item_id or "").strip()
     if not iid:
         return False, "资源 ID 为空"
@@ -7064,26 +8616,50 @@ def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 
     if not token:
         return False, "Emby API Key 为空"
 
+    uid = str(user_id or "").strip()
+    auth_value = (
+        f'MediaBrowser Client="tg-file-monitor", Device="tg-file-monitor", '
+        f'DeviceId="tg-file-monitor", Version="{VERSION}", Token="{token}"'
+        + (f', UserId="{uid}"' if uid else "")
+    )
     headers = {
         "Accept": "application/json",
         "X-Emby-Token": token,
+        "X-MediaBrowser-Token": token,
         "User-Agent": "tg-file-monitor/self-service-delete",
+        "X-Emby-Authorization": auth_value,
+        "Authorization": auth_value,
     }
     params = {"api_key": token}
 
-    attempts = [
+    attempts = []
+    if uid:
+        attempts.extend([
+            ("DELETE", f"{base}/Items", {"Ids": iid}),
+            ("DELETE", f"{base}/emby/Items", {"Ids": iid}),
+            ("DELETE", f"{base}/Users/{quote(uid, safe='')}/Items", {"Ids": iid}),
+            ("DELETE", f"{base}/emby/Users/{quote(uid, safe='')}/Items", {"Ids": iid}),
+            ("POST", f"{base}/Items/Delete", {"Ids": iid, "UserId": uid}),
+            ("POST", f"{base}/emby/Items/Delete", {"Ids": iid, "UserId": uid}),
+        ])
+    attempts.extend([
         ("DELETE", f"{base}/Items/{quote(iid, safe='')}"),
         ("DELETE", f"{base}/emby/Items/{quote(iid, safe='')}"),
-        ("POST", f"{base}/Items/{quote(iid, safe='')}/Delete"),
-        ("POST", f"{base}/emby/Items/{quote(iid, safe='')}/Delete"),
-    ]
+        ("DELETE", f"{base}/Items", {"Ids": iid, "api_key": token}),
+        ("DELETE", f"{base}/emby/Items", {"Ids": iid, "api_key": token}),
+    ])
     last_err = ""
-    for method, url in attempts:
+    for attempt in attempts:
+        if len(attempt) == 3:
+            method, url, attempt_params = attempt
+        else:
+            method, url = attempt
+            attempt_params = params
         try:
             resp = _requests_request(
                 method,
                 url,
-                params=params,
+                params=attempt_params,
                 headers=headers,
                 timeout=timeout,
                 proxy_scope="service",
@@ -7094,6 +8670,9 @@ def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 
 
         status = int(getattr(resp, "status_code", 0) or 0)
         if status in (200, 202, 204):
+            _append_emby_gap_fill_log([
+                f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 删除请求成功 method={method} url={url} item_id={iid}"
+            ])
             return True, ""
 
         body = ""
@@ -7117,7 +8696,112 @@ def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 
             last_err = f"HTTP {status}: {body}"
         else:
             last_err = f"HTTP {status}"
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [WARN] Emby 删除请求失败 method={method} url={url} item_id={iid} err={last_err}"
+        ])
     return False, last_err or "删除 Emby 资源失败"
+
+
+def _delete_emby_version_via_emby(
+    config: dict,
+    *,
+    action: str,
+    item_id: str,
+    source_id: str = "",
+) -> Tuple[bool, str]:
+    drama_cfg = config.get("drama_calendar") or {}
+    emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    base_url = emby_cfg.get("base_url") or ""
+    api_key = emby_cfg.get("delete_access_token") or emby_cfg.get("api_key") or ""
+    user_id = emby_cfg.get("delete_user_id") or emby_cfg.get("user_id") or ""
+    if not user_id:
+        user_id, _ = _emby_resolve_user_id(base_url, api_key, "")
+
+    _append_emby_gap_fill_log([
+        (
+            f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 删除动作收到 "
+            f"action={action} item_id={item_id or '-'} source_id={source_id or '-'} "
+            f"user_id={user_id or '-'} token_type={'user' if emby_cfg.get('delete_access_token') else 'api_key'}"
+        )
+    ])
+
+    if action == "item":
+        ok, err = _emby_delete_item(base_url, api_key, item_id, timeout=25, user_id=user_id)
+    elif action == "alternate":
+        ok, err = _emby_delete_item(base_url, api_key, item_id, timeout=25, user_id=user_id)
+    else:
+        ok, err = False, "未知删除动作"
+    return ok, err
+
+
+def _emby_delete_alternate_sources(base_url: str, api_key: str, item_id: str, source_id: str = "", timeout: int = 25, user_id: str = "") -> Tuple[bool, str]:
+    iid = str(item_id or "").strip()
+    if not iid:
+        return False, "资源 ID 为空"
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    if not base:
+        return False, "Emby 地址为空"
+    if not token:
+        return False, "Emby API Key 为空"
+
+    uid = str(user_id or "").strip()
+    auth_value = (
+        f'MediaBrowser Client="tg-file-monitor", Device="tg-file-monitor", '
+        f'DeviceId="tg-file-monitor", Version="{VERSION}", Token="{token}"'
+        + (f', UserId="{uid}"' if uid else "")
+    )
+    headers = {
+        "Accept": "application/json",
+        "X-Emby-Token": token,
+        "X-MediaBrowser-Token": token,
+        "User-Agent": "tg-file-monitor/emby-manage",
+        "X-Emby-Authorization": auth_value,
+        "Authorization": auth_value,
+    }
+    params = {"api_key": token}
+    sid = str(source_id or "").strip()
+    if sid:
+        attempts = [
+            ("DELETE", f"{base}/Videos/{quote(iid, safe='')}/AlternateSources/{quote(sid, safe='')}", {}),
+            ("DELETE", f"{base}/emby/Videos/{quote(iid, safe='')}/AlternateSources/{quote(sid, safe='')}", {}),
+            ("DELETE", f"{base}/Videos/{quote(iid, safe='')}/AlternateSources/{quote(sid, safe='')}"),
+            ("DELETE", f"{base}/emby/Videos/{quote(iid, safe='')}/AlternateSources/{quote(sid, safe='')}"),
+        ]
+    else:
+        attempts = [
+            ("DELETE", f"{base}/Videos/{quote(iid, safe='')}/AlternateSources", {}),
+            ("DELETE", f"{base}/emby/Videos/{quote(iid, safe='')}/AlternateSources", {}),
+            ("DELETE", f"{base}/Videos/{quote(iid, safe='')}/AlternateSources"),
+            ("DELETE", f"{base}/emby/Videos/{quote(iid, safe='')}/AlternateSources"),
+        ]
+    last_err = ""
+    for attempt in attempts:
+        if len(attempt) == 3:
+            method, url, attempt_params = attempt
+        else:
+            method, url = attempt
+            attempt_params = params
+        try:
+            resp = _requests_request(
+                method,
+                url,
+                params=attempt_params,
+                headers=headers,
+                timeout=timeout,
+                proxy_scope="service",
+            )
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {e}"
+            continue
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status in (200, 202, 204):
+            return True, ""
+        body = (getattr(resp, "text", "") or "").strip()[:200]
+        last_err = f"HTTP {status}: {body}" if body else f"HTTP {status}"
+    if sid:
+        return False, last_err or "删除指定 Emby 附加版本失败"
+    return False, last_err or "删除 Emby 附加版本失败"
 
 
 def _emby_delete_media_for_result(config: dict, result_entry: dict) -> dict:
@@ -7421,10 +9105,13 @@ def _run_self_service_request(payload: dict) -> None:
     request_note = payload.get("note", "")
     direct_url = (payload.get("hdhive_url", "") or "").strip()
     use_open_api = bool(payload.get("use_open_api"))
+    resource_provider = _normalize_self_service_resource_provider(payload.get("resource_provider"))
+    wants_hdhive_provider = resource_provider in ("hdhive", "all")
+    wants_pansou_provider = resource_provider in ("pansou", "all")
     open_api_key = (payload.get("hdhive_open_api_key") or "").strip()
     open_api_local_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
         payload.get("open_api_local_rate_limit_per_minute"),
-        default=12,
+        default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
     )
     open_api_no_site_fallback = bool(payload.get("open_api_no_site_fallback", True))
     tmdb_id_input = (payload.get("tmdb_id") or "").strip()
@@ -7471,6 +9158,7 @@ def _run_self_service_request(payload: dict) -> None:
         "request_resolution": resolution_preference,
         "open_api_local_rate_limit_per_minute": open_api_local_rate_limit,
         "open_api_no_site_fallback": open_api_no_site_fallback,
+        "resource_provider": resource_provider,
     }
 
     def _inject_requester_detail(detail_text: str) -> str:
@@ -7505,6 +9193,8 @@ def _run_self_service_request(payload: dict) -> None:
             _set_self_service_result(request_id, status, msg, detail, extras=result_extras_base)
         _self_service_notify_result(target_ids, success, detail=detail, resolved=resolved)
 
+    if not wants_hdhive_provider:
+        use_open_api = False
     if use_open_api and direct_url and not allow_open_api_direct:
         use_open_api = False
 
@@ -7530,6 +9220,266 @@ def _run_self_service_request(payload: dict) -> None:
         non_dolby_urls = [u for u in urls if detected.get(u) is False]
         return dolby_urls + unknown_urls + non_dolby_urls
 
+    def _try_cookie_unlock_fallback_for_slug(slug: str, *, reason: str = "", resource_item: Optional[dict] = None) -> tuple[Optional[dict], str, str]:
+        slug = _normalize_hdhive_test_slug(slug or "")
+        if not slug:
+            return None, "", "Cookie 兜底跳过：资源 slug 无效"
+        if open_api_no_site_fallback:
+            return None, "", "Cookie 兜底跳过：已启用仅走 Open API"
+        if not hdhive_cookie:
+            return None, "", "Cookie 兜底跳过：未配置 HDHive Cookie"
+        try:
+            import telegram_monitor as tg_monitor
+            tg_config = tg_monitor.load_config()
+            if isinstance(tg_config, dict):
+                tg_config["hdhive_cookie"] = hdhive_cookie
+                tg_config["hdhive_base_url"] = base_url
+                tg_config["hdhive_auto_unlock_points_threshold"] = unlock_threshold
+            tg_monitor.current_config = tg_config
+            hdhive_url = f"{base_url.rstrip('/')}/resource/{slug}"
+            episode_hint = " ".join(
+                str(part or "").strip()
+                for part in (
+                    _resource_title(resource_item or {}),
+                    title,
+                    query,
+                    season_label,
+                )
+                if str(part or "").strip()
+            )
+            resolved_url, resolved_note = tg_monitor._resolve_hdhive_115_url_with_note_sync(
+                hdhive_url,
+                episode_hint_text=episode_hint,
+            )
+        except Exception as e:
+            return None, "", f"Cookie 兜底异常: {type(e).__name__}: {e}"
+
+        if not resolved_url:
+            return None, "", f"Cookie 兜底失败: {resolved_note or '未解析到链接'}"
+        note = "Cookie 兜底成功"
+        if resolved_note:
+            note = f"{note}（{resolved_note}）"
+        if reason:
+            note = f"{reason}；{note}"
+        data = dict(resource_item or {})
+        data["slug"] = slug
+        data["url"] = resolved_url
+        data["full_url"] = resolved_url
+        data["already_owned"] = bool(data.get("already_owned") or data.get("is_unlocked"))
+        return data, resolved_url, note
+
+    def _fetch_pansou_resources() -> tuple[list, str]:
+        if not wants_pansou_provider or direct_url:
+            return [], ""
+        if not bool(payload.get("pansou_enabled")):
+            return [], "PanSou 未启用"
+        pansou_base_url = str(payload.get("pansou_base_url") or "").strip().rstrip("/")
+        cloud_types = _pansou_cloud_types_for_storage(payload.get("pansou_cloud_types") or [], storage_mode)
+        return _pansou_search_resources(
+            base_url=pansou_base_url,
+            keyword=query or title or title_for_search,
+            max_results=max(search_fetch_limit, max_results),
+            auth_token=str(payload.get("pansou_auth_token") or "").strip(),
+            cloud_types=cloud_types,
+            source_type=str(payload.get("pansou_source_type") or "all").strip().lower(),
+            plugins=payload.get("pansou_plugins") or [],
+            channels=payload.get("pansou_channels") or [],
+            filter_include=[],
+            filter_exclude=["预告", "花絮"],
+        )
+
+    def _handle_direct_resources(resources: list, source_label_text: str, provider_key: str) -> bool:
+        resource_items = [dict(item) for item in (resources or []) if isinstance(item, dict)]
+        if not resource_items:
+            return False
+        if requested_seasons:
+            matched = []
+            unknown = []
+            for item in resource_items:
+                season_res = _resource_match_seasons(item, requested_seasons)
+                if season_res is True:
+                    matched.append(item)
+                elif season_res is None:
+                    unknown.append(item)
+            if matched:
+                resource_items = matched
+            elif season_strict and unknown:
+                resource_items = unknown
+            elif season_strict:
+                return False
+        if resolution_preference:
+            matched = [item for item in resource_items if _resource_match_resolution(item, resolution_preference)]
+            if matched:
+                resource_items = matched
+        if provider_key == "pansou" and storage_mode in ("115", "115_123"):
+            expanded_items = []
+            expanded_seen = set()
+            expand_count = 0
+            for item in resource_items:
+                full_url = _build_hdhive_full_url(item)
+                if (
+                    full_url
+                    and full_url.startswith(("http://", "https://"))
+                    and not _is_115_url(full_url)
+                    and expand_count < 8
+                ):
+                    nested_urls = _resolve_pansou_nested_115_urls(full_url)
+                    expand_count += 1
+                    for nested_url in nested_urls:
+                        if not _is_115_url(nested_url) or nested_url in expanded_seen:
+                            continue
+                        expanded_seen.add(nested_url)
+                        copied = dict(item)
+                        copied["url"] = nested_url
+                        copied["full_url"] = nested_url
+                        copied["storage_type"] = "115"
+                        tags = copied.get("tags") if isinstance(copied.get("tags"), list) else []
+                        copied["tags"] = list(dict.fromkeys([*tags, "115", "二级跳转"]))
+                        desc = str(copied.get("description") or "").strip()
+                        detail_note = f"详情页: {full_url}"
+                        copied["description"] = "\n".join(part for part in (desc, detail_note) if part)
+                        expanded_items.append(copied)
+            if expanded_items:
+                resource_items = expanded_items + resource_items
+                _append_self_service_log([
+                    f"[{ts}] [INFO] pansou nested 115 expanded query={query} expanded={len(expanded_items)} probed={expand_count}"
+                ])
+        if storage_mode != "any":
+            filtered = []
+            for item in resource_items:
+                full_url = _build_hdhive_full_url(item)
+                guess = _resource_guess_storage_mode(item)
+                if full_url:
+                    if _is_115_url(full_url):
+                        guess = "115"
+                    elif _is_123_url(full_url):
+                        guess = "123"
+                if guess and not _storage_guess_matches_mode(guess, storage_mode):
+                    continue
+                filtered.append(item)
+            if filtered:
+                resource_items = filtered
+        if dolby_preference != "any":
+            tagged = [(item, _resource_is_dolby(item)) for item in resource_items]
+            if dolby_preference == "exclude":
+                resource_items = [item for item, is_dolby in tagged if not is_dolby]
+            else:
+                resource_items = [item for item, is_dolby in tagged if is_dolby] + [item for item, is_dolby in tagged if not is_dolby]
+        if not resource_items:
+            return False
+
+        if advanced_mode:
+            interactive_resources, filtered_out, unknown_storage_count = _build_self_service_interactive_resources(
+                resource_items,
+                base_url=base_url,
+                open_api_key=open_api_key,
+                requested_seasons=requested_seasons,
+                resolution_preference=resolution_preference,
+                dolby_preference=dolby_preference,
+                storage_mode=storage_mode,
+                open_api_local_rate_limit_per_minute=open_api_local_rate_limit,
+            )
+            if not interactive_resources:
+                return False
+            manual_transfer_supported = bool(
+                _get_115_cookie(payload)
+                and _get_115_target_cid(payload)
+                and Client115
+                and storage_mode != "123"
+            )
+            detail = _build_self_service_detail([
+                f"片名: {title}" if title else "",
+                "模式: 高级交互",
+                f"来源: {source_label_text}",
+                f"网盘: {storage_label}" if storage_label != "不限" else "",
+                f"候选资源: {len(interactive_resources)} 条",
+                f"已过滤已知非目标网盘: {filtered_out} 条" if filtered_out else "",
+                f"待判定网盘已过滤: {unknown_storage_count} 条" if unknown_storage_count and storage_mode != "any" else "",
+                "说明: 已跳过自动优先级筛选与自动转存，请手动选择资源",
+                "说明: 当前仅支持手动转存到 115" if not manual_transfer_supported else "",
+            ], max_lines=10, max_line_len=220)
+            detail = _inject_requester_detail(detail)
+            extras = {
+                "advanced_mode": True,
+                "resources": interactive_resources,
+                "interactive_meta": {
+                    "title": title,
+                    "query": query,
+                    "storage_mode": storage_mode,
+                    "storage_label": storage_label,
+                    "request_type": request_type,
+                    "request_year": request_year,
+                    "season_label": season_label,
+                    "resolution_label": resolution_label,
+                    "dolby_label": dolby_label,
+                    "manual_transfer_supported": manual_transfer_supported,
+                    "requester_label": requester_label,
+                    "provider": provider_key,
+                    "source_label": source_label_text,
+                },
+            }
+            _set_self_service_result(
+                request_id,
+                "interactive",
+                f"已找到 {len(interactive_resources)} 条候选资源，请手动选择转存。",
+                detail,
+                extras=extras,
+            )
+            ready_detail = _build_self_service_detail([
+                f"Emby用户: {requester_label}" if requester_label else "",
+                f"片名: {title}" if title else "",
+                f"来源: {source_label_text}",
+                f"网盘: {storage_label}" if storage_label != "不限" else "",
+                f"候选资源: {len(interactive_resources)} 条",
+                "说明: 请到页面手动选择转存",
+            ])
+            _self_service_notify_interactive_ready(target_ids, ready_detail)
+            _append_self_service_log([f"[{ts}] [INFO] {provider_key} interactive ready query={query} resources={len(interactive_resources)}"])
+            return True
+
+        sorted_items = _sort_hdhive_resources(resource_items, resolution_preference=resolution_preference)
+        fallback_non115 = None
+        filtered_count = 0
+        for item in sorted_items[:max(search_fetch_limit, max_results)]:
+            full_url = _build_hdhive_full_url(item)
+            if not full_url:
+                continue
+            if not _match_storage_mode(full_url, storage_mode):
+                filtered_count += 1
+                continue
+            if storage_mode == "any" and not _is_115_url(full_url):
+                if fallback_non115 is None:
+                    fallback_non115 = (item, full_url)
+                continue
+            transfer_ok, transfer_note = _try_115_share_transfer(full_url, payload)
+            detail = _build_self_service_detail([
+                f"片名: {title}" if title else "",
+                f"网盘: {storage_label}" if storage_label != "不限" else "",
+                f"来源: {source_label_text}",
+                f"资源: {_format_resource_line(item)}",
+                f"链接: {full_url}",
+                f"入库: {transfer_note}" if transfer_note else "",
+                f"杜比: {dolby_label}" if dolby_preference != "any" else "",
+                f"分辨率: {resolution_label}" if resolution_preference else "",
+            ])
+            _record_result(transfer_ok, detail=detail, resolved=bool(full_url))
+            _append_self_service_log([f"[{ts}] [INFO] {provider_key} direct transfer={transfer_ok} note={transfer_note} filtered={filtered_count}"])
+            return True
+        if fallback_non115:
+            item, full_url = fallback_non115
+            detail = _build_self_service_detail([
+                f"片名: {title}" if title else "",
+                f"网盘: {storage_label}" if storage_label != "不限" else "",
+                f"来源: {source_label_text}",
+                f"资源: {_format_resource_line(item)}",
+                f"链接: {full_url}",
+                "入库: 当前仅支持自动转存 115 链接",
+            ])
+            _record_result(False, detail=detail, resolved=True)
+            _append_self_service_log([f"[{ts}] [WARN] {provider_key} only non115 resource query={query}"])
+            return True
+        return False
+
     if not target_ids:
         _append_self_service_log([f"[{ts}] [WARN] no targets configured"])
         if request_id:
@@ -7542,15 +9492,48 @@ def _run_self_service_request(payload: dict) -> None:
             _set_self_service_result(request_id, "error", "未配置通知用户。", detail)
         return
 
-    if advanced_mode and not use_open_api:
+    if advanced_mode and not use_open_api and not wants_pansou_provider:
         detail = _build_self_service_detail([
             f"片名: {title}" if title else "",
             "模式: 高级交互",
-            "说明: 高级交互模式当前仅支持 Open API 搜索",
+            "说明: 高级交互模式当前仅支持 HDHive Open API 或 PanSou 搜索",
         ])
         _record_result(False, detail=detail, resolved=False)
-        _append_self_service_log([f"[{ts}] [WARN] interactive mode requires open api query={query}"])
+        _append_self_service_log([f"[{ts}] [WARN] interactive mode requires open api or pansou query={query}"])
         return
+
+    pansou_resources = []
+    pansou_error = ""
+    if wants_pansou_provider and not direct_url:
+        pansou_resources, pansou_error = _fetch_pansou_resources()
+        _append_self_service_log([
+            f"[{ts}] [INFO] pansou candidates query={query} resources={len(pansou_resources)} error={pansou_error[:160] if pansou_error else '-'}"
+        ])
+        if resource_provider == "pansou":
+            if _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
+                return
+            if pansou_resources and not pansou_error:
+                filter_notes = []
+                if storage_label != "不限":
+                    filter_notes.append(f"网盘={storage_label}")
+                if season_label:
+                    filter_notes.append(f"季={season_label}")
+                if resolution_label:
+                    filter_notes.append(f"分辨率={resolution_label}")
+                if dolby_preference != "any":
+                    filter_notes.append(f"杜比={dolby_label}")
+                filter_desc = "、".join(filter_notes) if filter_notes else "当前筛选条件"
+                pansou_error = f"PanSou 返回 {len(pansou_resources)} 条候选，但被{filter_desc}过滤"
+            detail = _build_self_service_detail([
+                f"片名: {title}" if title else "",
+                f"网盘: {storage_label}" if storage_label != "不限" else "",
+                "来源: PanSou 搜索",
+                f"说明: {pansou_error}" if pansou_error else "说明: 未找到可用资源",
+                f"杜比: {dolby_label}" if dolby_preference != "any" else "",
+                f"分辨率: {resolution_label}" if resolution_preference else "",
+            ], max_lines=10)
+            _record_result(False, detail=detail, resolved=False)
+            return
 
     if use_open_api:
         if not open_api_key:
@@ -7565,57 +9548,44 @@ def _run_self_service_request(payload: dict) -> None:
 
         # Direct resource slug unlock
         if direct_url:
-            slug = direct_url.rstrip('/').split('/')[-1]
-            detail_resp = _hdhive_open_api_resource_detail(
-                base_url,
-                open_api_key,
-                slug,
-                local_rate_limit_per_minute=open_api_local_rate_limit,
-            )
-            detail_data = detail_resp.get("data") if isinstance(detail_resp, dict) else None
+            slug = _normalize_hdhive_test_slug(direct_url)
+            if not slug:
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    "说明: 无法识别资源链接",
+                ])
+                _record_result(False, detail=detail, resolved=False)
+                _append_self_service_log([f"[{ts}] [WARN] open_api direct invalid slug url={direct_url}"])
+                return
             unlock_points = None
             already_owned = False
-            if isinstance(detail_data, dict):
-                if requested_seasons:
-                    season_match = _resource_match_seasons(detail_data, requested_seasons)
-                    if season_match is False:
-                        season_note = season_label or "所选季"
-                        detail = _build_self_service_detail([
-                            f"片名: {title}" if title else "",
-                            f"网盘: {storage_label}" if storage_label != "不限" else "",
-                            "来源: Open API 直链",
-                            f"说明: 资源不匹配所需季 ({season_note})",
-                        ])
-                        _record_result(False, detail=detail, resolved=False)
-                        _append_self_service_log([f"[{ts}] [WARN] open_api direct season_mismatch slug={slug} season={season_note}"])
-                        return
-                unlock_points = _hdhive_open_api_extract_unlock_points(detail_data)
-                already_owned = bool(detail_data.get("already_owned") or detail_data.get("is_unlocked"))
-            else:
+            full_url = ""
+            if hdhive_cookie:
                 unlock_points = _hdhive_cookie_query_unlock_points(slug, hdhive_cookie)
-            if not already_owned:
-                if unlock_points is None:
-                    detail = _build_self_service_detail([
-                        f"片名: {title}" if title else "",
-                        f"网盘: {storage_label}" if storage_label != "不限" else "",
-                        "来源: Open API 直链",
-                        f"说明: 未获取到积分信息，已跳过解锁（阈值 {unlock_threshold}）",
-                        f"分辨率: {resolution_label}" if resolution_preference else "",
-                    ])
-                    _record_result(False, detail=detail, resolved=False)
-                    _append_self_service_log([f"[{ts}] [WARN] open_api direct points unknown threshold {unlock_threshold} slug={slug}"])
-                    return
-                if unlock_points > 0 and unlock_points > unlock_threshold:
-                    detail = _build_self_service_detail([
-                        f"片名: {title}" if title else "",
-                        f"网盘: {storage_label}" if storage_label != "不限" else "",
-                        "来源: Open API 直链",
-                        f"说明: 需要 {unlock_points} 积分 > 阈值 {unlock_threshold}，已跳过解锁",
-                        f"分辨率: {resolution_label}" if resolution_preference else "",
-                    ])
-                    _record_result(False, detail=detail, resolved=False)
-                    _append_self_service_log([f"[{ts}] [WARN] open_api direct points {unlock_points} > threshold {unlock_threshold} slug={slug}"])
-                    return
+            if unlock_points is not None and unlock_points > 0 and unlock_points > unlock_threshold:
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    "来源: Open API 直链",
+                    f"说明: 需要 {unlock_points} 积分 > 阈值 {unlock_threshold}，已跳过解锁",
+                    f"分辨率: {resolution_label}" if resolution_preference else "",
+                ])
+                _record_result(False, detail=detail, resolved=False)
+                _append_self_service_log([f"[{ts}] [WARN] open_api direct points {unlock_points} > threshold {unlock_threshold} slug={slug}"])
+                return
+            if not allow_open_api_direct:
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    "来源: Open API 直链",
+                    "说明: Open API 直链解锁已关闭，无法通过 slug 获取分享链接",
+                    f"分辨率: {resolution_label}" if resolution_preference else "",
+                ])
+                _record_result(False, detail=detail, resolved=False)
+                _append_self_service_log([f"[{ts}] [WARN] open_api direct unlock disabled slug={slug}"])
+                return
+            direct_source_label = "Open API 直链"
             unlock_resp = _hdhive_open_api_unlock(
                 base_url,
                 open_api_key,
@@ -7623,55 +9593,97 @@ def _run_self_service_request(payload: dict) -> None:
                 local_rate_limit_per_minute=open_api_local_rate_limit,
             )
             if not unlock_resp.get("success"):
-                detail = _build_self_service_detail([
-                    f"片名: {title}" if title else "",
-                    f"网盘: {storage_label}" if storage_label != "不限" else "",
-                    f"说明: Open API 解锁失败",
-                    f"分辨率: {resolution_label}" if resolution_preference else "",
-                ])
-                _record_result(False, detail=detail, resolved=False)
-                _append_self_service_log([f"[{ts}] [WARN] open_api unlock failed slug={slug}"])
-                return
-            data = unlock_resp.get("data") if isinstance(unlock_resp, dict) else {}
-            is_dolby = _resource_is_dolby(data) if isinstance(data, dict) else False
+                open_api_reason = _describe_hdhive_open_api_failure(unlock_resp)
+                if _hdhive_open_api_failure_is_transient(unlock_resp):
+                    fallback_data, fallback_url, fallback_note = _try_cookie_unlock_fallback_for_slug(
+                        slug,
+                        reason=open_api_reason,
+                    )
+                    if fallback_url:
+                        data = fallback_data or {}
+                        full_url = fallback_url
+                        already_owned = bool(data.get("already_owned") or data.get("is_unlocked")) if isinstance(data, dict) else False
+                        is_dolby = _resource_is_dolby(data) if isinstance(data, dict) else False
+                        direct_source_label = fallback_note
+                        _append_self_service_log([f"[{ts}] [INFO] open_api direct cookie_fallback success slug={slug}"])
+                    else:
+                        msg = str(unlock_resp.get("description") or unlock_resp.get("message") or "Open API 解锁失败")
+                        detail = _build_self_service_detail([
+                            f"片名: {title}" if title else "",
+                            f"网盘: {storage_label}" if storage_label != "不限" else "",
+                            "来源: Open API 直链",
+                            open_api_reason,
+                            fallback_note,
+                            f"说明: {msg}",
+                            f"分辨率: {resolution_label}" if resolution_preference else "",
+                        ], max_lines=10)
+                        _record_result(False, detail=detail, resolved=False)
+                        _append_self_service_log([f"[{ts}] [WARN] open_api direct cookie_fallback failed slug={slug} note={fallback_note[:120]}"])
+                        return
+                else:
+                    msg = str(unlock_resp.get("description") or unlock_resp.get("message") or "Open API 解锁失败")
+                    detail = _build_self_service_detail([
+                        f"片名: {title}" if title else "",
+                        f"网盘: {storage_label}" if storage_label != "不限" else "",
+                        f"说明: {msg}",
+                        f"分辨率: {resolution_label}" if resolution_preference else "",
+                    ])
+                    _record_result(False, detail=detail, resolved=False)
+                    _append_self_service_log([f"[{ts}] [WARN] open_api unlock failed slug={slug} msg={msg[:120]}"])
+                    return
+            else:
+                data = unlock_resp.get("data") if isinstance(unlock_resp, dict) else {}
+                already_owned = bool(data.get("already_owned") or data.get("is_unlocked")) if isinstance(data, dict) else False
+                full_url = _build_hdhive_full_url(data) if isinstance(data, dict) else ""
+                is_dolby = _resource_is_dolby(data) if isinstance(data, dict) else False
             if dolby_preference == "exclude" and is_dolby:
                 detail = _build_self_service_detail([
                     f"片名: {title}" if title else "",
                     f"网盘: {storage_label}" if storage_label != "不限" else "",
-                    "来源: Open API 直链",
+                    f"来源: {direct_source_label}",
                     "说明: 杜比资源已排除",
                     f"分辨率: {resolution_label}" if resolution_preference else "",
                 ])
                 _record_result(False, detail=detail, resolved=False)
                 _append_self_service_log([f"[{ts}] [WARN] open_api direct excluded dolby slug={slug}"])
                 return
-            full_url = ""
-            if isinstance(data, dict):
-                full_url = data.get("full_url") or ""
-                if not full_url and data.get("url"):
-                    url = data.get("url")
-                    access_code = data.get("access_code")
-                    if access_code:
-                        sep = "&" if "?" in url else "?"
-                        full_url = f"{url}{sep}password={access_code}"
-                    else:
-                        full_url = url
-            if full_url and not _match_storage_mode(full_url, storage_mode):
+            if not full_url and isinstance(data, dict):
+                full_url = _build_hdhive_full_url(data)
+            if not full_url:
                 detail = _build_self_service_detail([
                     f"片名: {title}" if title else "",
                     f"网盘: {storage_label}" if storage_label != "不限" else "",
                     "来源: Open API 直链",
+                    "说明: Open API 未返回可用链接",
+                    f"分辨率: {resolution_label}" if resolution_preference else "",
+                ])
+                _record_result(False, detail=detail, resolved=False)
+                _append_self_service_log([f"[{ts}] [WARN] open_api direct no url slug={slug} already_owned={already_owned}"])
+                return
+            if full_url and not _match_storage_mode(full_url, storage_mode):
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    f"来源: {direct_source_label}",
                     "说明: 非目标网盘，已过滤",
                     f"分辨率: {resolution_label}" if resolution_preference else "",
                 ])
                 _record_result(False, detail=detail, resolved=False)
                 _append_self_service_log([f"[{ts}] [WARN] open_api non-115 filtered slug={slug}"])
                 return
+            if full_url:
+                _remember_hdhive_cached_unlocked_url(
+                    slug,
+                    full_url,
+                    requested_seasons=requested_seasons,
+                    title=_resource_title(data) if isinstance(data, dict) else title,
+                    episode_hint_text=" ".join(part for part in (_resource_title(data) if isinstance(data, dict) else "", title, query, season_label) if part),
+                )
             transfer_ok, transfer_note = _try_115_share_transfer(full_url, payload)
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
-                "来源: Open API 直链",
+                f"来源: {direct_source_label}",
                 f"链接: {full_url}" if full_url else "",
                 f"入库: {transfer_note}" if transfer_note else "",
                 f"杜比: {dolby_label}" if dolby_preference != "any" else "",
@@ -7681,11 +9693,7 @@ def _run_self_service_request(payload: dict) -> None:
             _append_self_service_log([f"[{ts}] [INFO] open_api direct transfer={transfer_ok} note={transfer_note} slug={slug}"])
             return
 
-        media_type = ""
-        if request_type in ("电影", "movie"):
-            media_type = "movie"
-        elif request_type in ("电视剧", "tv"):
-            media_type = "tv"
+        media_type = _self_service_request_type_to_media_type(request_type)
 
         query_terms = []
         for candidate in (title_for_search, title, query):
@@ -7709,7 +9717,7 @@ def _run_self_service_request(payload: dict) -> None:
             )
             if slug:
                 item["slug"] = slug
-            key = slug or _normalize_title_for_match(_resource_title(item))
+            key = slug or str(item.get("full_url") or item.get("url") or "").strip() or _normalize_title_for_match(_resource_title(item))
             if not key or key in seen_resource_keys:
                 return
             seen_resource_keys.add(key)
@@ -7717,17 +9725,27 @@ def _run_self_service_request(payload: dict) -> None:
                 item.update(meta)
             collected_resources.append(item)
 
+        if pansou_resources:
+            for item in pansou_resources:
+                _append_open_api_resource(item, _source="pansou", provider="pansou")
+
         keyword_search_limit = max(max_results * 2, 8)
-        keyword_probe_limit = max(max_results + 2, 6)
+        keyword_probe_limit = min(max(max_results, 1), 2)
         if storage_mode == "115":
             keyword_search_limit = max(max_results + 1, 6)
-            keyword_probe_limit = max(max_results, 5)
+            keyword_probe_limit = min(max(max_results, 1), 2)
         keyword_slugs = []
         keyword_slug_count = 0
         tv_tmdb_ids = []
         movie_tmdb_ids = []
         tmdb_ids = []
         tmdb_call_count = 0
+        resource_query_success_count = 0
+        resource_query_transient_error_count = 0
+        resource_query_empty_success_count = 0
+        resource_query_error_reasons = []
+        open_api_no_resource_diagnostics = []
+        search_cache_miss_hit = False
         search_cache_key = (
             str(base_url or "").strip().rstrip("/").lower(),
             str(media_type or "").strip().lower(),
@@ -7751,6 +9769,13 @@ def _run_self_service_request(payload: dict) -> None:
             tmdb_ids = [str(x) for x in (search_cache_entry.get("tmdb_ids") or []) if str(x).strip()]
             tmdb_call_count = int(search_cache_entry.get("tmdb_calls") or 0)
             keyword_slug_count = max(0, int(search_cache_entry.get("keyword_slug_count") or 0))
+            if not bool(search_cache_entry.get("hit")) and not collected_resources:
+                search_cache_miss_hit = True
+                cached_diagnostics = search_cache_entry.get("diagnostics")
+                if isinstance(cached_diagnostics, list):
+                    open_api_no_resource_diagnostics = _dedupe_detail_lines(cached_diagnostics, max_items=4)
+                if not open_api_no_resource_diagnostics:
+                    open_api_no_resource_diagnostics = ["原因: 命中最近一次无资源缓存（最多 5 分钟），稍后会重新查询"]
             _append_self_service_log([
                 f"[{ts}] [INFO] open_api search_cache_hit query={query} hit={bool(search_cache_entry.get('hit'))} resources={len(collected_resources)} tmdb_ids={len(tmdb_ids)}"
             ])
@@ -7805,16 +9830,14 @@ def _run_self_service_request(payload: dict) -> None:
                             tmdb_ids = movie_tmdb_ids + [x for x in tv_tmdb_ids if x not in movie_tmdb_ids]
                         tmdb_ids = tmdb_ids[:20]
 
-            tmdb_probe_limit = 4 if media_type else 6
-            if storage_mode == "115":
-                tmdb_probe_limit = 3 if media_type else 4
+            tmdb_probe_limit = 1
             tv_tmdb_set = set(tv_tmdb_ids)
             movie_tmdb_set = set(movie_tmdb_ids)
             for tid in tmdb_ids[:tmdb_probe_limit]:
                 if media_type:
                     mt_candidates = [media_type]
                 elif tmdb_id_input:
-                    mt_candidates = ["movie", "tv"]
+                    mt_candidates = ["tv"] if requested_seasons else ["movie"]
                 else:
                     mt_candidates = []
                     if tid in movie_tmdb_set:
@@ -7822,7 +9845,14 @@ def _run_self_service_request(payload: dict) -> None:
                     if tid in tv_tmdb_set:
                         mt_candidates.append("tv")
                     if not mt_candidates:
-                        mt_candidates = ["movie", "tv"]
+                        mt_candidates = ["tv"] if requested_seasons else ["movie"]
+                    elif requested_seasons:
+                        if "tv" in mt_candidates:
+                            mt_candidates = ["tv"]
+                        else:
+                            mt_candidates = [mt_candidates[0]]
+                    else:
+                        mt_candidates = [mt_candidates[0]]
                 for mt in mt_candidates:
                     tmdb_call_count += 1
                     try:
@@ -7835,13 +9865,21 @@ def _run_self_service_request(payload: dict) -> None:
                         )
                         resp = resp if isinstance(resp, dict) else {}
                         if not resp.get("success"):
+                            resource_query_error_reasons.append(_describe_hdhive_open_api_failure(resp))
+                            if not _open_api_resource_query_negative_cacheable(resp):
+                                resource_query_transient_error_count += 1
                             continue
+                        resource_query_success_count += 1
                         data = resp.get("data") if isinstance(resp, dict) else None
                         if isinstance(data, list) and data:
                             for item in data:
                                 if isinstance(item, dict):
                                     _append_open_api_resource(item, _tmdb_id=tid, _media_type=mt, _source="tmdb")
+                        elif isinstance(data, list):
+                            resource_query_empty_success_count += 1
                     except Exception:
+                        resource_query_error_reasons.append("原因: Open API 查询异常")
+                        resource_query_transient_error_count += 1
                         continue
                 if query_terms and collected_resources:
                     try:
@@ -7884,25 +9922,20 @@ def _run_self_service_request(payload: dict) -> None:
                     if len(keyword_slugs) >= keyword_probe_limit:
                         break
 
-                keyword_detail_probe_limit = max(max_results + 2, 6)
-                if storage_mode == "115":
-                    keyword_detail_probe_limit = max(max_results + 1, 5)
-                for slug in keyword_slugs[:keyword_detail_probe_limit]:
-                    detail_resp = _hdhive_open_api_resource_detail(
-                        base_url,
-                        open_api_key,
-                        slug,
-                        local_rate_limit_per_minute=open_api_local_rate_limit,
-                    )
-                    detail_data = detail_resp.get("data") if isinstance(detail_resp, dict) else None
-                    if not isinstance(detail_data, dict):
-                        continue
-                    detail_item = dict(detail_data)
-                    detail_item.setdefault("slug", slug)
-                    _append_open_api_resource(detail_item, _source="keyword")
-                    if len(collected_resources) >= keyword_detail_probe_limit:
-                        break
             keyword_slug_count = len(keyword_slugs)
+
+        if not collected_resources and not open_api_no_resource_diagnostics:
+            diagnostics = []
+            if search_cache_miss_hit:
+                diagnostics.append("原因: 命中最近一次无资源缓存（最多 5 分钟），稍后会重新查询")
+            if not tmdb_ids and not tmdb_id_input:
+                diagnostics.append("原因: TMDB 未命中，无法确定影片 ID")
+            diagnostics.extend(_dedupe_detail_lines(resource_query_error_reasons, max_items=3))
+            if resource_query_success_count > 0 and resource_query_empty_success_count >= resource_query_success_count:
+                diagnostics.append("原因: Open API 查询成功，但当前返回 0 条资源")
+            if keyword_slug_count:
+                diagnostics.append(f"补充: 关键词搜索找到 {keyword_slug_count} 个候选 slug，但未形成可用资源")
+            open_api_no_resource_diagnostics = _dedupe_detail_lines(diagnostics, max_items=5)
 
         if query_terms and collected_resources:
             scored_items = []
@@ -7919,14 +9952,23 @@ def _run_self_service_request(payload: dict) -> None:
         if len(collected_resources) > collect_cap:
             collected_resources = collected_resources[:collect_cap]
         if search_cache_entry is None:
-            _self_service_open_api_search_cache_set(
-                search_cache_key,
-                hit=bool(collected_resources),
-                resources=collected_resources,
-                tmdb_ids=tmdb_ids,
-                tmdb_calls=tmdb_call_count,
-                keyword_slug_count=keyword_slug_count,
-            )
+            can_cache_search_result = True
+            if not collected_resources and resource_query_transient_error_count > 0 and resource_query_success_count == 0:
+                can_cache_search_result = False
+            if can_cache_search_result:
+                _self_service_open_api_search_cache_set(
+                    search_cache_key,
+                    hit=bool(collected_resources),
+                    resources=collected_resources,
+                    tmdb_ids=tmdb_ids,
+                    tmdb_calls=tmdb_call_count,
+                    keyword_slug_count=keyword_slug_count,
+                    diagnostics=open_api_no_resource_diagnostics if not collected_resources else [],
+                )
+            else:
+                _append_self_service_log([
+                    f"[{ts}] [INFO] open_api skip_search_miss_cache query={query} transient_errors={resource_query_transient_error_count}"
+                ])
         _append_self_service_log([
             f"[{ts}] [INFO] open_api candidates query={query} keyword_slugs={keyword_slug_count} tmdb_ids={len(tmdb_ids)} tmdb_calls={tmdb_call_count} resources={len(collected_resources)}"
         ])
@@ -7941,9 +9983,10 @@ def _run_self_service_request(payload: dict) -> None:
                     f"片名: {title}" if title else "",
                     f"网盘: {storage_label}" if storage_label != "不限" else "",
                     reason_text,
+                    *open_api_no_resource_diagnostics,
                     f"杜比: {dolby_label}" if dolby_preference != "any" else "",
                     f"分辨率: {resolution_label}" if resolution_preference else "",
-                ])
+                ], max_lines=10)
                 _record_result(False, detail=detail, resolved=False)
                 _append_self_service_log([f"[{ts}] [INFO] open_api stop_without_site_fallback query={query}"])
                 return
@@ -7971,12 +10014,19 @@ def _run_self_service_request(payload: dict) -> None:
                 open_api_local_rate_limit_per_minute=open_api_local_rate_limit,
             )
             if not interactive_resources:
+                filter_reason = ""
+                if filtered_out or unknown_storage_count:
+                    filter_reason = "原因: 候选资源被网盘筛选过滤"
                 detail = _build_self_service_detail([
                     f"片名: {title}" if title else "",
                     "模式: 高级交互",
                     f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    f"候选资源: {len(collected_resources)} 条" if collected_resources else "",
+                    f"已过滤已知非目标网盘: {filtered_out} 条" if filtered_out else "",
+                    f"待判定网盘已过滤: {unknown_storage_count} 条" if unknown_storage_count and storage_mode != "any" else "",
+                    filter_reason,
                     "说明: 未找到可展示的候选资源",
-                ])
+                ], max_lines=10)
                 _record_result(False, detail=detail, resolved=False)
                 _append_self_service_log([f"[{ts}] [WARN] interactive mode no resources query={query}"])
                 return
@@ -8084,11 +10134,16 @@ def _run_self_service_request(payload: dict) -> None:
 
         candidate_pool = []
         resources_sorted = _sort_hdhive_resources(collected_resources, resolution_preference=resolution_preference)
+        already_owned_count = 0
+        affordable_count = 0
+        over_threshold_count = 0
+        unknown_points_count = 0
         for item in resources_sorted:
             guess = _resource_guess_storage_mode(item)
             if guess and not _storage_guess_matches_mode(guess, storage_mode):
                 continue
-            if item.get("is_unlocked"):
+            if item.get("is_unlocked") or item.get("already_owned"):
+                already_owned_count += 1
                 candidate_pool.append(item)
         for item in resources_sorted:
             if item in candidate_pool:
@@ -8098,9 +10153,13 @@ def _run_self_service_request(payload: dict) -> None:
                 continue
             points = _resource_unlock_points(item)
             if points is None:
+                unknown_points_count += 1
                 continue
             if points <= unlock_threshold:
+                affordable_count += 1
                 candidate_pool.append(item)
+            else:
+                over_threshold_count += 1
 
         filtered_out_by_dolby = False
         if dolby_preference != "any" and candidate_pool:
@@ -8119,9 +10178,14 @@ def _run_self_service_request(payload: dict) -> None:
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
                 "说明: 杜比资源已排除" if filtered_out_by_dolby else "说明: 无可用/可解锁资源",
+                f"候选资源: {len(resources_sorted)} 条",
+                f"已拥有: {already_owned_count} 条" if already_owned_count else "",
+                f"可解锁(<=阈值{unlock_threshold}): {affordable_count} 条" if affordable_count else "",
+                f"超过积分阈值: {over_threshold_count} 条" if over_threshold_count else "",
+                f"积分未知: {unknown_points_count} 条" if unknown_points_count else "",
                 f"杜比: {dolby_label}" if dolby_preference != "any" else "",
                 f"分辨率: {resolution_label}" if resolution_preference else "",
-            ])
+            ], max_lines=12)
             _record_result(False, detail=detail, resolved=False)
             _append_self_service_log([f"[{ts}] [WARN] open_api no affordable resources query={query}"])
             return
@@ -8130,40 +10194,58 @@ def _run_self_service_request(payload: dict) -> None:
         picked_slug = ""
         picked_resp = None
         picked_full_url = ""
+        picked_fallback_note = ""
         filtered_count = 0
         fallback_non115 = None
+        unlock_failure_reasons = []
         for item in candidate_pool[:open_api_pick_limit]:
             slug = item.get("slug") or ""
-            if not slug:
+            unlock_resp = None
+            data = item if isinstance(item, dict) else {}
+            full_url = _build_hdhive_full_url(data) if isinstance(data, dict) else ""
+            if not slug and not full_url:
                 continue
-            unlock_resp = _hdhive_open_api_unlock(
-                base_url,
-                open_api_key,
-                slug,
-                local_rate_limit_per_minute=open_api_local_rate_limit,
-            )
-            if not unlock_resp.get("success"):
-                continue
-            data = unlock_resp.get("data") if isinstance(unlock_resp, dict) else {}
-            full_url = ""
-            if isinstance(data, dict):
-                full_url = data.get("full_url") or ""
-                if not full_url and data.get("url"):
-                    url = data.get("url")
-                    access_code = data.get("access_code")
-                    if access_code:
-                        sep = "&" if "?" in url else "?"
-                        full_url = f"{url}{sep}password={access_code}"
+            already_owned = bool(item.get("already_owned") or item.get("is_unlocked"))
+            if not full_url:
+                used_cookie_fallback = False
+                unlock_resp = _hdhive_open_api_unlock(
+                    base_url,
+                    open_api_key,
+                    slug,
+                    local_rate_limit_per_minute=open_api_local_rate_limit,
+                )
+                if not unlock_resp.get("success"):
+                    open_api_reason = _describe_hdhive_open_api_failure(unlock_resp)
+                    if _hdhive_open_api_failure_is_transient(unlock_resp):
+                        fallback_data, fallback_url, fallback_note = _try_cookie_unlock_fallback_for_slug(
+                            slug,
+                            reason=open_api_reason,
+                            resource_item=item,
+                        )
+                        if fallback_url:
+                            data = fallback_data or {}
+                            full_url = fallback_url
+                            picked_fallback_note = fallback_note
+                            used_cookie_fallback = True
+                            _append_self_service_log([f"[{ts}] [INFO] open_api search cookie_fallback success slug={slug}"])
+                        else:
+                            unlock_failure_reasons.extend([open_api_reason, fallback_note])
+                            _append_self_service_log([f"[{ts}] [WARN] open_api search cookie_fallback failed slug={slug} note={fallback_note[:120]}"])
+                            continue
                     else:
-                        full_url = url
+                        unlock_failure_reasons.append(open_api_reason)
+                        continue
+                if not used_cookie_fallback:
+                    data = unlock_resp.get("data") if isinstance(unlock_resp, dict) else {}
+                    full_url = _build_hdhive_full_url(data) if isinstance(data, dict) else ""
             if full_url and not _match_storage_mode(full_url, storage_mode):
                 filtered_count += 1
                 continue
             if storage_mode == "any" and full_url and not _is_115_url(full_url):
                 if fallback_non115 is None:
-                    fallback_non115 = (item, slug, unlock_resp, full_url)
+                    fallback_non115 = (data, slug, unlock_resp, full_url)
                 continue
-            picked = item
+            picked = data
             picked_slug = slug
             picked_resp = unlock_resp
             picked_full_url = full_url
@@ -8171,23 +10253,37 @@ def _run_self_service_request(payload: dict) -> None:
 
         if not picked and fallback_non115:
             picked, picked_slug, picked_resp, picked_full_url = fallback_non115
+            picked_fallback_note = ""
 
         if not picked:
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
                 "说明: 未找到可用资源或被过滤",
+                f"候选资源: {len(candidate_pool)} 条",
+                f"非目标网盘过滤: {filtered_count} 条" if filtered_count else "",
+                *_dedupe_detail_lines(unlock_failure_reasons, max_items=3),
                 f"分辨率: {resolution_label}" if resolution_preference else "",
-            ])
+            ], max_lines=10)
             _record_result(False, detail=detail, resolved=False)
             _append_self_service_log([f"[{ts}] [WARN] open_api no usable resources query={query} filtered={filtered_count}"])
             return
 
+        if picked_slug and picked_full_url:
+            _remember_hdhive_cached_unlocked_url(
+                picked_slug,
+                picked_full_url,
+                requested_seasons=requested_seasons or _extract_season_candidates(_resource_title(picked)),
+                title=_resource_title(picked),
+                episode_hint_text=" ".join(part for part in (_resource_title(picked), title, query, season_label) if part),
+            )
         transfer_ok, transfer_note = _try_115_share_transfer(picked_full_url, payload)
+        picked_source_label = "PanSou 搜索" if isinstance(picked, dict) and str(picked.get("provider") or "").lower() == "pansou" else "Open API 搜索"
         detail = _build_self_service_detail([
             f"片名: {title}" if title else "",
             f"网盘: {storage_label}" if storage_label != "不限" else "",
-            "来源: Open API 搜索",
+            f"来源: {picked_source_label}",
+            f"兜底: {picked_fallback_note}" if picked_fallback_note else "",
             f"资源: {_format_resource_line(picked)}" if picked else "",
             f"链接: {picked_full_url}" if picked_full_url else "",
             f"入库: {transfer_note}" if transfer_note else "",
@@ -8316,6 +10412,8 @@ def _run_self_service_request(payload: dict) -> None:
                 max_items=max_results,
             )
     if not candidates:
+        if pansou_resources and _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
+            return
         if season_strict and requested_seasons:
             reason, hint = _build_season_miss_reason(requested_seasons)
             if hint:
@@ -8465,6 +10563,26 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         cfg.update(raw_cfg)
 
     cfg["enabled"] = bool(cfg.get("enabled", False))
+    provider = str(cfg.get("resource_provider") or "self_service").strip().lower()
+    provider_aliases = {
+        "inherit": "self_service",
+        "default": "self_service",
+        "follow": "self_service",
+        "self": "self_service",
+        "self_service": "self_service",
+        "自助": "self_service",
+        "跟随自助": "self_service",
+        "hdhive": "hdhive",
+        "hive": "hdhive",
+        "影巢": "hdhive",
+        "pansou": "pansou",
+        "pan_sou": "pansou",
+        "盘搜": "pansou",
+        "all": "all",
+        "both": "all",
+        "全部": "all",
+    }
+    cfg["resource_provider"] = provider_aliases.get(provider, "self_service")
     cfg["base_url"] = str(cfg.get("base_url") or "").strip().rstrip("/")
     cfg["api_key"] = str(cfg.get("api_key") or "").strip()
     cfg["user_id"] = str(cfg.get("user_id") or "").strip()
@@ -8472,6 +10590,13 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     cfg["auto_sync_cron_expr"] = _normalize_cron_expr(str(cfg.get("auto_sync_cron_expr") or ""))
     cfg["notify_user_ids"] = str(cfg.get("notify_user_ids") or "").strip()
     cfg["ignore_list"] = str(cfg.get("ignore_list") or "").strip()
+    cfg["delete_access_token"] = str(cfg.get("delete_access_token") or "").strip()
+    cfg["delete_user_id"] = str(cfg.get("delete_user_id") or "").strip()
+    cfg["delete_user_name"] = str(cfg.get("delete_user_name") or "").strip()
+    cfg["duplicate_source_rules"] = _normalize_emby_duplicate_source_rules(
+        cfg.get("duplicate_source_rules"),
+        use_defaults=not (isinstance(raw_cfg, dict) and "duplicate_source_rules" in raw_cfg),
+    )
 
     only_aired_raw = cfg.get("only_aired", True)
     if isinstance(only_aired_raw, str):
@@ -8536,6 +10661,64 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         cfg["auto_sync_interval_minutes"] = 360
     cfg["auto_sync_interval_minutes"] = max(1, min(cfg["auto_sync_interval_minutes"], 24 * 60))
     return cfg
+
+
+def _normalize_emby_duplicate_source_rules(raw, *, use_defaults: bool = True) -> list:
+    default_rules = [
+        {"label": "115", "path": "/CloudNAS/115open/"},
+        {"label": "123", "path": "/CloudNAS/123云盘/"},
+        {"label": "光鸭", "path": "/CloudNAS/guangya/"},
+    ]
+    if raw is None:
+        candidates = default_rules if use_defaults else []
+    elif isinstance(raw, str):
+        candidates = []
+        for line in raw.splitlines():
+            text = str(line or "").strip()
+            if not text:
+                continue
+            if "=" in text:
+                label, path = text.split("=", 1)
+            elif "|" in text:
+                label, path = text.split("|", 1)
+            else:
+                label, path = text.rstrip("/").rsplit("/", 1) if "/" in text.rstrip("/") else (text, text)
+            candidates.append({"label": label, "path": path})
+    elif isinstance(raw, (list, tuple)):
+        candidates = list(raw)
+    else:
+        candidates = []
+
+    rules = []
+    seen = set()
+    for idx, item in enumerate(candidates):
+        if isinstance(item, dict):
+            label = str(item.get("label") or "").strip()
+            path = str(item.get("path") or "").strip()
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            label = str(item[0] or "").strip()
+            path = str(item[1] or "").strip()
+        else:
+            continue
+        if not path:
+            continue
+        normalized_path = path.replace("\\", "/")
+        if not normalized_path.endswith("/"):
+            normalized_path += "/"
+        key = normalized_path.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        rules.append({
+            "label": label or f"来源 {idx + 1}",
+            "path": normalized_path,
+        })
+    return rules
+
+
+def _emby_duplicate_source_rules_text(rules) -> str:
+    normalized = _normalize_emby_duplicate_source_rules(rules, use_defaults=False)
+    return "\n".join(f"{rule['label']}={rule['path']}" for rule in normalized)
 
 
 def _parse_emby_library_ids(raw) -> list:
@@ -9006,7 +11189,7 @@ def _emby_request_json(
     *,
     params: Optional[dict] = None,
     timeout: int = 20,
-) -> Tuple[bool, Optional[dict], str]:
+) -> Tuple[bool, Optional[object], str]:
     base = str(base_url or "").strip().rstrip("/")
     token = str(api_key or "").strip()
     normalized_path = "/" + str(path or "").strip().lstrip("/")
@@ -9064,11 +11247,80 @@ def _emby_request_json(
             payload = resp.json()
         except Exception:
             return False, None, "Emby 响应不是 JSON"
-        if isinstance(payload, dict):
+        if isinstance(payload, (dict, list)):
             return True, payload, ""
         return False, None, "Emby 响应格式异常"
 
     return False, None, last_error or "Emby 请求失败"
+
+
+_EMBY_SHORT_CACHE = {}
+_EMBY_SHORT_CACHE_LOCK = threading.Lock()
+
+
+def _emby_cache_token_sig(api_key: str) -> str:
+    token = str(api_key or "").strip()
+    if not token:
+        return ""
+    return hashlib.sha1(token.encode("utf-8", errors="ignore")).hexdigest()[:12]
+
+
+def _emby_ttl_cache_get(key, ttl_seconds: int):
+    if ttl_seconds <= 0:
+        return None
+    now = time.time()
+    with _EMBY_SHORT_CACHE_LOCK:
+        entry = _EMBY_SHORT_CACHE.get(key)
+        if not entry:
+            return None
+        created_at, value = entry
+        if now - created_at > ttl_seconds:
+            _EMBY_SHORT_CACHE.pop(key, None)
+            return None
+        return copy.deepcopy(value)
+
+
+def _emby_ttl_cache_set(key, value) -> None:
+    with _EMBY_SHORT_CACHE_LOCK:
+        if len(_EMBY_SHORT_CACHE) > 256:
+            oldest_keys = sorted(
+                _EMBY_SHORT_CACHE,
+                key=lambda item: _EMBY_SHORT_CACHE[item][0],
+            )[:64]
+            for old_key in oldest_keys:
+                _EMBY_SHORT_CACHE.pop(old_key, None)
+        _EMBY_SHORT_CACHE[key] = (time.time(), copy.deepcopy(value))
+
+
+def _emby_request_json_cached(
+    base_url: str,
+    api_key: str,
+    path: str,
+    *,
+    params: Optional[dict] = None,
+    timeout: int = 20,
+    ttl_seconds: int = 30,
+) -> Tuple[bool, Optional[object], str]:
+    base = str(base_url or "").strip().rstrip("/")
+    normalized_path = "/" + str(path or "").strip().lstrip("/")
+    try:
+        params_sig = json.dumps(params or {}, sort_keys=True, ensure_ascii=False, default=str)
+    except Exception:
+        params_sig = repr(sorted((params or {}).items()))
+    cache_key = ("emby-json", base, _emby_cache_token_sig(api_key), normalized_path, params_sig)
+    cached = _emby_ttl_cache_get(cache_key, ttl_seconds)
+    if cached is not None:
+        return True, cached, ""
+    ok, payload, err = _emby_request_json(
+        base_url,
+        api_key,
+        path,
+        params=params,
+        timeout=timeout,
+    )
+    if ok and isinstance(payload, (dict, list)):
+        _emby_ttl_cache_set(cache_key, payload)
+    return ok, payload, err
 
 
 def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = "") -> Tuple[str, str]:
@@ -9076,7 +11328,14 @@ def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = 
     if preferred:
         return preferred, ""
 
-    ok, payload, err = _emby_request_json(base_url, api_key, "/Users/Query", params={"Limit": "50"}, timeout=20)
+    ok, payload, err = _emby_request_json_cached(
+        base_url,
+        api_key,
+        "/Users/Query",
+        params={"Limit": "50"},
+        timeout=20,
+        ttl_seconds=60,
+    )
     if not ok or not isinstance(payload, dict):
         return "", err or "获取 Emby 用户失败"
     items = payload.get("Items")
@@ -9101,6 +11360,1879 @@ def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = 
     if not resolved:
         return "", "未找到可用 Emby 用户 ID"
     return resolved, ""
+
+
+def _emby_version_group_key(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    item_type = str(item.get("Type") or "").strip().lower()
+    if item_type == "episode":
+        series_id = str(item.get("SeriesId") or "").strip()
+        series_name = _normalize_title_for_match(str(item.get("SeriesName") or ""))
+        season = _coerce_season_int(item.get("ParentIndexNumber")) or 0
+        episode = _coerce_episode_int(item.get("IndexNumber")) or 0
+        if (series_id or series_name) and season > 0 and episode > 0:
+            series_key = series_id or series_name
+            return f"episode:{series_key}:s{season:02d}:e{episode:03d}"
+
+    provider_ids = item.get("ProviderIds") if isinstance(item.get("ProviderIds"), dict) else {}
+    for provider in ("Tmdb", "TMDB", "TheMovieDb", "Imdb", "IMDb", "Tvdb", "TVDB"):
+        value = str(provider_ids.get(provider) or "").strip()
+        if value:
+            return f"{item_type}:provider:{provider.lower()}:{value.lower()}"
+    name_key = _normalize_title_for_match(str(item.get("Name") or ""))
+    year = str(item.get("ProductionYear") or "").strip()
+    if not name_key:
+        return ""
+    return f"{item_type}:title:{name_key}:{year}"
+
+
+def _emby_media_source_paths(item: dict) -> list:
+    paths = []
+    seen = set()
+    if not isinstance(item, dict):
+        return paths
+    sources = item.get("MediaSources")
+    if isinstance(sources, list):
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            source_path = str(source.get("Path") or "").strip()
+            if not source_path or source_path in seen:
+                continue
+            seen.add(source_path)
+            paths.append(source_path)
+    if not paths:
+        direct_path = str(item.get("Path") or "").strip()
+        if direct_path:
+            paths.append(direct_path)
+    return paths
+
+
+def _emby_split_media_sources(item: dict) -> list:
+    if not isinstance(item, dict):
+        return []
+    sources = item.get("MediaSources")
+    if not isinstance(sources, list):
+        return []
+    result = []
+    seen = set()
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        source_id = str(source.get("Id") or "").strip()
+        source_path = str(source.get("Path") or "").strip()
+        key = source_id or source_path
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        result.append(source)
+    return result
+
+
+def _format_bytes_human(value) -> str:
+    try:
+        size = float(value or 0)
+    except Exception:
+        size = 0
+    if size <= 0:
+        return ""
+    units = ("B", "KB", "MB", "GB", "TB")
+    idx = 0
+    while size >= 1024 and idx < len(units) - 1:
+        size /= 1024
+        idx += 1
+    if idx == 0:
+        return f"{int(size)} {units[idx]}"
+    return f"{size:.1f} {units[idx]}"
+
+
+def _format_bitrate_human(value) -> str:
+    try:
+        bitrate = float(value or 0)
+    except Exception:
+        bitrate = 0
+    if bitrate <= 0:
+        return ""
+    if bitrate >= 1_000_000:
+        return f"{bitrate / 1_000_000:.1f} Mbps"
+    if bitrate >= 1_000:
+        return f"{bitrate / 1_000:.0f} Kbps"
+    return f"{int(bitrate)} bps"
+
+
+def _emby_pick_stream(source: dict, stream_type: str) -> dict:
+    streams = source.get("MediaStreams") if isinstance(source, dict) else None
+    if not isinstance(streams, list):
+        return {}
+    target = str(stream_type or "").strip().lower()
+    for stream in streams:
+        if not isinstance(stream, dict):
+            continue
+        if str(stream.get("Type") or "").strip().lower() == target and bool(stream.get("IsDefault")):
+            return stream
+    for stream in streams:
+        if not isinstance(stream, dict):
+            continue
+        if str(stream.get("Type") or "").strip().lower() == target:
+            return stream
+    return {}
+
+
+def _emby_video_flags(source: dict, video_stream: dict, audio_stream: dict) -> list:
+    flags = []
+    text = " ".join(
+        str(value or "")
+        for value in (
+            source.get("Name") if isinstance(source, dict) else "",
+            source.get("Container") if isinstance(source, dict) else "",
+            video_stream.get("DisplayTitle") if isinstance(video_stream, dict) else "",
+            video_stream.get("VideoRange") if isinstance(video_stream, dict) else "",
+            video_stream.get("VideoRangeType") if isinstance(video_stream, dict) else "",
+            video_stream.get("Profile") if isinstance(video_stream, dict) else "",
+            audio_stream.get("DisplayTitle") if isinstance(audio_stream, dict) else "",
+            audio_stream.get("Profile") if isinstance(audio_stream, dict) else "",
+            audio_stream.get("Codec") if isinstance(audio_stream, dict) else "",
+        )
+    ).lower()
+    if "dolby vision" in text or "dovi" in text or "dvhe" in text:
+        flags.append("Dolby Vision")
+    if "hdr10+" in text:
+        flags.append("HDR10+")
+    elif "hdr" in text:
+        flags.append("HDR")
+    if "truehd" in text or "atmos" in text:
+        flags.append("Dolby Atmos")
+    elif "dts:x" in text or "dtsx" in text:
+        flags.append("DTS:X")
+    return flags
+
+
+def _emby_media_source_details(item: dict) -> list:
+    if not isinstance(item, dict):
+        return []
+    additional_parts = item.get("__additional_parts")
+    if isinstance(additional_parts, list) and additional_parts:
+        details = []
+
+        def _append_item_version(version_item: dict, idx: int, is_primary: bool) -> None:
+            if not isinstance(version_item, dict):
+                return
+            source_details = _emby_media_source_details({k: v for k, v in version_item.items() if k != "__additional_parts"})
+            if source_details:
+                detail = dict(source_details[0])
+            else:
+                detail = {
+                    "id": "",
+                    "name": str(version_item.get("Name") or f"版本 {idx + 1}").strip(),
+                    "path": str(version_item.get("Path") or "").strip(),
+                    "resolution": "",
+                    "video_codec": "",
+                    "audio_codec": "",
+                    "audio_channels": "",
+                    "container": str(version_item.get("Container") or "").strip(),
+                    "size": _format_bytes_human(version_item.get("Size")),
+                    "bitrate": _format_bitrate_human(version_item.get("Bitrate")),
+                    "flags": [],
+                    "is_primary": is_primary,
+                }
+            detail["name"] = str(version_item.get("Name") or detail.get("name") or f"版本 {idx + 1}").strip()
+            detail["is_primary"] = is_primary
+            detail["action"] = "item"
+            detail["item_id"] = str(version_item.get("Id") or "").strip()
+            detail["source_id"] = detail.get("id") or ""
+            details.append(detail)
+
+        _append_item_version(item, 0, True)
+        for idx, part in enumerate(additional_parts, start=1):
+            _append_item_version(part, idx, False)
+        return details
+
+    sources = _emby_split_media_sources(item)
+    if not sources:
+        direct_path = str(item.get("Path") or "").strip()
+        if not direct_path:
+            return []
+        return [{
+            "id": "",
+            "name": "默认版本",
+            "path": direct_path,
+            "resolution": "",
+            "video_codec": "",
+            "audio_codec": "",
+            "audio_channels": "",
+            "container": "",
+            "size": "",
+            "bitrate": "",
+            "flags": [],
+            "is_primary": True,
+            "action": "none",
+            "item_id": str(item.get("Id") or "").strip(),
+            "source_id": "",
+        }]
+
+    details = []
+    for idx, source in enumerate(sources):
+        if not isinstance(source, dict):
+            continue
+        video = _emby_pick_stream(source, "Video")
+        audio = _emby_pick_stream(source, "Audio")
+        width = video.get("Width") if isinstance(video, dict) else None
+        height = video.get("Height") if isinstance(video, dict) else None
+        resolution = f"{width}x{height}" if width and height else str(video.get("DisplayTitle") or "").strip()
+        audio_channels = (
+            str(audio.get("ChannelLayout") or "").strip()
+            or (f"{audio.get('Channels')}ch" if audio.get("Channels") else "")
+        )
+        source_name = str(source.get("Name") or source.get("Id") or "").strip()
+        details.append({
+            "id": str(source.get("Id") or "").strip(),
+            "name": source_name or f"版本 {idx + 1}",
+            "path": str(source.get("Path") or "").strip(),
+            "resolution": resolution,
+            "video_codec": str(video.get("Codec") or "").strip().upper(),
+            "audio_codec": str(audio.get("Codec") or "").strip().upper(),
+            "audio_channels": audio_channels,
+            "container": str(source.get("Container") or "").strip(),
+            "size": _format_bytes_human(source.get("Size")),
+            "bitrate": _format_bitrate_human(source.get("Bitrate")),
+            "flags": _emby_video_flags(source, video, audio),
+            "is_primary": idx == 0,
+            "action": "item",
+            "item_id": str(item.get("Id") or "").strip(),
+            "source_id": str(source.get("Id") or "").strip(),
+        })
+    return details
+
+
+def _emby_media_display_path(item: dict) -> str:
+    paths = _emby_media_source_paths(item)
+    return paths[0] if paths else ""
+
+
+def _emby_version_count(item: dict) -> int:
+    additional_parts = item.get("__additional_parts") if isinstance(item, dict) else None
+    if isinstance(additional_parts, list) and additional_parts:
+        return 1 + len([part for part in additional_parts if isinstance(part, dict)])
+    return max(1, len(_emby_split_media_sources(item)))
+
+
+def _emby_is_strm_path(path: str) -> bool:
+    normalized = str(path or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
+    return normalized.endswith(".strm")
+
+
+def _emby_detail_is_strm(detail: dict) -> bool:
+    if not isinstance(detail, dict):
+        return False
+    if _emby_is_strm_path(detail.get("path") or ""):
+        return True
+    container = str(detail.get("container") or "").strip().lower()
+    if container == "strm":
+        return True
+    name = str(detail.get("name") or "").strip().lower()
+    return name.endswith(".strm") or name == "strm"
+
+
+def _emby_path_stem_key(path: str) -> str:
+    normalized = str(path or "").strip().replace("\\", "/")
+    normalized = normalized.split("?", 1)[0].split("#", 1)[0].rstrip()
+    if not normalized:
+        return ""
+    slash_idx = normalized.rfind("/")
+    dot_idx = normalized.rfind(".")
+    if dot_idx > slash_idx:
+        normalized = normalized[:dot_idx]
+    return normalized.rstrip("/").lower()
+
+
+def _emby_path_dir_and_stem(path: str) -> tuple[str, str]:
+    normalized = str(path or "").strip().replace("\\", "/")
+    normalized = normalized.split("?", 1)[0].split("#", 1)[0].rstrip()
+    if not normalized:
+        return "", ""
+    slash_idx = normalized.rfind("/")
+    directory = normalized[:slash_idx].rstrip("/").lower() if slash_idx >= 0 else ""
+    filename = normalized[slash_idx + 1:] if slash_idx >= 0 else normalized
+    dot_idx = filename.rfind(".")
+    stem = filename[:dot_idx] if dot_idx > 0 else filename
+    return directory, stem.strip().lower()
+
+
+def _emby_detail_has_media_traits(detail: dict) -> bool:
+    if not isinstance(detail, dict):
+        return False
+    for key in ("resolution", "video_codec", "audio_codec", "size", "bitrate"):
+        if str(detail.get(key) or "").strip():
+            return True
+    flags = detail.get("flags")
+    return isinstance(flags, list) and bool(flags)
+
+
+def _emby_collapse_strm_proxy_versions(details: list) -> list:
+    source_details = [detail for detail in (details or []) if isinstance(detail, dict)]
+    if len(source_details) < 2:
+        return source_details
+
+    strm_stem_keys = set()
+    physical_stem_keys = set()
+    for detail in source_details:
+        path = str(detail.get("path") or "").strip()
+        directory, stem = _emby_path_dir_and_stem(path)
+        if not directory or not stem:
+            continue
+        key = (directory, stem)
+        if _emby_detail_is_strm(detail):
+            strm_stem_keys.add(key)
+        else:
+            physical_stem_keys.add(key)
+    proxy_stem_keys = strm_stem_keys & physical_stem_keys
+    if proxy_stem_keys:
+        source_details = [
+            detail for detail in source_details
+            if not (
+                _emby_detail_is_strm(detail)
+                and _emby_path_dir_and_stem(detail.get("path") or "") in proxy_stem_keys
+            )
+        ]
+        if len(source_details) < 2:
+            return source_details
+
+    physical_item_ids = {
+        str(detail.get("item_id") or "").strip()
+        for detail in source_details
+        if str(detail.get("item_id") or "").strip()
+        and not _emby_detail_is_strm(detail)
+    }
+    if physical_item_ids:
+        source_details = [
+            detail for detail in source_details
+            if not (
+                _emby_detail_is_strm(detail)
+                and str(detail.get("item_id") or "").strip() in physical_item_ids
+                and not _emby_detail_has_media_traits(detail)
+            )
+        ]
+        if len(source_details) < 2:
+            return source_details
+
+    grouped = {}
+    passthrough = []
+    for detail in source_details:
+        path = str(detail.get("path") or "").strip()
+        key = _emby_path_stem_key(path)
+        if not key:
+            passthrough.append(detail)
+            continue
+        grouped.setdefault(key, []).append(detail)
+
+    collapsed = []
+    for key, group in grouped.items():
+        if len(group) >= 2 and any(_emby_detail_is_strm(item) for item in group):
+            physical = [item for item in group if not _emby_detail_is_strm(item)]
+            collapsed.append(physical[0] if physical else group[0])
+        else:
+            collapsed.extend(group)
+    collapsed.extend(passthrough)
+    return collapsed
+
+
+def _emby_media_version_title(item: dict) -> str:
+    if not isinstance(item, dict):
+        return "未命名媒体"
+    item_type = str(item.get("Type") or "").strip()
+    name = str(item.get("Name") or "").strip() or "未命名媒体"
+    if item_type == "Episode":
+        series_name = str(item.get("SeriesName") or "").strip()
+        season = _coerce_season_int(item.get("ParentIndexNumber")) or 0
+        episode = _coerce_episode_int(item.get("IndexNumber")) or 0
+        if series_name and season > 0 and episode > 0:
+            return f"{series_name} S{season:02d}E{episode:02d} {name}"
+    return name
+
+
+def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "") -> Tuple[list, str]:
+    candidates = [
+        ("/Library/MediaFolders", {}),
+    ]
+    uid = str(user_id or "").strip()
+    if uid:
+        candidates.append((f"/Users/{quote(uid, safe='')}/Views", {}))
+
+    last_err = ""
+    seen = set()
+    libraries = []
+    for path, params in candidates:
+        ok, payload, err = _emby_request_json_cached(
+            base_url,
+            api_key,
+            path,
+            params=params,
+            timeout=20,
+            ttl_seconds=60,
+        )
+        if not ok or not isinstance(payload, dict):
+            last_err = err or "媒体库列表查询失败"
+            continue
+        items = payload.get("Items")
+        if not isinstance(items, list):
+            last_err = "媒体库列表格式异常"
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            library_id = str(item.get("Id") or "").strip()
+            if not library_id or library_id in seen:
+                continue
+            seen.add(library_id)
+            libraries.append({
+                "id": library_id,
+                "name": str(item.get("Name") or library_id).strip(),
+                "type": str(item.get("CollectionType") or item.get("Type") or "").strip(),
+            })
+        if libraries:
+            return libraries, ""
+    return libraries, last_err
+
+
+def _emby_fetch_media_items_for_dedupe(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    library_ids: list,
+    limit_total: int = 12000,
+) -> Tuple[list, str]:
+    items_out = []
+    seen_ids = set()
+    errors = []
+    page_size = 200
+    max_total = max(100, min(int(limit_total or 12000), 50000))
+    parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
+    user_path = f"/Users/{quote(str(user_id or '').strip(), safe='')}/Items"
+    started_at = time.time()
+    max_scan_seconds = 95
+
+    def _fetch_parent(parent_id: str, per_parent_limit: int) -> tuple[list, list]:
+        parent_items = []
+        parent_errors = []
+        parent_seen = set()
+        start_index = 0
+        while len(parent_items) < per_parent_limit:
+            if time.time() - started_at > max_scan_seconds:
+                parent_errors.append(f"媒体列表扫描超过 {max_scan_seconds} 秒，已提前返回部分结果")
+                break
+            params = {
+                "Recursive": "true",
+                "IncludeItemTypes": "Movie,Episode",
+                "Fields": "Path,ProviderIds,ProductionYear,DateCreated,MediaSources,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber",
+                "SortBy": "SeriesName,ParentIndexNumber,IndexNumber,SortName",
+                "SortOrder": "Ascending",
+                "Limit": str(min(page_size, per_parent_limit - len(parent_items))),
+                "StartIndex": str(start_index),
+            }
+            if parent_id:
+                params["ParentId"] = parent_id
+            ok, payload, err = _emby_request_json(base_url, api_key, user_path, params=params, timeout=20)
+            if not ok or not isinstance(payload, dict):
+                parent_errors.append(err or "媒体列表查询失败")
+                break
+            page_items = payload.get("Items")
+            if not isinstance(page_items, list) or not page_items:
+                break
+            for item in page_items:
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get("Id") or "").strip()
+                if not item_id or item_id in parent_seen:
+                    continue
+                parent_seen.add(item_id)
+                parent_items.append(item)
+                if len(parent_items) >= per_parent_limit:
+                    break
+            total = int(payload.get("TotalRecordCount") or 0)
+            start_index += len(page_items)
+            if len(page_items) < page_size or (total and start_index >= total):
+                break
+        return parent_items, parent_errors
+
+    per_parent_limit = max(page_size, min(max_total, (max_total // max(1, len(parent_ids))) + page_size))
+    if len(parent_ids) <= 1:
+        parent_results = [_fetch_parent(parent_ids[0], max_total)]
+    else:
+        parent_results = []
+        max_workers = min(6, len(parent_ids))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_map = {
+                executor.submit(_fetch_parent, parent_id, per_parent_limit): parent_id
+                for parent_id in parent_ids
+            }
+            try:
+                for future in as_completed(future_map, timeout=max_scan_seconds + 10):
+                    try:
+                        parent_results.append(future.result())
+                    except Exception as e:
+                        errors.append(f"{future_map[future] or '全部库'}: {type(e).__name__}: {e}")
+            except FuturesTimeoutError:
+                errors.append(f"媒体库并发扫描超过 {max_scan_seconds} 秒，已提前返回部分结果")
+                for future in future_map:
+                    future.cancel()
+
+    for parent_items, parent_errors in parent_results:
+        errors.extend(parent_errors)
+        for item in parent_items:
+            item_id = str((item or {}).get("Id") or "").strip()
+            if not item_id or item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            items_out.append(item)
+            if len(items_out) >= max_total:
+                break
+        if len(items_out) >= max_total:
+            break
+    if len(items_out) >= max_total:
+        errors.append(f"媒体条目超过 {max_total} 个，已提前停止；建议选择具体媒体库或年份")
+    return items_out, "；".join([e for e in errors if e])
+
+
+def _emby_fetch_series_for_dedupe(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    library_ids: list,
+    limit_total: int = 10000,
+) -> Tuple[list, str]:
+    series_out = []
+    seen_ids = set()
+    errors = []
+    page_size = 200
+    max_total = max(100, min(int(limit_total or 10000), 50000))
+    parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
+    user_path = f"/Users/{quote(str(user_id or '').strip(), safe='')}/Items"
+    for parent_id in parent_ids:
+        start_index = 0
+        while len(series_out) < max_total:
+            params = {
+                "Recursive": "true",
+                "IncludeItemTypes": "Series",
+                "Fields": "ProductionYear",
+                "SortBy": "SortName",
+                "SortOrder": "Ascending",
+                "Limit": str(min(page_size, max_total - len(series_out))),
+                "StartIndex": str(start_index),
+            }
+            if parent_id:
+                params["ParentId"] = parent_id
+            ok, payload, err = _emby_request_json(base_url, api_key, user_path, params=params, timeout=30)
+            if not ok or not isinstance(payload, dict):
+                errors.append(err or "剧集列表查询失败")
+                break
+            page_items = payload.get("Items")
+            if not isinstance(page_items, list) or not page_items:
+                break
+            for item in page_items:
+                if not isinstance(item, dict):
+                    continue
+                sid = str(item.get("Id") or "").strip()
+                if not sid or sid in seen_ids:
+                    continue
+                seen_ids.add(sid)
+                series_out.append(item)
+                if len(series_out) >= max_total:
+                    break
+            total = int(payload.get("TotalRecordCount") or 0)
+            start_index += len(page_items)
+            if len(page_items) < page_size or (total and start_index >= total):
+                break
+        if len(series_out) >= max_total:
+            break
+    return series_out, "；".join([e for e in errors if e])
+
+
+def _emby_fetch_episodes_for_series_versions(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    series_id: str,
+) -> Tuple[list, str]:
+    uid = str(user_id or "").strip()
+    sid = str(series_id or "").strip()
+    if not uid or not sid:
+        return [], "缺少用户 ID 或剧集 ID"
+    path = f"/Shows/{quote(sid, safe='')}/Episodes"
+    params = {
+        "UserId": uid,
+        "Fields": "Path,ProviderIds,ProductionYear,DateCreated,MediaSources,MediaStreams,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber",
+    }
+    ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=40)
+    if ok and isinstance(payload, dict):
+        items = payload.get("Items")
+        if isinstance(items, list):
+            return [item for item in items if isinstance(item, dict)], ""
+        return [], "剧集分集列表格式异常"
+    return [], err or "剧集分集查询失败"
+
+
+def _emby_expand_series_episodes_for_versions(base_url: str, api_key: str, user_id: str, series_items: list) -> Tuple[list, str]:
+    source_items = [item for item in (series_items or []) if isinstance(item, dict) and str(item.get("Id") or "").strip()]
+    if not source_items:
+        return [], ""
+    all_episodes = []
+    errors = []
+    max_workers = min(6, max(1, len(source_items)))
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_map = {
+            executor.submit(
+                _emby_fetch_episodes_for_series_versions,
+                base_url,
+                api_key,
+                user_id,
+                str(item.get("Id") or "").strip(),
+            ): item
+            for item in source_items
+        }
+        for future in as_completed(future_map):
+            series = future_map[future]
+            try:
+                episodes, err = future.result()
+            except Exception as e:
+                episodes, err = [], f"{type(e).__name__}: {e}"
+            all_episodes.extend(episodes or [])
+            if err and len(errors) < 5:
+                errors.append(f"{series.get('Name') or series.get('Id')}: {err}")
+    if errors:
+        return all_episodes, "部分剧集分集获取失败：" + "；".join(errors)
+    return all_episodes, ""
+
+
+def _emby_fetch_item_detail_for_versions(base_url: str, api_key: str, user_id: str, item_id: str) -> Tuple[dict, str]:
+    uid = str(user_id or "").strip()
+    iid = str(item_id or "").strip()
+    if not uid or not iid:
+        return {}, "缺少用户 ID 或媒体 ID"
+    path = f"/Users/{quote(uid, safe='')}/Items/{quote(iid, safe='')}"
+    params = {
+        "Fields": "Path,ProviderIds,ProductionYear,DateCreated,MediaSources,MediaStreams,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber",
+    }
+    ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=20)
+    if ok and isinstance(payload, dict):
+        return payload, ""
+    return {}, err or "媒体详情查询失败"
+
+
+def _emby_fetch_additional_parts_for_versions(base_url: str, api_key: str, user_id: str, item_id: str) -> Tuple[list, str]:
+    uid = str(user_id or "").strip()
+    iid = str(item_id or "").strip()
+    if not uid or not iid:
+        return [], "缺少用户 ID 或媒体 ID"
+    params = {
+        "UserId": uid,
+        "Fields": "Path,ProviderIds,ProductionYear,DateCreated,MediaSources,MediaStreams,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber",
+    }
+    candidate_paths = [
+        f"/Videos/{quote(iid, safe='')}/AdditionalParts",
+        f"/Users/{quote(uid, safe='')}/Items/{quote(iid, safe='')}/AdditionalParts",
+    ]
+    last_err = ""
+    for path in candidate_paths:
+        ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=25)
+        if not ok or not isinstance(payload, dict):
+            last_err = err or "拆分版本查询失败"
+            continue
+        items = payload.get("Items")
+        if isinstance(items, list):
+            return [item for item in items if isinstance(item, dict)], ""
+        return [], "拆分版本列表格式异常"
+    return [], last_err
+
+
+def _emby_enrich_items_with_version_details(base_url: str, api_key: str, user_id: str, items: list) -> Tuple[list, str]:
+    source_items = [item for item in (items or []) if isinstance(item, dict) and str(item.get("Id") or "").strip()]
+    if not source_items:
+        return [], ""
+
+    enriched_by_id = {}
+    errors = []
+    max_enrich_items = 2500
+    truncated = len(source_items) > max_enrich_items
+    if truncated:
+        source_items = source_items[:max_enrich_items]
+    max_workers = min(8, max(1, len(source_items)))
+    deadline = time.time() + 110
+    executor = ThreadPoolExecutor(max_workers=max_workers)
+    timed_out = False
+    try:
+        future_map = {
+            executor.submit(
+                _emby_fetch_item_detail_for_versions,
+                base_url,
+                api_key,
+                user_id,
+                str(item.get("Id") or "").strip(),
+            ): item
+            for item in source_items
+        }
+        for future in as_completed(future_map, timeout=115):
+            original = future_map[future]
+            item_id = str(original.get("Id") or "").strip()
+            try:
+                detail, err = future.result()
+            except Exception as e:
+                detail, err = {}, f"{type(e).__name__}: {e}"
+            if detail:
+                additional_parts, parts_err = _emby_fetch_additional_parts_for_versions(
+                    base_url,
+                    api_key,
+                    user_id,
+                    item_id,
+                )
+                merged = dict(original)
+                merged.update(detail)
+                if additional_parts:
+                    merged["__additional_parts"] = additional_parts
+                enriched_by_id[item_id] = merged
+                if parts_err and len(errors) < 5:
+                    errors.append(f"{merged.get('Name') or item_id}: {parts_err}")
+            else:
+                enriched_by_id[item_id] = original
+                if err and len(errors) < 5:
+                    errors.append(f"{original.get('Name') or item_id}: {err}")
+            if time.time() > deadline:
+                timed_out = True
+                break
+    except FuturesTimeoutError:
+        timed_out = True
+    finally:
+        executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
+    if timed_out:
+        errors.append("详情补全超过 110 秒，已提前返回部分结果")
+
+    enriched = []
+    for item in source_items:
+        item_id = str(item.get("Id") or "").strip()
+        enriched.append(enriched_by_id.get(item_id) or item)
+    if truncated:
+        errors.append(f"候选媒体过多，仅补全前 {max_enrich_items} 个；建议先按媒体库或年份缩小范围")
+    if errors:
+        return enriched, "部分媒体详情获取失败：" + "；".join(errors)
+    return enriched, ""
+
+
+def _emby_library_ids_by_type(libraries: list, selected_ids: list, wanted_types: set) -> list:
+    selected = set(str(v or "").strip() for v in (selected_ids or []) if str(v or "").strip())
+    result = []
+    seen = set()
+    wanted = set(str(v or "").strip().lower() for v in (wanted_types or set()))
+    for library in (libraries or []):
+        if not isinstance(library, dict):
+            continue
+        lid = str(library.get("id") or "").strip()
+        if not lid or lid in seen:
+            continue
+        if selected and lid not in selected:
+            continue
+        ltype = str(library.get("type") or "").strip().lower()
+        if ltype in wanted:
+            result.append(lid)
+            seen.add(lid)
+    return result
+
+
+def _normalize_emby_duplicate_year(raw) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        year = int(text)
+    except Exception:
+        return ""
+    current_year = datetime.datetime.now().year + 1
+    if year < 1900 or year > current_year:
+        return ""
+    return str(year)
+
+
+def _emby_duplicate_year_options(selected_year: str = "", groups: Optional[list] = None) -> list:
+    now_year = datetime.datetime.now().year
+    years = set(range(now_year + 1, now_year - 41, -1))
+    if selected_year:
+        try:
+            years.add(int(selected_year))
+        except Exception:
+            pass
+    for group in groups or []:
+        try:
+            year = int(str((group or {}).get("year") or "").strip())
+        except Exception:
+            continue
+        if 1900 <= year <= now_year + 1:
+            years.add(year)
+    return [str(year) for year in sorted(years, reverse=True)]
+
+
+def _parse_emby_duplicate_excluded_years(raw) -> list:
+    if isinstance(raw, (list, tuple, set)):
+        tokens = [str(item or "") for item in raw]
+    else:
+        tokens = re.split(r"[\s,;，；]+", str(raw or ""))
+    years = []
+    seen = set()
+    for token in tokens:
+        year = _normalize_emby_duplicate_year(token)
+        if not year or year in seen:
+            continue
+        seen.add(year)
+        years.append(year)
+    return years
+
+
+def _emby_duplicate_year_filter_from_request_args() -> dict:
+    mode = str(request.args.get("year_mode") or "").strip().lower()
+    legacy_year = _normalize_emby_duplicate_year(request.args.get("year"))
+    if legacy_year and not mode:
+        mode = "exact"
+    if mode not in ("exact", "range", "exclude"):
+        mode = ""
+    year = _normalize_emby_duplicate_year(request.args.get("year"))
+    year_from = _normalize_emby_duplicate_year(request.args.get("year_from"))
+    year_to = _normalize_emby_duplicate_year(request.args.get("year_to"))
+    excluded_years = _parse_emby_duplicate_excluded_years(request.args.get("exclude_years"))
+    if mode == "range" and year_from and year_to and int(year_from) > int(year_to):
+        year_from, year_to = year_to, year_from
+    return {
+        "mode": mode,
+        "year": year,
+        "year_from": year_from,
+        "year_to": year_to,
+        "exclude_years": excluded_years,
+        "exclude_years_text": ",".join(excluded_years),
+    }
+
+
+def _emby_duplicate_year_filter_from_form() -> dict:
+    mode = str(request.form.get("duplicate_year_mode") or "").strip().lower()
+    if mode not in ("exact", "range", "exclude"):
+        mode = ""
+    year = _normalize_emby_duplicate_year(request.form.get("duplicate_year"))
+    year_from = _normalize_emby_duplicate_year(request.form.get("duplicate_year_from"))
+    year_to = _normalize_emby_duplicate_year(request.form.get("duplicate_year_to"))
+    excluded_years = _parse_emby_duplicate_excluded_years(request.form.get("duplicate_exclude_years"))
+    if mode == "range" and year_from and year_to and int(year_from) > int(year_to):
+        year_from, year_to = year_to, year_from
+    return {
+        "mode": mode,
+        "year": year,
+        "year_from": year_from,
+        "year_to": year_to,
+        "exclude_years": excluded_years,
+        "exclude_years_text": ",".join(excluded_years),
+    }
+
+
+def _emby_duplicate_year_filter_label(year_filter: dict) -> str:
+    filt = year_filter if isinstance(year_filter, dict) else {}
+    mode = str(filt.get("mode") or "")
+    if mode == "exact" and filt.get("year"):
+        return f"{filt.get('year')} 年"
+    if mode == "range" and (filt.get("year_from") or filt.get("year_to")):
+        start = filt.get("year_from") or "1900"
+        end = filt.get("year_to") or str(datetime.datetime.now().year + 1)
+        return f"{start}-{end} 年"
+    if mode == "exclude" and filt.get("exclude_years"):
+        return "排除 " + "、".join(filt.get("exclude_years") or [])
+    return ""
+
+
+def _filter_emby_duplicate_groups_by_year(groups: list, year_filter: dict) -> list:
+    filt = year_filter if isinstance(year_filter, dict) else {}
+    mode = str(filt.get("mode") or "")
+    if not mode:
+        return groups or []
+    exact_year = _normalize_emby_duplicate_year(filt.get("year"))
+    year_from = _normalize_emby_duplicate_year(filt.get("year_from"))
+    year_to = _normalize_emby_duplicate_year(filt.get("year_to"))
+    excluded = set(_parse_emby_duplicate_excluded_years(filt.get("exclude_years")))
+    if mode == "exact" and not exact_year:
+        return groups or []
+    if mode == "range" and not year_from and not year_to:
+        return groups or []
+    if mode == "exclude" and not excluded:
+        return groups or []
+
+    def _keep(group: dict) -> bool:
+        year_text = str((group or {}).get("year") or "").strip()
+        year = _normalize_emby_duplicate_year(year_text)
+        if not year:
+            return mode == "exclude"
+        year_num = int(year)
+        if mode == "exact":
+            return year == exact_year
+        if mode == "range":
+            if year_from and year_num < int(year_from):
+                return False
+            if year_to and year_num > int(year_to):
+                return False
+            return True
+        if mode == "exclude":
+            return year not in excluded
+        return True
+
+    return [
+        group for group in (groups or [])
+        if _keep(group)
+    ]
+
+
+def _filter_emby_items_by_year(items: list, year_filter: dict) -> list:
+    filt = year_filter if isinstance(year_filter, dict) else {}
+    mode = str(filt.get("mode") or "")
+    if not mode:
+        return items or []
+    groups = []
+    by_key = {}
+    for idx, item in enumerate(items or []):
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("Id") or idx)
+        group = {"key": key, "year": str(item.get("ProductionYear") or "").strip()}
+        groups.append(group)
+        by_key[key] = item
+    kept_keys = {str(group.get("key") or "") for group in _filter_emby_duplicate_groups_by_year(groups, filt)}
+    return [item for item in (items or []) if isinstance(item, dict) and str(item.get("Id") or "") in kept_keys]
+
+
+def _emby_duplicate_scan_query(active_tab: str, selected_library_ids: list, year_filter: Optional[dict] = None) -> list:
+    active_tab = str(active_tab or "duplicates").strip()
+    if active_tab not in ("duplicates", "organize"):
+        active_tab = "duplicates"
+    query = [("tab", active_tab), ("scan", "duplicates")]
+    query.extend(("library_id", library_id) for library_id in (selected_library_ids or []))
+    filt = year_filter if isinstance(year_filter, dict) else {}
+    mode = str(filt.get("mode") or "")
+    if mode:
+        query.append(("year_mode", mode))
+    if _normalize_emby_duplicate_year(filt.get("year")):
+        query.append(("year", _normalize_emby_duplicate_year(filt.get("year"))))
+    if _normalize_emby_duplicate_year(filt.get("year_from")):
+        query.append(("year_from", _normalize_emby_duplicate_year(filt.get("year_from"))))
+    if _normalize_emby_duplicate_year(filt.get("year_to")):
+        query.append(("year_to", _normalize_emby_duplicate_year(filt.get("year_to"))))
+    excluded_text = str(filt.get("exclude_years_text") or ",".join(filt.get("exclude_years") or [])).strip()
+    if excluded_text:
+        query.append(("exclude_years", excluded_text))
+    return query
+
+
+def _emby_redirect_to_duplicate_scan(selected_library_ids: list, year_filter: Optional[dict] = None):
+    active_tab = str(request.form.get("tab") or request.args.get("tab") or "duplicates").strip()
+    query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter)
+    return redirect(f"{url_for('emby_manage')}?{urlencode(query)}")
+
+
+def _emby_duplicate_scan_key(active_tab: str, selected_library_ids: list, year_filter: Optional[dict]) -> str:
+    filt = year_filter if isinstance(year_filter, dict) else {}
+    payload = {
+        "tab": str(active_tab or "duplicates").strip(),
+        "library_ids": [str(v or "").strip() for v in (selected_library_ids or []) if str(v or "").strip()],
+        "year_filter": {
+            "mode": str(filt.get("mode") or ""),
+            "year": _normalize_emby_duplicate_year(filt.get("year")),
+            "year_from": _normalize_emby_duplicate_year(filt.get("year_from")),
+            "year_to": _normalize_emby_duplicate_year(filt.get("year_to")),
+            "exclude_years": _parse_emby_duplicate_excluded_years(filt.get("exclude_years") or filt.get("exclude_years_text")),
+        },
+    }
+    return hashlib.sha1(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _load_emby_duplicate_scan_state() -> dict:
+    if not os.path.exists(EMBY_DUPLICATE_SCAN_STATE_FILE):
+        return {}
+    try:
+        with open(EMBY_DUPLICATE_SCAN_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_emby_duplicate_scan_state(state: dict) -> None:
+    try:
+        _atomic_write_json(EMBY_DUPLICATE_SCAN_STATE_FILE, state if isinstance(state, dict) else {}, indent=2)
+    except Exception:
+        pass
+
+
+def _get_matching_emby_duplicate_scan_state(active_tab: str, selected_library_ids: list, year_filter: Optional[dict]) -> dict:
+    wanted_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter)
+    with _EMBY_DUPLICATE_SCAN_LOCK:
+        state = _load_emby_duplicate_scan_state()
+    if str(state.get("key") or "") != wanted_key:
+        return {"status": "idle", "matches": False}
+    state["matches"] = True
+    return state
+
+
+def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict) -> dict:
+    drama_cfg = config.get("drama_calendar") or {}
+    emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    if not base_url or not api_key:
+        return {"groups": [], "scanned_count": 0, "error": "未配置 Emby 地址或 API Key"}
+    user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "")
+    if not user_id:
+        return {"groups": [], "scanned_count": 0, "error": user_err or "未能解析 Emby 用户 ID"}
+
+    emby_libraries, library_error = _emby_fetch_library_items(base_url, api_key, user_id)
+    scan_library_ids = selected_library_ids or []
+    movie_library_ids = _emby_library_ids_by_type(emby_libraries, scan_library_ids, {"movies", "boxsets"})
+    tv_library_ids = _emby_library_ids_by_type(emby_libraries, scan_library_ids, {"tvshows"})
+    unknown_library_ids = []
+    if scan_library_ids:
+        known_ids = set(movie_library_ids) | set(tv_library_ids)
+        unknown_library_ids = [lid for lid in scan_library_ids if lid not in known_ids]
+
+    warning_parts = []
+    generic_items = []
+    tv_episode_items = []
+    if movie_library_ids or unknown_library_ids or not scan_library_ids:
+        media_items, media_err = _emby_fetch_media_items_for_dedupe(
+            base_url,
+            api_key,
+            user_id,
+            movie_library_ids + unknown_library_ids,
+        )
+        generic_items = [
+            item for item in media_items
+            if isinstance(item, dict) and str(item.get("Type") or "").strip().lower() in ("movie", "episode")
+        ]
+        if media_err:
+            warning_parts.append(media_err)
+
+    if tv_library_ids:
+        episodes, episode_err = _emby_fetch_media_items_for_dedupe(base_url, api_key, user_id, tv_library_ids)
+        tv_episode_items.extend([
+            item for item in episodes
+            if isinstance(item, dict) and str(item.get("Type") or "").strip().lower() == "episode"
+        ])
+        if episode_err:
+            warning_parts.append(episode_err)
+
+    scanned_count = len(generic_items) + len(tv_episode_items)
+    candidates_by_id = {}
+    for item in generic_items + tv_episode_items:
+        item_id = str((item or {}).get("Id") or "").strip()
+        if item_id and item_id not in candidates_by_id:
+            candidates_by_id[item_id] = item
+    candidate_items = _filter_emby_items_by_year(list(candidates_by_id.values()), duplicate_year_filter)
+    if active_tab == "organize":
+        enriched_items = candidate_items
+    else:
+        enriched_items, detail_err = _emby_enrich_items_with_version_details(base_url, api_key, user_id, candidate_items)
+        if detail_err:
+            warning_parts.append(detail_err)
+    duplicate_groups = _build_emby_organize_groups(enriched_items) if active_tab == "organize" else _build_emby_duplicate_groups(enriched_items)
+    duplicate_groups = _filter_emby_duplicate_groups_by_year(duplicate_groups, duplicate_year_filter)
+    if library_error:
+        warning_parts.append(library_error)
+    return {
+        "groups": duplicate_groups,
+        "scanned_count": scanned_count,
+        "error": "；".join(warning_parts),
+    }
+
+
+def _run_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict, scan_key: str) -> None:
+    try:
+        result = _build_emby_duplicate_scan_result(config, active_tab, selected_library_ids, duplicate_year_filter)
+        status = "success"
+        message = f"扫描完成：已扫描 {int(result.get('scanned_count') or 0)} 个条目，找到 {len(result.get('groups') or [])} 组结果。"
+        update = {
+            "status": status,
+            "message": message,
+            "groups": result.get("groups") or [],
+            "scanned_count": int(result.get("scanned_count") or 0),
+            "error": result.get("error") or "",
+            "finished_at": time.time(),
+            "updated_at": time.time(),
+        }
+    except Exception as e:
+        update = {
+            "status": "error",
+            "message": f"扫描失败：{type(e).__name__}: {e}",
+            "groups": [],
+            "scanned_count": 0,
+            "error": f"{type(e).__name__}: {e}",
+            "finished_at": time.time(),
+            "updated_at": time.time(),
+        }
+    with _EMBY_DUPLICATE_SCAN_LOCK:
+        state = _load_emby_duplicate_scan_state()
+        if str(state.get("key") or "") != scan_key:
+            return
+        state.update(update)
+        _save_emby_duplicate_scan_state(state)
+
+
+def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict) -> bool:
+    global _EMBY_DUPLICATE_SCAN_THREAD
+    scan_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, duplicate_year_filter)
+    now = time.time()
+    with _EMBY_DUPLICATE_SCAN_LOCK:
+        state = _load_emby_duplicate_scan_state()
+        if (
+            state.get("status") == "running"
+            and str(state.get("key") or "") == scan_key
+            and (now - float(state.get("updated_at") or state.get("started_at") or 0)) < 15 * 60
+        ):
+            return False
+        state = {
+            "key": scan_key,
+            "status": "running",
+            "message": "扫描正在后台运行，切换页面不会中断。",
+            "active_tab": active_tab,
+            "selected_library_ids": selected_library_ids or [],
+            "year_filter": duplicate_year_filter if isinstance(duplicate_year_filter, dict) else {},
+            "groups": [],
+            "scanned_count": 0,
+            "error": "",
+            "started_at": now,
+            "updated_at": now,
+        }
+        _save_emby_duplicate_scan_state(state)
+        _EMBY_DUPLICATE_SCAN_THREAD = threading.Thread(
+            target=_run_emby_duplicate_scan_background,
+            args=(copy.deepcopy(config), active_tab, list(selected_library_ids or []), copy.deepcopy(duplicate_year_filter or {}), scan_key),
+            daemon=True,
+        )
+        _EMBY_DUPLICATE_SCAN_THREAD.start()
+    return True
+
+
+def _wants_json_response() -> bool:
+    return (
+        request.headers.get("X-Requested-With") == "XMLHttpRequest"
+        or "application/json" in str(request.headers.get("Accept") or "").lower()
+    )
+
+
+def _emby_delete_selected_versions(config: dict, version_payloads: list) -> tuple[int, list]:
+    success_count = 0
+    errors = []
+    fallback_notes = []
+
+    for raw_payload in version_payloads or []:
+        try:
+            payload = json.loads(raw_payload)
+        except Exception:
+            errors.append("版本参数解析失败")
+            continue
+        if not isinstance(payload, dict):
+            errors.append("版本参数格式异常")
+            continue
+        action = str(payload.get("action") or "").strip()
+        item_id = str(payload.get("item_id") or "").strip()
+        source_id = str(payload.get("source_id") or "").strip()
+        label = str(payload.get("label") or item_id or source_id or "未命名版本").strip()
+        ok, err = _delete_emby_version_via_emby(
+            config,
+            action=action,
+            item_id=item_id,
+            source_id=source_id,
+        )
+        if ok:
+            success_count += 1
+            if err:
+                fallback_notes.append(f"{label}: {err}")
+        else:
+            errors.append(f"{label}: {err}")
+
+    if fallback_notes:
+        errors[:0] = fallback_notes[:3]
+    return success_count, errors
+
+
+def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
+    groups = []
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        source_details = _emby_collapse_strm_proxy_versions(_emby_media_source_details(item))
+        total_versions = len(source_details)
+        if total_versions < 2:
+            continue
+        item_id = str(item.get("Id") or "").strip()
+        if not item_id:
+            continue
+        source_paths = [str(detail.get("path") or "").strip() for detail in source_details if str(detail.get("path") or "").strip()]
+        title = _emby_media_version_title(item)
+        year = str(item.get("ProductionYear") or "").strip()
+        media_type = str(item.get("Type") or "").strip()
+        groups.append({
+            "key": item_id,
+            "title": title,
+            "year": year,
+            "type": media_type,
+            "count": total_versions,
+            "item_count": 1,
+            "items": [{
+                "id": item_id,
+                "name": title,
+                "year": year,
+                "type": media_type,
+                "path": source_paths[0] if source_paths else _emby_media_display_path(item),
+                "paths": source_paths or _emby_media_source_paths(item),
+                "sources": source_details,
+                "version_count": total_versions,
+                "date_created": str(item.get("DateCreated") or "").strip(),
+            }],
+        })
+    groups.sort(key=lambda g: (-int(g.get("count") or 0), str(g.get("title") or "")))
+    return groups[:max(1, int(max_groups or 80))]
+
+
+def _build_emby_organize_groups(items: list, max_groups: int = 1000) -> list:
+    groups_by_key = {}
+
+    def _episode_group_meta(item: dict) -> Optional[dict]:
+        item_type = str(item.get("Type") or "").strip().lower()
+        if item_type != "episode":
+            return None
+        series_id = str(item.get("SeriesId") or "").strip()
+        series_name = str(item.get("SeriesName") or "").strip()
+        season = _coerce_season_int(item.get("ParentIndexNumber")) or 0
+        if not series_id and not series_name:
+            return None
+        series_key = series_id or _normalize_title_for_match(series_name)
+        season_label = f"S{season:02d}" if season > 0 else "未知季"
+        title = f"{series_name or '未命名剧集'} {season_label}"
+        return {
+            "key": f"episode-season:{series_key}:s{season:02d}",
+            "title": title,
+            "type": "Season",
+            "season": season,
+            "series_name": series_name,
+        }
+
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("Id") or "").strip()
+        if not item_id:
+            continue
+        source_details = _emby_collapse_strm_proxy_versions(_emby_media_source_details(item))
+        if not source_details:
+            source_details = [{
+                "id": "",
+                "name": "默认版本",
+                "path": _emby_media_display_path(item),
+                "resolution": "",
+                "video_codec": "",
+                "audio_codec": "",
+                "audio_channels": "",
+                "container": str(item.get("Container") or "").strip(),
+                "size": _format_bytes_human(item.get("Size")),
+                "bitrate": _format_bitrate_human(item.get("Bitrate")),
+                "flags": [],
+                "is_primary": True,
+                "action": "item",
+                "item_id": item_id,
+                "source_id": "",
+            }]
+        source_paths = [str(detail.get("path") or "").strip() for detail in source_details if str(detail.get("path") or "").strip()]
+        title = _emby_media_version_title(item)
+        year = str(item.get("ProductionYear") or "").strip()
+        media_type = str(item.get("Type") or "").strip()
+        group_meta = _episode_group_meta(item)
+        if group_meta:
+            group_key = group_meta["key"]
+            group = groups_by_key.setdefault(group_key, {
+                "key": group_key,
+                "title": group_meta["title"],
+                "year": year,
+                "type": group_meta["type"],
+                "count": 0,
+                "item_count": 0,
+                "items": [],
+                "_sort_season": group_meta["season"],
+                "_sort_series": group_meta["series_name"],
+            })
+            if not group.get("year") and year:
+                group["year"] = year
+        else:
+            group_key = item_id
+            group = groups_by_key.setdefault(group_key, {
+                "key": item_id,
+                "title": title,
+                "year": year,
+                "type": media_type,
+                "count": 0,
+                "item_count": 0,
+                "items": [],
+                "_sort_season": 0,
+                "_sort_series": title,
+            })
+
+        group["items"].append({
+            "id": item_id,
+            "name": title,
+            "year": year,
+            "type": media_type,
+            "path": source_paths[0] if source_paths else _emby_media_display_path(item),
+            "paths": source_paths or _emby_media_source_paths(item),
+            "sources": source_details,
+            "version_count": max(1, len(source_details)),
+            "date_created": str(item.get("DateCreated") or "").strip(),
+            "_sort_season": _coerce_season_int(item.get("ParentIndexNumber")) or 0,
+            "_sort_episode": _coerce_episode_int(item.get("IndexNumber")) or 0,
+        })
+        group["count"] = int(group.get("count") or 0) + max(1, len(source_details))
+        group["item_count"] = int(group.get("item_count") or 0) + 1
+
+    groups = list(groups_by_key.values())
+
+    for group in groups:
+        group["items"].sort(key=lambda row: (
+            int(row.get("_sort_season") or 0),
+            int(row.get("_sort_episode") or 0),
+            str(row.get("name") or ""),
+        ))
+        for row in group["items"]:
+            row.pop("_sort_season", None)
+            row.pop("_sort_episode", None)
+
+    def _sort_key(group: dict) -> tuple:
+        try:
+            year_num = int(str((group or {}).get("year") or "0").strip() or 0)
+        except Exception:
+            year_num = 0
+        return (
+            -year_num,
+            str((group or {}).get("_sort_series") or (group or {}).get("title") or ""),
+            int((group or {}).get("_sort_season") or 0),
+            str((group or {}).get("title") or ""),
+        )
+
+    groups.sort(key=_sort_key)
+    for group in groups:
+        group.pop("_sort_season", None)
+        group.pop("_sort_series", None)
+    return groups[:max(1, int(max_groups or 1000))]
+
+
+def _emby_gap_cfg_from_form(base: dict) -> dict:
+    emby_gap_fill = _normalize_emby_gap_fill_config(base)
+    emby_gap_fill["enabled"] = request.form.get("drama_emby_gap_fill_enabled") == "on"
+    emby_gap_fill["resource_provider"] = _normalize_emby_gap_fill_config({
+        "resource_provider": request.form.get("drama_emby_resource_provider") or "self_service"
+    }).get("resource_provider", "self_service")
+    emby_gap_fill["base_url"] = (request.form.get("drama_emby_base_url") or "").strip().rstrip("/")
+    emby_gap_fill["api_key"] = (request.form.get("drama_emby_api_key") or "").strip()
+    emby_gap_fill["user_id"] = (request.form.get("drama_emby_user_id") or "").strip()
+    emby_gap_fill["library_ids"] = (request.form.get("drama_emby_library_ids") or "").strip()
+    emby_gap_fill["ignore_list"] = (request.form.get("drama_emby_ignore_list") or "").strip()
+    emby_gap_fill["duplicate_source_rules"] = _normalize_emby_duplicate_source_rules(
+        request.form.get("drama_emby_duplicate_source_rules") or "",
+        use_defaults=False,
+    )
+    emby_gap_fill["notify_user_ids"] = (request.form.get("drama_emby_notify_user_ids") or "").strip()
+    emby_gap_fill["only_aired"] = request.form.get("drama_emby_only_aired") == "on"
+    emby_gap_fill["strict_missing_markers_only"] = request.form.get("drama_emby_strict_missing_markers_only") == "on"
+    try:
+        max_series_raw = (request.form.get("drama_emby_max_series") or "").strip()
+        emby_gap_fill["max_series"] = max(0, int(max_series_raw)) if max_series_raw else 0
+    except Exception:
+        emby_gap_fill["max_series"] = 0
+    try:
+        emby_gap_fill["max_missing_requests"] = max(
+            1,
+            min(20, int((request.form.get("drama_emby_max_missing_requests") or "3").strip() or 3)),
+        )
+    except Exception:
+        emby_gap_fill["max_missing_requests"] = 3
+    try:
+        emby_gap_fill["request_cooldown_hours"] = max(
+            0,
+            min(24 * 30, int((request.form.get("drama_emby_request_cooldown_hours") or "24").strip() or 24)),
+        )
+    except Exception:
+        emby_gap_fill["request_cooldown_hours"] = 24
+    try:
+        emby_gap_fill["series_workers"] = max(
+            1,
+            min(12, int((request.form.get("drama_emby_series_workers") or "6").strip() or 6)),
+        )
+    except Exception:
+        emby_gap_fill["series_workers"] = 6
+    try:
+        emby_gap_fill["auto_sync_interval_minutes"] = max(
+            1,
+            min(24 * 60, int((request.form.get("drama_emby_auto_sync_interval_minutes") or "360").strip() or 360)),
+        )
+    except Exception:
+        emby_gap_fill["auto_sync_interval_minutes"] = 360
+    emby_cron_expr = (request.form.get("drama_emby_auto_sync_cron_expr") or "").strip()
+    if emby_cron_expr and not _cron_expr_valid(emby_cron_expr):
+        flash("Emby 补缺 Cron 表达式无效，已自动改为按分钟间隔执行。", "warning")
+        emby_cron_expr = ""
+    emby_gap_fill["auto_sync_cron_expr"] = emby_cron_expr
+    return emby_gap_fill
+
+
+def _format_emby_ticks(value) -> str:
+    try:
+        seconds = int(float(value or 0) / 10_000_000)
+    except Exception:
+        seconds = 0
+    if seconds <= 0:
+        return ""
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def _build_emby_playback_stats(sessions_payload) -> dict:
+    sessions = sessions_payload if isinstance(sessions_payload, list) else []
+    rows = []
+    active_count = 0
+    paused_count = 0
+    transcoding_count = 0
+    users = set()
+    devices = set()
+
+    for session in sessions:
+        if not isinstance(session, dict):
+            continue
+        item = session.get("NowPlayingItem")
+        if not isinstance(item, dict):
+            continue
+        play_state = session.get("PlayState") if isinstance(session.get("PlayState"), dict) else {}
+        transcoding_info = session.get("TranscodingInfo") if isinstance(session.get("TranscodingInfo"), dict) else {}
+        user_name = str(session.get("UserName") or "").strip() or "-"
+        device_name = str(session.get("DeviceName") or "").strip()
+        client = str(session.get("Client") or "").strip()
+        device_label = " / ".join([part for part in (client, device_name) if part]) or "-"
+        is_paused = bool(play_state.get("IsPaused"))
+        is_transcoding = bool(transcoding_info)
+        runtime_ticks = item.get("RunTimeTicks") or 0
+        position_ticks = play_state.get("PositionTicks") or 0
+        try:
+            progress = int(round((float(position_ticks or 0) / float(runtime_ticks or 1)) * 100))
+        except Exception:
+            progress = 0
+        progress = max(0, min(100, progress))
+        active_count += 1
+        if is_paused:
+            paused_count += 1
+        if is_transcoding:
+            transcoding_count += 1
+        users.add(user_name)
+        devices.add(device_label)
+        media_type = str(item.get("Type") or "").strip()
+        series_name = str(item.get("SeriesName") or "").strip()
+        name = str(item.get("Name") or "").strip() or "-"
+        if series_name and media_type.lower() == "episode":
+            title = f"{series_name} · {name}"
+        else:
+            title = name
+        rows.append({
+            "user": user_name,
+            "device": device_label,
+            "title": title,
+            "type": media_type or "-",
+            "year": str(item.get("ProductionYear") or "").strip(),
+            "status": "暂停" if is_paused else "播放中",
+            "method": str(transcoding_info.get("PlayMethod") or ("转码" if is_transcoding else "直放")).strip(),
+            "video": str(transcoding_info.get("VideoCodec") or "").strip(),
+            "audio": str(transcoding_info.get("AudioCodec") or "").strip(),
+            "bitrate": _format_bitrate_human(transcoding_info.get("Bitrate")),
+            "position": _format_emby_ticks(position_ticks),
+            "runtime": _format_emby_ticks(runtime_ticks),
+            "progress": progress,
+            "last_activity": str(session.get("LastActivityDate") or "").strip(),
+        })
+
+    rows.sort(key=lambda row: (row.get("user") or "", row.get("title") or ""))
+    return {
+        "sessions": rows,
+        "active_count": active_count,
+        "paused_count": paused_count,
+        "playing_count": max(0, active_count - paused_count),
+        "transcoding_count": transcoding_count,
+        "user_count": len([u for u in users if u and u != "-"]),
+        "device_count": len([d for d in devices if d and d != "-"]),
+    }
+
+
+def _as_int(value) -> int:
+    try:
+        return int(float(value or 0))
+    except Exception:
+        return 0
+
+
+def _as_float(value) -> float:
+    try:
+        return float(value or 0)
+    except Exception:
+        return 0.0
+
+
+def _emby_reporting_row_value(row: dict, *keys, default=0):
+    if not isinstance(row, dict):
+        return default
+    lowered = {str(k).lower(): v for k, v in row.items()}
+    for key in keys:
+        if key in row:
+            return row.get(key)
+        value = lowered.get(str(key).lower())
+        if value is not None:
+            return value
+    return default
+
+
+def _emby_reporting_usage_series(payload, days: int, *, value_divisor: float = 1.0) -> list:
+    today = datetime.datetime.now().date()
+    start = today - datetime.timedelta(days=max(1, int(days or 30)) - 1)
+    totals = {}
+    for idx in range(max(1, int(days or 30))):
+        current = start + datetime.timedelta(days=idx)
+        totals[current.isoformat()] = 0.0
+    if isinstance(payload, list):
+        for row in payload:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("user_name") or "").strip().lower() == "labels_user":
+                continue
+            usage = row.get("user_usage")
+            if not isinstance(usage, dict):
+                continue
+            for date_key, raw_value in usage.items():
+                date_text = str(date_key or "")[:10]
+                if date_text in totals:
+                    totals[date_text] += _as_float(raw_value) / max(1.0, float(value_divisor or 1.0))
+    return [{"date": date_key, "value": value} for date_key, value in totals.items()]
+
+
+def _emby_reporting_prepare_trend(count_payload, time_payload, days: int) -> list:
+    count_rows = _emby_reporting_usage_series(count_payload, days)
+    time_rows = _emby_reporting_usage_series(time_payload, days, value_divisor=3600.0)
+    count_by_date = {row["date"]: row["value"] for row in count_rows}
+    time_by_date = {row["date"]: row["value"] for row in time_rows}
+    dates = sorted(set(count_by_date) | set(time_by_date))
+    max_count = max([count_by_date.get(date_key, 0) for date_key in dates] or [1])
+    max_time = max([time_by_date.get(date_key, 0) for date_key in dates] or [1])
+    max_count = max(max_count, 1)
+    max_time = max(max_time, 1)
+    total = max(len(dates) - 1, 1)
+    trend = []
+    for idx, date_key in enumerate(dates):
+        count_value = count_by_date.get(date_key, 0)
+        time_value = time_by_date.get(date_key, 0)
+        trend.append({
+            "date": date_key,
+            "label": date_key[5:],
+            "count": int(round(count_value)),
+            "time_hours": round(time_value, 1),
+            "count_height": max(2, round((count_value / max_count) * 100, 2)) if count_value else 0,
+            "time_x": round((idx / total) * 100, 2),
+            "time_y": round(96 - ((time_value / max_time) * 88), 2),
+        })
+    return trend
+
+
+def _emby_reporting_top_rows(payload, *, label_keys=("label", "name"), limit: int = 10, kind: str = "") -> list:
+    rows = []
+    if isinstance(payload, list):
+        for row in payload:
+            if not isinstance(row, dict):
+                continue
+            label = ""
+            for key in label_keys:
+                label = str(_emby_reporting_row_value(row, key, default="") or "").strip()
+                if label:
+                    break
+            if not label:
+                label = "unknown"
+            count = _as_int(_emby_reporting_row_value(row, "count", "play_count", "PlayCount", default=0))
+            seconds = _as_float(_emby_reporting_row_value(row, "time", "total_duarion", "total_duration", "Seconds", default=0))
+            rows.append({
+                "label": label,
+                "count": count,
+                "time_hours": round(seconds / 3600.0, 1),
+                "kind": kind,
+            })
+    rows.sort(key=lambda item: (item.get("time_hours") or 0, item.get("count") or 0), reverse=True)
+    rows = rows[:max(1, int(limit or 10))]
+    max_value = max([row.get("time_hours") or row.get("count") or 0 for row in rows] or [1])
+    max_value = max(max_value, 1)
+    for row in rows:
+        value = row.get("time_hours") or row.get("count") or 0
+        row["width"] = max(2, round((value / max_value) * 100, 2)) if value else 0
+    return rows
+
+
+def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30) -> dict:
+    cache_key = None
+    stats = {
+        "available": False,
+        "error": "",
+        "days": max(1, int(days or 30)),
+        "summary": {
+            "play_count": 0,
+            "total_hours": 0.0,
+            "active_users": 0,
+            "content_count": 0,
+        },
+        "trend": [],
+        "user_top": [],
+        "media_top": [],
+    }
+    if not base_url or not api_key:
+        return stats
+    cache_key = (
+        "emby-reporting-stats",
+        str(base_url or "").strip().rstrip("/"),
+        _emby_cache_token_sig(api_key),
+        stats["days"],
+    )
+    cached_stats = _emby_ttl_cache_get(cache_key, 90)
+    if isinstance(cached_stats, dict):
+        return cached_stats
+
+    params = {"days": stats["days"], "filter": "Movie,Episode"}
+    report_requests = {
+        "count": ("/user_usage_stats/PlayActivity", {**params, "data_type": "count"}),
+        "time": ("/user_usage_stats/PlayActivity", {**params, "data_type": "time"}),
+        "users": ("/user_usage_stats/UserId/BreakdownReport", {"days": stats["days"]}),
+        "movies": ("/user_usage_stats/MoviesReport", {"days": stats["days"]}),
+        "tv": ("/user_usage_stats/TvShowsReport", {"days": stats["days"]}),
+    }
+    report_results = {}
+    with ThreadPoolExecutor(max_workers=min(5, len(report_requests))) as executor:
+        future_map = {
+            executor.submit(
+                _emby_request_json_cached,
+                base_url,
+                api_key,
+                path,
+                params=request_params,
+                timeout=20,
+                ttl_seconds=90,
+            ): name
+            for name, (path, request_params) in report_requests.items()
+        }
+        for future in as_completed(future_map):
+            name = future_map[future]
+            try:
+                report_results[name] = future.result()
+            except Exception as e:
+                report_results[name] = (False, None, f"{type(e).__name__}: {e}")
+
+    ok_count, count_payload, count_err = report_results.get("count", (False, None, "Playback Reporting 插件不可用"))
+    if not ok_count:
+        stats["error"] = count_err or "Playback Reporting 插件不可用"
+        _emby_ttl_cache_set(cache_key, stats)
+        return stats
+    ok_time, time_payload, _ = report_results.get("time", (False, [], ""))
+    ok_users, users_payload, _ = report_results.get("users", (False, [], ""))
+    ok_movies, movies_payload, _ = report_results.get("movies", (False, [], ""))
+    ok_tv, tv_payload, _ = report_results.get("tv", (False, [], ""))
+
+    count_series = _emby_reporting_usage_series(count_payload, stats["days"])
+    time_series = _emby_reporting_usage_series(time_payload if ok_time else [], stats["days"], value_divisor=3600.0)
+    play_count = sum(int(round(row.get("value") or 0)) for row in count_series)
+    total_hours = sum(_as_float(row.get("value")) for row in time_series)
+    user_top = _emby_reporting_top_rows(users_payload if ok_users else [], limit=10)
+    movie_top = _emby_reporting_top_rows(movies_payload if ok_movies else [], label_keys=("name", "label"), limit=20, kind="电影")
+    tv_top = _emby_reporting_top_rows(tv_payload if ok_tv else [], label_keys=("name", "label"), limit=20, kind="剧集")
+    media_top = sorted(movie_top + tv_top, key=lambda item: (item.get("count") or 0, item.get("time_hours") or 0), reverse=True)[:20]
+    max_media = max([row.get("count") or 0 for row in media_top] or [1])
+    for row in media_top:
+        row["width"] = max(2, round(((row.get("count") or 0) / max(1, max_media)) * 100, 2)) if row.get("count") else 0
+
+    stats.update({
+        "available": True,
+        "trend": _emby_reporting_prepare_trend(count_payload, time_payload if ok_time else [], stats["days"]),
+        "user_top": user_top,
+        "media_top": media_top,
+        "summary": {
+            "play_count": play_count,
+            "total_hours": round(total_hours, 1),
+            "active_users": len(user_top),
+            "content_count": len(media_top),
+        },
+    })
+    _emby_ttl_cache_set(cache_key, stats)
+    return stats
+
+
+def _emby_reporting_days_from_request() -> int:
+    raw = str(request.args.get("days") or "30").strip().lower()
+    if raw in ("year", "365", "all", "全年"):
+        return 365
+    try:
+        days = int(raw)
+    except Exception:
+        days = 30
+    if days not in (7, 30, 90, 365):
+        days = 30
+    return days
+
+
+def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, active_tab: str = "dashboard") -> dict:
+    drama_cfg = config.get("drama_calendar") or {}
+    emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids"))
+    selected_duplicate_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
+    duplicate_year_filter = _emby_duplicate_year_filter_from_request_args()
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings") else "dashboard"
+    if (not scan_duplicates) and active_tab in ("duplicates", "organize"):
+        with _EMBY_DUPLICATE_SCAN_LOCK:
+            latest_duplicate_scan_state = _load_emby_duplicate_scan_state()
+        latest_status = str(latest_duplicate_scan_state.get("status") or "")
+        try:
+            latest_updated_at = float(latest_duplicate_scan_state.get("updated_at") or latest_duplicate_scan_state.get("started_at") or 0)
+        except Exception:
+            latest_updated_at = 0
+        if (
+            latest_status == "running"
+            and str(latest_duplicate_scan_state.get("active_tab") or "") == active_tab
+            and (time.time() - latest_updated_at) < 15 * 60
+        ):
+            scan_duplicates = True
+            selected_duplicate_library_ids = _parse_emby_library_ids(latest_duplicate_scan_state.get("selected_library_ids") or [])
+            latest_year_filter = latest_duplicate_scan_state.get("year_filter")
+            if isinstance(latest_year_filter, dict):
+                duplicate_year_filter = latest_year_filter
+    needs_user = active_tab in ("dashboard", "duplicates", "organize") or bool(scan_duplicates)
+    needs_libraries = active_tab in ("dashboard", "duplicates", "organize") or bool(scan_duplicates)
+    needs_dashboard = active_tab == "dashboard"
+    needs_playback = active_tab in ("dashboard", "playback")
+    needs_reporting = active_tab == "playback"
+    user_id = ""
+    user_err = ""
+    if needs_user:
+        user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "")
+    connection_error = user_err if (base_url and api_key and needs_user and not user_id) else ""
+
+    system_info = {}
+    users = []
+    emby_libraries = []
+    library_error = ""
+    item_counts = {}
+    duplicate_groups = []
+    duplicate_scan_error = ""
+    duplicate_scan_state = {"status": "idle", "matches": False}
+    scanned_count = 0
+    playback_stats = _build_emby_playback_stats([])
+    playback_error = ""
+    reporting_days = _emby_reporting_days_from_request()
+    reporting_stats = _build_emby_reporting_stats("", "", days=reporting_days)
+
+    if base_url and api_key:
+        if needs_dashboard:
+            ok, payload, err = _emby_request_json_cached(base_url, api_key, "/System/Info", timeout=15, ttl_seconds=60)
+            if ok and isinstance(payload, dict):
+                system_info = payload
+            elif not connection_error:
+                connection_error = err
+
+            ok, payload, err = _emby_request_json_cached(
+                base_url,
+                api_key,
+                "/Users/Query",
+                params={"Limit": "100"},
+                timeout=15,
+                ttl_seconds=60,
+            )
+            if ok and isinstance(payload, dict) and isinstance(payload.get("Items"), list):
+                users = payload.get("Items") or []
+
+        if needs_playback:
+            ok, payload, err = _emby_request_json_cached(base_url, api_key, "/Sessions", timeout=15, ttl_seconds=5)
+            if ok and isinstance(payload, list):
+                playback_stats = _build_emby_playback_stats(payload)
+            elif err:
+                playback_error = err
+
+        if needs_reporting:
+            reporting_stats = _build_emby_reporting_stats(base_url, api_key, days=reporting_days)
+
+        if user_id and needs_libraries:
+            emby_libraries, library_error = _emby_fetch_library_items(base_url, api_key, user_id)
+            if needs_dashboard:
+                ok, payload, _ = _emby_request_json_cached(
+                    base_url,
+                    api_key,
+                    "/Items/Counts",
+                    params={"UserId": user_id},
+                    timeout=15,
+                    ttl_seconds=60,
+                )
+                if ok and isinstance(payload, dict):
+                    item_counts = payload
+
+            if scan_duplicates:
+                duplicate_scan_state = _get_matching_emby_duplicate_scan_state(
+                    active_tab,
+                    selected_duplicate_library_ids,
+                    duplicate_year_filter,
+                )
+                if duplicate_scan_state.get("status") == "success":
+                    duplicate_groups = duplicate_scan_state.get("groups") if isinstance(duplicate_scan_state.get("groups"), list) else []
+                    scanned_count = int(duplicate_scan_state.get("scanned_count") or 0)
+                    duplicate_scan_error = str(duplicate_scan_state.get("error") or "")
+                elif duplicate_scan_state.get("status") == "error":
+                    duplicate_scan_error = str(duplicate_scan_state.get("error") or duplicate_scan_state.get("message") or "扫描失败")
+                elif duplicate_scan_state.get("status") == "running":
+                    duplicate_scan_error = ""
+
+    scheduler_state = get_emby_gap_fill_scheduler_state()
+    missing_items = scheduler_state.get("last_missing_items") if isinstance(scheduler_state.get("last_missing_items"), list) else []
+    submitted_items = scheduler_state.get("last_submitted_items") if isinstance(scheduler_state.get("last_submitted_items"), list) else []
+    emby_summary = scheduler_state.get("last_summary") if isinstance(scheduler_state.get("last_summary"), dict) else {}
+    duplicate_scan_query = _emby_duplicate_scan_query(active_tab, selected_duplicate_library_ids, duplicate_year_filter)
+    return {
+        "emby_cfg": emby_cfg,
+        "base_url": base_url,
+        "has_api_key": bool(api_key),
+        "user_id": user_id,
+        "configured_library_ids": library_ids,
+        "emby_libraries": emby_libraries,
+        "library_error": library_error,
+        "selected_duplicate_library_ids": selected_duplicate_library_ids,
+        "selected_duplicate_year": duplicate_year_filter.get("year") or "",
+        "duplicate_year_filter": duplicate_year_filter,
+        "duplicate_year_filter_label": _emby_duplicate_year_filter_label(duplicate_year_filter),
+        "duplicate_year_options": _emby_duplicate_year_options(duplicate_year_filter.get("year") or "", duplicate_groups),
+        "connection_error": connection_error,
+        "system_info": system_info,
+        "users": users,
+        "item_counts": item_counts,
+        "playback_stats": playback_stats,
+        "playback_error": playback_error,
+        "reporting_stats": reporting_stats,
+        "reporting_days": reporting_days,
+        "scheduler_state": scheduler_state,
+        "emby_summary": emby_summary,
+        "missing_items": missing_items,
+        "submitted_items": submitted_items,
+        "duplicate_groups": duplicate_groups,
+        "duplicate_scan_error": duplicate_scan_error,
+        "duplicate_scan_state": duplicate_scan_state,
+        "duplicate_scan_status_url": f"{url_for('emby_scan_status')}?{urlencode(duplicate_scan_query)}",
+        "duplicate_scanned_count": scanned_count,
+        "scan_duplicates": scan_duplicates,
+        "delete_auth_configured": bool(emby_cfg.get("delete_access_token")),
+        "delete_user_name": emby_cfg.get("delete_user_name") or emby_cfg.get("delete_user_id") or "",
+        "duplicate_source_rules": emby_cfg.get("duplicate_source_rules") or [],
+        "duplicate_source_rules_text": _emby_duplicate_source_rules_text(emby_cfg.get("duplicate_source_rules")),
+    }
 
 
 def _emby_fetch_series_items(
@@ -9377,6 +13509,15 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         drama_cfg = {}
     emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
     runtime = _get_self_service_runtime(config if isinstance(config, dict) else {})
+    configured_resource_provider = str(emby_cfg.get("resource_provider") or "self_service").strip().lower()
+    effective_resource_provider = (
+        runtime.get("resource_provider") or "hdhive"
+        if configured_resource_provider == "self_service"
+        else configured_resource_provider
+    )
+    effective_resource_provider = _normalize_self_service_resource_provider(effective_resource_provider)
+    wants_hdhive_provider = effective_resource_provider in ("hdhive", "all")
+    wants_pansou_provider = effective_resource_provider in ("pansou", "all")
 
     result = {
         "ok": False,
@@ -9445,12 +13586,15 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 return _return_early("error", "自助观影申请未启用，无法执行 Emby 补缺")
             if not runtime.get("effective_targets"):
                 return _return_early("error", "未配置自助观影通知用户，无法执行 Emby 补缺")
-            if runtime.get("use_open_api"):
-                if not runtime.get("hdhive_api_key"):
-                    return _return_early("error", "已开启 Open API，但未配置 HDHive Open API Key")
-            else:
-                if not runtime.get("hdhive_cookie"):
-                    return _return_early("error", "未配置 HDHive Cookie，无法执行自动补缺")
+            if wants_hdhive_provider:
+                if runtime.get("use_open_api"):
+                    if not runtime.get("hdhive_api_key"):
+                        return _return_early("error", "Emby 补缺选择影巢，但未配置 HDHive Open API Key")
+                else:
+                    if not runtime.get("hdhive_cookie"):
+                        return _return_early("error", "Emby 补缺选择影巢，但未配置 HDHive Cookie")
+            if wants_pansou_provider and not (runtime.get("pansou_enabled") and runtime.get("pansou_base_url")):
+                return _return_early("error", "Emby 补缺选择 PanSou，但 PanSou 未启用或未配置 API 地址")
 
         base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
         api_key = str(emby_cfg.get("api_key") or "").strip()
@@ -9972,7 +14116,15 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "tmdb_api_key": runtime.get("tmdb_api_key") or "",
                     "tmdb_id": "",
                     "use_open_api": bool(runtime.get("use_open_api")),
+                    "resource_provider": effective_resource_provider,
                     "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
+                    "pansou_enabled": bool(runtime.get("pansou_enabled")),
+                    "pansou_base_url": runtime.get("pansou_base_url") or "",
+                    "pansou_auth_token": runtime.get("pansou_auth_token") or "",
+                    "pansou_cloud_types": runtime.get("pansou_cloud_types") or [],
+                    "pansou_source_type": runtime.get("pansou_source_type") or "all",
+                    "pansou_plugins": runtime.get("pansou_plugins") or [],
+                    "pansou_channels": runtime.get("pansou_channels") or [],
                     "open_api_direct_unlock": bool(runtime.get("allow_open_api_direct")),
                     "unlock_threshold": int(config.get("hdhive_auto_unlock_points_threshold", 0) or 0),
                     "storage_mode": runtime.get("storage_mode") or "any",
@@ -10089,6 +14241,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
             f"tmdb_checked_series={tmdb_checked_series} tmdb_conflicts={tmdb_conflicts} "
             f"tmdb_validation_enabled={str(bool(tmdb_validation_enabled)).lower()} "
             f"strict_missing={str(bool(strict_missing_markers_only)).lower()} "
+            f"resource_provider={effective_resource_provider} "
             f"missing_filter_ignored_series={int(missing_filter_ignored_series)} "
             f"missing_filter_ignored={str(missing_filter_ignored_series > 0).lower()}"
         ]
@@ -10200,17 +14353,29 @@ def _submit_emby_gap_item(
         return {"ok": False, "status": "error", "message": "自助观影申请未启用，无法提交补缺"}
     if not runtime.get("effective_targets"):
         return {"ok": False, "status": "error", "message": "未配置自助观影通知用户，无法提交补缺"}
-    if runtime.get("use_open_api"):
-        if not runtime.get("hdhive_api_key"):
-            return {"ok": False, "status": "error", "message": "已开启 Open API，但未配置 HDHive Open API Key"}
-    else:
-        if not runtime.get("hdhive_cookie"):
-            return {"ok": False, "status": "error", "message": "未配置 HDHive Cookie，无法提交补缺"}
 
     drama_cfg = config.get("drama_calendar") if isinstance(config, dict) else {}
     if not isinstance(drama_cfg, dict):
         drama_cfg = {}
     emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    configured_resource_provider = str(emby_cfg.get("resource_provider") or "self_service").strip().lower()
+    effective_resource_provider = (
+        runtime.get("resource_provider") or "hdhive"
+        if configured_resource_provider == "self_service"
+        else configured_resource_provider
+    )
+    effective_resource_provider = _normalize_self_service_resource_provider(effective_resource_provider)
+    wants_hdhive_provider = effective_resource_provider in ("hdhive", "all")
+    wants_pansou_provider = effective_resource_provider in ("pansou", "all")
+    if wants_hdhive_provider:
+        if runtime.get("use_open_api"):
+            if not runtime.get("hdhive_api_key"):
+                return {"ok": False, "status": "error", "message": "Emby 补缺选择影巢，但未配置 HDHive Open API Key"}
+        else:
+            if not runtime.get("hdhive_cookie"):
+                return {"ok": False, "status": "error", "message": "Emby 补缺选择影巢，但未配置 HDHive Cookie"}
+    if wants_pansou_provider and not (runtime.get("pansou_enabled") and runtime.get("pansou_base_url")):
+        return {"ok": False, "status": "error", "message": "Emby 补缺选择 PanSou，但 PanSou 未启用或未配置 API 地址"}
     ignore_rules = _parse_emby_gap_ignore_list(emby_cfg.get("ignore_list"))
     if _emby_gap_ignore_match(ignore_rules, sid, show_title, season_num):
         return {
@@ -10260,7 +14425,15 @@ def _submit_emby_gap_item(
         "tmdb_api_key": runtime.get("tmdb_api_key") or "",
         "tmdb_id": "",
         "use_open_api": bool(runtime.get("use_open_api")),
+        "resource_provider": effective_resource_provider,
         "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
+        "pansou_enabled": bool(runtime.get("pansou_enabled")),
+        "pansou_base_url": runtime.get("pansou_base_url") or "",
+        "pansou_auth_token": runtime.get("pansou_auth_token") or "",
+        "pansou_cloud_types": runtime.get("pansou_cloud_types") or [],
+        "pansou_source_type": runtime.get("pansou_source_type") or "all",
+        "pansou_plugins": runtime.get("pansou_plugins") or [],
+        "pansou_channels": runtime.get("pansou_channels") or [],
         "open_api_direct_unlock": bool(runtime.get("allow_open_api_direct")),
         "unlock_threshold": int(config.get("hdhive_auto_unlock_points_threshold", 0) or 0),
         "storage_mode": runtime.get("storage_mode") or "any",
@@ -11823,45 +15996,9 @@ def manage_config():
             # 获取关键字和监控类型
             blacklist_keywords = [k.strip() for k in request.form.get('blacklist_keywords', '').split(',') if k.strip()]
             whitelist_keywords = [k.strip() for k in request.form.get('whitelist_keywords', '').split(',') if k.strip()]
+            hdhive_include_keywords = [k.strip() for k in request.form.get('hdhive_include_keywords', '').split(',') if k.strip()]
+            hdhive_exclude_keywords = [k.strip() for k in request.form.get('hdhive_exclude_keywords', '').split(',') if k.strip()]
             use_tvchannel_filters = request.form.get('use_tvchannel_filters') == 'on'
-            auto_click_redpacket = request.form.get('auto_click_redpacket') == 'on'
-            auto_click_notify_targets = [k.strip() for k in request.form.get('auto_click_notify_targets', '').split(',') if k.strip()]
-            try:
-                auto_click_delay_seconds = float((request.form.get('auto_click_delay_seconds') or '0').strip() or 0)
-            except (TypeError, ValueError):
-                auto_click_delay_seconds = 0.0
-            auto_click_delay_seconds = max(0.0, min(auto_click_delay_seconds, 60.0))
-            auto_click_risk_control_enabled = request.form.get('auto_click_risk_control_enabled') == 'on'
-            try:
-                auto_click_min_interval_seconds = float((request.form.get('auto_click_min_interval_seconds') or '0').strip() or 0)
-            except (TypeError, ValueError):
-                auto_click_min_interval_seconds = 0.0
-            auto_click_min_interval_seconds = max(0.0, min(auto_click_min_interval_seconds, 3600.0))
-            try:
-                auto_click_hourly_limit = int((request.form.get('auto_click_hourly_limit') or '0').strip() or 0)
-            except (TypeError, ValueError):
-                auto_click_hourly_limit = 0
-            auto_click_hourly_limit = max(0, min(auto_click_hourly_limit, 200))
-            try:
-                auto_click_random_delay_seconds = float((request.form.get('auto_click_random_delay_seconds') or '0').strip() or 0)
-            except (TypeError, ValueError):
-                auto_click_random_delay_seconds = 0.0
-            auto_click_random_delay_seconds = max(0.0, min(auto_click_random_delay_seconds, 60.0))
-            try:
-                auto_click_min_points = int((request.form.get('auto_click_min_points') or '0').strip() or 0)
-            except (TypeError, ValueError):
-                auto_click_min_points = 0
-            auto_click_min_points = max(0, min(auto_click_min_points, 1000000))
-            try:
-                auto_click_min_count = int((request.form.get('auto_click_min_count') or '0').strip() or 0)
-            except (TypeError, ValueError):
-                auto_click_min_count = 0
-            auto_click_min_count = max(0, min(auto_click_min_count, 10000))
-            try:
-                auto_click_min_average_points = float((request.form.get('auto_click_min_average_points') or '0').strip() or 0)
-            except (TypeError, ValueError):
-                auto_click_min_average_points = 0.0
-            auto_click_min_average_points = max(0.0, min(auto_click_min_average_points, 1000000.0))
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
             forward_enabled = keep_video_message or force_forward_all
@@ -11881,19 +16018,12 @@ def manage_config():
                 channel_id_int = int(channel_id)
                 target_user_ids_list = [uid.strip() for uid in target_user_ids_restricted.split(',') if uid.strip()]
 
-                auto_click_enabled = auto_click_redpacket
-
                 # 如果不是转发模式，检查下载目录必须存在
                 if not forward_enabled and (not download_directory or not os.path.isdir(download_directory)):
                     # 如果 monitor_types 只包含 'text'，则不需要下载目录
                     if monitor_types != ['text']:
-                        # 仅做诗词红包自动答题且未配置下载目录时，自动降级为文本监控
-                        if auto_click_enabled and monitor_types == ['video']:
-                            monitor_types = ['text']
-                            flash("未指定下载目录，已自动切换为文本监控（用于诗词红包自动答题）。", "info")
-                        else:
-                            flash("下载模式必须指定有效的下载目录。", "error")
-                            return redirect(url_for('manage_config'))
+                        flash("下载模式必须指定有效的下载目录。", "error")
+                        return redirect(url_for('manage_config'))
 
                 # Check if this is an update (old_channel_id is set)
                 if old_channel_id:
@@ -11919,27 +16049,9 @@ def manage_config():
                             entry['channel_name'] = channel_name
                             entry['blacklist_keywords'] = blacklist_keywords
                             entry['whitelist_keywords'] = whitelist_keywords
+                            entry['hdhive_include_keywords'] = hdhive_include_keywords
+                            entry['hdhive_exclude_keywords'] = hdhive_exclude_keywords
                             entry['use_tvchannel_filters'] = use_tvchannel_filters
-                            entry['auto_click_redpacket'] = auto_click_redpacket
-                            entry['auto_click_notify_targets'] = auto_click_notify_targets
-                            entry['auto_click_delay_seconds'] = auto_click_delay_seconds
-                            entry['auto_click_risk_control_enabled'] = auto_click_risk_control_enabled
-                            entry['auto_click_min_interval_seconds'] = auto_click_min_interval_seconds
-                            entry['auto_click_hourly_limit'] = auto_click_hourly_limit
-                            entry['auto_click_random_delay_seconds'] = auto_click_random_delay_seconds
-                            entry['auto_click_min_points'] = auto_click_min_points
-                            entry['auto_click_min_count'] = auto_click_min_count
-                            entry['auto_click_min_average_points'] = auto_click_min_average_points
-                            for obsolete_key in (
-                                'auto_click_keywords',
-                                'auto_click_button_texts',
-                                'auto_click_fast',
-                                'auto_click_fast_skip_processing',
-                                'auto_click_captcha_reply',
-                                'auto_click_captcha_keywords',
-                                'auto_click_captcha_reply_from_success_only',
-                            ):
-                                entry.pop(obsolete_key, None)
                             entry['monitor_types'] = monitor_types
                             entry['forward_only'] = forward_only
                             found = True
@@ -11973,17 +16085,9 @@ def manage_config():
                         "channel_name": channel_name,
                         "blacklist_keywords": blacklist_keywords,
                         "whitelist_keywords": whitelist_keywords,
+                        "hdhive_include_keywords": hdhive_include_keywords,
+                        "hdhive_exclude_keywords": hdhive_exclude_keywords,
                         "use_tvchannel_filters": use_tvchannel_filters,
-                        "auto_click_redpacket": auto_click_redpacket,
-                        "auto_click_notify_targets": auto_click_notify_targets,
-                        "auto_click_delay_seconds": auto_click_delay_seconds,
-                        "auto_click_risk_control_enabled": auto_click_risk_control_enabled,
-                        "auto_click_min_interval_seconds": auto_click_min_interval_seconds,
-                        "auto_click_hourly_limit": auto_click_hourly_limit,
-                        "auto_click_random_delay_seconds": auto_click_random_delay_seconds,
-                        "auto_click_min_points": auto_click_min_points,
-                        "auto_click_min_count": auto_click_min_count,
-                        "auto_click_min_average_points": auto_click_min_average_points,
                         "monitor_types": monitor_types,
                         "forward_only": forward_only
                     })
@@ -12030,11 +16134,15 @@ def manage_config():
             hdhive_base_url = (request.form.get('hdhive_base_url') or '').strip()
             hdhive_open_api_key = (request.form.get('hdhive_open_api_key') or '').strip()
             hdhive_open_api_direct_unlock = (request.form.get('hdhive_open_api_direct_unlock') or 'off').strip().lower() == 'on'
+            hdhive_auth_auto_login = request.form.get('hdhive_auth_auto_login') == 'on'
+            hdhive_auth_username = (request.form.get('hdhive_auth_username') or '').strip()
+            hdhive_auth_password = request.form.get('hdhive_auth_password') or ''
             monitor_enabled = request.form.get('hdhive_cookie_monitor_enabled') == 'on'
             monitor_interval_raw = (request.form.get('hdhive_cookie_monitor_interval_minutes') or '').strip()
             monitor_notify_ids = (request.form.get('hdhive_cookie_monitor_notify_user_ids') or '').strip()
             monitor_on_invalid = (request.form.get('hdhive_cookie_monitor_on_invalid') or 'notify').strip().lower()
             monitor_force_cookie_test = request.form.get('hdhive_cookie_monitor_force_cookie_test') == 'on'
+            monitor_auto_refresh = request.form.get('hdhive_cookie_monitor_auto_refresh') == 'on'
             checkin_enabled = request.form.get('hdhive_checkin_enabled') == 'on'
             checkin_mode = (request.form.get('hdhive_checkin_mode') or 'normal').strip().lower()
             checkin_time = (request.form.get('hdhive_checkin_time') or '').strip()
@@ -12075,12 +16183,20 @@ def manage_config():
             if hdhive_open_api_key:
                 config['hdhive_open_api_key'] = hdhive_open_api_key
             config['hdhive_open_api_direct_unlock'] = hdhive_open_api_direct_unlock
+            existing_hdhive_auth = config.get('hdhive_auth') if isinstance(config.get('hdhive_auth'), dict) else {}
+            saved_hdhive_password = str((existing_hdhive_auth or {}).get('password') or '')
+            config['hdhive_auth'] = {
+                "auto_login": hdhive_auth_auto_login,
+                "username": hdhive_auth_username,
+                "password": hdhive_auth_password if hdhive_auth_password else saved_hdhive_password,
+            }
             config['hdhive_cookie_monitor'] = {
                 "enabled": monitor_enabled,
                 "interval_minutes": monitor_interval,
                 "notify_user_ids": monitor_notify_ids,
                 "on_invalid": monitor_on_invalid,
                 "force_cookie_test": monitor_force_cookie_test,
+                "auto_refresh": monitor_auto_refresh,
             }
             config['hdhive_checkin'] = {
                 "enabled": checkin_enabled,
@@ -12107,8 +16223,18 @@ def manage_config():
             max_results_raw = (request.form.get('self_service_search_max_results') or '').strip()
             cookie_check_mode = (request.form.get('self_service_cookie_check_mode') or 'warn').strip().lower()
             use_open_api = (request.form.get('self_service_use_open_api') or 'off').strip().lower() == 'on'
+            resource_provider = _normalize_self_service_resource_provider(request.form.get('self_service_resource_provider') or 'hdhive')
             open_api_rate_limit_raw = (request.form.get('self_service_open_api_rate_limit_per_minute') or '').strip()
             open_api_no_site_fallback_raw = request.form.get('self_service_open_api_no_site_fallback')
+            pansou_enabled = request.form.get('pansou_enabled') == 'on'
+            pansou_base_url = (request.form.get('pansou_base_url') or '').strip().rstrip("/")
+            pansou_auth_token = (request.form.get('pansou_auth_token') or '').strip()
+            pansou_cloud_types = ",".join(_parse_csv_tokens(request.form.get('pansou_cloud_types') or '115'))
+            pansou_source_type = (request.form.get('pansou_source_type') or 'all').strip().lower()
+            pansou_plugins = ",".join(_parse_csv_tokens(request.form.get('pansou_plugins') or ''))
+            pansou_channels = ",".join(_parse_csv_tokens(request.form.get('pansou_channels') or DEFAULT_PANSOU_CHANNELS))
+            if pansou_source_type not in ("all", "tg", "plugin"):
+                pansou_source_type = "all"
             if open_api_no_site_fallback_raw is None:
                 open_api_no_site_fallback = bool(config.get("self_service_open_api_no_site_fallback", True))
             else:
@@ -12120,7 +16246,7 @@ def manage_config():
             max_results = max(1, min(max_results, 20))
             open_api_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
                 open_api_rate_limit_raw,
-                default=config.get("self_service_open_api_rate_limit_per_minute", 12) or 12,
+                default=config.get("self_service_open_api_rate_limit_per_minute", _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS) or _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
             )
             if cookie_check_mode not in ('strict', 'warn', 'off'):
                 cookie_check_mode = 'warn'
@@ -12152,8 +16278,18 @@ def manage_config():
             config['self_service_search_max_results'] = max_results
             config['self_service_cookie_check_mode'] = cookie_check_mode
             config['self_service_use_open_api'] = use_open_api
+            config['self_service_resource_provider'] = resource_provider
             config['self_service_open_api_rate_limit_per_minute'] = open_api_rate_limit
             config['self_service_open_api_no_site_fallback'] = open_api_no_site_fallback
+            config['pansou_enabled'] = pansou_enabled
+            if pansou_base_url:
+                config['pansou_base_url'] = pansou_base_url
+            if pansou_auth_token:
+                config['pansou_auth_token'] = pansou_auth_token
+            config['pansou_cloud_types'] = pansou_cloud_types or '115'
+            config['pansou_source_type'] = pansou_source_type
+            config['pansou_plugins'] = pansou_plugins
+            config['pansou_channels'] = pansou_channels or DEFAULT_PANSOU_CHANNELS
             save_config(config)
             flash("自助观影申请配置已更新！", "success")
 
@@ -12301,7 +16437,6 @@ def proxy_config():
 @login_required
 def drama_calendar_settings():
     config = load_config()
-    show_emby_missing_modal = (request.args.get('show_emby_missing_modal') == '1')
     if request.method == 'POST':
         redirect_anchor = ""
         redirect_query = {}
@@ -12418,56 +16553,6 @@ def drama_calendar_settings():
                 flash('Cron 表达式无效，已自动改为按分钟间隔执行。', 'warning')
                 cron_expr = ''
             drama['auto_sync_cron_expr'] = cron_expr
-
-            emby_gap_fill = _normalize_emby_gap_fill_config(drama.get("emby_gap_fill"))
-            emby_gap_fill["enabled"] = request.form.get("drama_emby_gap_fill_enabled") == "on"
-            emby_gap_fill["base_url"] = (request.form.get("drama_emby_base_url") or "").strip().rstrip("/")
-            emby_gap_fill["api_key"] = (request.form.get("drama_emby_api_key") or "").strip()
-            emby_gap_fill["user_id"] = (request.form.get("drama_emby_user_id") or "").strip()
-            emby_gap_fill["library_ids"] = (request.form.get("drama_emby_library_ids") or "").strip()
-            emby_gap_fill["ignore_list"] = (request.form.get("drama_emby_ignore_list") or "").strip()
-            emby_gap_fill["notify_user_ids"] = (request.form.get("drama_emby_notify_user_ids") or "").strip()
-            emby_gap_fill["only_aired"] = request.form.get("drama_emby_only_aired") == "on"
-            emby_gap_fill["strict_missing_markers_only"] = request.form.get("drama_emby_strict_missing_markers_only") == "on"
-            try:
-                max_series_raw = (request.form.get("drama_emby_max_series") or "").strip()
-                emby_gap_fill["max_series"] = max(0, int(max_series_raw)) if max_series_raw else 0
-            except Exception:
-                emby_gap_fill["max_series"] = 0
-            try:
-                emby_gap_fill["max_missing_requests"] = max(
-                    1,
-                    min(20, int((request.form.get("drama_emby_max_missing_requests") or "3").strip() or 3)),
-                )
-            except Exception:
-                emby_gap_fill["max_missing_requests"] = 3
-            try:
-                emby_gap_fill["request_cooldown_hours"] = max(
-                    0,
-                    min(24 * 30, int((request.form.get("drama_emby_request_cooldown_hours") or "24").strip() or 24)),
-                )
-            except Exception:
-                emby_gap_fill["request_cooldown_hours"] = 24
-            try:
-                emby_gap_fill["series_workers"] = max(
-                    1,
-                    min(12, int((request.form.get("drama_emby_series_workers") or "6").strip() or 6)),
-                )
-            except Exception:
-                emby_gap_fill["series_workers"] = 6
-            try:
-                emby_gap_fill["auto_sync_interval_minutes"] = max(
-                    1,
-                    min(24 * 60, int((request.form.get("drama_emby_auto_sync_interval_minutes") or "360").strip() or 360)),
-                )
-            except Exception:
-                emby_gap_fill["auto_sync_interval_minutes"] = 360
-            emby_cron_expr = (request.form.get("drama_emby_auto_sync_cron_expr") or "").strip()
-            if emby_cron_expr and not _cron_expr_valid(emby_cron_expr):
-                flash("Emby 补缺 Cron 表达式无效，已自动改为按分钟间隔执行。", "warning")
-                emby_cron_expr = ""
-            emby_gap_fill["auto_sync_cron_expr"] = emby_cron_expr
-            drama["emby_gap_fill"] = emby_gap_fill
 
             moviepilot_sync = dict(drama.get("moviepilot_sync") or {})
             moviepilot_sync["enabled"] = request.form.get("drama_moviepilot_sync_enabled") == "on"
@@ -13025,60 +17110,16 @@ def drama_calendar_settings():
                 )
 
         elif action == 'run_emby_gap_fill':
-            drama_cfg = config.get('drama_calendar', {})
-            if request.form.get('drama_source') is not None:
-                drama_cfg = _drama_cfg_from_form(drama_cfg)
-                config['drama_calendar'] = drama_cfg
-                save_config(config)
-            _ensure_emby_gap_fill_scheduler_started()
-            _start_emby_gap_fill_background_task(trigger='manual', preview_only=False)
-            flash("Emby 自动补缺任务已提交后台执行，请稍后查看状态区与日志。", "info")
+            flash("Emby 补缺操作已集中到 Emby 管理页。", "info")
+            return redirect(url_for('emby_manage', tab='settings'))
 
         elif action == 'list_emby_gap_fill':
-            drama_cfg = config.get('drama_calendar', {})
-            if request.form.get('drama_source') is not None:
-                drama_cfg = _drama_cfg_from_form(drama_cfg)
-                config['drama_calendar'] = drama_cfg
-                save_config(config)
-            _ensure_emby_gap_fill_scheduler_started()
-            _start_emby_gap_fill_background_task(trigger='manual_preview', preview_only=True)
-            flash("Emby 查漏任务已提交后台执行，请稍后刷新页面查看缺失列表。", "info")
-            redirect_query['show_emby_missing_modal'] = '1'
+            flash("Emby 查漏操作已集中到 Emby 管理页。", "info")
+            return redirect(url_for('emby_manage', tab='settings'))
 
         elif action == 'submit_emby_gap_item':
-            series_id = (request.form.get('emby_series_id') or '').strip()
-            title = (request.form.get('emby_title') or '').strip()
-            year = (request.form.get('emby_year') or '').strip()
-            season_raw = (request.form.get('emby_season') or '').strip()
-            season_label_raw = (request.form.get('emby_season_label') or '').strip()
-            missing_raw = (request.form.get('emby_missing_episodes') or '').strip()
-
-            season_num = _coerce_season_int(season_raw)
-            if not season_num and season_label_raw:
-                m = re.search(r'(\d{1,2})', season_label_raw)
-                if m:
-                    season_num = _coerce_season_int(m.group(1))
-            if not season_num:
-                season_num = 0
-
-            try:
-                missing_episodes = max(0, int(missing_raw or 0))
-            except Exception:
-                missing_episodes = 0
-
-            if not series_id or not title or season_num <= 0:
-                flash("缺少提交参数（剧名/季/series_id）。", "error")
-            else:
-                _start_emby_gap_item_background_task(
-                    series_id=series_id,
-                    title=title,
-                    season=season_num,
-                    missing_episodes=missing_episodes,
-                    year=year,
-                    trigger='manual_popup',
-                )
-                flash(f"已提交后台补缺任务：{title} S{season_num:02d}，请稍后查看状态与日志。", "info")
-            redirect_query['show_emby_missing_modal'] = '1'
+            flash("单项 Emby 补缺提交已集中到 Emby 管理页。", "info")
+            return redirect(url_for('emby_manage', tab='settings'))
 
         elif action == 'clear_drama_calendar_env':
             ok, success_paths, errors = _clear_drama_calendar_tv_filters()
@@ -13099,8 +17140,6 @@ def drama_calendar_settings():
         'drama_calendar.html',
         config=config,
         scheduler_state=get_drama_scheduler_state(),
-        emby_gap_fill_state=get_emby_gap_fill_scheduler_state(),
-        show_emby_missing_modal=show_emby_missing_modal,
         env_edit_sources=env_edit_sources,
         env_edit_errors=env_edit_errors,
     )
@@ -13636,6 +17675,231 @@ def downloader_page():
         auto_refresh=auto_refresh,
     )
 
+
+@app.route('/emby', methods=['GET', 'POST'])
+@login_required
+def emby_manage():
+    config = load_config()
+    scan_duplicates = request.args.get("scan") == "duplicates"
+    active_tab = request.args.get("tab") or "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings") else "dashboard"
+
+    if request.method == "POST":
+        action = (request.form.get("action") or "").strip()
+        if action == "update_emby_settings":
+            drama_cfg = config.setdefault("drama_calendar", {})
+            drama_cfg["emby_gap_fill"] = _emby_gap_cfg_from_form(drama_cfg.get("emby_gap_fill"))
+            config["drama_calendar"] = drama_cfg
+            save_config(config)
+            _ensure_emby_gap_fill_scheduler_started()
+            flash("Emby 配置已保存。", "success")
+            return redirect(url_for("emby_manage", tab="settings"))
+        if action == "run_emby_gap_fill":
+            _ensure_emby_gap_fill_scheduler_started()
+            _start_emby_gap_fill_background_task(trigger="manual", preview_only=False)
+            flash("Emby 自动补缺任务已提交后台执行，请稍后查看状态区与日志。", "info")
+            return redirect(url_for("emby_manage", tab="settings"))
+        if action == "list_emby_gap_fill":
+            _ensure_emby_gap_fill_scheduler_started()
+            _start_emby_gap_fill_background_task(trigger="manual_preview", preview_only=True)
+            flash("Emby 查漏任务已提交后台执行，请稍后刷新页面查看缺失列表。", "info")
+            return redirect(url_for("emby_manage", tab="settings"))
+        if action == "submit_emby_gap_item":
+            series_id = (request.form.get("emby_series_id") or "").strip()
+            title = (request.form.get("emby_title") or "").strip()
+            year = (request.form.get("emby_year") or "").strip()
+            season_raw = (request.form.get("emby_season") or "").strip()
+            season_label_raw = (request.form.get("emby_season_label") or "").strip()
+            missing_raw = (request.form.get("emby_missing_episodes") or "").strip()
+            season_num = _coerce_season_int(season_raw)
+            if not season_num and season_label_raw:
+                m = re.search(r"(\d{1,2})", season_label_raw)
+                if m:
+                    season_num = _coerce_season_int(m.group(1))
+            if not season_num:
+                season_num = 0
+            try:
+                missing_episodes = max(0, int(missing_raw or 0))
+            except Exception:
+                missing_episodes = 0
+            if not series_id or not title or season_num <= 0:
+                flash("缺少提交参数（剧名/季/series_id）。", "danger")
+            else:
+                _start_emby_gap_item_background_task(
+                    series_id=series_id,
+                    title=title,
+                    season=season_num,
+                    missing_episodes=missing_episodes,
+                    year=year,
+                    trigger="manual_emby_manage",
+                )
+                flash(f"已提交后台补缺任务：{title} S{season_num:02d}，请稍后查看状态与日志。", "info")
+            return redirect(url_for("emby_manage", tab="settings"))
+        if action in ("scan_duplicates", "save_emby_delete_auth", "bulk_delete_emby_versions", "delete_emby_item", "delete_emby_alternate_sources"):
+            return _handle_emby_media_post(config, action)
+    context = _build_emby_manage_context(config, scan_duplicates=scan_duplicates, active_tab=active_tab)
+    context["active_tab"] = active_tab
+    return render_template("emby_manage.html", **context)
+
+
+@app.route('/emby_scan_status', strict_slashes=False)
+@login_required
+def emby_scan_status():
+    active_tab = request.args.get("tab") or "duplicates"
+    active_tab = active_tab if active_tab in ("duplicates", "organize") else "duplicates"
+    selected_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
+    year_filter = _emby_duplicate_year_filter_from_request_args()
+    state = _get_matching_emby_duplicate_scan_state(active_tab, selected_library_ids, year_filter)
+    query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter)
+    status = str(state.get("status") or "idle")
+    return jsonify({
+        "found": bool(state.get("matches")),
+        "status": status,
+        "done": status in ("success", "error"),
+        "message": state.get("message") or "",
+        "error": state.get("error") or "",
+        "scanned_count": int(state.get("scanned_count") or 0),
+        "group_count": len(state.get("groups") or []) if isinstance(state.get("groups"), list) else 0,
+        "updated_at": state.get("updated_at") or 0,
+        "redirect_url": f"{url_for('emby_manage')}?{urlencode(query)}",
+    })
+
+
+def _handle_emby_media_post(config: dict, action: str):
+    if action == "scan_duplicates":
+        selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
+        year_filter = _emby_duplicate_year_filter_from_form()
+        active_tab = str(request.form.get("tab") or request.args.get("tab") or "duplicates").strip()
+        if active_tab not in ("duplicates", "organize"):
+            active_tab = "duplicates"
+        started = _start_emby_duplicate_scan_background(config, active_tab, selected_library_ids, year_filter)
+        query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter)
+        redirect_url = f"{url_for('emby_manage')}?{urlencode(query)}"
+        status_url = f"{url_for('emby_scan_status')}?{urlencode(query)}"
+        message = "Emby 扫描已转入后台运行，切换页面不会中断。" if started else "当前已有 Emby 扫描正在后台运行，请稍后查看结果。"
+        if _wants_json_response():
+            return jsonify({
+                "success": True,
+                "started": bool(started),
+                "message": message,
+                "redirect_url": redirect_url,
+                "status_url": status_url,
+            }), 202
+        if started:
+            flash(message, "info")
+        else:
+            flash(message, "warning")
+        return redirect(redirect_url)
+
+    if action == "save_emby_delete_auth":
+        username = (request.form.get("emby_delete_username") or "").strip()
+        password = request.form.get("emby_delete_password") or ""
+        drama_cfg = config.setdefault("drama_calendar", {})
+        emby_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
+        binding, err = _emby_authenticate_public_user(
+            emby_cfg.get("base_url") or "",
+            username,
+            password,
+            timeout=20,
+        )
+        access_token = str((binding or {}).get("access_token") or "").strip()
+        if not binding or not access_token:
+            flash(err or "Emby 登录失败，未获取到 AccessToken。", "danger")
+        else:
+            emby_cfg["delete_access_token"] = access_token
+            emby_cfg["delete_user_id"] = str(binding.get("id") or "").strip()
+            emby_cfg["delete_user_name"] = str(binding.get("name") or username).strip()
+            drama_cfg["emby_gap_fill"] = emby_cfg
+            config["drama_calendar"] = drama_cfg
+            save_config(config)
+            flash(f"Emby 删除认证已保存：{emby_cfg['delete_user_name']}", "success")
+        target_tab = str(request.form.get("tab") or "organize").strip()
+        if target_tab not in ("duplicates", "organize"):
+            target_tab = "organize"
+        return redirect(url_for("emby_manage", tab=target_tab))
+
+    if action == "bulk_delete_emby_versions":
+        selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
+        year_filter = _emby_duplicate_year_filter_from_form()
+        version_payloads = request.form.getlist("selected_version")
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 批量删除表单收到 count={len(version_payloads)}"
+        ])
+        if not version_payloads:
+            flash("请先勾选要删除的版本。", "warning")
+            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+        success_count, errors = _emby_delete_selected_versions(config, version_payloads)
+        if _wants_json_response():
+            return jsonify({
+                "success": success_count > 0 and not errors,
+                "deleted": success_count,
+                "errors": errors[:5],
+                "message": f"已删除 {success_count} 个版本" if success_count else "没有版本被删除",
+            }), (200 if success_count else 400)
+        if success_count:
+            flash(f"已提交 {success_count} 个 Emby 版本删除请求。如果重新扫描仍显示，请确认 Emby 用户具备媒体删除权限。", "success")
+        if errors:
+            flash("部分版本删除失败：" + "；".join(errors[:5]), "danger")
+        return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+
+    if action == "delete_emby_item":
+        item_id = (request.form.get("item_id") or "").strip()
+        item_name = (request.form.get("item_name") or "").strip()
+        selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
+        year_filter = _emby_duplicate_year_filter_from_form()
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 单项删除表单收到 action=delete_emby_item item_id={item_id or '-'} name={item_name or '-'}"
+        ])
+        ok, err = _delete_emby_version_via_emby(
+            config,
+            action="item",
+            item_id=item_id,
+        )
+        if ok:
+            msg = f"已处理删除：{item_name or item_id}。"
+            if err:
+                msg += err
+            if _wants_json_response():
+                return jsonify({"success": True, "message": msg, "item_id": item_id})
+            flash(msg, "success")
+        else:
+            if _wants_json_response():
+                return jsonify({"success": False, "message": err or "删除失败", "item_id": item_id}), 400
+            flash(f"删除失败：{err}", "danger")
+        return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+
+    if action == "delete_emby_alternate_sources":
+        item_id = (request.form.get("item_id") or "").strip()
+        source_id = (request.form.get("source_id") or "").strip()
+        item_name = (request.form.get("item_name") or "").strip()
+        selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
+        year_filter = _emby_duplicate_year_filter_from_form()
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 单项删除表单收到 action=delete_emby_alternate_sources item_id={item_id or '-'} source_id={source_id or '-'} name={item_name or '-'}"
+        ])
+        ok, err = _delete_emby_version_via_emby(
+            config,
+            action="alternate",
+            item_id=item_id,
+            source_id=source_id,
+        )
+        if ok:
+            msg = f"已处理删除：{item_name or source_id or item_id}。"
+            if err:
+                msg += err
+            if _wants_json_response():
+                return jsonify({"success": True, "message": msg, "item_id": item_id, "source_id": source_id})
+            flash(msg, "success")
+        else:
+            if _wants_json_response():
+                return jsonify({"success": False, "message": err or "删除失败", "item_id": item_id, "source_id": source_id}), 400
+            flash(f"删除拆分版本失败：{err}", "danger")
+        return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+
+    flash("未知的媒体整理操作。", "warning")
+    return redirect(url_for("emby_manage", tab="organize"))
+
+
 @app.route('/downloader/log')
 @login_required
 def downloader_log():
@@ -13693,6 +17957,9 @@ def self_service_request():
         has_cookie=bool(runtime.get("hdhive_cookie")),
         has_open_api_key=bool(runtime.get("hdhive_api_key")),
         use_open_api=runtime.get("use_open_api"),
+        resource_provider=runtime.get("resource_provider"),
+        pansou_enabled=bool(runtime.get("pansou_enabled")),
+        pansou_ready=bool(runtime.get("pansou_enabled") and runtime.get("pansou_base_url")),
         request_id=(request.args.get('rid') or '').strip(),
         request_result=_get_self_service_result(request.args.get('rid') or ''),
         recent_limit=SELF_SERVICE_RECENT_DISPLAY_LIMIT,
@@ -13713,8 +17980,9 @@ def self_service_result():
 def self_service_transfer():
     body = request.get_json(silent=True) if request.is_json else request.form
     rid = str((body or {}).get('rid') or (body or {}).get('request_id') or '').strip()
-    slug = str((body or {}).get('slug') or '').strip()
-    if not rid or not slug:
+    slug = _normalize_hdhive_test_slug(str((body or {}).get('slug') or '').strip())
+    requested_full_url = str((body or {}).get('full_url') or '').strip()
+    if not rid or (not slug and not requested_full_url):
         return jsonify({"success": False, "message": "缺少请求 ID 或资源标识。"}), 400
 
     result = _get_self_service_result_for_context(rid)
@@ -13731,7 +17999,9 @@ def self_service_transfer():
             continue
         copied = dict(item)
         copied_resources.append(copied)
-        if str(copied.get("slug") or "").strip() == slug:
+        item_slug = str(copied.get("slug") or "").strip()
+        item_full_url = _build_hdhive_full_url(copied)
+        if (slug and item_slug == slug) or (requested_full_url and item_full_url == requested_full_url):
             selected = copied
     if not selected:
         return jsonify({"success": False, "message": "未找到要转存的资源。"}), 404
@@ -13741,7 +18011,7 @@ def self_service_transfer():
     base_url = (config.get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
     local_open_api_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
         config.get("self_service_open_api_rate_limit_per_minute"),
-        default=12,
+        default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
     )
     effective_targets = _get_self_service_notify_targets(config)
     interactive_meta = result.get("interactive_meta") if isinstance(result.get("interactive_meta"), dict) else {}
@@ -13751,58 +18021,99 @@ def self_service_transfer():
     storage_label = _storage_mode_label(storage_mode)
     title = str(interactive_meta.get("title") or selected.get("title") or "").strip()
 
-    if not open_api_key:
-        return jsonify({"success": False, "message": "未配置 HDHive Open API Key，无法手动解锁转存。"}), 400
     if interactive_meta.get("manual_transfer_supported") is False:
         return jsonify({"success": False, "message": "当前配置不支持手动转存。"}), 400
     if storage_mode == "123":
         return jsonify({"success": False, "message": "当前仅支持手动转存到 115。"}), 400
-
-    try:
-        unlock_resp = _hdhive_open_api_unlock(
-            base_url,
-            open_api_key,
-            slug,
-            local_rate_limit_per_minute=local_open_api_rate_limit,
-        )
-    except Exception as e:
-        unlock_resp = {"success": False, "message": f"{type(e).__name__}: {e}"}
 
     resolved = False
     transfer_ok = False
     detail = ""
     note = ""
     full_url = ""
+    transfer_payload = _build_115_transfer_payload(config)
+    should_attempt_unlock = True
 
-    if isinstance(unlock_resp, dict) and unlock_resp.get("success"):
-        data = unlock_resp.get("data") if isinstance(unlock_resp.get("data"), dict) else {}
-        full_url = _build_hdhive_full_url(data)
-        if full_url:
-            resolved = True
-        if full_url and not _match_storage_mode(full_url, storage_mode):
+    existing_full_url = _build_hdhive_full_url(selected) if isinstance(selected, dict) else ""
+
+    if existing_full_url:
+        full_url = existing_full_url
+        resolved = True
+        if not _match_storage_mode(full_url, storage_mode):
             note = f"解析结果不是所选网盘（当前要求 {storage_label}）"
-        elif not full_url:
-            note = "已解锁但未返回可转存链接"
         else:
-            transfer_payload = _build_115_transfer_payload(config)
             transfer_ok, transfer_note = _try_115_share_transfer(full_url, transfer_payload)
             if transfer_note == "transfer_ok":
                 note = "转存成功"
+                should_attempt_unlock = False
             else:
                 note = transfer_note or ""
+                # Transfer-side failures are usually not fixed by calling unlock repeatedly.
+                should_attempt_unlock = False
             if note == "not_115_url":
                 note = "当前仅支持转存到 115"
+                should_attempt_unlock = False
             elif note == "missing_115_config":
                 note = "缺少 115 Cookie 或目标目录配置"
             elif note == "client_missing":
                 note = "115 转存组件不可用"
-    else:
-        code = str((unlock_resp or {}).get("code") or "")
-        raw_msg = str((unlock_resp or {}).get("message") or (unlock_resp or {}).get("description") or "解锁失败")
-        if code.upper() == "INSUFFICIENT_POINTS" or code == "402":
-            note = f"积分不足，手动解锁失败（{raw_msg}）"
+
+    unlock_resp = None
+    if (not transfer_ok) and should_attempt_unlock:
+        if not slug:
+            note = note or "该资源没有影巢 slug，不能调用 HDHive 解锁"
+            should_attempt_unlock = False
+        elif not open_api_key:
+            note = note or "未配置 HDHive Open API Key，无法手动解锁转存"
+            should_attempt_unlock = False
+
+    if (not transfer_ok) and should_attempt_unlock:
+        try:
+            unlock_resp = _hdhive_open_api_unlock(
+                base_url,
+                open_api_key,
+                slug,
+                local_rate_limit_per_minute=local_open_api_rate_limit,
+            )
+        except Exception as e:
+            unlock_resp = {"success": False, "message": f"{type(e).__name__}: {e}"}
+
+        if isinstance(unlock_resp, dict) and unlock_resp.get("success"):
+            data = unlock_resp.get("data") if isinstance(unlock_resp.get("data"), dict) else {}
+            unlocked_full_url = _build_hdhive_full_url(data)
+            if unlocked_full_url:
+                full_url = unlocked_full_url
+                resolved = True
+                _remember_hdhive_cached_unlocked_url(
+                    slug,
+                    unlocked_full_url,
+                    requested_seasons=_parse_season_input(str(interactive_meta.get("season_label") or interactive_meta.get("request_season") or "").strip()),
+                    title=_resource_title(data) if isinstance(data, dict) else title,
+                    episode_hint_text=" ".join(part for part in (title, str(interactive_meta.get("season_label") or "")) if part),
+                )
+            if full_url and not _match_storage_mode(full_url, storage_mode):
+                note = f"解析结果不是所选网盘（当前要求 {storage_label}）"
+            elif not full_url:
+                note = "已解锁但未返回可转存链接"
+            else:
+                transfer_ok, transfer_note = _try_115_share_transfer(full_url, transfer_payload)
+                if transfer_note == "transfer_ok":
+                    note = "转存成功"
+                else:
+                    note = transfer_note or ""
+                if note == "not_115_url":
+                    note = "当前仅支持转存到 115"
+                elif note == "missing_115_config":
+                    note = "缺少 115 Cookie 或目标目录配置"
+                elif note == "client_missing":
+                    note = "115 转存组件不可用"
         else:
-            note = f"手动解锁失败（{raw_msg}）"
+            code = str((unlock_resp or {}).get("code") or "")
+            raw_msg = str((unlock_resp or {}).get("message") or (unlock_resp or {}).get("description") or "解锁失败")
+            if code.upper() == "INSUFFICIENT_POINTS" or code == "402":
+                note = f"积分不足，手动解锁失败（{raw_msg}）"
+            else:
+                note = f"手动解锁失败（{raw_msg}）"
 
     action_status = "success" if transfer_ok else ("partial" if resolved else "error")
     action_message = (
@@ -13821,7 +18132,12 @@ def self_service_transfer():
 
     now = time.time()
     for item in copied_resources:
-        if str(item.get("slug") or "").strip() != slug:
+        item_slug = str(item.get("slug") or "").strip()
+        item_full_url = _build_hdhive_full_url(item)
+        if slug:
+            if item_slug != slug:
+                continue
+        elif item_full_url != requested_full_url:
             continue
         item["last_action_status"] = action_status
         item["last_action_note"] = note
@@ -13942,7 +18258,7 @@ def self_service_public():
                 _set_self_service_public_access_granted(public_access_key)
 
             if not emby_login_available:
-                flash("未配置 Emby 地址，请联系管理员先在追剧设置中配置 Emby。", "error")
+                flash("未配置 Emby 地址，请联系管理员先在 Emby 管理中配置 Emby。", "error")
                 return redirect(url_for('self_service_public'))
 
             username = _normalize_self_service_requester_account(request.form.get("emby_username") or "")
@@ -14000,6 +18316,9 @@ def self_service_public():
         has_cookie=bool(runtime.get("hdhive_cookie")),
         has_open_api_key=bool(runtime.get("hdhive_api_key")),
         use_open_api=runtime.get("use_open_api"),
+        resource_provider=runtime.get("resource_provider"),
+        pansou_enabled=bool(runtime.get("pansou_enabled")),
+        pansou_ready=bool(runtime.get("pansou_enabled") and runtime.get("pansou_base_url")),
         target_display="管理员" if runtime.get("effective_targets") else "未配置",
         request_id=request_id,
         request_result=request_result,
@@ -14209,15 +18528,16 @@ def api_hdhive_test_cookie():
 
     monitor_cfg = config.get("hdhive_cookie_monitor") if isinstance(config, dict) else {}
     monitor_enabled = bool((monitor_cfg or {}).get("enabled", False))
+    monitor_auto_refresh = bool((monitor_cfg or {}).get("auto_refresh", True))
 
-    def _update_monitor_state(success: bool, message: str) -> None:
-        status = "ok" if success else "invalid"
+    def _update_monitor_state(success: bool, message: str, status: str = "") -> None:
+        normalized_status = (status or "").strip() or ("ok" if success else "invalid")
         if message == "未配置 Cookie":
-            status = "missing"
+            normalized_status = "missing"
         _set_hdhive_cookie_monitor_state(
             enabled=monitor_enabled,
             last_check_at=_format_scheduler_ts(time.time()),
-            last_status=status,
+            last_status=normalized_status,
             last_message=message,
         )
 
@@ -14236,13 +18556,34 @@ def api_hdhive_test_cookie():
         msg = (ping.get("message") if isinstance(ping, dict) else None) or "Open API Key 无效"
         code = (ping.get("code") if isinstance(ping, dict) else None) or ""
         detail = f"code={code}" if code else "code=unknown"
-        _update_monitor_state(False, msg)
+        api_status = "site_error" if str(code) in ("NETWORK_ERROR", "429") or str(code).startswith("5") else "invalid"
+        _update_monitor_state(False, msg, api_status)
         return jsonify({"success": False, "message": msg, "details": [detail]})
 
     cookie = (config.get('hdhive_cookie') or '').strip()
     result = _test_hdhive_cookie(base_url, cookie)
-    _update_monitor_state(bool(result.get("success")), result.get("message") or "")
-    return jsonify(result)
+    if result.get("success") is True and monitor_auto_refresh and result.get("cookie_refreshed"):
+        try:
+            if _persist_hdhive_refreshed_cookie(config, result):
+                result["message"] = f"{result.get('message') or 'Cookie 有效'}；已写入配置"
+        except Exception as e:
+            result["message"] = f"{result.get('message') or 'Cookie 有效'}；写入配置失败: {e}"
+    elif result.get("success") is not True and str(result.get("status") or "") == "invalid":
+        login_result = _hdhive_auto_login_refresh_cookie(config, reason=result.get("message") or "")
+        if isinstance(login_result, dict) and login_result.get("success") is True:
+            result = login_result
+        elif isinstance(login_result, dict) and login_result.get("status") not in ("disabled", ""):
+            login_msg = str(login_result.get("message") or "").strip()
+            if login_msg:
+                result["message"] = f"{result.get('message') or 'Cookie 无效'}；自动登录失败：{login_msg}"
+    _update_monitor_state(
+        bool(result.get("success")),
+        result.get("message") or "",
+        str(result.get("status") or ""),
+    )
+    safe_result = dict(result)
+    safe_result.pop("refreshed_cookie", None)
+    return jsonify(safe_result)
 
 
 @app.route('/api/hdhive/checkin', methods=['POST'])
@@ -14259,6 +18600,46 @@ def api_hdhive_checkin():
         "points": state.get("last_points"),
         "last_checkin_at": state.get("last_checkin_at"),
     })
+
+
+@app.route('/api/hdhive/login_refresh', methods=['POST'])
+@login_required
+def api_hdhive_login_refresh():
+    config = load_config()
+    auth_cfg = _get_hdhive_auth_config(config)
+    if not (auth_cfg.get("username") and auth_cfg.get("password")):
+        return jsonify({
+            "success": False,
+            "status": "missing",
+            "message": "未配置 HDHive 账号或密码",
+        }), 400
+
+    base_url = (config.get('hdhive_base_url') or 'https://hdhive.com').strip()
+    result = _hdhive_login_with_credentials(
+        base_url,
+        auth_cfg.get("username") or "",
+        auth_cfg.get("password") or "",
+        config=config,
+    )
+    if isinstance(result, dict) and result.get("success") is True:
+        try:
+            _persist_hdhive_refreshed_cookie(config, result)
+        except Exception as e:
+            result["message"] = f"{result.get('message') or '登录成功'}；写入配置失败: {e}"
+        _set_hdhive_cookie_monitor_state(
+            enabled=bool(((config.get("hdhive_cookie_monitor") or {}) if isinstance(config, dict) else {}).get("enabled", False)),
+            last_check_at=_format_scheduler_ts(time.time()),
+            last_status="ok",
+            last_message=result.get("message") or "HDHive 自动登录成功，已刷新 Cookie",
+        )
+        safe_result = dict(result)
+        safe_result.pop("refreshed_cookie", None)
+        return jsonify(safe_result)
+
+    safe_result = result if isinstance(result, dict) else {"success": False, "message": "登录刷新失败"}
+    safe_result = dict(safe_result)
+    safe_result.pop("refreshed_cookie", None)
+    return jsonify(safe_result), 502
 
 
 @app.route('/api/hdhive/points', methods=['POST'])

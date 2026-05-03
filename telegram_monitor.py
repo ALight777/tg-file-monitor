@@ -9,12 +9,10 @@ import sqlite3
 import re
 import codecs
 import shutil
-import hashlib
-import random
 from functools import lru_cache
-from collections import deque, Counter
+from collections import deque
 from dataclasses import dataclass
-from typing import Optional, List, Tuple, Dict, Set
+from typing import Optional, List, Tuple, Dict
 from types import SimpleNamespace
 import html
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
@@ -49,6 +47,7 @@ TV_CHANNEL_FILTERS_FILE = os.path.join(CONFIG_DIR, 'tvchannel_filters.json')
 MESSAGE_QUEUE_FILE = os.path.join(CONFIG_DIR, 'message_queue.json')
 DOWNLOAD_RISK_STATS_FILE = os.path.join(CONFIG_DIR, 'download_risk_stats.json')
 DOWNLOAD_QUEUE_STATS_FILE = os.path.join(CONFIG_DIR, 'download_queue_stats.json')
+HDHIVE_UNLOCK_EPISODE_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_unlock_episode_state.json')
 
 # Load environment variables (optional)
 try:
@@ -69,13 +68,9 @@ _HDHIVE_OPEN_API_RATE_LIMIT_LOCK = threading.Lock()
 _HDHIVE_OPEN_API_RATE_LIMIT_CACHE = {}
 _HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS = 60
 _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS = 3
-_HDHIVE_OPEN_API_DETAIL_ROUTE_LOCK = threading.Lock()
-_HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE = {}
-_HDHIVE_OPEN_API_DETAIL_ROUTE_TTL_SECONDS = 6 * 60 * 60
-POETRY_QUESTION_BANK_FILE = os.path.join(APP_DIR, 'data', 'poetry_question_bank.sqlite')
-_POETRY_QUESTION_BANK_CONN = None
-_POETRY_QUESTION_BANK_LOCK = threading.Lock()
-_POETRY_QUESTION_BANK_MISSING_LOGGED = False
+_HDHIVE_OPEN_API_BACKOFF_LOCK = threading.Lock()
+_HDHIVE_OPEN_API_BACKOFF_CACHE = {}
+_HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS = 10 * 60
 
 
 def log_message(message: str, level: str = "INFO"):
@@ -752,6 +747,10 @@ def _get_hdhive_router_state_tree_json(slug: str) -> str:
 _hdhive_resolve_cache: Dict[str, Tuple[float, Optional[str]]] = {}
 _HDHIVE_CACHE_TTL_SECONDS = 6 * 60 * 60
 _HDHIVE_NEGATIVE_CACHE_TTL_SECONDS = 5 * 60
+_HDHIVE_UNLOCK_RECENT_REUSE_SECONDS = 2 * 60 * 60
+_HDHIVE_UNLOCK_EPISODE_STATE_LOCK = threading.Lock()
+_HDHIVE_UNLOCK_EPISODE_STATE_CACHE: Optional[Dict[str, dict]] = None
+_HDHIVE_UNLOCK_EPISODE_STATE_MAX_ITEMS = 3000
 _album_folder_cache: Dict[int, str] = {}
 
 _download_attempt_timestamps: Dict[int, deque] = {}
@@ -782,6 +781,96 @@ _download_queue_stats = {
     'last_throttle_reason': '',
     'updated_at': '',
 }
+
+
+def _load_hdhive_unlock_episode_state() -> Dict[str, dict]:
+    global _HDHIVE_UNLOCK_EPISODE_STATE_CACHE
+    with _HDHIVE_UNLOCK_EPISODE_STATE_LOCK:
+        if isinstance(_HDHIVE_UNLOCK_EPISODE_STATE_CACHE, dict):
+            return _HDHIVE_UNLOCK_EPISODE_STATE_CACHE
+
+        state: Dict[str, dict] = {}
+        try:
+            if os.path.exists(HDHIVE_UNLOCK_EPISODE_STATE_FILE):
+                with open(HDHIVE_UNLOCK_EPISODE_STATE_FILE, 'r', encoding='utf-8') as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    resources = raw.get("resources")
+                    if isinstance(resources, dict):
+                        for key, value in resources.items():
+                            if isinstance(key, str) and key.strip() and isinstance(value, dict):
+                                state[key.strip()] = dict(value)
+                    else:
+                        # Backward compatibility: allow flat {slug: {...}} structure.
+                        for key, value in raw.items():
+                            if isinstance(key, str) and key.strip() and isinstance(value, dict):
+                                state[key.strip()] = dict(value)
+        except Exception:
+            state = {}
+
+        _HDHIVE_UNLOCK_EPISODE_STATE_CACHE = state
+        return _HDHIVE_UNLOCK_EPISODE_STATE_CACHE
+
+
+def _persist_hdhive_unlock_episode_state() -> None:
+    with _HDHIVE_UNLOCK_EPISODE_STATE_LOCK:
+        state = _HDHIVE_UNLOCK_EPISODE_STATE_CACHE if isinstance(_HDHIVE_UNLOCK_EPISODE_STATE_CACHE, dict) else {}
+        if len(state) > _HDHIVE_UNLOCK_EPISODE_STATE_MAX_ITEMS:
+            try:
+                items = sorted(
+                    state.items(),
+                    key=lambda kv: float((kv[1] or {}).get("updated_at") or 0),
+                    reverse=True,
+                )[:_HDHIVE_UNLOCK_EPISODE_STATE_MAX_ITEMS]
+                state = {k: v for k, v in items}
+                _HDHIVE_UNLOCK_EPISODE_STATE_CACHE.clear()
+                _HDHIVE_UNLOCK_EPISODE_STATE_CACHE.update(state)
+            except Exception:
+                pass
+
+        payload = {"resources": state}
+    try:
+        _atomic_write_json(HDHIVE_UNLOCK_EPISODE_STATE_FILE, payload, indent=2)
+    except Exception:
+        pass
+
+
+def _get_hdhive_unlock_episode_entry(slug: str) -> dict:
+    key = str(slug or "").strip()
+    if not key:
+        return {}
+    state = _load_hdhive_unlock_episode_state()
+    entry = state.get(key)
+    return dict(entry) if isinstance(entry, dict) else {}
+
+
+def _set_hdhive_unlock_episode_entry(
+    slug: str,
+    *,
+    episode_marker: str,
+    title: str = "",
+    resolved_url: str = "",
+) -> None:
+    key = str(slug or "").strip()
+    marker = str(episode_marker or "").strip()
+    resolved = str(resolved_url or "").strip()
+    if not key:
+        return
+    if not marker and not resolved:
+        return
+    state = _load_hdhive_unlock_episode_state()
+    with _HDHIVE_UNLOCK_EPISODE_STATE_LOCK:
+        current = state.get(key) if isinstance(state.get(key), dict) else {}
+        updated = dict(current or {})
+        if marker:
+            updated["episode_marker"] = marker
+        if isinstance(title, str) and title.strip():
+            updated["title"] = title.strip()[:220]
+        if resolved:
+            updated["resolved_url"] = resolved
+        updated["updated_at"] = float(time.time())
+        state[key] = updated
+    _persist_hdhive_unlock_episode_state()
 
 
 def _persist_download_risk_stats():
@@ -1350,10 +1439,46 @@ def _reserve_hdhive_open_api_slot(
 
 def _wait_for_hdhive_open_api_slot(url: str, api_key: str) -> None:
     while True:
-        wait_seconds = _reserve_hdhive_open_api_slot(url, api_key)
+        wait_seconds = _reserve_hdhive_open_api_slot(
+            url,
+            api_key,
+            max_requests=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
+        )
         if wait_seconds <= 0:
             return
         time.sleep(min(60.0, wait_seconds + 0.05))
+
+
+def _hdhive_open_api_backoff_key(url: str, api_key: str) -> Tuple[str, str]:
+    token = str(api_key or "").strip()
+    base = str(url or "").strip().lower()
+    if "/api/open" in base:
+        base = base.split("/api/open", 1)[0]
+    return base, token
+
+
+def _get_hdhive_open_api_backoff_seconds(url: str, api_key: str, *, now_ts: Optional[float] = None) -> int:
+    key = _hdhive_open_api_backoff_key(url, api_key)
+    if not key[1]:
+        return 0
+    now = float(now_ts) if now_ts is not None else time.time()
+    with _HDHIVE_OPEN_API_BACKOFF_LOCK:
+        until_ts = float(_HDHIVE_OPEN_API_BACKOFF_CACHE.get(key) or 0)
+        if until_ts <= now:
+            _HDHIVE_OPEN_API_BACKOFF_CACHE.pop(key, None)
+            return 0
+        return int(max(1, round(until_ts - now)))
+
+
+def _set_hdhive_open_api_backoff(url: str, api_key: str, seconds: int) -> None:
+    key = _hdhive_open_api_backoff_key(url, api_key)
+    if not key[1]:
+        return
+    wait_seconds = max(1, min(int(seconds or 0), _HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS))
+    with _HDHIVE_OPEN_API_BACKOFF_LOCK:
+        current_until = float(_HDHIVE_OPEN_API_BACKOFF_CACHE.get(key) or 0)
+        new_until = max(current_until, time.time() + wait_seconds)
+        _HDHIVE_OPEN_API_BACKOFF_CACHE[key] = new_until
 
 
 def _parse_retry_after_seconds(value, default_seconds: int = 20) -> int:
@@ -1367,35 +1492,34 @@ def _parse_retry_after_seconds(value, default_seconds: int = 20) -> int:
     return max(1, min(retry_after, 300))
 
 
-def _get_open_api_detail_route_pref(base_url: str) -> str:
-    key = str(base_url or "").strip().rstrip("/").lower()
-    if not key:
-        return ""
+def _simple_cache_get(cache: dict, lock: threading.Lock, key, ttl_seconds: int):
     now = time.time()
-    with _HDHIVE_OPEN_API_DETAIL_ROUTE_LOCK:
-        entry = _HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE.get(key)
-        if not isinstance(entry, dict):
-            return ""
-        ts = float(entry.get("ts") or 0)
-        if (now - ts) > _HDHIVE_OPEN_API_DETAIL_ROUTE_TTL_SECONDS:
-            _HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE.pop(key, None)
-            return ""
-        route = str(entry.get("route") or "").strip().lower()
-        if route in ("legacy", "detail"):
-            return route
-        return ""
+    with lock:
+        rec = cache.get(key)
+        if not isinstance(rec, tuple) or len(rec) != 2:
+            return None
+        ts, value = rec
+        try:
+            ts = float(ts)
+        except Exception:
+            cache.pop(key, None)
+            return None
+        if (now - ts) > max(1, int(ttl_seconds or 1)):
+            cache.pop(key, None)
+            return None
+        return value
 
 
-def _set_open_api_detail_route_pref(base_url: str, route: str) -> None:
-    key = str(base_url or "").strip().rstrip("/").lower()
-    route_token = str(route or "").strip().lower()
-    if not key or route_token not in ("legacy", "detail"):
-        return
-    with _HDHIVE_OPEN_API_DETAIL_ROUTE_LOCK:
-        _HDHIVE_OPEN_API_DETAIL_ROUTE_CACHE[key] = {
-            "route": route_token,
-            "ts": time.time(),
-        }
+def _simple_cache_set(cache: dict, lock: threading.Lock, key, value, max_items: int = 2048) -> None:
+    with lock:
+        cache[key] = (time.time(), value)
+        if len(cache) <= max_items:
+            return
+        try:
+            for stale_key, _ in sorted(cache.items(), key=lambda kv: float(kv[1][0]))[: max(1, len(cache) - max_items)]:
+                cache.pop(stale_key, None)
+        except Exception:
+            pass
 
 
 def _hdhive_open_api_request(method: str, url: str, api_key: str, json_body: dict = None, timeout: int = 20) -> dict:
@@ -1405,6 +1529,9 @@ def _hdhive_open_api_request(method: str, url: str, api_key: str, json_body: dic
     }
     if method.upper() in ("POST", "PATCH"):
         headers["Content-Type"] = "application/json"
+    backoff_seconds = _get_hdhive_open_api_backoff_seconds(url, api_key)
+    if backoff_seconds > 0:
+        return {"success": False, "code": "429", "message": f"Open API 冷却中，请 {backoff_seconds} 秒后重试"}
     max_attempts = 2
     for attempt in range(max_attempts):
         _wait_for_hdhive_open_api_slot(url, api_key)
@@ -1415,10 +1542,16 @@ def _hdhive_open_api_request(method: str, url: str, api_key: str, json_body: dic
 
         status_code = int(getattr(resp, "status_code", 0) or 0)
         if status_code == 429:
+            try:
+                rate_data = resp.json()
+            except Exception:
+                rate_data = None
             retry_after = _parse_retry_after_seconds(
-                (getattr(resp, "headers", {}) or {}).get("Retry-After"),
+                ((rate_data or {}).get("retry_after_seconds") if isinstance(rate_data, dict) else None)
+                or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
                 default_seconds=20,
             )
+            _set_hdhive_open_api_backoff(url, api_key, retry_after)
             if attempt < (max_attempts - 1):
                 time.sleep(retry_after)
                 continue
@@ -1429,6 +1562,13 @@ def _hdhive_open_api_request(method: str, url: str, api_key: str, json_body: dic
         except Exception:
             data = None
         if isinstance(data, dict):
+            code = str(data.get("code") or "").strip()
+            if code == "429":
+                retry_after = _parse_retry_after_seconds(
+                    data.get("retry_after_seconds") or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
+                    default_seconds=20,
+                )
+                _set_hdhive_open_api_backoff(url, api_key, retry_after)
             return data
 
         try:
@@ -1449,66 +1589,6 @@ def _hdhive_open_api_unlock(base_url: str, api_key: str, slug: str) -> dict:
     api_base = base_url.rstrip("/") + "/api/open"
     url = f"{api_base}/resources/unlock"
     return _hdhive_open_api_request("POST", url, api_key, json_body={"slug": slug})
-
-
-def _hdhive_open_api_resource_detail(base_url: str, api_key: str, slug: str) -> dict:
-    api_base = base_url.rstrip("/") + "/api/open"
-    legacy_url = f"{api_base}/resources/{slug}"
-    detail_url = f"{api_base}/resources/detail/{slug}"
-    detail_resp = None
-    legacy_resp = None
-
-    pref = _get_open_api_detail_route_pref(base_url)
-    prefer_detail = pref != "legacy"
-    first_route = "detail" if prefer_detail else "legacy"
-    second_route = "legacy" if prefer_detail else "detail"
-
-    def _call_route(route: str) -> dict:
-        if route == "legacy":
-            return _hdhive_open_api_request("GET", legacy_url, api_key)
-        return _hdhive_open_api_request("GET", detail_url, api_key)
-
-    first_resp = _call_route(first_route)
-    if first_route == "detail":
-        detail_resp = first_resp
-    else:
-        legacy_resp = first_resp
-    if isinstance(first_resp, dict) and first_resp.get("success") is True:
-        _set_open_api_detail_route_pref(base_url, first_route)
-        return first_resp
-
-    second_resp = _call_route(second_route)
-    if second_route == "detail":
-        detail_resp = second_resp
-    else:
-        legacy_resp = second_resp
-    if isinstance(second_resp, dict) and second_resp.get("success") is True:
-        _set_open_api_detail_route_pref(base_url, second_route)
-        return second_resp
-
-    # Prefer richer error payload (description / non-404) to improve diagnostics.
-    for resp in (detail_resp, legacy_resp):
-        if not isinstance(resp, dict):
-            continue
-        desc = str(resp.get("description") or "").strip()
-        if desc and desc != "Invalid JSON response":
-            return resp
-
-    for resp in (detail_resp, legacy_resp):
-        if not isinstance(resp, dict):
-            continue
-        code = str(resp.get("code") or "").strip()
-        msg = str(resp.get("message") or "").strip()
-        if msg and msg != "Invalid JSON response" and code not in ("404", "NOT_FOUND", "not_found"):
-            return resp
-
-    detail_msg = str((detail_resp or {}).get("message") or (detail_resp or {}).get("description") or "").strip()
-    if detail_msg and detail_msg != "Invalid JSON response":
-        return detail_resp
-    legacy_msg = str((legacy_resp or {}).get("message") or "").strip()
-    if legacy_msg:
-        return legacy_resp
-    return detail_resp if isinstance(detail_resp, dict) else legacy_resp
 
 
 def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
@@ -1993,14 +2073,128 @@ def _pick_real_url_from_response(resp: requests.Response) -> Optional[str]:
     return None
 
 
+def _extract_hdhive_page_title(html_text: str) -> str:
+    text = str(html_text or "")
+    if not text:
+        return ""
+    title = ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", text, flags=re.I | re.S)
+    if m:
+        title = m.group(1)
+    if not title:
+        m = re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\'](.*?)["\']', text, flags=re.I | re.S)
+        if m:
+            title = m.group(1)
+    title = html.unescape(str(title or ""))
+    title = re.sub(r"\s+", " ", title).strip()
+    if not title:
+        return ""
+    title = re.sub(r"\s*[-|_]\s*HDHive\s*$", "", title, flags=re.I).strip()
+    return title[:220]
+
+
+def _fetch_hdhive_resource_title_sync(hdhive_url: str, cookie_header: str = "") -> str:
+    url = str(hdhive_url or "").strip()
+    if not url:
+        return ""
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    }
+    if cookie_header:
+        headers['Cookie'] = cookie_header
+    try:
+        resp = _requests_get(url, allow_redirects=True, timeout=15, headers=headers, proxy_scope="service")
+    except Exception:
+        return ""
+    try:
+        html_text = resp.text or ""
+    except Exception:
+        html_text = ""
+    return _extract_hdhive_page_title(html_text)
+
+
+def _extract_hdhive_episode_marker(title: str) -> str:
+    text = str(title or "")
+    if not text:
+        return ""
+
+    season = None
+    episodes: List[int] = []
+
+    for m in re.finditer(r"(?i)\bS(?:EASON)?\s*0*(\d{1,2})\s*E(?:P)?\s*0*(\d{1,3})\b", text):
+        try:
+            season = int(m.group(1))
+        except Exception:
+            season = season
+        try:
+            ep = int(m.group(2))
+            if ep > 0:
+                episodes.append(ep)
+        except Exception:
+            pass
+
+    if season is None:
+        m = re.search(r"(?i)\bS(?:EASON)?\s*0*(\d{1,2})\b", text)
+        if m:
+            try:
+                season = int(m.group(1))
+            except Exception:
+                season = None
+
+    for m in re.finditer(r"第\s*([0-9]{1,3})\s*[集话期]", text):
+        try:
+            ep = int(m.group(1))
+            if ep > 0:
+                episodes.append(ep)
+        except Exception:
+            pass
+
+    for m in re.finditer(r"(?i)\bE(?:P)?\s*0*(\d{1,3})\b", text):
+        try:
+            ep = int(m.group(1))
+            if ep > 0:
+                episodes.append(ep)
+        except Exception:
+            pass
+
+    for m in re.finditer(r"全\s*([0-9]{1,3})\s*[集话]", text):
+        try:
+            ep = int(m.group(1))
+            if ep > 0:
+                episodes.append(ep)
+        except Exception:
+            pass
+
+    for m in re.finditer(r"([0-9]{1,3})\s*[集话]\s*(?:完|全)", text):
+        try:
+            ep = int(m.group(1))
+            if ep > 0:
+                episodes.append(ep)
+        except Exception:
+            pass
+
+    if not episodes:
+        return ""
+
+    latest_ep = max(episodes)
+    if isinstance(season, int) and season > 0:
+        return f"s{season:02d}e{latest_ep:03d}"
+    return f"e{latest_ep:03d}"
+
+
 def _resolve_hdhive_115_url_sync(hdhive_url: str) -> Optional[str]:
     now = time.time()
     cached = _hdhive_resolve_cache.get(hdhive_url)
     if cached:
         ts, val = cached
-        ttl = _HDHIVE_CACHE_TTL_SECONDS if val else _HDHIVE_NEGATIVE_CACHE_TTL_SECONDS
-        if (now - ts) < ttl:
-            return val
+        # HDHive resource slugs can stay stable while the underlying 115 share
+        # link changes after an episode/resource update.  Never reuse a
+        # successful 115 resolution by slug/URL; only negative results get a
+        # short cache to avoid hammering failing endpoints.
+        if val is None and (now - ts) < _HDHIVE_NEGATIVE_CACHE_TTL_SECONDS:
+            return None
+        _hdhive_resolve_cache.pop(hdhive_url, None)
 
     headers = {
         'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
@@ -2114,7 +2308,8 @@ def _resolve_hdhive_115_url_sync(hdhive_url: str) -> Optional[str]:
     if real_url:
         log_message(f"成功: HDHive 真实链接: {real_url}")
 
-    _hdhive_resolve_cache[hdhive_url] = (now, real_url)
+    if real_url is None:
+        _hdhive_resolve_cache[hdhive_url] = (now, None)
     return real_url
 
 
@@ -2126,112 +2321,58 @@ async def resolve_hdhive_115_url(hdhive_url: str) -> Optional[str]:
     return await loop.run_in_executor(None, _resolve_hdhive_115_url_sync, hdhive_url)
 
 
-def _resolve_hdhive_115_url_with_note_sync(hdhive_url: str) -> Tuple[Optional[str], str]:
+def _resolve_hdhive_115_url_with_note_sync(
+    hdhive_url: str,
+    *,
+    episode_hint_text: str = "",
+) -> Tuple[Optional[str], str]:
     """Resolve HDHive url and return a friendly note for forwarding messages."""
     slug = _extract_hdhive_slug(hdhive_url) or hdhive_url.rstrip('/').split('/')[-1]
     open_api_key = _get_hdhive_open_api_key()
     base_url = _get_hdhive_base_url()
+    cookie = _get_hdhive_cookie_header()
     open_api_note = ""
+    episode_title = ""
+    episode_marker = ""
+    skip_unlock_by_episode = False
+    episode_skip_note = ""
+
+    def _remember_resolved_url(value: str) -> str:
+        resolved = _normalize_hdhive_direct_share_url(value) or str(value or "").strip()
+        if resolved:
+            _set_hdhive_unlock_episode_entry(
+                slug,
+                episode_marker=episode_marker,
+                title=episode_title,
+                resolved_url=resolved,
+            )
+        return resolved
+
+    try:
+        saved_entry = _get_hdhive_unlock_episode_entry(slug)
+        saved_marker = str(saved_entry.get("episode_marker") or "").strip()
+        hint_text = str(episode_hint_text or "").strip()
+        hint_marker = _extract_hdhive_episode_marker(hint_text)
+        if hint_marker:
+            episode_marker = hint_marker
+            if hint_text:
+                episode_title = hint_text[:220]
+        else:
+            episode_title = _fetch_hdhive_resource_title_sync(hdhive_url, cookie)
+            episode_marker = _extract_hdhive_episode_marker(episode_title)
+        if episode_marker and saved_marker == episode_marker:
+            skip_unlock_by_episode = True
+            episode_skip_note = f"标题集数未更新（{episode_marker}），跳过重复解锁"
+    except Exception:
+        pass
+
     allow_open_api_direct = False
     try:
         allow_open_api_direct = bool((current_config or {}).get('hdhive_open_api_direct_unlock', False))  # type: ignore[name-defined]
     except Exception:
         allow_open_api_direct = False
-    if open_api_key:
-        threshold = 0
-        try:
-            threshold = int((current_config or {}).get('hdhive_auto_unlock_points_threshold', 0) or 0)  # type: ignore[name-defined]
-        except Exception:
-            threshold = 0
-        skip_open_api_unlock = False
-        allow_direct_unlock_without_detail = False
-        detail_resp = _hdhive_open_api_resource_detail(base_url, open_api_key, slug)
-        detail_data = detail_resp.get("data") if isinstance(detail_resp, dict) else None
-        unlock_points = None
-        already_owned = False
-        if isinstance(detail_data, dict):
-            real = _build_hdhive_full_url(detail_data)
-            already_owned = bool(detail_data.get("already_owned") or detail_data.get("is_unlocked"))
-            if real and already_owned:
-                return real, "Open API：已拥有该资源"
-            unlock_points = _hdhive_open_api_extract_unlock_points(detail_data)
-            if real and unlock_points == 0:
-                return real, "Open API：免积分资源，解析成功"
-        else:
-            detail_code = str((detail_resp or {}).get("code") or "").strip()
-            detail_msg = str((detail_resp or {}).get("description") or (detail_resp or {}).get("message") or "").strip()
-            detail_reason = " ".join(part for part in (detail_code, detail_msg) if part).strip()
-            if allow_open_api_direct:
-                allow_direct_unlock_without_detail = True
-                if detail_reason:
-                    open_api_note = f"Open API：详情接口不可用（{detail_reason}），尝试直接解锁"
-                else:
-                    open_api_note = "Open API：详情接口不可用，尝试直接解锁"
-            else:
-                if detail_reason:
-                    open_api_note = f"Open API：详情接口不可用（{detail_reason}），改用 Cookie 判定"
-                else:
-                    open_api_note = "Open API：未获取积分信息，改用 Cookie 判定"
-                skip_open_api_unlock = True
-
-        should_try_open_api_unlock = False
-        if not skip_open_api_unlock:
-            if allow_direct_unlock_without_detail:
-                should_try_open_api_unlock = True
-            elif already_owned:
-                should_try_open_api_unlock = True
-            elif unlock_points is None:
-                open_api_note = f"Open API：未获取积分信息，已跳过解锁（阈值 {threshold}）"
-                skip_open_api_unlock = True
-            elif unlock_points == 0:
-                should_try_open_api_unlock = True
-            elif not allow_open_api_direct:
-                open_api_note = "Open API 直链解锁已关闭"
-                skip_open_api_unlock = True
-            elif unlock_points > threshold:
-                open_api_note = f"Open API：需要 {unlock_points} 积分 > 阈值 {threshold}，已跳过解锁"
-                skip_open_api_unlock = True
-            else:
-                should_try_open_api_unlock = True
-
-        if skip_open_api_unlock:
-            # fallback to cookie-based resolve below
-            pass
-        elif should_try_open_api_unlock:
-            resp = _hdhive_open_api_unlock(base_url, open_api_key, slug)
-            if isinstance(resp, dict) and resp.get("success") is True:
-                data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
-                real = _build_hdhive_full_url(data)
-                already_owned = bool(data.get("already_owned", False)) if isinstance(data, dict) else False
-                msg = str(resp.get("message") or "解锁成功")
-                if real:
-                    if already_owned:
-                        return real, "Open API：已拥有该资源"
-                    if allow_direct_unlock_without_detail:
-                        return real, f"{open_api_note}；Open API：{msg}"
-                    return real, f"Open API：{msg}"
-                open_api_note = f"Open API：{msg}，但未返回链接"
-            else:
-                code = str((resp or {}).get("code") or "")
-                msg = str((resp or {}).get("message") or (resp or {}).get("description") or "解锁失败")
-                if code.upper() == "INSUFFICIENT_POINTS" or code == "402":
-                    return None, f"Open API：积分不足（{msg}）"
-                if code == "404":
-                    return None, f"Open API：资源不存在（{msg}）"
-                if code == "400":
-                    return None, f"Open API：资源参数无效（{msg}）"
-                if code == "401":
-                    open_api_note = f"Open API：认证失败（{msg}）"
-                elif code == "NETWORK_ERROR":
-                    open_api_note = f"Open API：网络错误（{msg}）"
-                else:
-                    open_api_note = f"Open API：解锁失败（{msg}）"
-
-    cookie = _get_hdhive_cookie_header()
-    if not cookie:
-        if open_api_note:
-            return None, f"{open_api_note}，且未配置 HDHive Cookie"
-        return None, "未配置 HDHive Cookie，无法解析/解锁"
+    if skip_unlock_by_episode:
+        open_api_note = episode_skip_note or "标题集数未更新，跳过重复解锁"
 
     threshold = 0
     try:
@@ -2239,7 +2380,54 @@ def _resolve_hdhive_115_url_with_note_sync(hdhive_url: str) -> Tuple[Optional[st
     except Exception:
         threshold = 0
 
-    # 1) Try read url info (retry once when "not found")
+    def _try_open_api_unlock_fallback(reason: str) -> Tuple[Optional[str], str]:
+        reason = str(reason or "").strip()
+        if not open_api_key:
+            if reason:
+                return None, f"{reason}；未配置 HDHive Open API Key"
+            return None, "未配置 HDHive Open API Key"
+        if not allow_open_api_direct:
+            if reason:
+                return None, f"{reason}；Open API 直链解锁已关闭"
+            return None, "Open API 直链解锁已关闭"
+
+        resp = _hdhive_open_api_unlock(base_url, open_api_key, slug)
+        if isinstance(resp, dict) and resp.get("success") is True:
+            data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+            real = _build_hdhive_full_url(data)
+            already_owned = bool(data.get("already_owned", False) or data.get("is_unlocked", False)) if isinstance(data, dict) else False
+            msg = str(resp.get("message") or "解锁成功")
+            if real:
+                if already_owned:
+                    note = "Open API：已拥有该资源，获取当前链接"
+                else:
+                    note = f"Open API：{msg}"
+                if reason:
+                    note = f"{reason}；{note}"
+                return _remember_resolved_url(real), note
+            note = f"Open API：{msg}，但未返回链接"
+            if reason:
+                note = f"{reason}；{note}"
+            return None, note
+
+        code = str((resp or {}).get("code") or "")
+        msg = str((resp or {}).get("message") or (resp or {}).get("description") or "解锁失败")
+        if code.upper() == "INSUFFICIENT_POINTS" or code == "402":
+            return None, f"Open API：积分不足（{msg}）"
+        if code == "404":
+            return None, f"Open API：资源不存在（{msg}）"
+        if code == "400":
+            return None, f"Open API：资源参数无效（{msg}）"
+        if code == "401":
+            return None, f"Open API：认证失败（{msg}）"
+        if code == "NETWORK_ERROR":
+            return None, f"Open API：网络错误（{msg}）"
+        return None, f"Open API：解锁失败（{msg}）"
+
+    if not cookie:
+        return _try_open_api_unlock_fallback("未配置 HDHive Cookie，无法通过 Cookie 获取当前链接")
+
+    # 1) Try read url info by Cookie (retry once when "not found").
     url_info = None
     api_error = None
     unlock_points = None
@@ -2283,12 +2471,17 @@ def _resolve_hdhive_115_url_with_note_sync(hdhive_url: str) -> Tuple[Optional[st
                     note = "已解锁，解析成功"
                     if open_api_note:
                         note = f"{open_api_note}；{note}"
-                    return real, note
+                    return _remember_resolved_url(real), note
                 if unlock_points == 0:
                     note = "免积分资源，解析成功"
                     if open_api_note:
                         note = f"{open_api_note}；{note}"
-                    return real, note
+                    return _remember_resolved_url(real), note
+                if unlock_points is None:
+                    note = "Cookie 解析成功"
+                    if open_api_note:
+                        note = f"{open_api_note}；{note}"
+                    return _remember_resolved_url(real), note
 
             # Locked case: has points requirement but not owned and no full_url
             if unlock_points is not None and unlock_points > 0 and not already_owned:
@@ -2301,14 +2494,18 @@ def _resolve_hdhive_115_url_with_note_sync(hdhive_url: str) -> Tuple[Optional[st
         break
 
     if api_error and unlock_points is None:
-        note = f"解析失败（{api_error}，可能登录失效/接口变更）"
+        note = f"Cookie 解析失败（{api_error}，可能是网页加密动作失效/接口变更）"
         if open_api_note:
             note = f"{open_api_note}；{note}"
-        return None, note
+        return _try_open_api_unlock_fallback(note)
 
     # 2) Attempt unlock if allowed (free or within threshold)
     should_unlock = False
-    if unlock_points is None:
+    if skip_unlock_by_episode:
+        should_unlock = False
+        if not open_api_note:
+            open_api_note = episode_skip_note or "标题集数未更新，跳过重复解锁"
+    elif unlock_points is None:
         # If we can't read points, do not auto-spend by default
         should_unlock = False
     elif unlock_points == 0:
@@ -2331,29 +2528,50 @@ def _resolve_hdhive_115_url_with_note_sync(hdhive_url: str) -> Tuple[Optional[st
             real = _build_hdhive_direct_url(full_url2, url2, access_code2)
             if real:
                 if unlock_points == 0:
-                    return real, "自动解锁成功(0积分)"
-                return real, f"自动解锁成功(消耗 {unlock_points} 积分)"
+                    return _remember_resolved_url(real), "自动解锁成功(0积分)"
+                return _remember_resolved_url(real), f"自动解锁成功(消耗 {unlock_points} 积分)"
         return None, "尝试自动解锁失败(可能积分不足/资源失效/登录态异常)"
 
     # 3) Fallback: use existing resolver (may succeed via redirects for some cases)
+    if skip_unlock_by_episode:
+        note = episode_skip_note or "标题集数未更新，跳过重复解锁"
+        if open_api_note and open_api_note not in note:
+            note = f"{open_api_note}；{note}"
+        return _try_open_api_unlock_fallback(note)
+
     real = _resolve_hdhive_115_url_sync(hdhive_url)
     if real:
-        return _normalize_hdhive_direct_share_url(real) or real, "解析成功"
+        return _remember_resolved_url(real), "解析成功"
 
     if unlock_points is not None and unlock_points > 0:
         return None, f"需要 {unlock_points} 积分，未解锁"
-        note = "解析失败（可能登录失效/接口变更）"
-        if open_api_note:
-            note = f"{open_api_note}；{note}"
-        return None, note
+
+    note = "Cookie 解析失败（可能是网页加密动作失效/接口变更）"
+    if open_api_note:
+        note = f"{open_api_note}；{note}"
+    return _try_open_api_unlock_fallback(note)
 
 
-async def resolve_hdhive_115_url_with_note(hdhive_url: str) -> Tuple[Optional[str], str]:
+async def resolve_hdhive_115_url_with_note(
+    hdhive_url: str,
+    *,
+    episode_hint_text: str = "",
+) -> Tuple[Optional[str], str]:
     to_thread = getattr(asyncio, 'to_thread', None)
     if to_thread:
-        return await to_thread(_resolve_hdhive_115_url_with_note_sync, hdhive_url)
+        return await to_thread(
+            _resolve_hdhive_115_url_with_note_sync,
+            hdhive_url,
+            episode_hint_text=episode_hint_text,
+        )
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _resolve_hdhive_115_url_with_note_sync, hdhive_url)
+    return await loop.run_in_executor(
+        None,
+        lambda: _resolve_hdhive_115_url_with_note_sync(
+            hdhive_url,
+            episode_hint_text=episode_hint_text,
+        ),
+    )
 
 
 async def convert_message_hdhive_links(msg) -> Tuple[bool, str]:
@@ -2391,7 +2609,10 @@ async def convert_message_hdhive_links(msg) -> Tuple[bool, str]:
     for hit in hits:
         if hit.hdhive_url in resolved_map:
             continue
-        real_url, note = await resolve_hdhive_115_url_with_note(hit.hdhive_url)
+        real_url, note = await resolve_hdhive_115_url_with_note(
+            hit.hdhive_url,
+            episode_hint_text=original_text,
+        )
         log_message(f"[HDHive] 解析结果: {hit.hdhive_url} -> {real_url or 'None'} | {note}")
         resolved_map[hit.hdhive_url] = real_url
         note_map[hit.hdhive_url] = note
@@ -3430,58 +3651,6 @@ def match_keyword(pattern, text, text_lower: Optional[str] = None):
     return False
 
 
-AUTO_CLICK_HISTORY: Dict[Tuple[int, int], float] = {}
-AUTO_CLICK_HISTORY_TTL_SECONDS = 30
-AUTO_CLICK_RISK_HISTORY: Dict[int, deque] = {}
-AUTO_CLICK_RISK_LOCK = threading.Lock()
-AUTO_CLICK_RISK_WINDOW_SECONDS = 3600
-AUTO_CAPTCHA_REPLY_HISTORY: Dict[Tuple[int, int], float] = {}
-AUTO_CAPTCHA_REPLY_HISTORY_TTL_SECONDS = 180
-AUTO_CAPTCHA_REPLY_INFLIGHT: Dict[Tuple[int, int], float] = {}
-AUTO_CAPTCHA_REPLY_INFLIGHT_TTL_SECONDS = 45
-AUTO_CAPTCHA_NOTIFY_HISTORY: Dict[Tuple[int, int, str], float] = {}
-AUTO_CAPTCHA_NOTIFY_DEFAULT_TTL_SECONDS = 120
-AUTO_CAPTCHA_REPLY_CANDIDATE_WAIT_SECONDS = 7.0
-AUTO_CAPTCHA_REPLY_CANDIDATE_POLL_SECONDS = 0.35
-AUTO_CAPTCHA_POST_CLICK_PROBE_OFFSETS = (0.25, 0.7, 1.2, 2.0, 3.2, 5.0, 7.0)
-
-_CAPTCHA_OCR_ENGINE = None
-_CAPTCHA_OCR_INIT_DONE = False
-_CAPTCHA_OCR_OLD_ENGINE = None
-_CAPTCHA_OCR_OLD_INIT_DONE = False
-_CAPTCHA_OCR_DET_ENGINE = None
-_CAPTCHA_OCR_DET_INIT_DONE = False
-_CAPTCHA_OCR_LOCK = threading.Lock()
-_CAPTCHA_OCR_INFER_LOCK = threading.Lock()
-_CAPTCHA_OCR_CHARSET = list("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-_CAPTCHA_CHAR_CONFUSION_MAP: Dict[str, List[str]] = {
-    "0": ["O", "o", "Q"],
-    "1": ["I", "l", "i", "T"],
-    "2": ["Z", "z"],
-    "5": ["S", "s", "Y"],
-    "6": ["G", "g"],
-    "8": ["B", "b"],
-    "9": ["g", "q"],
-    "H": ["N", "M", "h"],
-    "h": ["n", "m", "H"],
-    "N": ["H", "M", "n"],
-    "n": ["h", "m", "N"],
-    "S": ["Y", "5", "s"],
-    "s": ["y", "5", "S"],
-    "Y": ["S", "V", "y"],
-    "y": ["s", "v", "Y"],
-    "V": ["Y", "v"],
-    "v": ["y", "V"],
-    "O": ["0", "Q", "o"],
-    "o": ["0", "a", "O"],
-    "I": ["1", "l", "i"],
-    "l": ["1", "I", "i"],
-    "i": ["1", "l", "I"],
-    "B": ["8", "b"],
-    "b": ["8", "B"],
-}
-
-
 def _normalize_keyword_list(value) -> List[str]:
     if not value:
         return []
@@ -3492,103 +3661,6 @@ def _normalize_keyword_list(value) -> List[str]:
     else:
         items = [str(value).strip()]
     return [str(v).strip() for v in items if str(v).strip()]
-
-
-def _normalize_auto_click_delay_seconds(value) -> float:
-    try:
-        delay = float(value or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    if delay < 0:
-        return 0.0
-    return min(delay, 60.0)
-
-
-def _normalize_auto_click_risk_seconds(value, *, max_seconds: float) -> float:
-    try:
-        seconds = float(value or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    if seconds < 0:
-        return 0.0
-    return min(seconds, float(max_seconds))
-
-
-def _normalize_auto_click_risk_limit(value) -> int:
-    try:
-        limit = int(value or 0)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, min(limit, 200))
-
-
-def _normalize_auto_click_threshold(value, *, max_value: int) -> int:
-    try:
-        threshold = int(value or 0)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, min(threshold, int(max_value)))
-
-
-def _normalize_auto_click_threshold_float(value, *, max_value: float) -> float:
-    try:
-        threshold = float(value or 0)
-    except (TypeError, ValueError):
-        return 0.0
-    if threshold < 0:
-        return 0.0
-    return min(threshold, float(max_value))
-
-
-def _normalize_auto_click_risk_settings(restricted_entry: dict) -> Dict[str, object]:
-    return {
-        "enabled": bool(restricted_entry.get('auto_click_risk_control_enabled')),
-        "min_interval_seconds": _normalize_auto_click_risk_seconds(
-            restricted_entry.get('auto_click_min_interval_seconds'),
-            max_seconds=3600,
-        ),
-        "hourly_limit": _normalize_auto_click_risk_limit(
-            restricted_entry.get('auto_click_hourly_limit')
-        ),
-        "random_delay_seconds": _normalize_auto_click_risk_seconds(
-            restricted_entry.get('auto_click_random_delay_seconds'),
-            max_seconds=60,
-        ),
-    }
-
-
-def _get_auto_click_rules(restricted_entry: dict) -> Dict[str, object]:
-    notify_targets = _normalize_keyword_list(restricted_entry.get('auto_click_notify_targets'))
-    delay_seconds = _normalize_auto_click_delay_seconds(
-        restricted_entry.get('auto_click_delay_seconds')
-    )
-    risk_settings = _normalize_auto_click_risk_settings(restricted_entry)
-    min_points = _normalize_auto_click_threshold(
-        restricted_entry.get('auto_click_min_points'),
-        max_value=1_000_000,
-    )
-    min_count = _normalize_auto_click_threshold(
-        restricted_entry.get('auto_click_min_count'),
-        max_value=10_000,
-    )
-    min_average_points = _normalize_auto_click_threshold_float(
-        restricted_entry.get('auto_click_min_average_points'),
-        max_value=1_000_000.0,
-    )
-
-    return {
-        "keywords": [],
-        "button_texts": [],
-        "notify_targets": notify_targets,
-        "captcha_reply_enabled": False,
-        "captcha_reply_from_success_only": True,
-        "captcha_keywords": [],
-        "delay_seconds": delay_seconds,
-        "risk": risk_settings,
-        "min_points": min_points,
-        "min_count": min_count,
-        "min_average_points": min_average_points,
-    }
 
 
 async def _extract_message_text_for_filter(msg, chat_id: int) -> str:
@@ -3672,1893 +3744,6 @@ async def _startup_scan_tv_whitelist(limit: int = STARTUP_TV_WHITELIST_SCAN_LIMI
                 log_message(f"回溯处理消息失败: ch={restricted_channel_id} msg={getattr(msg, 'id', '-')}, err={e}")
 
 
-def _auto_click_recently(chat_id: int, msg_id: int) -> bool:
-    now = time.time()
-    # purge old entries
-    stale_keys = []
-    for k, ts in AUTO_CLICK_HISTORY.items():
-        if now - ts > AUTO_CLICK_HISTORY_TTL_SECONDS:
-            stale_keys.append(k)
-    for k in stale_keys:
-        AUTO_CLICK_HISTORY.pop(k, None)
-
-    key = (chat_id, msg_id)
-    ts = AUTO_CLICK_HISTORY.get(key)
-    return bool(ts and (now - ts) < AUTO_CLICK_HISTORY_TTL_SECONDS)
-
-
-def _mark_auto_clicked(chat_id: int, msg_id: int) -> None:
-    AUTO_CLICK_HISTORY[(chat_id, msg_id)] = time.time()
-
-
-def _reserve_auto_click_risk_slot(chat_id: int, rules: dict) -> Tuple[bool, str]:
-    risk = rules.get('risk') or {}
-    if not bool(risk.get('enabled')):
-        return True, ''
-
-    now = time.time()
-    min_interval = float(risk.get('min_interval_seconds') or 0)
-    hourly_limit = int(risk.get('hourly_limit') or 0)
-    with AUTO_CLICK_RISK_LOCK:
-        history = AUTO_CLICK_RISK_HISTORY.setdefault(int(chat_id), deque())
-        cutoff = now - AUTO_CLICK_RISK_WINDOW_SECONDS
-        while history and history[0] < cutoff:
-            history.popleft()
-
-        if min_interval > 0 and history:
-            elapsed = now - history[-1]
-            if elapsed < min_interval:
-                wait_left = max(0.0, min_interval - elapsed)
-                return False, f"距离上次点击仅 {elapsed:.1f}s，需再等待 {wait_left:.1f}s"
-
-        if hourly_limit > 0 and len(history) >= hourly_limit:
-            oldest = history[0] if history else now
-            wait_left = max(0.0, AUTO_CLICK_RISK_WINDOW_SECONDS - (now - oldest))
-            return False, f"最近 1 小时已点击 {len(history)}/{hourly_limit} 次，需再等待 {wait_left / 60:.1f} 分钟"
-
-        history.append(now)
-
-    return True, ''
-
-
-def _auto_captcha_replied_recently(chat_id: int, msg_id: int) -> bool:
-    now = time.time()
-    stale_keys = []
-    for k, ts in AUTO_CAPTCHA_REPLY_HISTORY.items():
-        if now - ts > AUTO_CAPTCHA_REPLY_HISTORY_TTL_SECONDS:
-            stale_keys.append(k)
-    for k in stale_keys:
-        AUTO_CAPTCHA_REPLY_HISTORY.pop(k, None)
-    ts = AUTO_CAPTCHA_REPLY_HISTORY.get((chat_id, msg_id))
-    return bool(ts and (now - ts) < AUTO_CAPTCHA_REPLY_HISTORY_TTL_SECONDS)
-
-
-def _mark_auto_captcha_replied(chat_id: int, msg_id: int) -> None:
-    AUTO_CAPTCHA_REPLY_HISTORY[(chat_id, msg_id)] = time.time()
-
-
-def _try_acquire_auto_captcha_reply_slot(chat_id: int, msg_id: int) -> bool:
-    now = time.time()
-    stale_keys = []
-    for k, ts in AUTO_CAPTCHA_REPLY_INFLIGHT.items():
-        if now - ts > AUTO_CAPTCHA_REPLY_INFLIGHT_TTL_SECONDS:
-            stale_keys.append(k)
-    for k in stale_keys:
-        AUTO_CAPTCHA_REPLY_INFLIGHT.pop(k, None)
-
-    key = (chat_id, msg_id)
-    ts = AUTO_CAPTCHA_REPLY_INFLIGHT.get(key)
-    if ts and (now - ts) < AUTO_CAPTCHA_REPLY_INFLIGHT_TTL_SECONDS:
-        return False
-    AUTO_CAPTCHA_REPLY_INFLIGHT[key] = now
-    return True
-
-
-def _release_auto_captcha_reply_slot(chat_id: int, msg_id: int) -> None:
-    AUTO_CAPTCHA_REPLY_INFLIGHT.pop((chat_id, msg_id), None)
-
-
-def _captcha_notify_recently(chat_id: int, msg_id: int, stage: str, *, ttl_seconds: int) -> bool:
-    now = time.time()
-    ttl = max(20, int(ttl_seconds))
-    stale_keys = []
-    for k, ts in AUTO_CAPTCHA_NOTIFY_HISTORY.items():
-        if now - ts > max(ttl, AUTO_CAPTCHA_NOTIFY_DEFAULT_TTL_SECONDS):
-            stale_keys.append(k)
-    for k in stale_keys:
-        AUTO_CAPTCHA_NOTIFY_HISTORY.pop(k, None)
-
-    key = (int(chat_id), int(msg_id), str(stage or 'default'))
-    ts = AUTO_CAPTCHA_NOTIFY_HISTORY.get(key)
-    return bool(ts and (now - ts) < ttl)
-
-
-def _mark_captcha_notify_sent(chat_id: int, msg_id: int, stage: str) -> None:
-    key = (int(chat_id), int(msg_id), str(stage or 'default'))
-    AUTO_CAPTCHA_NOTIFY_HISTORY[key] = time.time()
-
-
-async def _send_captcha_manual_notify(
-    event,
-    msg,
-    rules: dict,
-    *,
-    stage: str,
-    title: str,
-    lines: List[str],
-    ttl_seconds: int = AUTO_CAPTCHA_NOTIFY_DEFAULT_TTL_SECONDS,
-) -> None:
-    notify_targets = rules.get('notify_targets') or []
-    if not notify_targets:
-        return
-
-    chat_id = getattr(event, 'chat_id', None)
-    msg_id = getattr(msg, 'id', None)
-    if chat_id is None or msg_id is None:
-        return
-    if _captcha_notify_recently(chat_id, msg_id, stage, ttl_seconds=ttl_seconds):
-        return
-    _mark_captcha_notify_sent(chat_id, msg_id, stage)
-
-    chat_title = None
-    try:
-        chat_title = getattr(event.chat, 'title', None)
-    except Exception:
-        chat_title = None
-    msg_link = _build_message_link(event, msg)
-
-    message_lines = [title, f"群: {chat_title or chat_id}", f"消息ID: {msg_id}"]
-    for line in (lines or []):
-        if line:
-            message_lines.append(str(line))
-    if msg_link:
-        message_lines.append(f"链接: {msg_link}")
-    message_lines.append("建议: 看到口令后可手动回复补刀。")
-    payload = "\n".join(message_lines)
-
-    for target in notify_targets:
-        try:
-            await client.send_message(target, payload)
-        except Exception as e:
-            log_message(f"口令红包手动补刀通知失败: target={target} err={e}")
-
-
-def _message_has_image_media(msg) -> bool:
-    if getattr(msg, 'photo', None):
-        return True
-    media = getattr(msg, 'media', None)
-    if isinstance(media, MessageMediaDocument):
-        document = getattr(media, 'document', None)
-        mime_type = str(getattr(document, 'mime_type', '') or '').lower()
-        if mime_type.startswith('image/'):
-            return True
-    return False
-
-
-def _looks_like_redpacket_captcha_prompt(message_text: str, keywords: List[str]) -> bool:
-    if not message_text:
-        return False
-    text = str(message_text)
-    text_lower = text.lower()
-
-    if keywords:
-        if not any(match_keyword(keyword, text, text_lower) for keyword in keywords):
-            return False
-
-    has_reply_hint = ('回复' in text) or ('reply' in text_lower)
-    has_code_hint = ('验证码' in text) or ('口令' in text) or ('captcha' in text_lower)
-    return has_reply_hint and has_code_hint
-
-
-def _get_captcha_ocr_engine():
-    global _CAPTCHA_OCR_ENGINE, _CAPTCHA_OCR_INIT_DONE
-    if _CAPTCHA_OCR_ENGINE is not None:
-        return _CAPTCHA_OCR_ENGINE
-    if _CAPTCHA_OCR_INIT_DONE:
-        return None
-
-    with _CAPTCHA_OCR_LOCK:
-        if _CAPTCHA_OCR_ENGINE is not None:
-            return _CAPTCHA_OCR_ENGINE
-        if _CAPTCHA_OCR_INIT_DONE:
-            return None
-        _CAPTCHA_OCR_INIT_DONE = True
-        try:
-            import ddddocr  # type: ignore
-
-            _CAPTCHA_OCR_ENGINE = ddddocr.DdddOcr(show_ad=False)
-            try:
-                _CAPTCHA_OCR_ENGINE.set_ranges(''.join(_CAPTCHA_OCR_CHARSET))
-            except Exception:
-                pass
-            log_message("口令红包 OCR 引擎已启用。")
-        except Exception as e:
-            _CAPTCHA_OCR_ENGINE = None
-            log_message(f"口令红包 OCR 引擎不可用（请安装 ddddocr）：{e}", level="WARNING")
-
-    return _CAPTCHA_OCR_ENGINE
-
-
-def _get_captcha_ocr_old_engine():
-    global _CAPTCHA_OCR_OLD_ENGINE, _CAPTCHA_OCR_OLD_INIT_DONE
-    if _CAPTCHA_OCR_OLD_ENGINE is not None:
-        return _CAPTCHA_OCR_OLD_ENGINE
-    if _CAPTCHA_OCR_OLD_INIT_DONE:
-        return None
-
-    with _CAPTCHA_OCR_LOCK:
-        if _CAPTCHA_OCR_OLD_ENGINE is not None:
-            return _CAPTCHA_OCR_OLD_ENGINE
-        if _CAPTCHA_OCR_OLD_INIT_DONE:
-            return None
-        _CAPTCHA_OCR_OLD_INIT_DONE = True
-        try:
-            import ddddocr  # type: ignore
-
-            _CAPTCHA_OCR_OLD_ENGINE = ddddocr.DdddOcr(show_ad=False, old=True)
-            try:
-                _CAPTCHA_OCR_OLD_ENGINE.set_ranges(''.join(_CAPTCHA_OCR_CHARSET))
-            except Exception:
-                pass
-            log_message("口令红包 OCR old 模型已启用。")
-        except Exception as e:
-            _CAPTCHA_OCR_OLD_ENGINE = None
-            debug_log(f" 口令红包 OCR old 模型初始化失败: {e}")
-
-    return _CAPTCHA_OCR_OLD_ENGINE
-
-
-def _get_captcha_ocr_det_engine():
-    global _CAPTCHA_OCR_DET_ENGINE, _CAPTCHA_OCR_DET_INIT_DONE
-    if _CAPTCHA_OCR_DET_ENGINE is not None:
-        return _CAPTCHA_OCR_DET_ENGINE
-    if _CAPTCHA_OCR_DET_INIT_DONE:
-        return None
-
-    with _CAPTCHA_OCR_LOCK:
-        if _CAPTCHA_OCR_DET_ENGINE is not None:
-            return _CAPTCHA_OCR_DET_ENGINE
-        if _CAPTCHA_OCR_DET_INIT_DONE:
-            return None
-        _CAPTCHA_OCR_DET_INIT_DONE = True
-        try:
-            import ddddocr  # type: ignore
-
-            _CAPTCHA_OCR_DET_ENGINE = ddddocr.DdddOcr(det=True, show_ad=False)
-            log_message("口令红包 OCR det 模型已启用。")
-        except Exception as e:
-            _CAPTCHA_OCR_DET_ENGINE = None
-            debug_log(f" 口令红包 OCR det 模型初始化失败: {e}")
-
-    return _CAPTCHA_OCR_DET_ENGINE
-
-
-def _get_captcha_ocr_engines() -> List[Tuple[str, object]]:
-    engines: List[Tuple[str, object]] = []
-    primary = _get_captcha_ocr_engine()
-    if primary is not None:
-        engines.append(("main", primary))
-
-    # old 模型在噪声图上有时更稳，作为降级兜底
-    old_engine = _get_captcha_ocr_old_engine()
-    if old_engine is not None:
-        engines.append(("old", old_engine))
-    return engines
-
-
-def _normalize_captcha_code(raw_text: str) -> str:
-    text = str(raw_text or '').strip()
-    if not text:
-        return ''
-
-    compact = re.sub(r'\s+', '', text)
-    alnum_tokens = re.findall(r'[A-Za-z0-9]{3,20}', compact)
-    if alnum_tokens:
-        return max(alnum_tokens, key=len)
-
-    cleaned = re.sub(r'[^A-Za-z0-9]', '', compact)
-    if 3 <= len(cleaned) <= 20:
-        return cleaned
-    return ''
-
-
-def _build_captcha_image_variants(image_bytes: bytes) -> List[Tuple[str, bytes]]:
-    variants: List[Tuple[str, bytes]] = [("raw", image_bytes)]
-
-    try:
-        import cv2  # type: ignore
-        import numpy as np  # type: ignore
-    except Exception as e:
-        debug_log(f" 验证码图像预处理不可用(cv2/numpy): {e}")
-        return variants
-
-    try:
-        data = np.frombuffer(image_bytes, dtype=np.uint8)
-        img = cv2.imdecode(data, cv2.IMREAD_COLOR)
-        if img is None:
-            return variants
-
-        h, w = img.shape[:2]
-
-        # 先尝试目标检测裁剪，减少背景干扰
-        det_engine = _get_captcha_ocr_det_engine()
-        if det_engine is not None:
-            try:
-                with _CAPTCHA_OCR_INFER_LOCK:
-                    det_boxes = det_engine.detection(image_bytes) or []
-            except Exception as e:
-                det_boxes = []
-                debug_log(f" 验证码 det 检测失败: {e}")
-
-            norm_boxes: List[Tuple[int, int, int, int]] = []
-            for box in det_boxes:
-                if not isinstance(box, (list, tuple)) or len(box) < 4:
-                    continue
-                if len(box) >= 8:
-                    xs = [int(v) for i, v in enumerate(box) if i % 2 == 0]
-                    ys = [int(v) for i, v in enumerate(box) if i % 2 == 1]
-                    x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
-                else:
-                    x1, y1, x2, y2 = [int(v) for v in box[:4]]
-                x1 = max(0, min(w - 1, x1))
-                x2 = max(0, min(w - 1, x2))
-                y1 = max(0, min(h - 1, y1))
-                y2 = max(0, min(h - 1, y2))
-                if x2 <= x1 or y2 <= y1:
-                    continue
-                norm_boxes.append((x1, y1, x2, y2))
-
-            if norm_boxes:
-                norm_boxes.sort(key=lambda b: (b[2] - b[0]) * (b[3] - b[1]), reverse=True)
-                union_x1 = min(b[0] for b in norm_boxes)
-                union_y1 = min(b[1] for b in norm_boxes)
-                union_x2 = max(b[2] for b in norm_boxes)
-                union_y2 = max(b[3] for b in norm_boxes)
-                pad = 6
-                union_x1 = max(0, union_x1 - pad)
-                union_y1 = max(0, union_y1 - pad)
-                union_x2 = min(w - 1, union_x2 + pad)
-                union_y2 = min(h - 1, union_y2 + pad)
-                crop_union = img[union_y1:union_y2, union_x1:union_x2]
-                if crop_union.size > 0:
-                    ok, encoded = cv2.imencode('.png', crop_union)
-                    if ok and encoded is not None:
-                        variants.append(("det_union", encoded.tobytes()))
-
-                for idx, (x1, y1, x2, y2) in enumerate(norm_boxes[:3]):
-                    pad = 4
-                    x1 = max(0, x1 - pad)
-                    y1 = max(0, y1 - pad)
-                    x2 = min(w - 1, x2 + pad)
-                    y2 = min(h - 1, y2 + pad)
-                    crop = img[y1:y2, x1:x2]
-                    if crop.size <= 0:
-                        continue
-                    ok, encoded = cv2.imencode('.png', crop)
-                    if ok and encoded is not None:
-                        variants.append((f"det_box{idx}", encoded.tobytes()))
-
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        proc_images = [("gray", gray)]
-
-        for scale in (2.0, 2.6):
-            resized = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-            proc_images.append((f"gray_x{scale:.1f}", resized))
-
-            blur = cv2.GaussianBlur(resized, (3, 3), 0)
-            proc_images.append((f"blur_x{scale:.1f}", blur))
-
-            _, otsu_bin = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            proc_images.append((f"otsu_x{scale:.1f}", otsu_bin))
-            proc_images.append((f"otsu_inv_x{scale:.1f}", 255 - otsu_bin))
-
-            adaptive = cv2.adaptiveThreshold(
-                blur,
-                255,
-                cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                cv2.THRESH_BINARY,
-                31,
-                8,
-            )
-            proc_images.append((f"adaptive_x{scale:.1f}", adaptive))
-            proc_images.append((f"adaptive_inv_x{scale:.1f}", 255 - adaptive))
-
-        seen = {hashlib.md5(image_bytes).hexdigest()}
-        for name, mat in proc_images:
-            ok, encoded = cv2.imencode('.png', mat)
-            if not ok or encoded is None:
-                continue
-            payload = encoded.tobytes()
-            digest = hashlib.md5(payload).hexdigest()
-            if digest in seen:
-                continue
-            seen.add(digest)
-            variants.append((name, payload))
-    except Exception as e:
-        debug_log(f" 验证码图像预处理失败: {e}")
-
-    # 限制尝试次数，避免极端情况下过慢
-    return variants[:12]
-
-
-def _run_captcha_ocr_once(engine, image_bytes: bytes, *, png_fix: bool) -> str:
-    with _CAPTCHA_OCR_INFER_LOCK:
-        try:
-            ocr_engine = getattr(engine, 'ocr_engine', None)
-            charset_range = ''.join(_CAPTCHA_OCR_CHARSET)
-            if ocr_engine is not None and hasattr(ocr_engine, 'predict'):
-                raw_result = ocr_engine.predict(image_bytes, png_fix=png_fix, charset_range=charset_range)
-            else:
-                try:
-                    raw_result = engine.classification(image_bytes, png_fix=png_fix)
-                except TypeError:
-                    raw_result = engine.classification(image_bytes)
-        except Exception as e:
-            debug_log(f" 验证码 OCR 识别异常: {e}")
-            return ''
-    return str(raw_result or '').strip()
-
-
-def _run_captcha_ocr_probability_once(engine, image_bytes: bytes, *, png_fix: bool):
-    with _CAPTCHA_OCR_INFER_LOCK:
-        try:
-            ocr_engine = getattr(engine, 'ocr_engine', None)
-            charset_range = ''.join(_CAPTCHA_OCR_CHARSET)
-            if ocr_engine is not None and hasattr(ocr_engine, 'predict'):
-                result = ocr_engine.predict(
-                    image_bytes,
-                    png_fix=png_fix,
-                    probability=True,
-                    charset_range=charset_range,
-                )
-            else:
-                try:
-                    result = engine.classification(image_bytes, png_fix=png_fix, probability=True)
-                except TypeError:
-                    result = engine.classification(image_bytes, png_fix=png_fix)
-        except Exception as e:
-            debug_log(f" 验证码 OCR 概率识别异常: {e}")
-            return None
-    return result if isinstance(result, dict) else None
-
-
-def _ctc_decode_indices(indices: List[int]) -> List[int]:
-    out: List[int] = []
-    prev = None
-    for idx in indices:
-        idx = int(idx)
-        if idx == prev:
-            continue
-        prev = idx
-        if idx == 0:
-            continue
-        out.append(idx)
-    return out
-
-
-def _extract_probability_candidates(prob_result, *, top_n: int = 4) -> List[Tuple[str, float]]:
-    if not isinstance(prob_result, dict):
-        return []
-    probs = prob_result.get('probabilities')
-    charset = prob_result.get('charset')
-    if not isinstance(probs, list) or not probs or not isinstance(charset, list) or not charset:
-        return []
-
-    try:
-        import numpy as np  # type: ignore
-    except Exception:
-        return []
-
-    arr = np.asarray(probs, dtype=float)
-    if arr.ndim == 3:
-        if arr.shape[1] == 1:
-            arr = arr[:, 0, :]
-        elif arr.shape[0] == 1:
-            arr = arr[0, :, :]
-        else:
-            arr = arr[0, :, :]
-    if arr.ndim != 2:
-        return []
-
-    time_steps, class_count = arr.shape
-    if class_count <= 1:
-        return []
-
-    allowed = set(_CAPTCHA_OCR_CHARSET)
-    index_pool = [0]
-    for idx, ch in enumerate(charset):
-        if idx == 0:
-            continue
-        if ch in allowed:
-            index_pool.append(idx)
-    index_pool = sorted(set(i for i in index_pool if 0 <= i < class_count))
-    if len(index_pool) <= 1:
-        return []
-
-    beam_width = 16
-    step_topk = 5
-    beams: Dict[Tuple[int, ...], float] = {tuple(): 0.0}
-
-    for t in range(time_steps):
-        row = arr[t]
-        candidates = sorted(
-            ((idx, float(row[idx])) for idx in index_pool),
-            key=lambda it: it[1],
-            reverse=True,
-        )[:step_topk]
-        if not candidates:
-            continue
-        next_beams: Dict[Tuple[int, ...], float] = {}
-        for seq, score in beams.items():
-            for idx, prob in candidates:
-                p = max(prob, 1e-12)
-                new_seq = seq + (idx,)
-                new_score = score + float(np.log(p))
-                prev_score = next_beams.get(new_seq)
-                if prev_score is None or new_score > prev_score:
-                    next_beams[new_seq] = new_score
-        if not next_beams:
-            continue
-        sorted_beams = sorted(next_beams.items(), key=lambda it: it[1], reverse=True)[:beam_width]
-        beams = {seq: score for seq, score in sorted_beams}
-
-    candidate_scores: Dict[str, float] = {}
-    for seq, score in beams.items():
-        decoded = _ctc_decode_indices(list(seq))
-        chars: List[str] = []
-        for idx in decoded:
-            if 0 <= idx < len(charset):
-                ch = str(charset[idx] or '')
-                if ch in allowed:
-                    chars.append(ch)
-        text = ''.join(chars)
-        code = _normalize_captcha_code(text)
-        if not code:
-            continue
-        # 偏好 3~6 位口令
-        len_penalty = abs(len(code) - 4) * 0.25
-        final_score = score - len_penalty
-        if code not in candidate_scores or final_score > candidate_scores[code]:
-            candidate_scores[code] = final_score
-
-    ranked = sorted(candidate_scores.items(), key=lambda it: it[1], reverse=True)
-    return ranked[:max(1, int(top_n))]
-
-
-def _extract_captcha_codes_from_image(image_bytes: bytes, *, max_candidates: int = 4) -> Tuple[List[str], str]:
-    engines = _get_captcha_ocr_engines()
-    if not engines or not image_bytes:
-        return [], 'engine_unavailable'
-
-    variants = _build_captcha_image_variants(image_bytes)
-    votes: Counter = Counter()
-    weights: Counter = Counter()
-    raw_hints: List[str] = []
-    prob_hints: List[str] = []
-
-    probability_variant_names = {'raw', 'gray', 'det_union', 'otsu_x2.0', 'adaptive_x2.0'}
-
-    for engine_name, engine in engines:
-        for variant_name, variant_bytes in variants:
-            for png_fix in (True, False):
-                raw_text = _run_captcha_ocr_once(engine, variant_bytes, png_fix=png_fix)
-                if raw_text:
-                    raw_hints.append(f"{engine_name}/{variant_name}:{raw_text[:16]}")
-                code = _normalize_captcha_code(raw_text)
-                if not code:
-                    continue
-
-                votes[code] += 1
-                weight = 1
-                if engine_name == "main":
-                    weight += 1
-                if variant_name in ("raw", "gray"):
-                    weight += 1
-                if png_fix:
-                    weight += 1
-                weights[code] += weight
-
-            if variant_name in probability_variant_names:
-                prob_result = _run_captcha_ocr_probability_once(engine, variant_bytes, png_fix=True)
-                for rank, (code, score) in enumerate(_extract_probability_candidates(prob_result, top_n=3), start=1):
-                    votes[code] += 1
-                    weight = max(1, 4 - rank)
-                    if engine_name == "main":
-                        weight += 1
-                    if variant_name in ("raw", "gray", "det_union"):
-                        weight += 1
-                    weights[code] += weight
-                    prob_hints.append(f"{engine_name}/{variant_name}:{code}@{score:.2f}")
-
-    if not votes:
-        summary = 'no_candidate'
-        if raw_hints:
-            summary = f"no_candidate raw_hints={'; '.join(raw_hints[:5])}"
-        if prob_hints:
-            summary = f"{summary} prob_hints={'; '.join(prob_hints[:4])}"
-        return [], summary
-
-    ranked_codes = sorted(votes.keys(), key=lambda c: (votes[c], weights[c], -abs(len(c) - 4), len(c)), reverse=True)
-    top_codes = ranked_codes[:max(1, int(max_candidates))]
-    best_code = top_codes[0]
-    top_desc = ','.join(f"{c}:{votes[c]}/{weights[c]}" for c in top_codes[:3])
-    summary = (
-        f"picked={best_code} votes={votes[best_code]} weight={weights[best_code]} "
-        f"top={top_desc} variants={len(variants)} engines={len(engines)}"
-    )
-    if prob_hints:
-        summary += f" prob={'; '.join(prob_hints[:4])}"
-    return top_codes, summary
-
-
-def _expand_captcha_confusion_candidates(codes: List[str], *, max_extra: int = 8) -> List[str]:
-    if not codes:
-        return []
-
-    ordered: List[str] = []
-    seen: set = set()
-    for code in codes:
-        norm = _normalize_captcha_code(code)
-        if not norm:
-            continue
-        if norm in seen:
-            continue
-        seen.add(norm)
-        ordered.append(norm)
-
-    if not ordered:
-        return []
-
-    base = ordered[0]
-    extras: List[str] = []
-    if not base:
-        return ordered
-
-    replacement_map: Dict[str, List[str]] = {}
-    for ch, reps in _CAPTCHA_CHAR_CONFUSION_MAP.items():
-        unique_reps: List[str] = []
-        for rep in reps:
-            if rep == ch or rep in unique_reps:
-                continue
-            unique_reps.append(rep)
-        replacement_map[ch] = unique_reps
-
-    # 0) 优先尝试双字符主替换（例如 HS8 -> NY8）
-    for i in range(len(base)):
-        rep_i = replacement_map.get(base[i], [])
-        if not rep_i:
-            continue
-        for j in range(i + 1, len(base)):
-            rep_j = replacement_map.get(base[j], [])
-            if not rep_j:
-                continue
-            chars = list(base)
-            chars[i] = rep_i[0]
-            chars[j] = rep_j[0]
-            norm = _normalize_captcha_code(''.join(chars))
-            if not norm or norm in seen:
-                continue
-            seen.add(norm)
-            extras.append(norm)
-            if len(extras) >= max_extra:
-                return ordered + extras
-
-    # 1) 单字符替换
-    for idx, ch in enumerate(base):
-        candidates = replacement_map.get(ch, [])
-        for rep in candidates:
-            new_code = base[:idx] + rep + base[idx + 1:]
-            norm = _normalize_captcha_code(new_code)
-            if not norm or norm in seen:
-                continue
-            seen.add(norm)
-            extras.append(norm)
-            if len(extras) >= max_extra:
-                return ordered + extras
-
-    # 2) 双字符替换（仅在还不够时）
-    for i in range(len(base)):
-        rep_i = replacement_map.get(base[i], [])
-        if not rep_i:
-            continue
-        for j in range(i + 1, len(base)):
-            rep_j = replacement_map.get(base[j], [])
-            if not rep_j:
-                continue
-            for a in rep_i[:2]:
-                for b in rep_j[:2]:
-                    chars = list(base)
-                    chars[i] = a
-                    chars[j] = b
-                    norm = _normalize_captcha_code(''.join(chars))
-                    if not norm or norm in seen:
-                        continue
-                    seen.add(norm)
-                    extras.append(norm)
-                    if len(extras) >= max_extra:
-                        return ordered + extras
-
-    return ordered + extras
-
-
-def _extract_captcha_code_from_image(image_bytes: bytes) -> Tuple[str, str]:
-    codes, summary = _extract_captcha_codes_from_image(image_bytes, max_candidates=4)
-    if not codes:
-        return '', summary
-    best_code = codes[0]
-    return best_code, summary
-
-
-def _contains_keyword(text: str, keywords: List[str]) -> bool:
-    if not text or not keywords:
-        return False
-    compact = str(text)
-    lower = compact.lower()
-    for kw in keywords:
-        if not kw:
-            continue
-        k = str(kw)
-        if k in compact or k.lower() in lower:
-            return True
-    return False
-
-
-def _classify_captcha_reply_feedback(text: str) -> str:
-    if not text:
-        return 'unknown'
-    raw_text = str(text).strip()
-    reject_keywords = [
-        '验证码错误', '口令错误', '验证码无效', '口令无效', '验证码不正确', '请输入正确验证码', '重新输入',
-        '口令不对', '验证码不对', '口令有误', '验证码有误', '口令不正确',
-    ]
-    closed_keywords = [
-        '已抢完', '已全部领取', '全部领取完', '没有剩余', '已结束', '已过期',
-    ]
-    success_keywords = [
-        '领取成功', '抢到了',
-    ]
-    success_patterns = [
-        r'(^|[\s:：])[^ \n]{1,40}\s*抢到(?:了)?\s*[-+]?\d+\s*积?分',
-        r'恭喜.*?(?:领取成功|抢到(?:了)?\s*[-+]?\d+\s*积?分)',
-    ]
-
-    if _contains_keyword(raw_text, reject_keywords):
-        return 'rejected'
-    if _contains_keyword(raw_text, closed_keywords):
-        return 'closed'
-    if _contains_keyword(raw_text, success_keywords):
-        return 'accepted'
-    for pattern in success_patterns:
-        if re.search(pattern, raw_text, flags=re.IGNORECASE):
-            return 'accepted'
-    return 'unknown'
-
-
-def _extract_captcha_code_from_text(text: str) -> str:
-    raw = str(text or '').strip()
-    if not raw:
-        return ''
-    # 优先提取连续英文数字段
-    tokens = re.findall(r'[A-Za-z0-9]{3,12}', raw)
-    compact = re.sub(r'\s+', '', raw)
-    if compact != raw:
-        compact_tokens = re.findall(r'[A-Za-z0-9]{3,12}', compact)
-        if compact_tokens:
-            seen_tokens = set(tokens)
-            for token in compact_tokens:
-                if token in seen_tokens:
-                    continue
-                seen_tokens.add(token)
-                tokens.append(token)
-    if tokens:
-        mixed_tokens = [t for t in tokens if (re.search(r'[A-Za-z]', t) and re.search(r'[0-9]', t))]
-        preferred_tokens = mixed_tokens or [t for t in tokens if 4 <= len(t) <= 8] or tokens
-        return sorted(preferred_tokens, key=lambda t: (abs(len(t) - 5), -len(t), t))[0]
-    cleaned = re.sub(r'[^A-Za-z0-9]', '', compact)
-    if 3 <= len(cleaned) <= 12:
-        return cleaned
-    return ''
-
-
-def _normalize_captcha_name_token(name: str) -> str:
-    raw = str(name or '').strip()
-    if not raw:
-        return ''
-    compact = re.sub(r'[\u200b\u200c\u200d\ufeff]', '', raw)
-    compact = re.sub(r'\s+', '', compact)
-    compact = compact.lower()
-    compact = re.sub(r'[^0-9a-z\u4e00-\u9fff]+', '', compact)
-    return compact[:40]
-
-
-def _extract_redpacket_winner_name_tokens(message_text: str) -> Set[str]:
-    if not message_text:
-        return set()
-
-    winner_tokens: Set[str] = set()
-    in_record_section = False
-
-    for line in str(message_text).splitlines():
-        row = str(line or '').strip()
-        if not row:
-            continue
-
-        if ('领取记录' in row) or ('中奖记录' in row) or ('手气榜' in row):
-            in_record_section = True
-            continue
-
-        if not in_record_section:
-            continue
-
-        if ('剩余' in row) or row.startswith('🎁') or row.startswith('📣'):
-            break
-
-        match = re.match(r'^[\-\u2022\u00b7]?\s*([^:：]{1,48})\s*[:：]\s*[-+]?\d+', row)
-        if not match:
-            if winner_tokens and ('积分' not in row):
-                break
-            continue
-
-        token = _normalize_captcha_name_token(match.group(1))
-        if token:
-            winner_tokens.add(token)
-
-    return winner_tokens
-
-
-def _extract_inline_redpacket_success_name_tokens(message_text: str) -> Set[str]:
-    if not message_text:
-        return set()
-
-    text = str(message_text)
-    tokens: Set[str] = set()
-    patterns = [
-        r'([^\s:：]{1,40})\s*抢到(?:了)?\s*[-+]?\d+\s*积?分',
-        r'([^\s:：]{1,40})\s*领取(?:了)?\s*[-+]?\d+\s*积?分',
-    ]
-
-    for pattern in patterns:
-        for match in re.finditer(pattern, text):
-            token = _normalize_captcha_name_token(match.group(1))
-            if token:
-                tokens.add(token)
-
-    return tokens
-
-
-def _collect_message_sender_name_tokens(msg) -> Set[str]:
-    sender_tokens: Set[str] = set()
-    candidates: List[str] = []
-
-    for attr_name in ('post_author', 'sender_name'):
-        value = getattr(msg, attr_name, None)
-        if value:
-            candidates.append(str(value))
-
-    sender = getattr(msg, 'sender', None)
-    if sender is not None:
-        first_name = str(getattr(sender, 'first_name', '') or '').strip()
-        last_name = str(getattr(sender, 'last_name', '') or '').strip()
-        username = str(getattr(sender, 'username', '') or '').strip()
-        title = str(getattr(sender, 'title', '') or '').strip()
-
-        if first_name:
-            candidates.append(first_name)
-        if last_name:
-            candidates.append(last_name)
-        if first_name or last_name:
-            candidates.append(f"{first_name}{last_name}".strip())
-            candidates.append(f"{first_name} {last_name}".strip())
-        if username:
-            candidates.append(username)
-        if title:
-            candidates.append(title)
-
-    for raw in candidates:
-        token = _normalize_captcha_name_token(raw)
-        if token:
-            sender_tokens.add(token)
-
-    return sender_tokens
-
-
-async def _extract_reply_based_captcha_candidates(
-    chat_id: int,
-    reply_to_msg_id: int,
-    *,
-    parent_message_text: str = '',
-    success_only: bool = False,
-    max_messages: int = 600,
-    max_candidates: int = 8,
-) -> Tuple[List[str], Dict[str, object]]:
-    detail: Dict[str, object] = {
-        'reply_total': 0,
-        'reply_code_total': 0,
-        'success_code_total': 0,
-        'accepted_code_total': 0,
-        'winner_code_total': 0,
-        'rejected_code_total': 0,
-        'success_only': bool(success_only),
-        'success_gate_applied': False,
-        'fallback_non_rejected': False,
-    }
-    if chat_id is None or reply_to_msg_id is None:
-        return [], detail
-
-    try:
-        recent = await client.get_messages(chat_id, limit=max_messages)
-    except Exception as e:
-        debug_log(f" 获取验证码回帖候选失败: ch={chat_id} msg={reply_to_msg_id} err={e}")
-        return [], detail
-
-    winner_name_tokens = _extract_redpacket_winner_name_tokens(parent_message_text)
-    reply_items: List[Dict[str, object]] = []
-    all_counter: Counter = Counter()
-    reply_code_by_msg_id: Dict[int, str] = {}
-    for m in recent or []:
-        try:
-            if getattr(m, 'out', False):
-                # 排除自己已经发出去的尝试码
-                continue
-        except Exception:
-            pass
-        rt = getattr(m, 'reply_to', None)
-        rid = None
-        if rt is not None:
-            rid = getattr(rt, 'reply_to_msg_id', None) or getattr(rt, 'reply_to_top_id', None)
-        try:
-            rid = int(rid or 0)
-        except Exception:
-            rid = 0
-        if rid != int(reply_to_msg_id):
-            continue
-        code = _normalize_captcha_code(_extract_captcha_code_from_text(getattr(m, 'message', '') or ''))
-        if not code:
-            continue
-
-        msg_id = int(getattr(m, 'id', 0) or 0)
-        sender_tokens = _collect_message_sender_name_tokens(m)
-        reply_items.append(
-            {
-                'msg_id': msg_id,
-                'code': code,
-                'sender_tokens': sender_tokens,
-            }
-        )
-        all_counter[code] += 1
-        if msg_id > 0:
-            reply_code_by_msg_id[msg_id] = code
-
-    detail['reply_total'] = len(reply_items)
-    detail['reply_code_total'] = len(all_counter)
-    if not reply_items:
-        return [], detail
-
-    accepted_codes: Set[str] = set()
-    rejected_codes: Set[str] = set()
-    latest_code_by_sender_token: Dict[str, str] = {}
-    for item in sorted(reply_items, key=lambda v: int(v.get('msg_id', 0) or 0), reverse=True):
-        code = str(item.get('code') or '')
-        if not code:
-            continue
-        sender_tokens = item.get('sender_tokens') or set()
-        if not isinstance(sender_tokens, set):
-            continue
-        for tk in sender_tokens:
-            if not tk:
-                continue
-            if tk not in latest_code_by_sender_token:
-                latest_code_by_sender_token[tk] = code
-
-    for m in recent or []:
-        text = str(getattr(m, 'message', '') or '').strip()
-        if not text:
-            continue
-        verdict = _classify_captcha_reply_feedback(text)
-        if verdict == 'unknown':
-            continue
-
-        rt = getattr(m, 'reply_to', None)
-        rid = None
-        if rt is not None:
-            rid = getattr(rt, 'reply_to_msg_id', None) or getattr(rt, 'reply_to_top_id', None)
-        try:
-            rid = int(rid or 0)
-        except Exception:
-            rid = 0
-
-        if rid > 0:
-            replied_code = reply_code_by_msg_id.get(rid)
-            if replied_code:
-                if verdict == 'accepted':
-                    accepted_codes.add(replied_code)
-                elif verdict == 'rejected':
-                    rejected_codes.add(replied_code)
-                continue
-
-        # 兼容群内广播文案，例如: "🎉 Mark 抢到了 2 积分!"
-        if verdict == 'accepted':
-            inline_name_tokens = _extract_inline_redpacket_success_name_tokens(text)
-            for tk in inline_name_tokens:
-                code = latest_code_by_sender_token.get(tk)
-                if code:
-                    accepted_codes.add(code)
-
-    winner_codes: Set[str] = set()
-    if winner_name_tokens:
-        for item in reply_items:
-            sender_tokens = item.get('sender_tokens') or set()
-            if not isinstance(sender_tokens, set):
-                continue
-            if winner_name_tokens.intersection(sender_tokens):
-                code = str(item.get('code') or '')
-                if code:
-                    winner_codes.add(code)
-
-    success_codes = set(accepted_codes).union(winner_codes)
-    detail['accepted_code_total'] = len(accepted_codes)
-    detail['winner_code_total'] = len(winner_codes)
-    detail['rejected_code_total'] = len(rejected_codes)
-    detail['success_code_total'] = len(success_codes)
-    success_gate_applied = bool(success_only and success_codes)
-    detail['success_gate_applied'] = success_gate_applied
-    detail['fallback_non_rejected'] = bool(success_only and not success_codes)
-
-    ranked_counter: Counter = Counter()
-    for item in reply_items:
-        code = str(item.get('code') or '')
-        if not code:
-            continue
-        if success_gate_applied and code not in success_codes:
-            continue
-        if code in rejected_codes and code not in success_codes:
-            continue
-        ranked_counter[code] += 1
-
-    if not ranked_counter:
-        return [], detail
-
-    ranked = sorted(
-        ranked_counter.keys(),
-        key=lambda c: (ranked_counter[c], all_counter[c], -abs(len(c) - 5), len(c)),
-        reverse=True,
-    )
-    limited = ranked[:max(1, int(max_candidates))]
-    return limited, detail
-
-
-async def _wait_reply_based_captcha_candidates(
-    chat_id: int,
-    reply_to_msg_id: int,
-    *,
-    parent_message_text: str = '',
-    success_only: bool = False,
-    max_messages: int = 800,
-    max_candidates: int = 8,
-    timeout_seconds: float = AUTO_CAPTCHA_REPLY_CANDIDATE_WAIT_SECONDS,
-    poll_seconds: float = AUTO_CAPTCHA_REPLY_CANDIDATE_POLL_SECONDS,
-) -> Tuple[List[str], Dict[str, object]]:
-    deadline = time.time() + max(0.0, float(timeout_seconds or 0))
-    last_detail: Dict[str, object] = {}
-
-    while True:
-        candidates, detail = await _extract_reply_based_captcha_candidates(
-            chat_id,
-            reply_to_msg_id,
-            parent_message_text=parent_message_text,
-            success_only=success_only,
-            max_messages=max_messages,
-            max_candidates=max_candidates,
-        )
-        last_detail = detail
-        if candidates:
-            waited = max(0.0, float(timeout_seconds or 0) - max(0.0, deadline - time.time()))
-            detail['waited_seconds'] = round(waited, 2)
-            return candidates, detail
-
-        if time.time() >= deadline:
-            last_detail['waited_seconds'] = round(max(0.0, float(timeout_seconds or 0)), 2)
-            return [], last_detail
-
-        await asyncio.sleep(max(0.05, float(poll_seconds or 0.35)))
-
-
-async def _wait_captcha_reply_feedback(
-    chat_id: int,
-    *,
-    source_sender_id: Optional[int],
-    after_msg_id: Optional[int],
-    timeout_seconds: float = 2.2,
-) -> Tuple[str, str]:
-    if chat_id is None:
-        return 'unknown', ''
-
-    deadline = time.time() + max(0.5, float(timeout_seconds))
-    seen_high_id = int(after_msg_id or 0)
-    latest_text = ''
-    while time.time() < deadline:
-        try:
-            recent = await client.get_messages(chat_id, limit=14)
-        except Exception as e:
-            debug_log(f" 验证码反馈检测失败: ch={chat_id} err={e}")
-            await asyncio.sleep(0.4)
-            continue
-        for m in reversed(list(recent or [])):
-            mid = int(getattr(m, 'id', 0) or 0)
-            if mid <= seen_high_id:
-                continue
-            if source_sender_id is not None:
-                try:
-                    if int(getattr(m, 'sender_id', 0) or 0) != int(source_sender_id):
-                        continue
-                except Exception:
-                    continue
-            text = str(getattr(m, 'message', '') or '').strip()
-            latest_text = text or latest_text
-            verdict = _classify_captcha_reply_feedback(text)
-            if verdict in ('rejected', 'accepted', 'closed'):
-                return verdict, text
-            seen_high_id = max(seen_high_id, mid)
-        await asyncio.sleep(0.45)
-    return 'unknown', latest_text
-
-
-async def _maybe_auto_reply_redpacket_captcha(
-    event,
-    msg,
-    restricted_entry: dict,
-    message_text_for_filter: str,
-    *,
-    source: str = 'new_message',
-) -> bool:
-    rules = _get_auto_click_rules(restricted_entry)
-    if not bool(rules.get('captcha_reply_enabled')):
-        return False
-    if getattr(event, 'out', False):
-        return False
-
-    chat_id = getattr(event, 'chat_id', None)
-    msg_id = getattr(msg, 'id', None)
-    if chat_id is None or msg_id is None:
-        return False
-    if _auto_captcha_replied_recently(chat_id, msg_id):
-        return False
-    if not _try_acquire_auto_captcha_reply_slot(chat_id, msg_id):
-        debug_log(f" 口令红包验证码任务进行中，跳过重复触发: ch={chat_id} msg={msg_id} source={source}")
-        return False
-
-    try:
-        if _auto_captcha_replied_recently(chat_id, msg_id):
-            return False
-        if not _message_has_image_media(msg):
-            return False
-
-        message_text = message_text_for_filter or getattr(msg, 'message', '') or ''
-        captcha_keywords = rules.get('captcha_keywords') or []
-        if not _looks_like_redpacket_captcha_prompt(message_text, captcha_keywords):
-            return False
-
-        success_only = bool(rules.get('captcha_reply_from_success_only', True))
-        reply_codes, reply_detail = await _extract_reply_based_captcha_candidates(
-            chat_id,
-            msg_id,
-            parent_message_text=message_text,
-            success_only=success_only,
-            max_messages=800,
-            max_candidates=8,
-        )
-        ocr_summary = 'skipped_success_only' if success_only else ''
-        ocr_codes: List[str] = []
-
-        if not success_only:
-            try:
-                image_bytes = await client.download_media(msg, file=bytes)
-            except Exception as e:
-                debug_log(f" 口令红包图片下载失败: ch={chat_id} msg={msg_id} err={e}")
-                return False
-            if isinstance(image_bytes, memoryview):
-                image_bytes = image_bytes.tobytes()
-            if not isinstance(image_bytes, bytes) or not image_bytes:
-                debug_log(f" 口令红包图片下载为空: ch={chat_id} msg={msg_id}")
-                return False
-
-            ocr_codes, ocr_summary = _extract_captcha_codes_from_image(image_bytes, max_candidates=4)
-            ocr_codes = _expand_captcha_confusion_candidates(ocr_codes, max_extra=16)
-
-        captcha_codes: List[str] = []
-        seen = set()
-        for code in (reply_codes + ocr_codes):
-            norm = _normalize_captcha_code(code)
-            if not norm or norm in seen:
-                continue
-            seen.add(norm)
-            captcha_codes.append(norm)
-
-        if not captcha_codes:
-            if success_only:
-                debug_log(
-                    f" 口令红包等待成功回帖口令: ch={chat_id} msg={msg_id} "
-                    f"reply_detail={reply_detail}"
-                )
-                await _send_captcha_manual_notify(
-                    event,
-                    msg,
-                    rules,
-                    stage='wait_success',
-                    title='口令红包等待成功口令',
-                    lines=[
-                        f"来源: {source}",
-                        f"状态: 尚未提取到成功口令（reply_detail={reply_detail}）",
-                    ],
-                    ttl_seconds=90,
-                )
-            else:
-                log_message(f"口令红包验证码识别失败: ch={chat_id} msg={msg_id} detail={ocr_summary}")
-                await _send_captcha_manual_notify(
-                    event,
-                    msg,
-                    rules,
-                    stage='ocr_failed',
-                    title='口令红包识别失败，需要手动补刀',
-                    lines=[
-                        f"来源: {source}",
-                        f"OCR: {ocr_summary}",
-                    ],
-                )
-            return False
-        debug_log(
-            f" 口令红包验证码候选: ch={chat_id} msg={msg_id} candidates={captcha_codes[:8]} "
-            f"reply_candidates={reply_codes[:5]} reply_detail={reply_detail} detail={ocr_summary}"
-        )
-
-        source_sender_id = None
-        try:
-            source_sender_id = int(getattr(msg, 'sender_id', 0) or 0) or None
-        except Exception:
-            source_sender_id = None
-
-        final_code = ''
-        final_feedback = 'unknown'
-        final_feedback_text = ''
-        attempt_count = 0
-
-        try:
-            max_attempts = min(len(captcha_codes), 6)
-            if max_attempts > 0:
-                # 发送前先标记，避免并发事件在短时间内重复刷屏
-                _mark_auto_captcha_replied(chat_id, msg_id)
-            for idx, captcha_code in enumerate(captcha_codes[:max_attempts], start=1):
-                attempt_count += 1
-                sent = await client.send_message(chat_id, captcha_code, reply_to=msg_id)
-                sent_id = getattr(sent, 'id', None)
-                feedback, feedback_text = await _wait_captcha_reply_feedback(
-                    chat_id,
-                    source_sender_id=source_sender_id,
-                    after_msg_id=sent_id,
-                    timeout_seconds=2.2,
-                )
-                final_code = captcha_code
-                final_feedback = feedback
-                final_feedback_text = feedback_text
-                if feedback == 'rejected':
-                    log_message(
-                        f"口令红包验证码候选被拒绝: ch={chat_id} msg={msg_id} attempt={idx}/{max_attempts} code={captcha_code}"
-                    )
-                    continue
-                if feedback == 'closed':
-                    log_message(
-                        f"口令红包已抢完/结束，停止尝试: ch={chat_id} msg={msg_id} attempt={idx}/{max_attempts}"
-                    )
-                    break
-                break
-
-            if final_feedback == 'rejected':
-                log_message(
-                    f"口令红包验证码全部候选被拒绝: ch={chat_id} msg={msg_id} attempts={attempt_count} detail={ocr_summary}"
-                )
-                await _send_captcha_manual_notify(
-                    event,
-                    msg,
-                    rules,
-                    stage='all_rejected',
-                    title='口令红包候选全被拒绝',
-                    lines=[
-                        f"来源: {source}",
-                        f"尝试次数: {attempt_count}",
-                        f"候选: {', '.join(captcha_codes[:5])}",
-                    ],
-                    ttl_seconds=180,
-                )
-                return False
-            if final_feedback == 'closed':
-                await _send_captcha_manual_notify(
-                    event,
-                    msg,
-                    rules,
-                    stage='closed',
-                    title='口令红包已抢完或结束',
-                    lines=[
-                        f"来源: {source}",
-                        f"反馈: {final_feedback_text[:100] if final_feedback_text else 'closed'}",
-                    ],
-                    ttl_seconds=180,
-                )
-                return False
-            if final_feedback != 'accepted':
-                log_message(
-                    f"口令红包验证码已发送但未确认成功: ch={chat_id} msg={msg_id} attempts={attempt_count} "
-                    f"feedback={final_feedback}"
-                )
-                await _send_captcha_manual_notify(
-                    event,
-                    msg,
-                    rules,
-                    stage='unconfirmed',
-                    title='口令红包未确认成功，可手动补刀',
-                    lines=[
-                        f"来源: {source}",
-                        f"尝试次数: {attempt_count}",
-                        f"反馈: {final_feedback or 'unknown'}",
-                        f"候选: {', '.join(captcha_codes[:5])}",
-                    ],
-                )
-                return False
-
-            log_message(
-                f"已自动回复口令红包验证码: ch={chat_id} msg={msg_id} code_len={len(final_code)} "
-                f"source={source} attempts={attempt_count} feedback={final_feedback} detail={ocr_summary}"
-            )
-            notify_targets = rules.get('notify_targets') or []
-            if notify_targets:
-                chat_title = None
-                try:
-                    chat_title = getattr(event.chat, 'title', None)
-                except Exception:
-                    chat_title = None
-                msg_link = _build_message_link(event, msg)
-                base_text = (
-                    f"已自动回复口令红包验证码\n群: {chat_title or chat_id}\n消息ID: {msg_id}\n来源: {source}"
-                    f"\n候选尝试: {attempt_count}\n反馈: {final_feedback}"
-                )
-                if final_feedback_text:
-                    base_text += f"\n反馈内容: {final_feedback_text[:80]}"
-                if msg_link:
-                    base_text += f"\n链接: {msg_link}"
-                for target in notify_targets:
-                    try:
-                        await client.send_message(target, base_text)
-                    except Exception as e:
-                        log_message(f"验证码自动回复通知失败: target={target} err={e}")
-            return True
-        except Exception as e:
-            log_message(f"自动回复口令红包验证码失败: ch={chat_id} msg={msg_id} err={e}")
-        return False
-    finally:
-        _release_auto_captcha_reply_slot(chat_id, msg_id)
-
-
-async def _maybe_probe_redpacket_captcha_from_reply(event, msg, restricted_entry: dict) -> bool:
-    rules = _get_auto_click_rules(restricted_entry)
-    if not bool(rules.get('captcha_reply_enabled')):
-        return False
-    if getattr(event, 'out', False):
-        return False
-
-    chat_id = getattr(event, 'chat_id', None)
-    if chat_id is None:
-        return False
-
-    rt = getattr(msg, 'reply_to', None)
-    parent_msg_id = None
-    if rt is not None:
-        parent_msg_id = getattr(rt, 'reply_to_msg_id', None) or getattr(rt, 'reply_to_top_id', None)
-    try:
-        parent_msg_id = int(parent_msg_id or 0)
-    except Exception:
-        parent_msg_id = 0
-    if parent_msg_id <= 0:
-        return False
-    if _auto_captcha_replied_recently(chat_id, parent_msg_id):
-        return False
-
-    try:
-        parent_msg = await client.get_messages(chat_id, ids=parent_msg_id)
-    except Exception as e:
-        debug_log(f" 回帖触发拉取口令红包父消息失败: ch={chat_id} msg={parent_msg_id} err={e}")
-        return False
-    if isinstance(parent_msg, (list, tuple)):
-        parent_msg = parent_msg[0] if parent_msg else None
-    if not parent_msg:
-        return False
-    if not _message_has_image_media(parent_msg):
-        return False
-
-    parent_text = await _extract_message_text_for_filter(parent_msg, chat_id)
-    captcha_keywords = rules.get('captcha_keywords') or []
-    if not _looks_like_redpacket_captcha_prompt(parent_text, captcha_keywords):
-        return False
-
-    try:
-        return await _maybe_auto_reply_redpacket_captcha(
-            event,
-            parent_msg,
-            restricted_entry,
-            parent_text,
-            source='reply_success_probe',
-        )
-    except Exception as e:
-        debug_log(f" 回帖触发口令红包验证码自动回复异常: {e}")
-    return False
-
-
-async def _probe_redpacket_captcha_after_click(event, msg, restricted_entry: dict) -> None:
-    rules = _get_auto_click_rules(restricted_entry)
-    if not bool(rules.get('captcha_reply_enabled')):
-        return
-
-    chat_id = getattr(event, 'chat_id', None)
-    msg_id = getattr(msg, 'id', None)
-    if chat_id is None or msg_id is None:
-        return
-
-    started_at = time.time()
-    for probe_offset in AUTO_CAPTCHA_POST_CLICK_PROBE_OFFSETS:
-        try:
-            wait_seconds = max(0.0, float(probe_offset) - (time.time() - started_at))
-            if wait_seconds > 0:
-                await asyncio.sleep(wait_seconds)
-        except Exception:
-            return
-        try:
-            latest_msg = await client.get_messages(chat_id, ids=msg_id)
-        except Exception as e:
-            debug_log(f" 点击后拉取口令红包消息失败: ch={chat_id} msg={msg_id} err={e}")
-            continue
-        if isinstance(latest_msg, (list, tuple)):
-            latest_msg = latest_msg[0] if latest_msg else None
-        if not latest_msg:
-            continue
-        latest_text = getattr(latest_msg, 'message', '') or ''
-        try:
-            replied = await _maybe_auto_reply_redpacket_captcha(
-                event,
-                latest_msg,
-                restricted_entry,
-                latest_text,
-                source='post_click_probe',
-            )
-        except Exception as e:
-            debug_log(f" 点击后验证码自动回复异常: ch={chat_id} msg={msg_id} err={e}")
-            replied = False
-        if replied:
-            return
-
-
-def _iter_message_buttons(msg):
-    buttons = getattr(msg, 'buttons', None)
-    if not buttons:
-        reply_markup = getattr(msg, 'reply_markup', None)
-        rows = getattr(reply_markup, 'rows', None) if reply_markup else None
-        if rows:
-            buttons = []
-            for row in rows:
-                row_buttons = getattr(row, 'buttons', None) or []
-                buttons.append(row_buttons)
-    if not buttons:
-        return
-    for r_idx, row in enumerate(buttons):
-        for c_idx, btn in enumerate(row or []):
-            yield r_idx, c_idx, btn
-
-
-def _build_message_link(event, msg) -> str:
-    msg_id = getattr(msg, 'id', None)
-    if not msg_id:
-        return ''
-    username = None
-    try:
-        username = getattr(event.chat, 'username', None)
-    except Exception:
-        username = None
-    if username:
-        return f"https://t.me/{username}/{msg_id}"
-
-    chat_id = getattr(event, 'chat_id', None)
-    try:
-        chat_id = int(chat_id)
-    except Exception:
-        chat_id = None
-    if chat_id is None:
-        return ''
-    chat_id_str = str(chat_id)
-    if chat_id_str.startswith('-100') and len(chat_id_str) > 4:
-        return f"https://t.me/c/{chat_id_str[4:]}/{msg_id}"
-    return ''
-
-
-async def _send_auto_click_notify(event, msg, notify_targets: List[str], btn_text: str, *, title: str = "已自动点击诗词红包答案") -> None:
-    if not notify_targets:
-        return
-
-    chat_id = getattr(event, 'chat_id', None)
-    msg_id = getattr(msg, 'id', None)
-    chat_title = None
-    try:
-        chat_title = getattr(event.chat, 'title', None)
-    except Exception:
-        chat_title = None
-    msg_link = _build_message_link(event, msg)
-    base_text = f"{title}\n群: {chat_title or chat_id}\n消息ID: {msg_id}\n按钮: {btn_text or '-'}"
-    if msg_link:
-        base_text += f"\n链接: {msg_link}"
-    for target in notify_targets:
-        try:
-            await client.send_message(target, base_text)
-        except Exception as e:
-            log_message(f"自动点击通知失败: target={target} err={e}")
-
-
-POETRY_REDPACKET_KNOWN_BLANKS: Dict[str, str] = {
-    "来风雨声，花落知多少": "夜",
-    "春眠不觉晓，处处闻啼鸟": "晓",
-    "床前明月光，疑是地上霜": "光",
-    "举头望明月，低头思故乡": "头",
-    "白日依山尽，黄河入海流": "日",
-    "欲穷千里目，更上一层楼": "楼",
-}
-
-
-def _normalize_poetry_lookup_phrase(text: str) -> str:
-    return ''.join(re.findall(r'[\u4e00-\u9fff]+', str(text or '')))
-
-
-def _get_poetry_question_bank_conn():
-    global _POETRY_QUESTION_BANK_CONN, _POETRY_QUESTION_BANK_MISSING_LOGGED
-    if _POETRY_QUESTION_BANK_CONN is not None:
-        return _POETRY_QUESTION_BANK_CONN
-    if not os.path.exists(POETRY_QUESTION_BANK_FILE):
-        if not _POETRY_QUESTION_BANK_MISSING_LOGGED:
-            _POETRY_QUESTION_BANK_MISSING_LOGGED = True
-            debug_log(f" 诗词题库文件不存在，使用内置小题库: {POETRY_QUESTION_BANK_FILE}")
-        return None
-    try:
-        uri = f"file:{POETRY_QUESTION_BANK_FILE}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
-        conn.execute('PRAGMA query_only=ON')
-        _POETRY_QUESTION_BANK_CONN = conn
-        return conn
-    except Exception as e:
-        log_message(f"诗词题库打开失败，使用内置小题库: {e}", level="WARNING")
-        return None
-
-
-@lru_cache(maxsize=8192)
-def _poetry_phrase_exists(phrase: str) -> bool:
-    normalized = _normalize_poetry_lookup_phrase(phrase)
-    if len(normalized) < 2:
-        return False
-    conn = _get_poetry_question_bank_conn()
-    if conn is None:
-        return False
-    try:
-        with _POETRY_QUESTION_BANK_LOCK:
-            row = conn.execute(
-                'SELECT 1 FROM phrases WHERE phrase = ? LIMIT 1',
-                (normalized,),
-            ).fetchone()
-        return bool(row)
-    except Exception as e:
-        debug_log(f" 诗词题库查询失败: phrase_len={len(normalized)} err={e}")
-        return False
-
-
-def _normalize_poetry_quiz_text(text: str) -> str:
-    compact = re.sub(r'\s+', '', str(text or ''))
-    compact = re.sub(r'[＿_]+', '_', compact)
-    return compact
-
-
-def _parse_poetry_quiz_button_options(msg) -> Dict[str, Tuple[int, int, str]]:
-    options: Dict[str, Tuple[int, int, str]] = {}
-    for r_idx, c_idx, btn in _iter_message_buttons(msg) or []:
-        btn_text = str(getattr(btn, 'text', None) or '').strip()
-        if not btn_text:
-            continue
-        match = re.match(r'^\s*([A-Da-d])\s*[\.\u3001:：]?\s*(.+?)\s*$', btn_text)
-        if not match:
-            continue
-        value = _normalize_poetry_lookup_phrase(match.group(2).strip())
-        if value:
-            options[value] = (r_idx, c_idx, btn_text)
-    return options
-
-
-def _last_index_of_any(text: str, chars: str) -> int:
-    return max((str(text or '').rfind(ch) for ch in chars), default=-1)
-
-
-def _first_index_of_any(text: str, chars: str) -> int:
-    indexes = [str(text or '').find(ch) for ch in chars]
-    indexes = [idx for idx in indexes if idx >= 0]
-    return min(indexes) if indexes else -1
-
-
-def _poetry_left_context_variants(left: str) -> List[str]:
-    raw = str(left or '')
-    variants = [raw]
-    for boundaries in ('：:；;。！？!?', '：:；;。！？!?，,、', '》」』）)]'):
-        idx = _last_index_of_any(raw, boundaries)
-        if idx >= 0:
-            variants.append(raw[idx + 1:])
-    result: List[str] = []
-    seen = set()
-    for value in variants:
-        normalized = _normalize_poetry_lookup_phrase(value)[-32:]
-        if normalized and normalized not in seen:
-            seen.add(normalized)
-            result.append(normalized)
-    if not result:
-        result.append('')
-    return result
-
-
-def _poetry_right_context_variants(right: str) -> List[str]:
-    raw = str(right or '')
-    variants = [raw[:72]]
-    for boundaries in ('。！？!?', '。！？!?；;', '。！？!?；;，,、'):
-        idx = _first_index_of_any(raw, boundaries)
-        if idx >= 0:
-            variants.append(raw[:idx + 1])
-    result: List[str] = []
-    seen = set()
-    for value in variants:
-        normalized = _normalize_poetry_lookup_phrase(value)[:48]
-        if normalized and normalized not in seen:
-            seen.add(normalized)
-            result.append(normalized)
-    if not result:
-        result.append('')
-    return result
-
-
-def _extract_poetry_blank_contexts(message_text: str) -> List[Tuple[List[str], List[str]]]:
-    raw = str(message_text or '').replace('＿', '_')
-    contexts: List[Tuple[List[str], List[str]]] = []
-    for line in raw.splitlines():
-        if '_' not in line:
-            continue
-        for match in re.finditer(r'([^_\r\n]{0,48})_+([^_\r\n]{0,72})', line):
-            left_variants = _poetry_left_context_variants(match.group(1))
-            right_variants = _poetry_right_context_variants(match.group(2))
-            if left_variants or right_variants:
-                contexts.append((left_variants, right_variants))
-    return contexts
-
-
-def _solve_poetry_redpacket_answer(message_text: str, option_values: List[str]) -> str:
-    text = _normalize_poetry_quiz_text(message_text)
-    if not text or not option_values:
-        return ''
-    if not (('诗词填空' in text) or ('诗词红包' in text) or ('红包' in text and '填空' in text)):
-        return ''
-
-    normalized_options = []
-    seen_options = set()
-    for option in option_values:
-        normalized = _normalize_poetry_lookup_phrase(option)
-        if normalized and normalized not in seen_options:
-            seen_options.add(normalized)
-            normalized_options.append(normalized)
-
-    for left_variants, right_variants in _extract_poetry_blank_contexts(message_text):
-        for answer in normalized_options:
-            for left in left_variants:
-                for right in right_variants:
-                    candidate = f"{left}{answer}{right}"
-                    if _poetry_phrase_exists(candidate):
-                        return answer
-
-    for clue, answer in POETRY_REDPACKET_KNOWN_BLANKS.items():
-        if clue in text and answer in normalized_options:
-            return answer
-
-    blank_match = re.search(r'([，。！？、：:；;《》\u4e00-\u9fff]{0,16})_([，。！？、：:；;《》\u4e00-\u9fff]{0,16})', text)
-    if not blank_match:
-        return ''
-    prefix = re.sub(r'^[^\u4e00-\u9fff]+', '', blank_match.group(1) or '')
-    suffix = re.sub(r'[^\u4e00-\u9fff]+$', '', blank_match.group(2) or '')
-    for value in normalized_options:
-        if len(value) != 1:
-            continue
-        candidate = f"{prefix}{value}{suffix}"
-        for clue, answer in POETRY_REDPACKET_KNOWN_BLANKS.items():
-            if answer == value and candidate in clue:
-                return value
-    return ''
-
-
-def _extract_first_int(patterns: List[str], text: str) -> Optional[int]:
-    compact = str(text or '').replace(',', '')
-    for pattern in patterns:
-        match = re.search(pattern, compact, flags=re.IGNORECASE)
-        if not match:
-            continue
-        try:
-            return int(match.group(1))
-        except Exception:
-            continue
-    return None
-
-
-def _extract_poetry_redpacket_meta(message_text: str) -> Dict[str, object]:
-    text = str(message_text or '')
-    points = _extract_first_int(
-        [
-            r'(?:红包|总|总计|合计)?\s*积分\s*[：:\s]*([0-9]+)',
-            r'(?:红包|总|总计|合计)?\s*点数\s*[：:\s]*([0-9]+)',
-            r'([0-9]+)\s*(?:红包)?积分',
-            r'([0-9]+)\s*点',
-        ],
-        text,
-    )
-    count = _extract_first_int(
-        [
-            r'(?:红包)?(?:个数|数量|份数|个|份)\s*[：:\s]*([0-9]+)',
-            r'(?:共|合计|总计)\s*([0-9]+)\s*(?:个|份)',
-            r'([0-9]+)\s*(?:个|份)\s*(?:红包|诗词红包)?',
-            r'红包\s*[xX*×]\s*([0-9]+)',
-        ],
-        text,
-    )
-    average_points = None
-    if points is not None and count is not None and count > 0:
-        average_points = float(points) / float(count)
-    return {"points": points, "count": count, "average_points": average_points}
-
-
-def _poetry_redpacket_threshold_check(message_text: str, rules: dict) -> Tuple[bool, Dict[str, object], str]:
-    min_points = int(rules.get('min_points') or 0)
-    min_count = int(rules.get('min_count') or 0)
-    min_average_points = float(rules.get('min_average_points') or 0)
-    if min_points <= 0 and min_count <= 0 and min_average_points <= 0:
-        return True, {"points": None, "count": None, "average_points": None}, ''
-
-    meta = _extract_poetry_redpacket_meta(message_text)
-    points = meta.get("points")
-    count = meta.get("count")
-    average_points = meta.get("average_points")
-    failures = []
-    if min_points > 0:
-        if points is None:
-            failures.append(f"未解析到红包积分(要求 >= {min_points})")
-        elif points < min_points:
-            failures.append(f"红包积分 {points} < {min_points}")
-    if min_count > 0:
-        if count is None:
-            failures.append(f"未解析到红包个数(要求 >= {min_count})")
-        elif count < min_count:
-            failures.append(f"红包个数 {count} < {min_count}")
-    if min_average_points > 0:
-        if average_points is None:
-            failures.append(f"未解析到平均积分(要求 >= {min_average_points:g})")
-        elif float(average_points) < min_average_points:
-            failures.append(f"平均积分 {float(average_points):g} < {min_average_points:g}")
-    return not failures, meta, "；".join(failures)
-
-
-async def _maybe_auto_click_poetry_redpacket_quiz(
-    event,
-    msg,
-    restricted_entry: dict,
-    message_text_for_filter: str,
-) -> bool:
-    if getattr(event, 'out', False):
-        return False
-    if not bool(restricted_entry.get('auto_click_redpacket')):
-        return False
-
-    chat_id = getattr(event, 'chat_id', None)
-    msg_id = getattr(msg, 'id', None)
-    if chat_id is None or msg_id is None:
-        return False
-    if _auto_click_recently(chat_id, msg_id):
-        return False
-
-    message_text = message_text_for_filter or getattr(msg, 'message', '') or ''
-    options = _parse_poetry_quiz_button_options(msg)
-    answer = _solve_poetry_redpacket_answer(message_text, list(options.keys()))
-    if not answer or answer not in options:
-        return False
-
-    r_idx, c_idx, btn_text = options[answer]
-    try:
-        rules = _get_auto_click_rules(restricted_entry)
-        threshold_ok, redpacket_meta, threshold_reason = _poetry_redpacket_threshold_check(message_text, rules)
-        if not threshold_ok:
-            log_message(
-                f"诗词红包门槛跳过点击: ch={chat_id} msg={msg_id} "
-                f"answer='{answer}' points={redpacket_meta.get('points')} "
-                f"count={redpacket_meta.get('count')} avg={redpacket_meta.get('average_points')} "
-                f"reason={threshold_reason}",
-                level="WARNING",
-            )
-            return False
-
-        allowed, risk_reason = _reserve_auto_click_risk_slot(chat_id, rules)
-        if not allowed:
-            log_message(
-                f"诗词红包风控跳过点击: ch={chat_id} msg={msg_id} "
-                f"answer='{answer}' reason={risk_reason}",
-                level="WARNING",
-            )
-            return False
-
-        delay_seconds = float(rules.get('delay_seconds') or 0.0)
-        risk = rules.get('risk') or {}
-        random_delay_seconds = 0.0
-        if bool(risk.get('enabled')) and float(risk.get('random_delay_seconds') or 0) > 0:
-            random_delay_seconds = random.uniform(0, float(risk.get('random_delay_seconds') or 0))
-            delay_seconds += random_delay_seconds
-        if delay_seconds > 0:
-            _mark_auto_clicked(chat_id, msg_id)
-            log_message(
-                f"诗词红包答案匹配，延时点击: ch={chat_id} msg={msg_id} "
-                f"delay={delay_seconds:g}s random_delay={random_delay_seconds:g}s "
-                f"answer='{answer}' btn='{btn_text}'"
-            )
-            await asyncio.sleep(delay_seconds)
-        try:
-            await msg.click(i=r_idx, j=c_idx)
-        except TypeError:
-            try:
-                await msg.click(row=r_idx, column=c_idx)
-            except TypeError:
-                await msg.click(r_idx, c_idx)
-        if delay_seconds <= 0:
-            _mark_auto_clicked(chat_id, msg_id)
-        log_message(f"已自动点击诗词红包答案: ch={chat_id} msg={msg_id} answer='{answer}' btn='{btn_text}'")
-        notify_title = f"已自动点击诗词红包答案: {answer}"
-        if redpacket_meta.get('points') is not None or redpacket_meta.get('count') is not None:
-            avg = redpacket_meta.get('average_points')
-            avg_text = f"{float(avg):g}" if avg is not None else "-"
-            notify_title += (
-                f"（积分: {redpacket_meta.get('points') if redpacket_meta.get('points') is not None else '-'}"
-                f"，个数: {redpacket_meta.get('count') if redpacket_meta.get('count') is not None else '-'}"
-                f"，平均: {avg_text}）"
-            )
-        await _send_auto_click_notify(
-            event,
-            msg,
-            rules.get('notify_targets') or [],
-            btn_text,
-            title=notify_title,
-        )
-        return True
-    except Exception as e:
-        log_message(f"自动点击诗词红包答案失败: ch={chat_id} msg={msg_id} answer='{answer}' err={e}")
-    return False
-
-
-async def _maybe_auto_click_buttons(
-    event,
-    msg,
-    restricted_entry: dict,
-    message_text_for_filter: str,
-    *,
-    fast_mode: bool = False,
-) -> bool:
-    if getattr(event, 'out', False):
-        return False
-
-    chat_id = getattr(event, 'chat_id', None)
-    msg_id = getattr(msg, 'id', None)
-    if chat_id is None or msg_id is None:
-        return False
-
-    if await _maybe_auto_click_poetry_redpacket_quiz(event, msg, restricted_entry, message_text_for_filter):
-        return True
-    return False
-
 # --- Message Handler ---
 async def new_message_handler(event, *, backfill: bool = False):
     try:
@@ -5595,7 +3780,7 @@ async def new_message_handler(event, *, backfill: bool = False):
 
         if event.chat_id == restricted_channel_id:
             debug_log(f" 命中关注频道: {chat_title} ({restricted_channel_id})")
-            
+
             # --- Auto-update Channel Name if Empty ---
             if not restricted_entry.get('channel_name') and chat_title != "Unknown":
                 try:
@@ -5635,13 +3820,6 @@ async def new_message_handler(event, *, backfill: bool = False):
 
             force_forward_all = bool(restricted_entry.get('force_forward_all', False))
             message_text_lower = message_text_for_filter.lower() if message_text_for_filter else ""
-
-            # --- Auto Click Buttons (e.g., 红包) ---
-            if not backfill:
-                try:
-                    await _maybe_auto_click_buttons(event, msg, restricted_entry, message_text_for_filter)
-                except Exception as e:
-                    debug_log(f" 自动点击处理异常: {e}")
 
             if not force_forward_all:
                 use_tv_filters = bool(restricted_entry.get('use_tvchannel_filters'))
@@ -5723,6 +3901,40 @@ async def new_message_handler(event, *, backfill: bool = False):
                     has_hdhive_hit = bool(_extract_hdhive_hits_from_message(msg))
             except Exception:
                 has_hdhive_hit = False
+
+            # --- HDHive Resource Variant Filter (optional) ---
+            # Some movies/series have multiple HDHive resources (DV/HDR/60FPS/etc). When enabled, we only
+            # treat messages as eligible if their text hits the variant filter, so we don't unlock everything.
+            if has_hdhive_hit:
+                hdhive_include_keywords = _normalize_keyword_list(restricted_entry.get('hdhive_include_keywords'))
+                hdhive_exclude_keywords = _normalize_keyword_list(restricted_entry.get('hdhive_exclude_keywords'))
+                if hdhive_include_keywords or hdhive_exclude_keywords:
+                    if not message_text_for_filter:
+                        if hdhive_include_keywords:
+                            if getattr(msg, 'media', None):
+                                trace_log(
+                                    f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} reason=hdhive_variant_include_miss_empty_text | {media_trace}",
+                                )
+                            debug_log("HDHive 资源类型筛选已启用，但消息无可用于匹配的文案，跳过。")
+                            return
+                    else:
+                        if hdhive_exclude_keywords:
+                            for keyword in hdhive_exclude_keywords:
+                                if match_keyword(keyword, message_text_for_filter, message_text_lower):
+                                    if getattr(msg, 'media', None):
+                                        trace_log(
+                                            f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} reason=hdhive_variant_exclude_hit keyword='{keyword}' | {media_trace}",
+                                        )
+                                    debug_log(f"HDHive 资源类型筛选：命中排除关键词 '{keyword}'，跳过。")
+                                    return
+                        if hdhive_include_keywords:
+                            if not any(match_keyword(keyword, message_text_for_filter, message_text_lower) for keyword in hdhive_include_keywords):
+                                if getattr(msg, 'media', None):
+                                    trace_log(
+                                        f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} reason=hdhive_variant_include_miss | {media_trace}",
+                                    )
+                                debug_log("HDHive 资源类型筛选：未命中包含关键词，跳过。")
+                                return
             
             # --- Check Monitor Type ---
             monitor_types = restricted_entry.get('monitor_types')

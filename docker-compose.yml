@@ -1,4 +1,29 @@
 services:
+  pansou:
+    image: ghcr.io/fish2018/pansou:latest
+    container_name: pansou
+    ports:
+      # PanSou 纯后端 API；浏览器测试请访问 http://服务器IP:8888/api/health
+      # 根路径 / 不一定提供 Web 页面。
+      - "8888:8888"
+    environment:
+      - PORT=8888
+      # 关闭 PanSou API 鉴权；若你想开启鉴权，请改为 true 并在主程序里配置 PanSou Token。
+      - AUTH_ENABLED=false
+      # PanSou 默认频道很少；这里补充常用 115/综合资源频道，否则限定 115 时容易全部搜不到。
+      - CHANNELS=Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie
+      - ENABLED_PLUGINS=labi,zhizhen,shandian,duoduo,muou
+      # 如需 PanSou 走代理，可取消下一行注释并改成你的代理地址。
+      # - HTTP_PROXY=http://127.0.0.1:1080
+      # - HTTPS_PROXY=http://127.0.0.1:1080
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8888/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
   telegram-file-monitor:
     # 永久修复依赖缺失：改为本地构建，镜像内会安装当前仓库 requirements.txt 的依赖。
     build: .
@@ -30,13 +55,18 @@ services:
 
       # 外部系统目录挂载：例如其他容器的配置或数据目录。
       # 注意宿主机路径权限（读写）与数据安全边界。
-      #此为调用tgto123的db目录，可以供此程序调用tgto123的数据库文件，进行数据交互
-      - /data/docker_app/tgto123/db:/app/tgto123/db
-
     environment:
       # 时区设置：影响日志时间、定时任务触发时间等。
       # 如需统一 UTC，可改为 TZ=UTC。
       - TZ=Asia/Shanghai
+      # Compose 内部服务名，主程序容器会通过这个地址调用 PanSou。
+      - PANSOU_BASE_URL=http://pansou:8888
+      - PANSOU_ENABLED=true
+      # 如果 PanSou 开启 AUTH_ENABLED=true，把登录获取到的 JWT 填到这里。
+      # - PANSOU_AUTH_TOKEN=
+
+    depends_on:
+      - pansou
 
     # 重启策略：Docker 或宿主机重启后自动拉起；手动 stop 后不会强制拉起。
     restart: unless-stopped

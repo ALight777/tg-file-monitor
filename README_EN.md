@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.5.87-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.12-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.5.87`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.12`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.5.87
+y1nf0x/tg-file-monitor:0.6.12
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -423,37 +423,54 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.5.87 (2026-04-29) - 当前版本
+### v0.6.12 (2026-05-03) - 当前版本
+- ✅ Self-service advanced interaction is enabled by default for choosing PanSou/HDHive candidates
+- ✅ PanSou default channels now include `Lsp115`, `oneonefivewpfx`, `QukanMovie`, and other 115 resource channels
+- ✅ PanSou search can follow Lsp115 two-step Telegram button/detail-page redirects to real 115 links
+- ✅ Emby settings are centralized in Emby Management, with gap-fill provider selection for HDHive, PanSou, or both
+
+### v0.6.3 (2026-05-03)
+- ✅ PanSou 在容器内配置为 localhost 时会自动重试 Compose 服务地址 `http://pansou:8888`
+
+### v0.6.2 (2026-05-03)
+- ✅ Docker Compose now includes the PanSou service and starts it with the main app by default
+- ✅ Self-service requests can use PanSou as a resource provider alongside HDHive
+- ✅ PanSou direct-link candidates support manual one-click import in advanced mode; automatic import prioritizes 115 links
+
+### v0.6.1 (2026-04-30)
+- ✅ 自助观影无资源判断更稳：空结果不再进入长缓存，临时风控/网络失败不缓存为无资源
+- ✅ 自助结果新增原因反馈，可区分 Open API 风控/冷却、网络异常、TMDB 未命中、筛选过滤等场景
+- ✅ Open API 解锁遇到风控/冷却/网络异常时，关闭“仅走 Open API”后可用 Cookie 兜底解析/转存
+- ✅ Open API 本地限速同步官方 3 次/分钟，配置页与示例配置保持一致
+
+### v0.6.0 (2026-04-30)
+- ✅ 监控频道新增 HDHive 资源类型筛选（包含/排除），避免同片多版本命中后重复解锁
+- ✅ 自助观影 Open API 模式下强制选择电影/电视剧类型，避免电影/电视剧双搜，减少 API 调用
+
+### v0.5.99 (2026-04-30)
+- ✅ HDHive OpenAPI 资源查询增加本地参数校验与 `tv:12345`/`movie:12345` 兼容，避免无效 GET 400 消耗调用
+
+### v0.5.98 (2026-04-30)
+- ✅ 修复 HDHive 登录刷新误匹配 Telegram 登录 Server Action，账号密码刷新 Cookie 不再报 `TelegramLoginRequest` 参数错误
+
+### v0.5.97 (2026-04-30)
+- ✅ HDHive 资源更新解析改为实时获取当前 115 链接，避免 slug 不变导致转存旧链接
+- ✅ HDHive OpenAPI 对齐新版文档：资源列表只查元信息，直链统一通过官方 unlock 获取
+- ✅ Cookie 监测区分站点不可达与真实失效，支持真实失效后账号密码自动登录刷新 Cookie
+- ✅ 清理红包题库与旧验证码红包残留，降低镜像体积与维护噪音
+
+### v0.5.87 (2026-04-29)
 - ✅ Bot 新增 TG 表情转 GIF：支持贴纸与自定义 emoji，自动转换并回传可下载 GIF
 - ✅ HDHive 自动签到兼容新版：扩大 `checkIn` action 提取范围，并按多个页面路径回退调用，降低 404 失败率
 - ✅ Docker / 依赖补齐表情转换环境：新增 `libcairo2` 与 `lottie` / `Pillow` / `cairosvg`
 
-### v0.5.85 (2026-04-28)
-- ✅ 诗词红包新增平均积分下限配置，按红包总积分 / 红包个数计算后决定是否点击
-- ✅ 平均积分门槛与积分/个数门槛联动校验，缺少必要字段时自动跳过
-- ✅ 点击通知补充平均积分信息，并新增平均积分拦截与通过回归测试
-
-### v0.5.84 (2026-04-28)
-- ✅ 诗词红包新增积分下限与个数下限配置，只有达到门槛才会自动答题点击
-- ✅ 门槛校验支持从红包文案解析积分与个数，解析不到必要字段时自动跳过
-- ✅ 点击通知补充红包积分/个数信息，并新增门槛解析与点击回归测试
-
-### v0.5.83 (2026-04-28)
-- ✅ 诗词红包设置收口：移除普通红包关键词、按钮文本、极速点击与口令/验证码红包相关配置
-- ✅ 新增诗词红包抢红包风控：支持最小点击间隔、每小时上限与随机延时抖动
-- ✅ 诗词红包点击成功后统一发送通知，并补充风控与通知回归测试
-
 ### v0.5.82 (2026-04-28)
-- ✅ 红包自动点击新增诗词填空识别，支持通过本地诗词题库匹配正确选项后点击
 - ✅ 受限频道自动点击新增点击延时配置，可按频道设置 0-60 秒延迟，降低过快点击风险
-- ✅ 新增诗词题库构建脚本与来源说明，并补充 OpenCC 依赖用于繁简转换
-- ✅ 补充红包自动点击、诗词题库匹配与延时点击回归测试
 
 ### v0.5.80 (2026-04-28)
 - ✅ 自助观影 Open API 增加本地限速、缓存与“仅走 Open API”选项，降低站点回退与重复请求压力
 - ✅ 自助观影公共页新增访问授权与最近申请记录体验优化，申请结果与历史回看更稳定
 - ✅ Emby 自动补缺与季匹配回退继续加固，补充覆盖回归测试
-- ✅ 红包/验证码自动点击新增口令验证码识别与回复配置，补充 OCR 依赖
 - ✅ Web 配置页与移动端界面细节优化，并同步示例配置与文档镜像版本
 
 ### v0.5.71 (2026-04-21)
@@ -544,7 +561,6 @@ Web 界面 → 配置 → 代理配置
 
 ### v0.4.74 (2026-03-15)
 - ✅ Threads 链接下载支持（threads.com / threads.net）
-- ✅ 红包自动点击通知不再触发下载流程
 - ✅ Telegram 链接自动忽略（避免误触发下载）
 
 ### v0.4.73 (2026-03-15)
@@ -559,11 +575,6 @@ Web 界面 → 配置 → 代理配置
 - ✅ 默认关闭日志自动刷新，降低 Web UI 负载
 - ✅ 文件监控可配置扫描间隔，空任务不启动监控进程
 - ✅ 下载并发可配置，避免高峰时 CPU 过载
-
-### v0.4.71 (2026-03-14)
-- ✅ 红包相关设置独立卡片：自动点击开关、关键词、按钮文本与通知目标更易配置
-- ✅ 未填写下载目录时启用红包/自动点击，将自动切换为“文本”监控以便保存配置
-- ✅ 自动点击兼容 Telethon `Message.click` 参数差异（`i/j` 与 `row/column`）
 
 ### v0.4.70 (2026-03-13)
 - ✅ 追剧标题清洗优化：保留括号、移除 `×/✕` 等装饰符，避免“脏标题”写入正则
@@ -676,8 +687,6 @@ Web 界面 → 配置 → 代理配置
 - ✅ 自助观影资源选择优化：官组优先、积分从低到高
 
 ### v0.5.04 (2026-03-16)
-- ✅ 红包极速点击模式：优先按钮文本匹配，减少上下文请求
-- ✅ 支持“点击后跳过后续处理”加速
 - ✅ HDHive Cookie 测试/监测优化：积分解析兜底、强制 Cookie 测试、测试结果同步到状态
 - ✅ 自助观影记录优化：右侧显示、默认折叠详情、展示条数限制
 - ✅ 追剧调度日志仅保留最近一次

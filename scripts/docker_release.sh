@@ -102,6 +102,11 @@ bump_patch() {
   local major minor patch
   IFS='.' read -r major minor patch <<<"$v"
   patch=$((patch + 1))
+  # Keep patch segment within 0-99. When exceeded, roll to the next minor and reset patch to 0.
+  if (( patch > 99 )); then
+    minor=$((minor + 1))
+    patch=0
+  fi
   echo "${major}.${minor}.${patch}"
 }
 

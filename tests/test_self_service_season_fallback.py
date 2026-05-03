@@ -14,6 +14,18 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             app_module._SELF_SERVICE_OPEN_API_SEARCH_CACHE.clear()
         except Exception:
             pass
+        try:
+            app_module._OPEN_API_RESOURCES_CACHE.clear()
+        except Exception:
+            pass
+        try:
+            app_module._OPEN_API_RESOURCES_NEGATIVE_CACHE.clear()
+        except Exception:
+            pass
+        try:
+            app_module._HDHIVE_OPEN_API_BACKOFF_CACHE.clear()
+        except Exception:
+            pass
 
     def test_extract_season_candidates_supports_s_prefixed_range(self):
         result = app_module._extract_season_candidates("Slow Horses S01-S04 完结季")
@@ -260,6 +272,376 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         self.assertIn("资源已入库", message)
         self.assertIn("来源: Open API 搜索", detail)
 
+    def test_run_self_service_open_api_direct_uses_unlock_to_get_link(self):
+        payload = {
+            "request_id": "rid-direct-owned",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "电影",
+            "year": "",
+            "note": "",
+            "hdhive_url": "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": True,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_unlock", return_value={
+                 "success": True,
+                 "data": {
+                     "slug": "ABCDEFGHIJKLMNOP",
+                     "already_owned": True,
+                     "full_url": "https://115.com/s/demo?password=abcd",
+                 },
+             }) as open_api_unlock, \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        set_result.assert_called()
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-direct-owned")
+        self.assertEqual(status, "success")
+        self.assertIn("资源已入库", message)
+        self.assertIn("来源: Open API 直链", detail)
+        open_api_unlock.assert_called_once()
+
+    def test_run_self_service_open_api_direct_unlock_uses_cookie_fallback_on_429(self):
+        payload = {
+            "request_id": "rid-direct-cookie-fallback",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "session=demo",
+            "base_url": "https://hdhive.com",
+            "type": "电影",
+            "year": "",
+            "note": "",
+            "hdhive_url": "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": True,
+            "open_api_no_site_fallback": False,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_cookie_query_unlock_points", return_value=0), \
+             patch("app.app._hdhive_open_api_unlock", return_value={
+                 "success": False,
+                 "code": "429",
+                 "message": "Open API 请求过于频繁，请稍后重试",
+             }) as open_api_unlock, \
+             patch("telegram_monitor.load_config", return_value={}), \
+             patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")), \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-direct-cookie-fallback")
+        self.assertEqual(status, "success")
+        self.assertIn("资源已入库", message)
+        self.assertIn("Cookie 兜底成功", detail)
+        open_api_unlock.assert_called_once()
+
+    def test_run_self_service_open_api_direct_ignores_cached_url_and_unlocks(self):
+        payload = {
+            "request_id": "rid-direct-cache-hit",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "电视剧",
+            "year": "",
+            "note": "",
+            "hdhive_url": "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": True,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "S01",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_unlock", return_value={
+                 "success": True,
+                 "data": {"full_url": "https://115.com/s/demo?password=abcd"},
+             }) as open_api_unlock, \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        set_result.assert_called()
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-direct-cache-hit")
+        self.assertEqual(status, "success")
+        self.assertIn("资源已入库", message)
+        self.assertNotIn("本地缓存", detail)
+        open_api_unlock.assert_called_once()
+
+    def test_run_self_service_open_api_unlocked_resource_skips_unlock(self):
+        payload = {
+            "request_id": "rid-unlocked-resource",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "电影",
+            "year": "",
+            "note": "",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": False,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={
+                 "success": True,
+                 "data": [
+                     {
+                         "slug": "ABCDEFGHIJKLMNOP",
+                         "title": "示例片名",
+                         "is_unlocked": True,
+                         "full_url": "https://115.com/s/demo?password=abcd",
+                     }
+                 ],
+             }), \
+             patch("app.app._hdhive_open_api_unlock") as open_api_unlock, \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        set_result.assert_called()
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-unlocked-resource")
+        self.assertEqual(status, "success")
+        self.assertIn("资源已入库", message)
+        self.assertIn("来源: Open API 搜索", detail)
+        open_api_unlock.assert_not_called()
+
+    def test_run_self_service_open_api_search_ignores_cached_url_and_unlocks(self):
+        payload = {
+            "request_id": "rid-search-cache-hit",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "电影",
+            "year": "",
+            "note": "",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": True,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={
+                 "success": True,
+                 "data": [
+                     {
+                         "slug": "ABCDEFGHIJKLMNOP",
+                         "title": "示例片名",
+                         "unlock_points": 0,
+                     }
+                 ],
+             }), \
+             patch("app.app._hdhive_open_api_unlock", return_value={
+                 "success": True,
+                 "data": {"full_url": "https://115.com/s/demo?password=abcd"},
+             }) as open_api_unlock, \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        set_result.assert_called()
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-search-cache-hit")
+        self.assertEqual(status, "success")
+        self.assertIn("资源已入库", message)
+        self.assertIn("来源: Open API 搜索", detail)
+        open_api_unlock.assert_called_once()
+
+    def test_run_self_service_open_api_search_unlock_uses_cookie_fallback_on_network_error(self):
+        payload = {
+            "request_id": "rid-search-cookie-fallback",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "session=demo",
+            "base_url": "https://hdhive.com",
+            "type": "电影",
+            "year": "",
+            "note": "",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": True,
+            "open_api_no_site_fallback": False,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={
+                 "success": True,
+                 "data": [
+                     {
+                         "slug": "ABCDEFGHIJKLMNOP",
+                         "title": "示例片名",
+                         "unlock_points": 0,
+                     }
+                 ],
+             }), \
+             patch("app.app._hdhive_open_api_unlock", return_value={
+                 "success": False,
+                 "code": "NETWORK_ERROR",
+                 "message": "timeout",
+             }) as open_api_unlock, \
+             patch("telegram_monitor.load_config", return_value={}), \
+             patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")), \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-search-cookie-fallback")
+        self.assertEqual(status, "success")
+        self.assertIn("资源已入库", message)
+        self.assertIn("Cookie 兜底成功", detail)
+        open_api_unlock.assert_called_once()
+
+    def test_open_api_resources_negative_cache_avoids_repeated_400(self):
+        with patch("app.app._hdhive_open_api_request", return_value={"success": False, "code": "400", "message": "bad request"}) as request_call:
+            first = app_module._hdhive_open_api_resources("https://hdhive.com", "api-key", "movie", "12345")
+            second = app_module._hdhive_open_api_resources("https://hdhive.com", "api-key", "movie", "12345")
+
+        self.assertEqual(first.get("code"), "400")
+        self.assertEqual(second.get("code"), "400")
+        self.assertEqual(request_call.call_count, 1)
+
+    def test_open_api_resources_rejects_invalid_query_without_remote_call(self):
+        with patch("app.app._hdhive_open_api_request") as request_call:
+            result = app_module._hdhive_open_api_resources("https://hdhive.com", "api-key", "series", "tv:abc")
+
+        self.assertEqual(result.get("code"), "400")
+        self.assertTrue(result.get("local_validation"))
+        request_call.assert_not_called()
+
+    def test_open_api_resources_normalizes_typed_tmdb_key(self):
+        with patch("app.app._hdhive_open_api_request", return_value={"success": True, "data": []}) as request_call:
+            result = app_module._hdhive_open_api_resources("https://hdhive.com", "api-key", "", "tv:12345")
+
+        self.assertTrue(result.get("success"))
+        request_call.assert_called_once()
+        self.assertEqual(request_call.call_args[0][1], "https://hdhive.com/api/open/resources/tv/12345")
+
+    def test_open_api_resources_does_not_cache_empty_success(self):
+        with patch("app.app._hdhive_open_api_request", return_value={"success": True, "data": []}) as request_call:
+            first = app_module._hdhive_open_api_resources("https://hdhive.com", "api-key", "movie", "12345")
+            second = app_module._hdhive_open_api_resources("https://hdhive.com", "api-key", "movie", "12345")
+
+        self.assertTrue(first.get("success"))
+        self.assertTrue(second.get("success"))
+        self.assertEqual(request_call.call_count, 2)
+
+    def test_run_self_service_with_tmdb_id_prefers_single_type_probe(self):
+        payload = {
+            "request_id": "rid-tmdb-single-probe",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "",
+            "year": "",
+            "note": "",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": False,
+            "open_api_no_site_fallback": True,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={"success": False, "code": "400", "message": "bad request"}) as open_api_resources, \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        self.assertEqual(open_api_resources.call_count, 1)
+        set_result.assert_called()
+        rid, status, _message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-tmdb-single-probe")
+        self.assertEqual(status, "error")
+        self.assertIn("已禁用站点回退", detail)
+
     def test_run_self_service_open_api_no_site_fallback_stops_without_site_retry(self):
         payload = {
             "request_id": "rid-open-api-only",
@@ -298,6 +680,78 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         rid, status, _message, detail = set_result.call_args[0][:4]
         self.assertEqual(rid, "rid-open-api-only")
         self.assertEqual(status, "error")
+        self.assertIn("已禁用站点回退", detail)
+
+    def test_run_self_service_does_not_cache_transient_open_api_miss(self):
+        payload = {
+            "request_id": "rid-open-api-transient",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "电影",
+            "year": "",
+            "note": "",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": False,
+            "open_api_no_site_fallback": True,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={"success": False, "code": "NETWORK_ERROR", "message": "timeout"}) as open_api_resources, \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(dict(payload))
+            app_module._run_self_service_request(dict(payload))
+
+        self.assertEqual(open_api_resources.call_count, 2)
+        self.assertIn("Open API 网络异常", set_result.call_args[0][3])
+
+    def test_run_self_service_reports_open_api_rate_limit_reason(self):
+        payload = {
+            "request_id": "rid-open-api-rate-limit",
+            "query": "示例片名",
+            "title": "示例片名",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "电影",
+            "year": "",
+            "note": "",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": False,
+            "open_api_no_site_fallback": True,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={"success": False, "code": "429", "message": "Open API 请求过于频繁，请 60 秒后重试"}), \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        detail = set_result.call_args[0][3]
+        self.assertIn("Open API 风控/冷却", detail)
         self.assertIn("已禁用站点回退", detail)
 
 
