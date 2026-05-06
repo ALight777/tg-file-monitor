@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch
+from werkzeug.datastructures import MultiDict
 
 import app.app as app_module
 
@@ -23,6 +24,21 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
         self.assertEqual(cfg.get("duplicate_scan_max_scan_seconds"), 0)
         self.assertEqual(cfg.get("duplicate_scan_max_enrich_items"), 2500)
         self.assertEqual(cfg.get("duplicate_scan_enrich_timeout_seconds"), 3600)
+
+    def test_emby_gap_form_saves_duplicate_scan_limits(self):
+        form = MultiDict({
+            "drama_emby_duplicate_scan_max_items": "5000",
+            "drama_emby_duplicate_scan_max_scan_seconds": "600",
+            "drama_emby_duplicate_scan_max_enrich_items": "1200",
+            "drama_emby_duplicate_scan_enrich_timeout_seconds": "1200",
+        })
+        with app_module.app.test_request_context("/emby", method="POST", data=form):
+            cfg = app_module._emby_gap_cfg_from_form({})
+
+        self.assertEqual(cfg.get("duplicate_scan_max_items"), 5000)
+        self.assertEqual(cfg.get("duplicate_scan_max_scan_seconds"), 600)
+        self.assertEqual(cfg.get("duplicate_scan_max_enrich_items"), 1200)
+        self.assertEqual(cfg.get("duplicate_scan_enrich_timeout_seconds"), 1200)
 
     def test_running_scan_with_dead_thread_is_not_considered_active(self):
         state = {

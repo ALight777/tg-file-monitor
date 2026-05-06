@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.46-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.47-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.46`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.47`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.46
+y1nf0x/tg-file-monitor:0.6.47
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.46 (2026-05-06) - 当前版本
+### v0.6.47 (2026-05-06) - 当前版本
+- ✅ Emby 配置页新增多版本扫描保护参数，可直接调整详情补全超时、读取上限和候选补全上限
+- ✅ 多版本详情深扫超时可在 Web 中设置，无需手动编辑 `duplicate_scan_enrich_timeout_seconds`
+
+### v0.6.46 (2026-05-06)
 - ✅ 修复 Bilibili 移动端回退 URL 被错误强制 `BiliBili` extractor 导致无匹配 extractor 的问题
 
 ### v0.6.45 (2026-05-06)

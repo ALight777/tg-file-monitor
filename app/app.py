@@ -59,7 +59,7 @@ app.secret_key = "tg-file-monitor-v0.4.6-rapid-upload-key"
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
-VERSION = "0.6.46"
+VERSION = "0.6.47"
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
@@ -14045,6 +14045,18 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
         )
     except Exception:
         emby_gap_fill["series_workers"] = 6
+    for form_key, cfg_key, max_value in (
+        ("drama_emby_duplicate_scan_max_items", "duplicate_scan_max_items", 300000),
+        ("drama_emby_duplicate_scan_max_scan_seconds", "duplicate_scan_max_scan_seconds", 3600),
+        ("drama_emby_duplicate_scan_max_enrich_items", "duplicate_scan_max_enrich_items", 300000),
+        ("drama_emby_duplicate_scan_enrich_timeout_seconds", "duplicate_scan_enrich_timeout_seconds", 3600),
+    ):
+        try:
+            raw_value = (request.form.get(form_key) or "").strip()
+            value = int(raw_value) if raw_value else 0
+        except Exception:
+            value = 0
+        emby_gap_fill[cfg_key] = max(0, min(max_value, value))
     try:
         emby_gap_fill["auto_sync_interval_minutes"] = max(
             1,

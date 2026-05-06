@@ -1271,6 +1271,27 @@
                                 <input type="number" min="1" max="12" step="1" class="form-control form-control-sm" id="drama_emby_series_workers" name="drama_emby_series_workers"
                                     value="{{ emby_cfg.get('series_workers', 6) }}">
                             </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_duplicate_scan_enrich_timeout_seconds">多版本详情超时秒数</label>
+                                <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_enrich_timeout_seconds" name="drama_emby_duplicate_scan_enrich_timeout_seconds"
+                                    value="{{ emby_cfg.get('duplicate_scan_enrich_timeout_seconds', 0) }}" placeholder="0 表示自动保护">
+                                <div class="form-text">大库完整深扫可调大，例如 1200；0 表示自动保护。</div>
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_duplicate_scan_max_enrich_items">多版本补全候选上限</label>
+                                <input type="number" min="0" max="300000" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_enrich_items" name="drama_emby_duplicate_scan_max_enrich_items"
+                                    value="{{ emby_cfg.get('duplicate_scan_max_enrich_items', 0) }}" placeholder="0 表示不限制">
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_duplicate_scan_max_items">多版本读取条目上限</label>
+                                <input type="number" min="0" max="300000" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_items" name="drama_emby_duplicate_scan_max_items"
+                                    value="{{ emby_cfg.get('duplicate_scan_max_items', 0) }}" placeholder="0 表示不限制">
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_duplicate_scan_max_scan_seconds">多版本读取超时秒数</label>
+                                <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_scan_seconds" name="drama_emby_duplicate_scan_max_scan_seconds"
+                                    value="{{ emby_cfg.get('duplicate_scan_max_scan_seconds', 0) }}" placeholder="0 表示不限制">
+                            </div>
                             <div class="col-md-6 col-xl-4">
                                 <label class="form-label small" for="drama_emby_max_missing_requests">单次提交上限</label>
                                 <input type="number" min="1" step="1" class="form-control form-control-sm" id="drama_emby_max_missing_requests" name="drama_emby_max_missing_requests"
