@@ -68,6 +68,20 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(folder_id, "dir-cn")
         self.assertEqual(err, "")
 
+    def test_guangya_resolves_system_folder_aliases(self):
+        client = ClientGuangya(access_token="token")
+
+        def fake_fs_files(parent_id="", page=0, page_size=100):
+            return {"msg": "success", "data": {"list": [
+                {"fileId": "dir-share", "fileName": "来自：分享", "resType": 2},
+            ]}}
+
+        with patch.object(client, "fs_files", side_effect=fake_fs_files):
+            folder_id, err = client.resolve_folder_path("分享")
+
+        self.assertEqual(folder_id, "dir-share")
+        self.assertEqual(err, "")
+
     def test_guangya_file_list_uses_current_userres_endpoint(self):
         client = ClientGuangya(access_token="token")
         with patch.object(

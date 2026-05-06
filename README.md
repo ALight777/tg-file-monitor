@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.40-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.41-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.40`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.41`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.40
+y1nf0x/tg-file-monitor:0.6.41
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,10 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.40 (2026-05-06) - 当前版本
+### v0.6.41 (2026-05-06) - 当前版本
+- ✅ 光鸭目录路径支持系统目录别名匹配，`分享` 可匹配网页返回的 `来自：分享`
+
+### v0.6.40 (2026-05-06)
 - ✅ 修复光鸭目录路径解析仍调用旧 `file/fs_files` 接口导致 404 的问题
 - ✅ 光鸭文件列表接口切换到当前 `/userres/v1/file/get_file_list`，并兼容多种列表返回结构
 

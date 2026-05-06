@@ -179,6 +179,21 @@ class ClientGuangya:
         }
 
     @staticmethod
+    def _folder_name_aliases(name: str) -> set:
+        raw = str(name or "").strip()
+        aliases = {raw} if raw else set()
+        for sep in ("：", ":"):
+            if sep in raw:
+                tail = raw.rsplit(sep, 1)[-1].strip()
+                if tail:
+                    aliases.add(tail)
+        if raw.startswith("来自"):
+            tail = raw[2:].lstrip("：: ").strip()
+            if tail:
+                aliases.add(tail)
+        return aliases
+
+    @staticmethod
     def _extract_items(data: dict) -> List[dict]:
         if not isinstance(data, dict):
             return []
@@ -204,6 +219,7 @@ class ClientGuangya:
 
         parent_id = ""
         for part in parts:
+            part_aliases = self._folder_name_aliases(part)
             data = self.fs_files(parent_id=parent_id)
             if not self._ok(data):
                 return "", self._message(data, f"读取目录失败：{part}")
@@ -215,7 +231,7 @@ class ClientGuangya:
                 item = self._normalize_item(raw)
                 if not item.get("is_dir"):
                     continue
-                if item.get("name") == part:
+                if self._folder_name_aliases(item.get("name") or "").intersection(part_aliases):
                     matched = item
                     break
             if not matched:
