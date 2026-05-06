@@ -14,9 +14,15 @@ _GUANGYA_SHARE_URL_RE = re.compile(
 )
 
 
+class GuangyaAuthError(RuntimeError):
+    """Raised when Guangya rejects the configured account token."""
+
+
 class ClientGuangya:
     API_BASE = "https://api.guangyapan.com"
     LEGACY_API_BASE = "https://api.guangyapan.com/nd.bizuserres.s/v1"
+    ACCOUNT_API_BASE = "https://account.guangyapan.com"
+    CLIENT_ID = "aMe-8VSlkrbQXpUR"
 
     def __init__(self, access_token: str = "", refresh_token: str = "", timeout: int = 30):
         self.access_token = str(access_token or "").strip()
@@ -35,8 +41,14 @@ class ClientGuangya:
             "did": "tg-file-monitor",
             "dt": "4",
         })
+        self._set_access_token(self.access_token)
+
+    def _set_access_token(self, access_token: str) -> None:
+        self.access_token = str(access_token or "").strip()
         if self.access_token:
             self.session.headers["authorization"] = f"Bearer {self.access_token}"
+        else:
+            self.session.headers.pop("authorization", None)
 
     @staticmethod
     def extract_share_link(text: str) -> str:
@@ -107,13 +119,86 @@ class ClientGuangya:
         resp.raise_for_status()
         return resp.json()
 
-    def _post(self, path: str, payload: dict) -> dict:
+    @staticmethod
+    def _is_auth_http_error(exc: Exception) -> bool:
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        return status_code in (401, 403)
+
+    @staticmethod
+    def _find_token_value(data: dict, keys: Tuple[str, ...]) -> str:
+        if not isinstance(data, dict):
+            return ""
+        for key in keys:
+            value = data.get(key)
+            if value:
+                return str(value).strip()
+        for value in data.values():
+            if isinstance(value, dict):
+                nested = ClientGuangya._find_token_value(value, keys)
+                if nested:
+                    return nested
+        return ""
+
+    def _refresh_access_token(self) -> Tuple[bool, str]:
+        if not self.refresh_token_value:
+            return False, "未配置光鸭 Refresh Token"
+        payload = {
+            "client_id": self.CLIENT_ID,
+            "grant_type": "refresh_token",
+            "refresh_token": self.refresh_token_value,
+        }
+        try:
+            resp = requests.post(
+                f"{self.ACCOUNT_API_BASE}/v1/auth/token",
+                json=payload,
+                timeout=self.timeout,
+                headers={
+                    "accept": "application/json, text/plain, */*",
+                    "content-type": "application/json",
+                    "origin": "https://www.guangyapan.com",
+                    "referer": "https://www.guangyapan.com/",
+                    "user-agent": "Mozilla/5.0 (compatible; tg-file-monitor/Guangya)",
+                    "did": "tg-file-monitor",
+                    "dt": "4",
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            return False, str(exc)
+
+        access_token = self._find_token_value(data, ("access_token", "accessToken", "token"))
+        refresh_token = self._find_token_value(data, ("refresh_token", "refreshToken"))
+        if not access_token:
+            return False, self._message(data, "刷新接口未返回 Access Token")
+        self._set_access_token(access_token)
+        if refresh_token:
+            self.refresh_token_value = refresh_token
+        return True, ""
+
+    def _auth_error_message(self, detail: str = "") -> str:
+        if self.refresh_token_value:
+            suffix = f"：{detail}" if detail else ""
+            return f"光鸭 Access Token 已失效，Refresh Token 自动刷新失败{suffix}；请重新登录光鸭后在网页配置里保存新的 Token。"
+        return "光鸭 Access Token 已失效或无权限，请重新登录光鸭后在网页配置里保存新的 Access Token；如能获取 Refresh Token，请一并保存。"
+
+    def _post(self, path: str, payload: dict, *, _retry_auth: bool = True) -> dict:
         resp = self.session.post(
             self._api_url(path),
             json=payload,
             timeout=self.timeout,
         )
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except requests.HTTPError as exc:
+            if _retry_auth and self._is_auth_http_error(exc):
+                refreshed, refresh_err = self._refresh_access_token()
+                if refreshed:
+                    return self._post(path, payload, _retry_auth=False)
+                raise GuangyaAuthError(self._auth_error_message(refresh_err)) from exc
+            if self._is_auth_http_error(exc):
+                raise GuangyaAuthError(self._auth_error_message()) from exc
+            raise
         return resp.json()
 
     def _post_first_available(self, paths: List[str], payload: dict) -> dict:

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import bot_monitor
-from app.api_guangya import ClientGuangya
+from app.api_guangya import ClientGuangya, GuangyaAuthError
 
 
 class BotMonitorShareLinkTestCase(unittest.TestCase):
@@ -117,6 +117,60 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
             "https://api.guangyapan.com/nd.bizuserres.s/v1/file/fs_files",
         )
         self.assertEqual(ClientGuangya._extract_items(data)[0]["fileId"], "dir-cn")
+
+    def test_guangya_auth_401_refreshes_access_token_and_retries(self):
+        client = ClientGuangya(access_token="old-token", refresh_token="refresh-token")
+        with patch.object(
+            client.session,
+            "post",
+            side_effect=[
+                self._FakeResponse(status_code=401),
+                self._FakeResponse(payload={"msg": "success", "data": {"list": []}}),
+            ],
+        ) as post_mock, patch(
+            "app.api_guangya.requests.post",
+            return_value=self._FakeResponse(payload={
+                "data": {
+                    "access_token": "new-token",
+                    "refresh_token": "new-refresh",
+                }
+            }),
+        ) as refresh_mock:
+            data = client.fs_files()
+
+        self.assertEqual(data.get("msg"), "success")
+        self.assertEqual(len(post_mock.call_args_list), 2)
+        refresh_mock.assert_called_once()
+        self.assertEqual(client.access_token, "new-token")
+        self.assertEqual(client.refresh_token_value, "new-refresh")
+        self.assertEqual(client.session.headers.get("authorization"), "Bearer new-token")
+
+    def test_guangya_auth_401_without_refresh_token_has_friendly_error(self):
+        client = ClientGuangya(access_token="old-token")
+        with patch.object(
+            client.session,
+            "post",
+            return_value=self._FakeResponse(status_code=401),
+        ):
+            with self.assertRaises(GuangyaAuthError) as ctx:
+                client.fs_files()
+
+        self.assertIn("Access Token 已失效", str(ctx.exception))
+
+    def test_guangya_folder_auth_error_is_not_reported_as_path_parse_error(self):
+        class FakeClient:
+            def resolve_folder_path(self, folder_path):
+                raise GuangyaAuthError("光鸭 Access Token 已失效")
+
+        folder_id, err = bot_monitor._resolve_guangya_target_cid(
+            FakeClient(),
+            "",
+            {"guangya_target_path": "分享"},
+        )
+
+        self.assertEqual(folder_id, "")
+        self.assertEqual(err, "光鸭 Access Token 已失效")
+        self.assertNotIn("解析光鸭目录路径失败", err)
 
     def test_guangya_client_parses_share_id_from_share_url(self):
         share_id, code = ClientGuangya.parse_share_link(

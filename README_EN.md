@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.47-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.48-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.47`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.48`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.47
+y1nf0x/tg-file-monitor:0.6.48
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.47 (2026-05-06) - 当前版本
+### v0.6.48 (2026-05-06) - 当前版本
+- ✅ Guangya 401/403 responses now show a clear token-expired message instead of being reported as folder-path parsing failures
+- ✅ When a Refresh Token is configured, Guangya Access Token is refreshed automatically and persisted back to config
+
+### v0.6.47 (2026-05-06)
 - ✅ Emby settings now expose duplicate-scan protection options for detail timeout, read limits, and enrich candidate limits
 - ✅ Duplicate detail deep-scan timeout can be changed in Web UI without manually editing `duplicate_scan_enrich_timeout_seconds`
 

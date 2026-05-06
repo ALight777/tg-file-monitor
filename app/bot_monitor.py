@@ -42,9 +42,13 @@ try:
 except Exception:
     Client115 = None
 try:
-    from api_guangya import ClientGuangya
+    from .api_guangya import ClientGuangya, GuangyaAuthError
 except Exception:
-    ClientGuangya = None
+    try:
+        from api_guangya import ClientGuangya, GuangyaAuthError
+    except Exception:
+        ClientGuangya = None
+        GuangyaAuthError = RuntimeError
 
 # Setup logging after config is loaded
 def setup_logging():
@@ -349,7 +353,12 @@ def _resolve_guangya_target_cid(client_guangya, text: str, config: dict) -> Tupl
     if resolver is None:
         return "", "当前光鸭组件不支持目录路径解析，请改用 `cid=目录ID`。"
     try:
-        return resolver(target_path)
+        resolved = resolver(target_path)
+        _sync_guangya_tokens_to_config(config, client_guangya)
+        return resolved
+    except GuangyaAuthError as e:
+        logger.warning("Guangya auth failed while resolving folder path=%s: %s", target_path, e)
+        return "", str(e)
     except Exception as e:
         logger.exception("Guangya folder path resolve failed path=%s", target_path)
         return "", f"解析光鸭目录路径失败：{e}"
@@ -1242,6 +1251,28 @@ def get_guangya_client(config: dict):
     return CLIENT_GUANGYA, ""
 
 
+def _sync_guangya_tokens_to_config(config: dict, client_guangya) -> None:
+    global CLIENT_GUANGYA_TOKEN, CLIENT_GUANGYA_REFRESH_TOKEN
+    if not isinstance(config, dict) or client_guangya is None:
+        return
+    access_token = str(getattr(client_guangya, "access_token", "") or "").strip()
+    refresh_token = str(getattr(client_guangya, "refresh_token_value", "") or "").strip()
+    changed = False
+    if access_token and access_token != str(config.get("guangya_access_token") or ""):
+        config["guangya_access_token"] = access_token
+        CLIENT_GUANGYA_TOKEN = access_token
+        changed = True
+    if refresh_token and refresh_token != str(config.get("guangya_refresh_token") or ""):
+        config["guangya_refresh_token"] = refresh_token
+        CLIENT_GUANGYA_REFRESH_TOKEN = refresh_token
+        changed = True
+    if changed:
+        try:
+            save_config(config)
+        except Exception:
+            logger.exception("Failed to persist refreshed Guangya token")
+
+
 def _get_115_transfer_timeout(config: dict) -> int:
     for key in ("115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
         try:
@@ -1308,7 +1339,9 @@ async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict,
         loop = asyncio.get_running_loop()
         task = loop.run_in_executor(None, lambda: method(link, **kwargs))
     try:
-        return await asyncio.wait_for(task, timeout=timeout_seconds)
+        result = await asyncio.wait_for(task, timeout=timeout_seconds)
+        _sync_guangya_tokens_to_config(config, client_guangya)
+        return result
     except asyncio.TimeoutError:
         CLIENT_GUANGYA = None
         CLIENT_GUANGYA_TOKEN = None
@@ -1318,6 +1351,16 @@ async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict,
             "success": False,
             "message": f"光鸭转存超时（{timeout_seconds}秒），链接已解析，请稍后重试或手动转存。",
             "error": "TRANSFER_TIMEOUT",
+        }
+    except GuangyaAuthError as e:
+        CLIENT_GUANGYA = None
+        CLIENT_GUANGYA_TOKEN = None
+        CLIENT_GUANGYA_REFRESH_TOKEN = None
+        logger.warning("Guangya auth failed while receiving share link=%s: %s", link, e)
+        return {
+            "success": False,
+            "message": str(e),
+            "error": "AUTH_EXPIRED",
         }
     except Exception:
         logger.exception("Guangya share receive failed link=%s", link)
