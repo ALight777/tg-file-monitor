@@ -556,6 +556,31 @@ class Downloader:
             return normalized
         return ''
 
+    def _is_bilibili_url(self, url: str) -> bool:
+        try:
+            parsed = urlparse(url or '')
+        except Exception:
+            return False
+        host = (parsed.netloc or '').lower()
+        if host.startswith('www.'):
+            host = host[4:]
+        return (
+            host == 'bilibili.com'
+            or host.endswith('.bilibili.com')
+            or host in {'b23.tv', 'bili2233.cn', 'bilibili.tv', 'biliintl.com'}
+            or host.endswith('.bilibili.tv')
+            or host.endswith('.biliintl.com')
+        )
+
+    def _build_bilibili_format_spec(self, quality_mode):
+        if quality_mode == 'super_fast_720p':
+            return 'bestvideo[height<=720]+bestaudio/best[height<=720]/best'
+        if quality_mode == 'fast_compatible':
+            return 'bestvideo[height<=1080]+bestaudio/best[height<=1080]/best'
+        if quality_mode == 'ultra_quality':
+            return 'bestvideo+bestaudio/best'
+        return 'bestvideo[height<=2160]+bestaudio/best[height<=2160]/best'
+
     def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None):
         """
         Downloads a video using yt-dlp synchronously. 
@@ -682,6 +707,7 @@ class Downloader:
                 is_instagram = "instagram.com" in lower_url
                 is_threads = ("threads.com" in lower_url or "threads.net" in lower_url)
                 is_tiktok = "tiktok.com" in lower_url or "douyin.com" in lower_url
+                is_bilibili = self._is_bilibili_url(url)
                 is_twitter = (
                     "x.com" in lower_url
                     or "twitter.com" in lower_url
@@ -889,6 +915,28 @@ class Downloader:
                     if last_error:
                         raise last_error
                     return None
+
+                if is_bilibili:
+                    self._source_platform_override = 'bilibili'
+                    base_ydl_opts['format'] = self._build_bilibili_format_spec(quality_mode)
+                    bilibili_attempt_headers = [
+                        {
+                            'Referer': 'https://www.bilibili.com/',
+                            'Origin': 'https://www.bilibili.com',
+                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+                        },
+                        {
+                            'Referer': 'https://m.bilibili.com/',
+                            'Origin': 'https://m.bilibili.com',
+                            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1',
+                        },
+                        {
+                            'Referer': 'https://www.bilibili.com/',
+                            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+                        },
+                    ]
+                    self.log("Bilibili 链接已识别，使用 B站专用下载策略", "info")
+                    return _run_non_youtube_retry(bilibili_attempt_headers, 'Bilibili')
 
                 if is_instagram:
                     base_ydl_opts.setdefault('http_headers', {})['Referer'] = 'https://www.instagram.com/'

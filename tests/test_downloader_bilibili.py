@@ -1,0 +1,52 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app.downloader_module import Downloader
+
+
+class DownloaderBilibiliTestCase(unittest.TestCase):
+    def test_bilibili_url_detection_includes_short_links(self):
+        downloader = Downloader()
+
+        self.assertTrue(downloader._is_bilibili_url("https://www.bilibili.com/video/BV1xx411c7mD"))
+        self.assertTrue(downloader._is_bilibili_url("https://b23.tv/abc123"))
+        self.assertTrue(downloader._is_bilibili_url("https://m.bilibili.com/video/BV1xx411c7mD"))
+        self.assertFalse(downloader._is_bilibili_url("https://example.com/video/BV1xx411c7mD"))
+
+    def test_bilibili_download_uses_platform_headers_and_format(self):
+        downloader = Downloader()
+        seen_opts = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                seen_opts.append(opts)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def extract_info(self, url, download=True):
+                return {"title": "Bili Video", "id": "BV1xx411c7mD", "webpage_url": url}
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(downloader, "_ensure_ffmpeg_tools", return_value=("/usr/bin/ffmpeg", "/usr/bin/ffprobe")), \
+             patch("app.downloader_module.yt_dlp.YoutubeDL", FakeYDL), \
+             patch.object(downloader, "_process_info", return_value=os.path.join(tmpdir, "bili.mp4")):
+            result = downloader.download_video(
+                "https://www.bilibili.com/video/BV1xx411c7mD",
+                tmpdir,
+                quality_mode_override="fast_compatible",
+            )
+
+        self.assertTrue(result.endswith("bili.mp4"))
+        self.assertEqual(seen_opts[0]["format"], "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
+        self.assertEqual(seen_opts[0]["http_headers"]["Referer"], "https://www.bilibili.com/")
+        self.assertEqual(seen_opts[0]["http_headers"]["Origin"], "https://www.bilibili.com")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.41-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.42-orange.svg)](.)
 
 </div>
 
@@ -16,7 +16,7 @@
 - 🔄 **频道消息监控** - 实时监控多个 Telegram 频道
 - 📤 **自动转发** - 智能转发消息给指定用户
 - 📥 **文件下载** - 自动下载频道文件和视频
-- 🤖 **机器人链接下载** - 给 Bot 发送视频平台链接，自动下载并回传上传到 TG
+- 🤖 **机器人链接下载** - 给 Bot 发送视频平台链接，支持 YouTube、Bilibili、Instagram、TikTok、Threads 等自动下载并回传上传到 TG
 - ☁️ **115 分享链接转存** - Bot 私聊接收 115 分享链接并转存到指定目录
 - 🖼️ **TG 表情转 GIF** - Bot 私聊支持贴纸/自定义表情自动转 GIF 并回传下载
 - 🎯 **关键词过滤** - 正则表达式内容过滤
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.41`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.42`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.41
+y1nf0x/tg-file-monitor:0.6.42
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.41 (2026-05-06) - 当前版本
+### v0.6.42 (2026-05-06) - 当前版本
+- ✅ 万能下载/Bot 链接下载新增 Bilibili 专用识别，支持 `bilibili.com`、`b23.tv` 等链接
+- ✅ Bilibili 下载使用专用 Referer/User-Agent 和按画质模式选择的格式策略
+
+### v0.6.41 (2026-05-06)
 - ✅ 光鸭目录路径支持系统目录别名匹配，`分享` 可匹配网页返回的 `来自：分享`
 
 ### v0.6.40 (2026-05-06)
