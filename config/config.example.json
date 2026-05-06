@@ -79,6 +79,7 @@
   "guangya_access_token": "",
   "guangya_refresh_token": "",
   "guangya_target_cid": "",
+  "guangya_target_path": "",
   "downloader": {
     "default_path": "/app/downloads",
     "quality_mode": "balanced_hd",

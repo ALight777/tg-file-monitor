@@ -2191,6 +2191,13 @@
                                         placeholder="Bot 消息未带 cid/gy 时使用">
                                     <div class="form-text">Bot 私聊发送光鸭分享链接，可带 <code>cid=目录ID</code> 或 <code>gy=目录ID</code> 覆盖默认目录。</div>
                                 </div>
+                                <div class="col-md-12">
+                                    <label for="guangya_target_path" class="form-label small">默认目标目录路径（可选）</label>
+                                    <input type="text" class="form-control form-control-sm" id="guangya_target_path"
+                                        name="guangya_target_path" value="{{ config.get('guangya_target_path', '') }}"
+                                        placeholder="例如：影视/电视剧/国产剧">
+                                    <div class="form-text">找不到目录 ID 时可填路径；Bot 也支持消息里带 <code>gypath=影视/电视剧</code>。</div>
+                                </div>
                             </div>
                             <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
                         </form>

@@ -104,6 +104,18 @@ class ClientGuangya:
         resp.raise_for_status()
         return resp.json()
 
+    def fs_files(self, parent_id: str = "", page: int = 0, page_size: int = 100) -> dict:
+        return self._post(
+            "file/fs_files",
+            {
+                "parentId": str(parent_id or ""),
+                "page": int(page or 0),
+                "pageSize": int(page_size or 100),
+                "orderBy": 0,
+                "sortType": 0,
+            },
+        )
+
     @staticmethod
     def _ok(data: dict) -> bool:
         if not isinstance(data, dict):
@@ -132,6 +144,38 @@ class ClientGuangya:
             "is_dir": is_dir,
             "raw": item,
         }
+
+    def resolve_folder_path(self, folder_path: str) -> Tuple[str, str]:
+        parts = [
+            part.strip()
+            for part in re.split(r"[\\/]+", str(folder_path or "").strip().strip("/\\"))
+            if part.strip()
+        ]
+        if not parts:
+            return "", "目录路径为空"
+
+        parent_id = ""
+        for part in parts:
+            data = self.fs_files(parent_id=parent_id)
+            if not self._ok(data):
+                return "", self._message(data, f"读取目录失败：{part}")
+            items = ((data.get("data") or {}).get("list") or [])
+            matched = None
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                item = self._normalize_item(raw)
+                if not item.get("is_dir"):
+                    continue
+                if item.get("name") == part:
+                    matched = item
+                    break
+            if not matched:
+                return "", f"未找到光鸭目录：{'/'.join(parts[:parts.index(part) + 1])}"
+            parent_id = matched.get("id") or ""
+            if not parent_id:
+                return "", f"光鸭目录缺少 ID：{part}"
+        return parent_id, ""
 
     def _share_access_token(self, share_id: str, code: str = "") -> Tuple[str, str]:
         data = self._public_post(
@@ -202,4 +246,3 @@ class ClientGuangya:
         if not self._ok(data):
             return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
         return {"success": True, "message": "光鸭转存完成", "raw": data}
-

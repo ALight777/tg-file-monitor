@@ -59,7 +59,7 @@ app.secret_key = "tg-file-monitor-v0.4.6-rapid-upload-key"
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
-VERSION = "0.6.37"
+VERSION = "0.6.38"
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
@@ -368,6 +368,7 @@ def load_config():
         "guangya_access_token": "",
         "guangya_refresh_token": "",
         "guangya_target_cid": "",
+        "guangya_target_path": "",
         "bot": {"token": ""},
         "debug_mode": False,
         "trace_media_detection": False,
@@ -18993,6 +18994,7 @@ def manage_file_config():
             config['guangya_access_token'] = (request.form.get('guangya_access_token') or '').strip()
             config['guangya_refresh_token'] = (request.form.get('guangya_refresh_token') or '').strip()
             config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
+            config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
             save_config(config)
             flash("光鸭云盘配置已更新！", "success")
 

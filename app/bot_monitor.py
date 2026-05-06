@@ -90,6 +90,7 @@ _115_SHARE_URL_RE = re.compile(
 _115_SHARE_CODE_RE = re.compile(r'\b[0-9A-Za-z]{8,}-[0-9A-Za-z]{4,}\b')
 _115_CID_RE = re.compile(r'(?:cid|目录|目标)\s*[:=]\s*(U_1_)?(\d+)', re.IGNORECASE)
 _GUANGYA_CID_RE = re.compile(r'(?:gycid|光鸭目录|光鸭目标|gydir|gy)\s*[:=]\s*([0-9A-Za-z_-]+)', re.IGNORECASE)
+_GUANGYA_PATH_RE = re.compile(r'(?:gypath|光鸭路径|光鸭目录路径|目录路径)\s*[:=]\s*([^\r\n]+)', re.IGNORECASE)
 _GUANGYA_SHARE_URL_RE = re.compile(r'https?://(?:www\.)?guangyapan\.com/\S+', re.IGNORECASE)
 _HDHIVE_RESOURCE_RE = re.compile(
     r'(?:https?://)?(?:www\.)?[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64}',
@@ -325,6 +326,33 @@ def _extract_guangya_target_cid(text: str, config: dict) -> str:
         (config.get('guangya_target_cid') or '')
         or (config.get('guangya_target_dir_id') or '')
     ).strip()
+
+
+def _extract_guangya_target_path(text: str, config: dict) -> str:
+    if text:
+        m = _GUANGYA_PATH_RE.search(text)
+        if m:
+            value = (m.group(1) or '').strip()
+            value = re.split(r'\s+(?:cid|gy|gycid|all|全部)\s*[:=]?', value, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+            return value.strip('`"\'')
+    return (config.get('guangya_target_path') or '').strip()
+
+
+def _resolve_guangya_target_cid(client_guangya, text: str, config: dict) -> Tuple[str, str]:
+    target_cid = _extract_guangya_target_cid(text, config)
+    if target_cid:
+        return target_cid, ""
+    target_path = _extract_guangya_target_path(text, config)
+    if not target_path:
+        return "", "请在消息中带上光鸭目标目录 ID（`cid=123456` / `gy=123456`），或目录路径（`gypath=影视/国产剧`）。"
+    resolver = getattr(client_guangya, 'resolve_folder_path', None)
+    if resolver is None:
+        return "", "当前光鸭组件不支持目录路径解析，请改用 `cid=目录ID`。"
+    try:
+        return resolver(target_path)
+    except Exception as e:
+        logger.exception("Guangya folder path resolve failed path=%s", target_path)
+        return "", f"解析光鸭目录路径失败：{e}"
 
 
 def _extract_115_share_link(text: str) -> str:
@@ -2443,14 +2471,19 @@ async def main():
                     await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
                     return
 
-                target_cid = _extract_guangya_target_cid(text, config) or pending.get('target_cid') or ''
-                if not target_cid:
-                    await event.reply("❌ 需要指定光鸭目标目录 ID，例如：`cid=123456` 或 `gy=123456`")
-                    return
-
                 client_guangya, err_msg = get_guangya_client(config)
                 if not client_guangya:
                     await event.reply(f"❌ 光鸭转存失败: {err_msg}")
+                    return
+
+                target_cid = pending.get('target_cid') or ''
+                if not target_cid:
+                    target_cid, target_err = _resolve_guangya_target_cid(client_guangya, text, config)
+                    if target_err:
+                        await event.reply(f"❌ {target_err}")
+                        return
+                if not target_cid:
+                    await event.reply("❌ 需要指定光鸭目标目录，例如：`cid=123456`、`gy=123456` 或 `gypath=影视/国产剧`")
                     return
 
                 await event.reply("收到选择，开始转存到光鸭...")
@@ -2471,14 +2504,17 @@ async def main():
 
         guangya_share_link = _extract_guangya_share_link_from_message(event.message)
         if guangya_share_link:
-            target_cid = _extract_guangya_target_cid(text, config)
-            if not target_cid:
-                await event.reply("❌ 请在消息中带上光鸭目标目录 ID，例如：`cid=123456` 或 `gy=123456`")
-                return
-
             client_guangya, err_msg = get_guangya_client(config)
             if not client_guangya:
                 await event.reply(f"❌ 光鸭转存失败: {err_msg}")
+                return
+
+            target_cid, target_err = _resolve_guangya_target_cid(client_guangya, text, config)
+            if target_err:
+                await event.reply(f"❌ {target_err}")
+                return
+            if not target_cid:
+                await event.reply("❌ 请在消息中带上光鸭目标目录，例如：`cid=123456`、`gy=123456` 或 `gypath=影视/国产剧`")
                 return
 
             accept_all = ('all' in text.lower()) or ('全部' in text)

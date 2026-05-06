@@ -30,6 +30,31 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(bot_monitor._extract_guangya_target_cid("cid=456", config), "456")
         self.assertEqual(bot_monitor._extract_guangya_target_cid("", config), "default")
 
+    def test_guangya_target_path_can_be_used_instead_of_cid(self):
+        config = {"guangya_target_path": "影视/电视剧"}
+        self.assertEqual(bot_monitor._extract_guangya_target_path("gypath=电影/华语", {}), "电影/华语")
+        self.assertEqual(bot_monitor._extract_guangya_target_path("", config), "影视/电视剧")
+
+    def test_guangya_resolves_folder_path_by_walking_directories(self):
+        client = ClientGuangya(access_token="token")
+
+        def fake_fs_files(parent_id="", page=0, page_size=100):
+            if parent_id == "":
+                return {"msg": "success", "data": {"list": [
+                    {"fileId": "dir-movie", "fileName": "电影", "resType": 2},
+                ]}}
+            if parent_id == "dir-movie":
+                return {"msg": "success", "data": {"list": [
+                    {"fileId": "dir-cn", "fileName": "华语", "resType": 2},
+                ]}}
+            return {"msg": "success", "data": {"list": []}}
+
+        with patch.object(client, "fs_files", side_effect=fake_fs_files):
+            folder_id, err = client.resolve_folder_path("电影/华语")
+
+        self.assertEqual(folder_id, "dir-cn")
+        self.assertEqual(err, "")
+
     def test_guangya_client_parses_share_id_from_share_url(self):
         share_id, code = ClientGuangya.parse_share_link(
             "https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM"

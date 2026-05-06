@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.37-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.38-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.37`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.38`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.37
+y1nf0x/tg-file-monitor:0.6.38
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -127,10 +127,15 @@ https://www.guangyapan.com/s/xxxx cid=123456
 ```
 https://www.guangyapan.com/s/xxxx gy=123456
 ```
+或按目录路径指定：
+```
+https://www.guangyapan.com/s/xxxx gypath=影视/电视剧/国产剧
+```
 
 说明：
 - 交互逻辑与 115 转存一致：多项目分享会提示回复序号或发送 `all/全部`
 - `cid=目录ID` 与 `gy=目录ID` 都可临时覆盖默认目标目录
+- 找不到目录 ID 时可用 `gypath=目录/子目录`，Bot 会逐级解析到真实目录 ID
 - 仅私聊生效（群里不处理）
 
 ### 📺 频道监控正则（内置配置文件）
@@ -443,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.37 (2026-05-06) - 当前版本
+### v0.6.38 (2026-05-06) - 当前版本
+- ✅ 光鸭转存支持 `gypath=目录/子目录`，无需手动查隐藏目录 ID
+- ✅ 光鸭 Web 配置新增默认目标目录路径，可按路径自动解析目标文件夹
+
+### v0.6.37 (2026-05-06)
 - ✅ Bot 接入光鸭云盘分享转存，支持默认目录、`cid=`/`gy=` 临时目录和多项目选择
 - ✅ 新增光鸭云盘 Web 配置项，可保存 Access Token、Refresh Token 与默认目标目录 ID
 - ✅ 光鸭分享链接不再误入通用视频下载器，避免 yt-dlp 报 Unsupported URL
