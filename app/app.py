@@ -59,7 +59,7 @@ app.secret_key = "tg-file-monitor-v0.4.6-rapid-upload-key"
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
-VERSION = "0.6.38"
+VERSION = "0.6.39"
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
@@ -17941,6 +17941,19 @@ def manage_config():
                 flash("Bot Token 已更新，Bot 监控已自动重启并应用新配置。", "success")
             else:
                 flash("Bot Token 已更新！启动 Bot 监控后将使用新配置。", "success")
+
+        elif action == 'update_guangya':
+            config['guangya_access_token'] = (request.form.get('guangya_access_token') or '').strip()
+            config['guangya_refresh_token'] = (request.form.get('guangya_refresh_token') or '').strip()
+            config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
+            config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
+            save_config(config)
+            if get_bot_monitor_status() == "运行中":
+                stop_bot_monitor_process()
+                start_bot_monitor_process()
+                flash("光鸭云盘配置已更新，Bot 监控已自动重启并应用新配置。", "success")
+            else:
+                flash("光鸭云盘配置已更新！启动 Bot 监控后将使用新配置。", "success")
 
         elif action == 'update_filename_blacklist':
             blacklist_str = request.form.get('filename_blacklist_keywords', '')
