@@ -76,6 +76,9 @@
   },
   "115_cookie": "",
   "115_target_cid": "",
+  "guangya_access_token": "",
+  "guangya_refresh_token": "",
+  "guangya_target_cid": "",
   "downloader": {
     "default_path": "/app/downloads",
     "quality_mode": "balanced_hd",

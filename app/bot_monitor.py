@@ -41,6 +41,10 @@ try:
     from api_115 import Client115
 except Exception:
     Client115 = None
+try:
+    from api_guangya import ClientGuangya
+except Exception:
+    ClientGuangya = None
 
 # Setup logging after config is loaded
 def setup_logging():
@@ -72,8 +76,12 @@ BOT_EMOJI_GIF_DIR = os.path.join(CONFIG_DIR, 'bot_emoji_gifs')
 RECENT_URL_REQUESTS = {}
 RECENT_URL_REQUESTS_TTL_SECONDS = 15
 PENDING_115_SHARE = {}
+PENDING_GUANGYA_SHARE = {}
 CLIENT_115 = None
 CLIENT_115_COOKIE = None
+CLIENT_GUANGYA = None
+CLIENT_GUANGYA_TOKEN = None
+CLIENT_GUANGYA_REFRESH_TOKEN = None
 
 _115_SHARE_URL_RE = re.compile(
     r'https?://(?:share\.115\.com/\S+|(?:www\.)?115\.com/s/\S+|115cdn\.com/s/\S+)',
@@ -81,6 +89,8 @@ _115_SHARE_URL_RE = re.compile(
 )
 _115_SHARE_CODE_RE = re.compile(r'\b[0-9A-Za-z]{8,}-[0-9A-Za-z]{4,}\b')
 _115_CID_RE = re.compile(r'(?:cid|目录|目标)\s*[:=]\s*(U_1_)?(\d+)', re.IGNORECASE)
+_GUANGYA_CID_RE = re.compile(r'(?:gycid|光鸭目录|光鸭目标|gydir|gy)\s*[:=]\s*([0-9A-Za-z_-]+)', re.IGNORECASE)
+_GUANGYA_SHARE_URL_RE = re.compile(r'https?://(?:www\.)?guangyapan\.com/\S+', re.IGNORECASE)
 _HDHIVE_RESOURCE_RE = re.compile(
     r'(?:https?://)?(?:www\.)?[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64}',
     re.IGNORECASE,
@@ -303,6 +313,20 @@ def _extract_115_target_cid(text: str, config: dict) -> str:
     return (config.get('115_target_cid') or '').strip()
 
 
+def _extract_guangya_target_cid(text: str, config: dict) -> str:
+    if text:
+        m = _GUANGYA_CID_RE.search(text)
+        if m:
+            return m.group(1) or ''
+        m = _115_CID_RE.search(text)
+        if m:
+            return m.group(2) or ''
+    return (
+        (config.get('guangya_target_cid') or '')
+        or (config.get('guangya_target_dir_id') or '')
+    ).strip()
+
+
 def _extract_115_share_link(text: str) -> str:
     if not text:
         return ''
@@ -317,6 +341,30 @@ def _extract_115_share_link(text: str) -> str:
     if m:
         return m.group(0)
     return ''
+
+
+def _extract_guangya_share_link(text: str) -> str:
+    if not text:
+        return ''
+    if ClientGuangya:
+        try:
+            link = ClientGuangya.extract_share_link(text)
+            if link:
+                return link
+        except Exception:
+            pass
+    m = _GUANGYA_SHARE_URL_RE.search(text)
+    if m:
+        return m.group(0).rstrip(')>,.;!\"\'')
+    return ''
+
+
+def _is_guangya_url(url: str) -> bool:
+    try:
+        host = (urlparse(str(url or '')).netloc or '').lower()
+    except Exception:
+        host = ''
+    return host == 'guangyapan.com' or host.endswith('.guangyapan.com')
 
 
 def _extract_115_share_link_from_message(msg) -> str:
@@ -350,6 +398,45 @@ def _extract_115_share_link_from_message(msg) -> str:
             for candidate in (getattr(wp, 'url', None), getattr(wp, 'display_url', None)):
                 if candidate:
                     link = _extract_115_share_link(candidate)
+                    if link:
+                        return link
+    except Exception:
+        pass
+
+    return ''
+
+
+def _extract_guangya_share_link_from_message(msg) -> str:
+    text = getattr(msg, 'message', None) or getattr(msg, 'text', None) or ''
+    link = _extract_guangya_share_link(text)
+    if link:
+        return link
+
+    entities = getattr(msg, 'entities', None) or []
+    for ent in entities:
+        ent_url = getattr(ent, 'url', None)
+        if ent_url:
+            link = _extract_guangya_share_link(ent_url)
+            if link:
+                return link
+        try:
+            offset = int(getattr(ent, 'offset', 0))
+            length = int(getattr(ent, 'length', 0))
+            if length and text:
+                fragment = text[offset:offset + length]
+                link = _extract_guangya_share_link(fragment)
+                if link:
+                    return link
+        except Exception:
+            pass
+
+    try:
+        media = getattr(msg, 'media', None)
+        if isinstance(media, types.MessageMediaWebPage):
+            wp = getattr(media, 'webpage', None)
+            for candidate in (getattr(wp, 'url', None), getattr(wp, 'display_url', None)):
+                if candidate:
+                    link = _extract_guangya_share_link(candidate)
                     if link:
                         return link
     except Exception:
@@ -1081,6 +1168,10 @@ def _format_115_items(items: list, max_items: int = 12) -> str:
     return "\n".join(lines)
 
 
+def _format_cloud_items(items: list, max_items: int = 12) -> str:
+    return _format_115_items(items, max_items=max_items)
+
+
 def get_115_client(config: dict):
     global CLIENT_115, CLIENT_115_COOKIE
     if not Client115:
@@ -1097,8 +1188,45 @@ def get_115_client(config: dict):
     return CLIENT_115, ""
 
 
+def get_guangya_client(config: dict):
+    global CLIENT_GUANGYA, CLIENT_GUANGYA_TOKEN, CLIENT_GUANGYA_REFRESH_TOKEN
+    if not ClientGuangya:
+        return None, "光鸭组件未安装（api_guangya 不可用）"
+    token = (
+        config.get('guangya_access_token')
+        or config.get('guangya_token')
+        or ''
+    ).strip()
+    refresh_token = (config.get('guangya_refresh_token') or '').strip()
+    if not token:
+        return None, "未配置光鸭 Access Token，请先在网页配置中保存"
+    if (
+        CLIENT_GUANGYA is None
+        or CLIENT_GUANGYA_TOKEN != token
+        or CLIENT_GUANGYA_REFRESH_TOKEN != refresh_token
+    ):
+        try:
+            CLIENT_GUANGYA = ClientGuangya(access_token=token, refresh_token=refresh_token)
+            CLIENT_GUANGYA_TOKEN = token
+            CLIENT_GUANGYA_REFRESH_TOKEN = refresh_token
+        except Exception as e:
+            return None, f"初始化光鸭客户端失败: {e}"
+    return CLIENT_GUANGYA, ""
+
+
 def _get_115_transfer_timeout(config: dict) -> int:
     for key in ("115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
+        try:
+            value = int((config or {}).get(key) or 0)
+        except Exception:
+            value = 0
+        if value > 0:
+            return max(20, min(300, value))
+    return 90
+
+
+def _get_guangya_transfer_timeout(config: dict) -> int:
+    for key in ("guangya_transfer_timeout_seconds", "115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
         try:
             value = int((config or {}).get(key) or 0)
         except Exception:
@@ -1132,6 +1260,42 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
         return {
             "success": False,
             "message": "115 转存异常，请稍后重试或手动转存。",
+            "error": "TRANSFER_EXCEPTION",
+        }
+
+
+async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict, link: str, **kwargs) -> dict:
+    global CLIENT_GUANGYA, CLIENT_GUANGYA_TOKEN, CLIENT_GUANGYA_REFRESH_TOKEN
+    timeout_seconds = _get_guangya_transfer_timeout(config)
+    method = getattr(client_guangya, 'receive_share_link', None)
+    if method is None:
+        return {
+            "success": False,
+            "message": "当前光鸭组件不支持分享转存接口，请更新后重试。",
+            "error": "TRANSFER_NOT_AVAILABLE",
+        }
+    try:
+        task = asyncio.to_thread(method, link, **kwargs)
+    except AttributeError:
+        loop = asyncio.get_running_loop()
+        task = loop.run_in_executor(None, lambda: method(link, **kwargs))
+    try:
+        return await asyncio.wait_for(task, timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        CLIENT_GUANGYA = None
+        CLIENT_GUANGYA_TOKEN = None
+        CLIENT_GUANGYA_REFRESH_TOKEN = None
+        logger.warning("Guangya share receive timed out after %ss link=%s", timeout_seconds, link)
+        return {
+            "success": False,
+            "message": f"光鸭转存超时（{timeout_seconds}秒），链接已解析，请稍后重试或手动转存。",
+            "error": "TRANSFER_TIMEOUT",
+        }
+    except Exception:
+        logger.exception("Guangya share receive failed link=%s", link)
+        return {
+            "success": False,
+            "message": "光鸭转存异常，请稍后重试或手动转存。",
             "error": "TRANSFER_EXCEPTION",
         }
 
@@ -1873,9 +2037,10 @@ async def main():
             "6. **深度检查 Cookies**: 发送 `/cookies_check`\n"
             "7. **搜寻影视**: 发送 `/movie <剧名>` (例如: `/movie 金玉满堂`)\n"
             "8. **115 转存**: 发送 115 分享链接（可带 `cid=目标目录`）\n"
-            "9. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
-            "10. **影巢签到**: 发送 `/hdhive_checkin`\n"
-            "11. **当前积分**: 发送 `/hdhive_points`\n"
+            "9. **光鸭转存**: 发送光鸭分享链接（可带 `cid=目标目录` 或 `gy=光鸭目录ID`）\n"
+            "10. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
+            "11. **影巢签到**: 发送 `/hdhive_checkin`\n"
+            "12. **当前积分**: 发送 `/hdhive_points`\n"
         )
         await event.respond(help_text)
 
@@ -1939,6 +2104,9 @@ async def main():
         if sender_id in PENDING_115_SHARE:
             PENDING_115_SHARE.pop(sender_id, None)
             was_waiting = True
+        if sender_id in PENDING_GUANGYA_SHARE:
+            PENDING_GUANGYA_SHARE.pop(sender_id, None)
+            was_waiting = True
 
         if was_waiting:
             await event.reply("❌ 操作已取消。")
@@ -1960,9 +2128,10 @@ async def main():
             "6. **深度检查 Cookies**: 发送 `/cookies_check`\n"
             "7. **搜寻影视**: 发送 `/movie <剧名>`\n"
             "8. **115 转存**: 发送 115 分享链接（可带 `cid=目标目录`）\n"
-            "9. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
-            "10. **影巢签到**: 发送 `/hdhive_checkin`\n"
-            "11. **当前积分**: 发送 `/hdhive_points`\n"
+            "9. **光鸭转存**: 发送光鸭分享链接（可带 `cid=目标目录` 或 `gy=光鸭目录ID`）\n"
+            "10. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
+            "11. **影巢签到**: 发送 `/hdhive_checkin`\n"
+            "12. **当前积分**: 发送 `/hdhive_points`\n"
         )
         await event.reply(help_text)
 
@@ -2245,6 +2414,104 @@ async def main():
         if await _handle_emoji_to_gif_request(client, event):
             return
 
+        # --- 3.45 Guangya Share Transfer Flow ---
+        if sender_id in PENDING_GUANGYA_SHARE:
+            pending = PENDING_GUANGYA_SHARE.get(sender_id) or {}
+            items = pending.get('items') or []
+            link = pending.get('link') or ''
+            if not items or not link:
+                PENDING_GUANGYA_SHARE.pop(sender_id, None)
+            else:
+                selection_text = (text or '').strip().lower()
+                if selection_text in ('all', '全部'):
+                    selected_ids = [item.get('id') for item in items if item.get('id')]
+                else:
+                    tokens = [t for t in re.split(r'[,\s]+', selection_text) if t]
+                    selected_ids = []
+                    for token in tokens:
+                        if token.isdigit():
+                            idx = int(token)
+                            if 1 <= idx <= len(items):
+                                selected_ids.append(items[idx - 1].get('id'))
+                            else:
+                                selected_ids.append(token)
+                        else:
+                            selected_ids.append(token)
+                    selected_ids = [i for i in selected_ids if i]
+
+                if not selected_ids:
+                    await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
+                    return
+
+                target_cid = _extract_guangya_target_cid(text, config) or pending.get('target_cid') or ''
+                if not target_cid:
+                    await event.reply("❌ 需要指定光鸭目标目录 ID，例如：`cid=123456` 或 `gy=123456`")
+                    return
+
+                client_guangya, err_msg = get_guangya_client(config)
+                if not client_guangya:
+                    await event.reply(f"❌ 光鸭转存失败: {err_msg}")
+                    return
+
+                await event.reply("收到选择，开始转存到光鸭...")
+                result = await _receive_guangya_share_link_with_timeout(
+                    client_guangya,
+                    config,
+                    link,
+                    target_cid=target_cid,
+                    file_ids=selected_ids,
+                    accept_all=False,
+                )
+                if result.get('success'):
+                    await event.reply("✅ 光鸭转存完成")
+                else:
+                    await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
+                PENDING_GUANGYA_SHARE.pop(sender_id, None)
+                return
+
+        guangya_share_link = _extract_guangya_share_link_from_message(event.message)
+        if guangya_share_link:
+            target_cid = _extract_guangya_target_cid(text, config)
+            if not target_cid:
+                await event.reply("❌ 请在消息中带上光鸭目标目录 ID，例如：`cid=123456` 或 `gy=123456`")
+                return
+
+            client_guangya, err_msg = get_guangya_client(config)
+            if not client_guangya:
+                await event.reply(f"❌ 光鸭转存失败: {err_msg}")
+                return
+
+            accept_all = ('all' in text.lower()) or ('全部' in text)
+            await event.reply("收到光鸭分享链接，正在转存...")
+            result = await _receive_guangya_share_link_with_timeout(
+                client_guangya,
+                config,
+                guangya_share_link,
+                target_cid=target_cid,
+                accept_all=accept_all,
+            )
+            if result.get('need_select'):
+                items = result.get('items') or []
+                if items:
+                    PENDING_GUANGYA_SHARE[sender_id] = {
+                        'link': guangya_share_link,
+                        'items': items,
+                        'target_cid': target_cid,
+                    }
+                    await event.reply(
+                        "光鸭分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
+                        + _format_cloud_items(items)
+                    )
+                else:
+                    await event.reply("❌ 解析光鸭分享内容失败，未获取到文件列表。")
+                return
+
+            if result.get('success'):
+                await event.reply("✅ 光鸭转存完成")
+            else:
+                await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
+            return
+
         # --- 3.5 115 Share Transfer Flow ---
         if sender_id in PENDING_115_SHARE:
             pending = PENDING_115_SHARE.get(sender_id) or {}
@@ -2496,6 +2763,13 @@ async def main():
         url_match = re.search(r'https?://\S+', text)
         if url_match:
             url = url_match.group(0).rstrip(')>,.;!\"\'')
+            if _is_guangya_url(url):
+                await event.reply(
+                    "⚠️ 这是光鸭云盘分享链接，不走视频下载。\n"
+                    "请确认已在 Web 配置页填写光鸭 Access Token 和默认目标目录，"
+                    "或在消息中带上 `cid=目录ID` / `gy=目录ID` 后重试。"
+                )
+                return
             if _is_telegram_url(url):
                 await event.reply("⚠️ Telegram 链接不支持下载，已忽略。")
                 return

@@ -2164,6 +2164,38 @@
                         </form>
                     </div>
                 </div>
+                <div class="card mb-3 shadow-sm">
+                    <div class="card-header bg-dark text-white">
+                        <h5 class="mb-0 small"><i class="bi bi-cloud-arrow-down me-2"></i>光鸭云盘转存</h5>
+                    </div>
+                    <div class="card-body p-3">
+                        <form action="{{ url_for('manage_config') }}" method="POST">
+                            <input type="hidden" name="action" value="update_guangya">
+                            <div class="row g-2">
+                                <div class="col-md-12">
+                                    <label for="guangya_access_token" class="form-label small">Access Token</label>
+                                    <input type="password" class="form-control form-control-sm" id="guangya_access_token"
+                                        name="guangya_access_token" value="{{ config.get('guangya_access_token', '') }}"
+                                        placeholder="Bearer Token 内容，不需要带 Bearer 前缀">
+                                </div>
+                                <div class="col-md-12">
+                                    <label for="guangya_refresh_token" class="form-label small">Refresh Token（可选）</label>
+                                    <input type="password" class="form-control form-control-sm" id="guangya_refresh_token"
+                                        name="guangya_refresh_token" value="{{ config.get('guangya_refresh_token', '') }}"
+                                        placeholder="后续可用于刷新登录态">
+                                </div>
+                                <div class="col-md-12">
+                                    <label for="guangya_target_cid" class="form-label small">默认目标目录 ID</label>
+                                    <input type="text" class="form-control form-control-sm" id="guangya_target_cid"
+                                        name="guangya_target_cid" value="{{ config.get('guangya_target_cid', '') }}"
+                                        placeholder="Bot 消息未带 cid/gy 时使用">
+                                    <div class="form-text">Bot 私聊发送光鸭分享链接，可带 <code>cid=目录ID</code> 或 <code>gy=目录ID</code> 覆盖默认目录。</div>
+                                </div>
+                            </div>
+                            <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
+                        </form>
+                    </div>
+                </div>
                 </details>
 
             </div>

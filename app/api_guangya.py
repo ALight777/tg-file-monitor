@@ -1,0 +1,205 @@
+"""Lightweight Guangya cloud drive share-transfer client."""
+
+from __future__ import annotations
+
+import re
+from typing import Dict, List, Optional, Tuple
+
+import requests
+
+
+_GUANGYA_SHARE_URL_RE = re.compile(
+    r"https?://(?:www\.)?guangyapan\.com/\S+",
+    re.IGNORECASE,
+)
+
+
+class ClientGuangya:
+    def __init__(self, access_token: str = "", refresh_token: str = "", timeout: int = 30):
+        self.access_token = str(access_token or "").strip()
+        self.refresh_token_value = str(refresh_token or "").strip()
+        self.timeout = max(5, int(timeout or 30))
+        self.session = requests.Session()
+        self.session.headers.update({
+            "accept": "application/json, text/plain, */*",
+            "content-type": "application/json",
+            "origin": "https://www.guangyapan.com",
+            "referer": "https://www.guangyapan.com/",
+            "user-agent": (
+                "Mozilla/5.0 (compatible; tg-file-monitor/Guangya; "
+                "+https://github.com/yinfox/tg-file-monitor)"
+            ),
+            "did": "tg-file-monitor",
+            "dt": "4",
+        })
+        if self.access_token:
+            self.session.headers["authorization"] = f"Bearer {self.access_token}"
+
+    @staticmethod
+    def extract_share_link(text: str) -> str:
+        if not text:
+            return ""
+        m = _GUANGYA_SHARE_URL_RE.search(str(text))
+        if not m:
+            return ""
+        return m.group(0).rstrip(")>,.;!\"'")
+
+    @staticmethod
+    def parse_share_link(link: str) -> Tuple[str, str]:
+        raw = str(link or "").strip()
+        if not raw:
+            return "", ""
+        try:
+            from urllib.parse import parse_qs, urlparse
+
+            parsed = urlparse(raw)
+            query = parse_qs(parsed.query or "")
+            code = next((query.get(key, [""])[0] for key in ("code", "pwd", "password") if query.get(key)), "")
+            candidates = []
+            for key in ("shareId", "share_id", "id"):
+                if query.get(key):
+                    candidates.append(query[key][0])
+            for source in (parsed.fragment or "", parsed.path or ""):
+                if not source:
+                    continue
+                m = re.search(r"(?:^|/)(?:s|share)/([0-9A-Za-z_-]{8,})", source)
+                if m:
+                    candidates.append(m.group(1))
+                part = source.rstrip("/").rsplit("/", 1)[-1]
+                if part:
+                    candidates.append(part)
+            for candidate in candidates:
+                candidate = str(candidate or "").strip()
+                if re.fullmatch(r"[0-9A-Za-z_-]{8,}", candidate):
+                    return candidate, code
+        except Exception:
+            pass
+        return "", ""
+
+    @staticmethod
+    def _public_post(path: str, payload: dict, timeout: int = 30) -> dict:
+        resp = requests.post(
+            f"https://api.guangyapan.com/nd.bizuserres.s/v1/{path}",
+            json=payload,
+            timeout=max(5, int(timeout or 30)),
+            headers={
+                "accept": "application/json, text/plain, */*",
+                "content-type": "application/json",
+                "origin": "https://www.guangyapan.com",
+                "referer": "https://www.guangyapan.com/",
+                "user-agent": "Mozilla/5.0 (compatible; tg-file-monitor/Guangya)",
+                "did": "tg-file-monitor",
+                "dt": "4",
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    def _post(self, path: str, payload: dict) -> dict:
+        resp = self.session.post(
+            f"https://api.guangyapan.com/nd.bizuserres.s/v1/{path}",
+            json=payload,
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    @staticmethod
+    def _ok(data: dict) -> bool:
+        if not isinstance(data, dict):
+            return False
+        code = data.get("code")
+        msg = str(data.get("msg") or "").lower()
+        return code in (None, 0, "0") and (not msg or msg == "success")
+
+    @staticmethod
+    def _message(data: dict, default: str = "未知错误") -> str:
+        if isinstance(data, dict):
+            return str(data.get("msg") or data.get("message") or default)
+        return default
+
+    @staticmethod
+    def _normalize_item(item: dict) -> dict:
+        file_id = str(item.get("fileId") or item.get("id") or "").strip()
+        name = str(item.get("fileName") or item.get("name") or file_id).strip()
+        size = item.get("fileSize", item.get("size", 0))
+        res_type = item.get("resType")
+        is_dir = bool(item.get("isDir") or item.get("is_dir") or res_type == 2)
+        return {
+            "id": file_id,
+            "name": name,
+            "size": size,
+            "is_dir": is_dir,
+            "raw": item,
+        }
+
+    def _share_access_token(self, share_id: str, code: str = "") -> Tuple[str, str]:
+        data = self._public_post(
+            "get_share_access_token",
+            {"shareId": share_id, "code": code or ""},
+            timeout=self.timeout,
+        )
+        if not self._ok(data):
+            return "", self._message(data, "获取分享访问令牌失败")
+        token = str((data.get("data") or {}).get("accessToken") or "").strip()
+        if not token:
+            return "", "获取分享访问令牌失败：接口未返回 accessToken"
+        return token, ""
+
+    def _share_files_list(self, access_token: str, parent_id: str = "") -> Tuple[List[dict], str]:
+        data = self._public_post(
+            "get_share_page_files_list",
+            {
+                "accessToken": access_token,
+                "parentId": parent_id or "",
+                "page": 1,
+                "pageSize": 100,
+                "orderBy": 0,
+                "sortType": 0,
+            },
+            timeout=self.timeout,
+        )
+        if not self._ok(data):
+            return [], self._message(data, "获取分享文件列表失败")
+        items = ((data.get("data") or {}).get("list") or [])
+        return [self._normalize_item(item) for item in items if isinstance(item, dict)], ""
+
+    def receive_share_link(
+        self,
+        link: str,
+        target_cid: str = "",
+        file_ids: Optional[List[str]] = None,
+        accept_all: bool = False,
+    ) -> dict:
+        if not self.access_token:
+            return {"success": False, "message": "未配置光鸭 Access Token"}
+        target_cid = str(target_cid or "").strip()
+        if not target_cid:
+            return {"success": False, "message": "未指定光鸭目标目录 ID"}
+        share_id, code = self.parse_share_link(link)
+        if not share_id:
+            return {"success": False, "message": "未识别到有效的光鸭分享 ID"}
+
+        access_token, err = self._share_access_token(share_id, code)
+        if err:
+            return {"success": False, "message": err}
+
+        selected_ids = [str(item).strip() for item in (file_ids or []) if str(item).strip()]
+        if not selected_ids:
+            items, err = self._share_files_list(access_token)
+            if err:
+                return {"success": False, "message": err}
+            if not items:
+                return {"success": False, "message": "分享文件列表为空"}
+            if not accept_all and len(items) > 1:
+                return {"success": False, "need_select": True, "items": items, "message": "分享包含多个项目"}
+            selected_ids = [item["id"] for item in items if item.get("id")]
+
+        data = self._post(
+            "restore_share",
+            {"accessToken": access_token, "fileIds": selected_ids, "parentId": target_cid},
+        )
+        if not self._ok(data):
+            return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
+        return {"success": True, "message": "光鸭转存完成", "raw": data}
+

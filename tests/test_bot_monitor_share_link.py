@@ -4,12 +4,67 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import bot_monitor
+from app.api_guangya import ClientGuangya
 
 
 class BotMonitorShareLinkTestCase(unittest.TestCase):
     def test_non_115_url_with_hyphenated_query_is_not_detected_as_115_share_code(self):
         text = "https://youtu.be/dQw4w9WgXcQ?si=abcdefgh-ijkl"
         self.assertEqual(bot_monitor._extract_115_share_link(text), "")
+
+    def test_guangya_share_link_is_detected_without_confusing_115(self):
+        text = "光鸭 https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM cid=123"
+        self.assertEqual(
+            bot_monitor._extract_guangya_share_link(text),
+            "https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM",
+        )
+        self.assertEqual(bot_monitor._extract_115_share_link(text), "")
+
+    def test_guangya_url_is_classified_before_generic_downloader(self):
+        self.assertTrue(bot_monitor._is_guangya_url("https://www.guangyapan.com/s/1898927247726780509_aeWVVxu726g3waa-"))
+        self.assertFalse(bot_monitor._is_guangya_url("https://example.com/s/1898927247726780509_aeWVVxu726g3waa-"))
+
+    def test_guangya_target_cid_accepts_dedicated_or_cid_alias(self):
+        config = {"guangya_target_cid": "default"}
+        self.assertEqual(bot_monitor._extract_guangya_target_cid("gy=abc_123", config), "abc_123")
+        self.assertEqual(bot_monitor._extract_guangya_target_cid("cid=456", config), "456")
+        self.assertEqual(bot_monitor._extract_guangya_target_cid("", config), "default")
+
+    def test_guangya_client_parses_share_id_from_share_url(self):
+        share_id, code = ClientGuangya.parse_share_link(
+            "https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM"
+        )
+        self.assertEqual(share_id, "1893155134174773347_adzhLI8EdLN_2AxM")
+        self.assertEqual(code, "")
+
+    def test_guangya_receive_share_needs_selection_for_multi_items(self):
+        client = ClientGuangya(access_token="token")
+        with patch.object(client, "_share_access_token", return_value=("access", "")), \
+             patch.object(client, "_share_files_list", return_value=([
+                 {"id": "file-1", "name": "A.mkv", "size": 1, "is_dir": False},
+                 {"id": "file-2", "name": "B.mkv", "size": 2, "is_dir": False},
+             ], "")):
+            result = client.receive_share_link(
+                "https://www.guangyapan.com/s/share_abc",
+                target_cid="target",
+            )
+        self.assertTrue(result.get("need_select"))
+        self.assertEqual([item["id"] for item in result.get("items")], ["file-1", "file-2"])
+
+    def test_guangya_receive_share_restores_selected_files(self):
+        client = ClientGuangya(access_token="token")
+        with patch.object(client, "_share_access_token", return_value=("access", "")), \
+             patch.object(client, "_post", return_value={"msg": "success"}) as post_mock:
+            result = client.receive_share_link(
+                "https://www.guangyapan.com/s/share_abc",
+                target_cid="target",
+                file_ids=["file-2"],
+            )
+        self.assertTrue(result.get("success"))
+        post_mock.assert_called_once_with(
+            "restore_share",
+            {"accessToken": "access", "fileIds": ["file-2"], "parentId": "target"},
+        )
 
     def test_bare_115_share_code_is_still_supported(self):
         text = "115分享码 abcdefgh-ijkl"

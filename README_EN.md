@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.36-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.37-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.36`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.37`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.36
+y1nf0x/tg-file-monitor:0.6.37
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -111,6 +111,26 @@ xxxx-yyyy cid=123456
 说明：
 - 若链接包含多个项目，Bot 会列出清单，回复序号或发送 `all/全部`
 - 支持隐藏链接/文字链接、网页预览链接、带图片的消息
+- 仅私聊生效（群里不处理）
+
+### ☁️ 光鸭云盘分享转存（Bot）
+
+前置条件：
+- 在 Web 配置页保存 `光鸭 Access Token`
+- （可选）设置 **光鸭默认目标目录 ID**
+
+使用方式（私聊 Bot）：
+```
+https://www.guangyapan.com/s/xxxx cid=123456
+```
+或
+```
+https://www.guangyapan.com/s/xxxx gy=123456
+```
+
+说明：
+- 交互逻辑与 115 转存一致：多项目分享会提示回复序号或发送 `all/全部`
+- `cid=目录ID` 与 `gy=目录ID` 都可临时覆盖默认目标目录
 - 仅私聊生效（群里不处理）
 
 ### 📺 频道监控正则（内置配置文件）
@@ -423,7 +443,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.36 (2026-05-06) - 当前版本
+### v0.6.37 (2026-05-06) - 当前版本
+- ✅ Bot now supports Guangya cloud-drive share transfer with default targets, `cid=`/`gy=` overrides, and multi-item selection
+- ✅ Added Guangya Web settings for Access Token, Refresh Token, and default target folder ID
+- ✅ Guangya share links no longer fall through to the generic video downloader, avoiding yt-dlp Unsupported URL errors
+
+### v0.6.36 (2026-05-06)
 - ✅ PanSou/Lsp115 search now matches public-channel message blocks and prioritizes complete, 4K/HDR, and richer packs
 - ✅ Self-service `all` provider mode keeps PanSou and HDHive candidates together, including when HDHive cache hits
 - ✅ Emby gap fill now shows exact missing episode numbers and carries those details into automatic/manual submissions

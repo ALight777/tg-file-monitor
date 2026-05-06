@@ -59,7 +59,7 @@ app.secret_key = "tg-file-monitor-v0.4.6-rapid-upload-key"
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
-VERSION = "0.6.36"
+VERSION = "0.6.37"
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
@@ -365,6 +365,9 @@ def load_config():
         },
         "115_cookie": "",
         "115_target_cid": "",
+        "guangya_access_token": "",
+        "guangya_refresh_token": "",
+        "guangya_target_cid": "",
         "bot": {"token": ""},
         "debug_mode": False,
         "trace_media_detection": False,
@@ -703,6 +706,13 @@ def load_config():
         _set_115_cookie(config, os.environ.get('COOKIE_115'))
     elif os.environ.get('WEB_115_COOKIE'):
         _set_115_cookie(config, os.environ.get('WEB_115_COOKIE'))
+
+    if os.environ.get('GUANGYA_ACCESS_TOKEN'):
+        config['guangya_access_token'] = os.environ.get('GUANGYA_ACCESS_TOKEN', '').strip()
+    if os.environ.get('GUANGYA_REFRESH_TOKEN'):
+        config['guangya_refresh_token'] = os.environ.get('GUANGYA_REFRESH_TOKEN', '').strip()
+    if os.environ.get('GUANGYA_TARGET_CID'):
+        config['guangya_target_cid'] = os.environ.get('GUANGYA_TARGET_CID', '').strip()
 
     env_pansou_base_url = (os.environ.get('PANSOU_BASE_URL') or '').strip().rstrip("/")
     if env_pansou_base_url:
@@ -18978,6 +18988,13 @@ def manage_file_config():
             config['115_target_cid'] = target_115_cid
             save_config(config)
             flash("115 Cookie 已更新！", "success")
+
+        elif action == 'update_guangya':
+            config['guangya_access_token'] = (request.form.get('guangya_access_token') or '').strip()
+            config['guangya_refresh_token'] = (request.form.get('guangya_refresh_token') or '').strip()
+            config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
+            save_config(config)
+            flash("光鸭云盘配置已更新！", "success")
 
         elif action == 'update_download_risk_control':
             try:

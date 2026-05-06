@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.36-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.37-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.36`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.37`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.36
+y1nf0x/tg-file-monitor:0.6.37
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -111,6 +111,26 @@ xxxx-yyyy cid=123456
 说明：
 - 若链接包含多个项目，Bot 会列出清单，回复序号或发送 `all/全部`
 - 支持隐藏链接/文字链接、网页预览链接、带图片的消息
+- 仅私聊生效（群里不处理）
+
+### ☁️ 光鸭云盘分享转存（Bot）
+
+前置条件：
+- 在 Web 配置页保存 `光鸭 Access Token`
+- （可选）设置 **光鸭默认目标目录 ID**
+
+使用方式（私聊 Bot）：
+```
+https://www.guangyapan.com/s/xxxx cid=123456
+```
+或
+```
+https://www.guangyapan.com/s/xxxx gy=123456
+```
+
+说明：
+- 交互逻辑与 115 转存一致：多项目分享会提示回复序号或发送 `all/全部`
+- `cid=目录ID` 与 `gy=目录ID` 都可临时覆盖默认目标目录
 - 仅私聊生效（群里不处理）
 
 ### 📺 频道监控正则（内置配置文件）
@@ -423,7 +443,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.36 (2026-05-06) - 当前版本
+### v0.6.37 (2026-05-06) - 当前版本
+- ✅ Bot 接入光鸭云盘分享转存，支持默认目录、`cid=`/`gy=` 临时目录和多项目选择
+- ✅ 新增光鸭云盘 Web 配置项，可保存 Access Token、Refresh Token 与默认目标目录 ID
+- ✅ 光鸭分享链接不再误入通用视频下载器，避免 yt-dlp 报 Unsupported URL
+
+### v0.6.36 (2026-05-06)
 - ✅ PanSou/Lsp115 搜索增强：公共频道结果按消息块匹配，并优先展示全集、4K/HDR 和更完整资源包
 - ✅ 自助观影 `all` 资源模式保留 PanSou 与影巢候选，缓存命中时也可继续展示 PanSou 结果
 - ✅ Emby 补缺显示具体缺集编号，自动/手动提交会携带缺集明细并允许候选资源交互兜底
