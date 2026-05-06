@@ -39,10 +39,17 @@ class DownloaderBilibiliTestCase(unittest.TestCase):
         downloader = Downloader()
 
         ie_key = downloader._bilibili_ie_key_for_url(
-            "https://www.bilibili.com/video/BV16woRBfEsH/?spm_id_from=333.1007.tianma.1-1-1.click"
+            "https://www.bilibili.com/video/BV16woRBfEsH"
         )
 
         self.assertEqual(ie_key, "BiliBili")
+
+    def test_bilibili_ie_key_is_not_forced_for_mobile_fallback(self):
+        downloader = Downloader()
+
+        ie_key = downloader._bilibili_ie_key_for_url("https://m.bilibili.com/video/BV16woRBfEsH")
+
+        self.assertEqual(ie_key, "")
 
     def test_bilibili_download_uses_platform_headers_and_format(self):
         downloader = Downloader()

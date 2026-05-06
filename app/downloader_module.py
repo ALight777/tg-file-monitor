@@ -640,9 +640,8 @@ class Downloader:
         return result
 
     def _bilibili_ie_key_for_url(self, url: str) -> str:
-        normalized = self._normalize_bilibili_url(url)
         try:
-            parsed = urlparse(normalized or url or '')
+            parsed = urlparse(str(url or '').strip())
         except Exception:
             return ''
         host = (parsed.netloc or '').lower()
