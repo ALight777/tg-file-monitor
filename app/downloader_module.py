@@ -639,6 +639,21 @@ class Downloader:
             result.append(candidate)
         return result
 
+    def _bilibili_ie_key_for_url(self, url: str) -> str:
+        normalized = self._normalize_bilibili_url(url)
+        try:
+            parsed = urlparse(normalized or url or '')
+        except Exception:
+            return ''
+        host = (parsed.netloc or '').lower()
+        path = parsed.path or ''
+        if host in {'www.bilibili.com', 'bilibili.com'}:
+            if path.startswith('/video/'):
+                return 'BiliBili'
+            if path.startswith('/bangumi/play/ep'):
+                return 'BiliBiliBangumi'
+        return ''
+
     def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None):
         """
         Downloads a video using yt-dlp synchronously. 
@@ -787,6 +802,7 @@ class Downloader:
                     target_url=None,
                     outtmpl_override=None,
                     postprocess=None,
+                    ie_key=None,
                 ):
                     last_error = None
                     effective_url = target_url or url
@@ -801,7 +817,7 @@ class Downloader:
                         self.log(f"{source_name} 下载尝试 {idx}/{len(attempt_headers)}", "info")
                         try:
                             with yt_dlp.YoutubeDL(current_opts) as ydl:
-                                info = ydl.extract_info(effective_url, download=True)
+                                info = ydl.extract_info(effective_url, download=True, ie_key=ie_key)
                                 if info:
                                     if postprocess:
                                         result = postprocess(ydl, info)
@@ -1019,11 +1035,15 @@ class Downloader:
                     last_error = None
                     for idx, target_url in enumerate(bilibili_candidates, start=1):
                         try:
+                            ie_key = self._bilibili_ie_key_for_url(target_url)
                             self.log(f"Bilibili URL {idx}/{len(bilibili_candidates)}: {target_url}", "info")
+                            if ie_key:
+                                self.log(f"Bilibili 强制 extractor: {ie_key}", "info")
                             result = _run_non_youtube_retry(
                                 bilibili_attempt_headers,
                                 'Bilibili',
                                 target_url=target_url,
+                                ie_key=ie_key or None,
                             )
                             if result:
                                 return result

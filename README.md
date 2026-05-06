@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.44-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.45-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.44`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.45`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.44
+y1nf0x/tg-file-monitor:0.6.45
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.44 (2026-05-06) - 当前版本
+### v0.6.45 (2026-05-06) - 当前版本
+- ✅ Bilibili 标准视频链接强制使用 yt-dlp `BiliBili` extractor，避免回落到 `[generic]`
+- ✅ Bilibili 下载日志增加强制 extractor 提示，便于确认 Bot 子进程是否加载新代码
+
+### v0.6.44 (2026-05-06)
 - ✅ Bilibili 链接下载前自动标准化 BV/番剧地址，移除 `spm_id_from` 等跟踪参数
 - ✅ 修复带跟踪参数的 B站链接掉入 yt-dlp generic 解析器导致 412 的问题
 
