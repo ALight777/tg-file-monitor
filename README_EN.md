@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.39-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.40-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.39`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.40`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.39
+y1nf0x/tg-file-monitor:0.6.40
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.39 (2026-05-06) - 当前版本
+### v0.6.40 (2026-05-06) - 当前版本
+- ✅ Fixed Guangya folder path resolution still calling the obsolete `file/fs_files` endpoint and returning 404
+- ✅ Switched Guangya file listing to the current `/userres/v1/file/get_file_list` endpoint with compatible list parsing
+
+### v0.6.39 (2026-05-06)
 - ✅ Fixed the Web “Save Guangya config” action not being handled by the main `/config` route
 - ✅ Saving Guangya settings now restarts Bot monitoring automatically so Access Token and target folder changes take effect immediately
 

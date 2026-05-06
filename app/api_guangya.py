@@ -15,6 +15,9 @@ _GUANGYA_SHARE_URL_RE = re.compile(
 
 
 class ClientGuangya:
+    API_BASE = "https://api.guangyapan.com"
+    LEGACY_API_BASE = "https://api.guangyapan.com/nd.bizuserres.s/v1"
+
     def __init__(self, access_token: str = "", refresh_token: str = "", timeout: int = 30):
         self.access_token = str(access_token or "").strip()
         self.refresh_token_value = str(refresh_token or "").strip()
@@ -77,9 +80,18 @@ class ClientGuangya:
         return "", ""
 
     @staticmethod
+    def _api_url(path: str) -> str:
+        path = str(path or "").strip()
+        if path.startswith("http://") or path.startswith("https://"):
+            return path
+        if path.startswith("/"):
+            return f"{ClientGuangya.API_BASE}{path}"
+        return f"{ClientGuangya.LEGACY_API_BASE}/{path.lstrip('/')}"
+
+    @staticmethod
     def _public_post(path: str, payload: dict, timeout: int = 30) -> dict:
         resp = requests.post(
-            f"https://api.guangyapan.com/nd.bizuserres.s/v1/{path}",
+            ClientGuangya._api_url(path),
             json=payload,
             timeout=max(5, int(timeout or 30)),
             headers={
@@ -97,23 +109,44 @@ class ClientGuangya:
 
     def _post(self, path: str, payload: dict) -> dict:
         resp = self.session.post(
-            f"https://api.guangyapan.com/nd.bizuserres.s/v1/{path}",
+            self._api_url(path),
             json=payload,
             timeout=self.timeout,
         )
         resp.raise_for_status()
         return resp.json()
 
+    def _post_first_available(self, paths: List[str], payload: dict) -> dict:
+        last_404: Optional[requests.HTTPError] = None
+        for path in paths:
+            try:
+                return self._post(path, payload)
+            except requests.HTTPError as exc:
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                if status_code == 404:
+                    last_404 = exc
+                    continue
+                raise
+        if last_404 is not None:
+            raise last_404
+        return self._post(paths[-1], payload)
+
     def fs_files(self, parent_id: str = "", page: int = 0, page_size: int = 100) -> dict:
-        return self._post(
-            "file/fs_files",
-            {
-                "parentId": str(parent_id or ""),
-                "page": int(page or 0),
-                "pageSize": int(page_size or 100),
-                "orderBy": 0,
-                "sortType": 0,
-            },
+        payload = {
+            "parentId": str(parent_id or ""),
+            "page": int(page or 0),
+            "pageSize": int(page_size or 100),
+            "resType": 2,
+            "needSubFolderStat": True,
+            "orderBy": 0,
+            "sortType": 0,
+        }
+        return self._post_first_available(
+            [
+                "/userres/v1/file/get_file_list",
+                "file/fs_files",
+            ],
+            payload,
         )
 
     @staticmethod
@@ -145,6 +178,21 @@ class ClientGuangya:
             "raw": item,
         }
 
+    @staticmethod
+    def _extract_items(data: dict) -> List[dict]:
+        if not isinstance(data, dict):
+            return []
+        payload = data.get("data") or {}
+        if isinstance(payload, list):
+            return [item for item in payload if isinstance(item, dict)]
+        if not isinstance(payload, dict):
+            return []
+        for key in ("list", "records", "items", "files", "data"):
+            items = payload.get(key)
+            if isinstance(items, list):
+                return [item for item in items if isinstance(item, dict)]
+        return []
+
     def resolve_folder_path(self, folder_path: str) -> Tuple[str, str]:
         parts = [
             part.strip()
@@ -159,7 +207,7 @@ class ClientGuangya:
             data = self.fs_files(parent_id=parent_id)
             if not self._ok(data):
                 return "", self._message(data, f"读取目录失败：{part}")
-            items = ((data.get("data") or {}).get("list") or [])
+            items = self._extract_items(data)
             matched = None
             for raw in items:
                 if not isinstance(raw, dict):
@@ -179,7 +227,7 @@ class ClientGuangya:
 
     def _share_access_token(self, share_id: str, code: str = "") -> Tuple[str, str]:
         data = self._public_post(
-            "get_share_access_token",
+            "/userres/v1/get_share_access_token",
             {"shareId": share_id, "code": code or ""},
             timeout=self.timeout,
         )
@@ -192,7 +240,7 @@ class ClientGuangya:
 
     def _share_files_list(self, access_token: str, parent_id: str = "") -> Tuple[List[dict], str]:
         data = self._public_post(
-            "get_share_page_files_list",
+            "/userres/v1/get_share_page_files_list",
             {
                 "accessToken": access_token,
                 "parentId": parent_id or "",
@@ -205,7 +253,7 @@ class ClientGuangya:
         )
         if not self._ok(data):
             return [], self._message(data, "获取分享文件列表失败")
-        items = ((data.get("data") or {}).get("list") or [])
+        items = self._extract_items(data)
         return [self._normalize_item(item) for item in items if isinstance(item, dict)], ""
 
     def receive_share_link(
@@ -240,7 +288,7 @@ class ClientGuangya:
             selected_ids = [item["id"] for item in items if item.get("id")]
 
         data = self._post(
-            "restore_share",
+            "/userres/v1/restore_share",
             {"accessToken": access_token, "fileIds": selected_ids, "parentId": target_cid},
         )
         if not self._ok(data):

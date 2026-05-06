@@ -1,5 +1,6 @@
 import unittest
 import asyncio
+import requests
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -8,6 +9,18 @@ from app.api_guangya import ClientGuangya
 
 
 class BotMonitorShareLinkTestCase(unittest.TestCase):
+    class _FakeResponse:
+        def __init__(self, status_code=200, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError(response=self)
+
+        def json(self):
+            return self._payload
+
     def test_non_115_url_with_hyphenated_query_is_not_detected_as_115_share_code(self):
         text = "https://youtu.be/dQw4w9WgXcQ?si=abcdefgh-ijkl"
         self.assertEqual(bot_monitor._extract_115_share_link(text), "")
@@ -55,6 +68,42 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(folder_id, "dir-cn")
         self.assertEqual(err, "")
 
+    def test_guangya_file_list_uses_current_userres_endpoint(self):
+        client = ClientGuangya(access_token="token")
+        with patch.object(
+            client.session,
+            "post",
+            return_value=self._FakeResponse(payload={"msg": "success", "data": {"list": []}}),
+        ) as post_mock:
+            data = client.fs_files(parent_id="dir")
+
+        self.assertEqual(data.get("msg"), "success")
+        self.assertEqual(
+            post_mock.call_args.args[0],
+            "https://api.guangyapan.com/userres/v1/file/get_file_list",
+        )
+
+    def test_guangya_file_list_falls_back_when_current_endpoint_404s(self):
+        client = ClientGuangya(access_token="token")
+        with patch.object(
+            client.session,
+            "post",
+            side_effect=[
+                self._FakeResponse(status_code=404),
+                self._FakeResponse(payload={"msg": "success", "data": {"records": [
+                    {"fileId": "dir-cn", "fileName": "华语", "resType": 2},
+                ]}}),
+            ],
+        ) as post_mock:
+            data = client.fs_files()
+
+        self.assertEqual(len(post_mock.call_args_list), 2)
+        self.assertEqual(
+            post_mock.call_args_list[1].args[0],
+            "https://api.guangyapan.com/nd.bizuserres.s/v1/file/fs_files",
+        )
+        self.assertEqual(ClientGuangya._extract_items(data)[0]["fileId"], "dir-cn")
+
     def test_guangya_client_parses_share_id_from_share_url(self):
         share_id, code = ClientGuangya.parse_share_link(
             "https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM"
@@ -87,7 +136,7 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
             )
         self.assertTrue(result.get("success"))
         post_mock.assert_called_once_with(
-            "restore_share",
+            "/userres/v1/restore_share",
             {"accessToken": "access", "fileIds": ["file-2"], "parentId": "target"},
         )
 
