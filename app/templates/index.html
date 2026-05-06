@@ -469,24 +469,36 @@
         --module-accent: #2563eb;
         --module-border: rgba(59, 130, 246, 0.22);
         --module-glow: rgba(59, 130, 246, 0.18);
+        --module-icon-bg: #e8f1ff;
+        --module-icon-border: #c8dcff;
+        --module-icon-color: #2563eb;
     }
 
     .module-card.file {
         --module-accent: #ea580c;
         --module-border: rgba(249, 115, 22, 0.22);
         --module-glow: rgba(249, 115, 22, 0.16);
+        --module-icon-bg: #fff1e8;
+        --module-icon-border: #fed7aa;
+        --module-icon-color: #c2410c;
     }
 
     .module-card.bot {
         --module-accent: #0284c7;
         --module-border: rgba(14, 165, 233, 0.22);
         --module-glow: rgba(14, 165, 233, 0.16);
+        --module-icon-bg: #e6f6ff;
+        --module-icon-border: #bae6fd;
+        --module-icon-color: #0369a1;
     }
 
     .module-card.drama {
         --module-accent: #0f766e;
         --module-border: rgba(20, 184, 166, 0.22);
         --module-glow: rgba(20, 184, 166, 0.16);
+        --module-icon-bg: #e7f8f3;
+        --module-icon-border: #a7f3d0;
+        --module-icon-color: #0f766e;
     }
 
     .module-card-top {
@@ -507,14 +519,13 @@
         width: 46px;
         height: 46px;
         flex-shrink: 0;
-        border-radius: 1rem;
+        border-radius: 8px;
+        border: 1px solid var(--module-icon-border, rgba(37, 99, 235, 0.18));
         display: grid;
         place-items: center;
-        background:
-            radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.12)),
-            linear-gradient(135deg, var(--module-accent, #2563eb), rgba(255, 255, 255, 0.1));
-        color: #fff;
-        box-shadow: 0 14px 24px rgba(15, 23, 42, 0.1);
+        background: var(--module-icon-bg, #e8f1ff);
+        color: var(--module-icon-color, var(--module-accent, #2563eb));
+        box-shadow: none;
     }
 
     .module-card-icon i {
@@ -921,6 +932,9 @@
         --portal-accent-soft: rgba(37, 99, 235, 0.32);
         --portal-border: rgba(59, 130, 246, 0.22);
         --portal-glow: rgba(59, 130, 246, 0.22);
+        --portal-icon-bg: #e8f1ff;
+        --portal-icon-border: #c8dcff;
+        --portal-icon-color: #2563eb;
     }
 
     .portal-card.file {
@@ -929,6 +943,9 @@
         --portal-accent-soft: rgba(234, 88, 12, 0.3);
         --portal-border: rgba(249, 115, 22, 0.22);
         --portal-glow: rgba(249, 115, 22, 0.2);
+        --portal-icon-bg: #fff1e8;
+        --portal-icon-border: #fed7aa;
+        --portal-icon-color: #c2410c;
     }
 
     .portal-card.drama {
@@ -937,6 +954,9 @@
         --portal-accent-soft: rgba(15, 118, 110, 0.28);
         --portal-border: rgba(20, 184, 166, 0.22);
         --portal-glow: rgba(20, 184, 166, 0.18);
+        --portal-icon-bg: #e7f8f3;
+        --portal-icon-border: #a7f3d0;
+        --portal-icon-color: #0f766e;
     }
 
     .portal-card:hover {
@@ -966,14 +986,13 @@
         width: 48px;
         height: 48px;
         flex-shrink: 0;
-        border-radius: 1rem;
+        border-radius: 8px;
+        border: 1px solid var(--portal-icon-border, rgba(37, 99, 235, 0.18));
         display: grid;
         place-items: center;
-        background:
-            radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.18)),
-            linear-gradient(135deg, var(--portal-accent, #2563eb), var(--portal-accent-strong, #1d4ed8));
-        color: #fff;
-        box-shadow: 0 14px 24px rgba(15, 23, 42, 0.12);
+        background: var(--portal-icon-bg, #e8f1ff);
+        color: var(--portal-icon-color, var(--portal-accent, #2563eb));
+        box-shadow: none;
     }
 
     .portal-icon i {
@@ -1137,6 +1156,9 @@
         --status-accent-strong: #1d4ed8;
         --status-border: rgba(59, 130, 246, 0.22);
         --status-glow: rgba(59, 130, 246, 0.18);
+        --status-icon-bg: #e8f1ff;
+        --status-icon-border: #c8dcff;
+        --status-icon-color: #2563eb;
     }
 
     .status-card.file {
@@ -1144,6 +1166,9 @@
         --status-accent-strong: #c2410c;
         --status-border: rgba(249, 115, 22, 0.22);
         --status-glow: rgba(249, 115, 22, 0.16);
+        --status-icon-bg: #fff1e8;
+        --status-icon-border: #fed7aa;
+        --status-icon-color: #c2410c;
     }
 
     .status-card.bot {
@@ -1151,6 +1176,9 @@
         --status-accent-strong: #0369a1;
         --status-border: rgba(14, 165, 233, 0.22);
         --status-glow: rgba(14, 165, 233, 0.16);
+        --status-icon-bg: #e6f6ff;
+        --status-icon-border: #bae6fd;
+        --status-icon-color: #0369a1;
     }
 
     .status-card.drama {
@@ -1158,6 +1186,9 @@
         --status-accent-strong: #115e59;
         --status-border: rgba(20, 184, 166, 0.22);
         --status-glow: rgba(20, 184, 166, 0.16);
+        --status-icon-bg: #e7f8f3;
+        --status-icon-border: #a7f3d0;
+        --status-icon-color: #0f766e;
     }
 
     .status-card:hover {
@@ -1216,14 +1247,13 @@
         width: 48px;
         height: 48px;
         flex-shrink: 0;
-        border-radius: 50%;
+        border-radius: 8px;
+        border: 1px solid var(--status-icon-border, rgba(37, 99, 235, 0.18));
         display: grid;
         place-items: center;
-        background:
-            radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.12)),
-            linear-gradient(135deg, var(--status-accent, #2563eb), var(--status-accent-strong, #1d4ed8));
-        color: #fff;
-        box-shadow: 0 14px 26px rgba(15, 23, 42, 0.12);
+        background: var(--status-icon-bg, #e8f1ff);
+        color: var(--status-icon-color, var(--status-accent, #2563eb));
+        box-shadow: none;
     }
 
     .status-orb i {
@@ -1525,12 +1555,6 @@
         --module-accent: #64748b;
         --module-border: rgba(125, 160, 190, 0.18);
         --module-glow: rgba(125, 160, 190, 0.1);
-    }
-
-    .module-card-icon {
-        background:
-            radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.16)),
-            linear-gradient(135deg, #2563eb, #1d4ed8);
     }
 
     .module-card-kicker {

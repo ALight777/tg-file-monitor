@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.12-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.36-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.12`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.36`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.12
+y1nf0x/tg-file-monitor:0.6.36
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -423,7 +423,14 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.12 (2026-05-03) - 当前版本
+### v0.6.36 (2026-05-06) - 当前版本
+- ✅ PanSou/Lsp115 搜索增强：公共频道结果按消息块匹配，并优先展示全集、4K/HDR 和更完整资源包
+- ✅ 自助观影 `all` 资源模式保留 PanSou 与影巢候选，缓存命中时也可继续展示 PanSou 结果
+- ✅ Emby 补缺显示具体缺集编号，自动/手动提交会携带缺集明细并允许候选资源交互兜底
+- ✅ Emby 多版本媒体扫描新增后台状态、年份/路径/媒体参数筛选、扫描上限配置与批量删除入口
+- ✅ 115 离线任务与秒传校验兼容性增强，上传凭证超时时可继续尝试 upload_init 兜底
+
+### v0.6.12 (2026-05-03)
 - ✅ 自助观影高级交互默认开启，便于直接选择 PanSou/影巢候选资源入库
 - ✅ PanSou 默认频道补充 `Lsp115`、`oneonefivewpfx`、`QukanMovie` 等 115 资源频道
 - ✅ PanSou 搜索增强 Lsp115 二级跳转解析，可从 Telegram 按钮页继续追踪到真实 115 链接

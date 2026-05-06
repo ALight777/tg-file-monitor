@@ -166,6 +166,63 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         self.assertIn("资源已入库", message)
         self.assertIn("来源: Open API 搜索", detail)
 
+    def test_run_self_service_can_fallback_to_interactive_candidates(self):
+        payload = {
+            "request_id": "rid-interactive-fallback",
+            "query": "小敏家 电视剧",
+            "title": "小敏家",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "hdhive_cookie": "",
+            "base_url": "https://hdhive.com",
+            "type": "电视剧",
+            "year": "",
+            "note": "Emby 手动补缺 S01",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "resource_provider": "hdhive",
+            "hdhive_open_api_key": "api-key",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": False,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "S01",
+            "resolution": "",
+            "advanced_mode": False,
+            "allow_interactive_fallback": True,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={
+                 "success": True,
+                 "data": [
+                     {
+                         "slug": "ABCDEFGHIJKLMNOP",
+                         "title": "小敏家",
+                         "unlock_points": 99,
+                         "full_url": "https://115.com/s/demo?password=abcd",
+                     }
+                 ],
+             }) as resources, \
+             patch("app.app._hdhive_open_api_unlock") as unlock, \
+             patch("app.app._try_115_share_transfer") as transfer, \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_interactive_ready") as notify_ready, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        self.assertGreaterEqual(resources.call_count, 1)
+        unlock.assert_not_called()
+        transfer.assert_not_called()
+        set_result.assert_called()
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-interactive-fallback")
+        self.assertEqual(status, "interactive")
+        self.assertIn("候选资源", message)
+        self.assertIn("模式: 高级交互", detail)
+        notify_ready.assert_called_once()
+
     def test_run_self_service_strict_season_explicit_mismatch_still_fails(self):
         payload = {
             "request_id": "rid-season-mismatch",

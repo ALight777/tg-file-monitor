@@ -6,6 +6,9 @@ import os
 import re
 import hashlib
 import tempfile
+import threading
+import fcntl
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import Optional, Dict, Any
 from urllib.parse import urlencode
 
@@ -18,6 +21,64 @@ except ImportError:
     P115CLIENT_AVAILABLE = False
     share_extract_payload = None
     print("[警告] p115client未安装，文件复制功能不可用")
+
+
+_P115_OPERATION_LOCK = threading.Lock()
+_P115_OPERATION_LOCK_FILE = os.environ.get("P115_OPERATION_LOCK_FILE", "/tmp/tg-file-monitor-115.lock")
+_P115_OPERATION_LOCK_WAIT_SECONDS = max(1, int(os.environ.get("P115_OPERATION_LOCK_WAIT_SECONDS", "120") or "120"))
+_P115_API_CALL_TIMEOUT_SECONDS = max(5, int(os.environ.get("P115_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
+
+
+class _P115SerializedOperation:
+    def __init__(self, name: str, wait_seconds: int = None):
+        self.name = str(name or "p115_operation")
+        self.wait_seconds = max(1, int(wait_seconds or _P115_OPERATION_LOCK_WAIT_SECONDS))
+        self.lock_file = None
+
+    def __enter__(self):
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            if _P115_OPERATION_LOCK.acquire(blocking=False):
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"等待 115 操作队列超时：{self.name}")
+            time.sleep(0.2)
+
+        try:
+            os.makedirs(os.path.dirname(_P115_OPERATION_LOCK_FILE) or "/tmp", exist_ok=True)
+            self.lock_file = open(_P115_OPERATION_LOCK_FILE, "a+")
+            while True:
+                try:
+                    fcntl.flock(self.lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"等待跨进程 115 操作队列超时：{self.name}")
+                    time.sleep(0.2)
+        except Exception:
+            _P115_OPERATION_LOCK.release()
+            if self.lock_file:
+                try:
+                    self.lock_file.close()
+                except Exception:
+                    pass
+                self.lock_file = None
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.lock_file:
+            try:
+                fcntl.flock(self.lock_file.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+            try:
+                self.lock_file.close()
+            except Exception:
+                pass
+            self.lock_file = None
+        _P115_OPERATION_LOCK.release()
+        return False
 
 class Client115:
     """115网盘API客户端"""
@@ -130,7 +191,13 @@ class Client115:
             }
 
         try:
-            resp = method(**kwargs)
+            resp = self._call_p115_with_timeout(method, timeout_seconds=_P115_API_CALL_TIMEOUT_SECONDS, **kwargs)
+        except FuturesTimeoutError:
+            return {
+                'state': False,
+                'error': f'{api_name} timeout after {_P115_API_CALL_TIMEOUT_SECONDS}s',
+                'exception_type': 'TimeoutError',
+            }
         except Exception as e:
             return {
                 'state': False,
@@ -146,6 +213,15 @@ class Client115:
             'error': f'{api_name} returned invalid response',
             'response': str(resp),
         }
+
+    def _call_p115_with_timeout(self, method, timeout_seconds: int = None, *args, **kwargs):
+        timeout_seconds = max(5, int(timeout_seconds or _P115_API_CALL_TIMEOUT_SECONDS))
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(method, *args, **kwargs)
+        try:
+            return future.result(timeout=timeout_seconds)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def _resolve_upload_credentials(self, *, verbose: bool = False) -> Dict[str, Any]:
         """
@@ -207,7 +283,11 @@ class Client115:
         if user_key:
             payload['userkey'] = user_key
 
-        resp = self.p115_client.upload_init(payload)
+        resp = self._call_p115_with_timeout(
+            self.p115_client.upload_init,
+            _P115_API_CALL_TIMEOUT_SECONDS,
+            payload,
+        )
         status = resp.get('status') if isinstance(resp, dict) else None
 
         if status == 7:
@@ -220,7 +300,11 @@ class Client115:
             chunk = self._read_range_bytes_for_upload_init(file_path, sign_check)
             payload['sign_key'] = sign_key
             payload['sign_val'] = hashlib.sha1(chunk).hexdigest().upper()
-            resp = self.p115_client.upload_init(payload)
+            resp = self._call_p115_with_timeout(
+                self.p115_client.upload_init,
+                _P115_API_CALL_TIMEOUT_SECONDS,
+                payload,
+            )
             status = resp.get('status') if isinstance(resp, dict) else None
 
         if isinstance(resp, dict):
@@ -275,6 +359,7 @@ class Client115:
             user_key = credential_result.get('user_key', '')
             credential_source = credential_result.get('credential_source', 'upload_key')
             last_credential_error = credential_result.get('last_credential_error') or {'error': 'unknown credential error'}
+            credential_warning = None
 
             if not user_key:
                 errno = last_credential_error.get('errno') if isinstance(last_credential_error, dict) else ''
@@ -288,14 +373,9 @@ class Client115:
                         'errno': errno,
                         'response': last_credential_error,
                     }
-                return {
-                    'success': False,
-                    'message': f"获取上传凭证失败: {raw_error or '未知错误'}",
-                    'can_transfer': False,
-                    'error': 'GET_USERKEY_FAILED',
-                    'errno': errno,
-                    'response': last_credential_error,
-                }
+                credential_warning = raw_error or '未知错误'
+                credential_source = 'none'
+                print(f"[步骤1-继续] 上传凭证不可用，继续尝试无凭证 upload_init: {credential_warning}")
 
             # ======== 步骤2：初始化上传（只判断是否可秒传，不直接上传） ========
             print(f"\n[步骤2] 初始化上传（凭证来源: {credential_source}）...")
@@ -338,6 +418,7 @@ class Client115:
                     'transferred': True,
                     'pickcode': pickcode,
                     'file_id': file_id,
+                    'credential_warning': credential_warning,
                     'response': init_result
                 }
 
@@ -348,6 +429,7 @@ class Client115:
                     'message': '文件不存在于115服务器，需要真实上传',
                     'can_transfer': False,
                     'need_upload': True,
+                    'credential_warning': credential_warning,
                     'response': init_result,
                 }
 
@@ -368,6 +450,8 @@ class Client115:
                 'can_transfer': False,
                 'error': status_msg or 'UPLOAD_INIT_FAILED',
                 'errno': errno,
+                'credential_warning': credential_warning,
+                'credential_error': last_credential_error if credential_warning else None,
                 'response': init_result
             }
             
@@ -423,6 +507,7 @@ class Client115:
             user_key = credential_result.get('user_key', '')
             credential_source = credential_result.get('credential_source', 'upload_key')
             last_credential_error = credential_result.get('last_credential_error') or {'error': 'unknown credential error'}
+            credential_warning = None
 
             if not user_key:
                 errno = last_credential_error.get('errno') if isinstance(last_credential_error, dict) else ''
@@ -436,14 +521,8 @@ class Client115:
                         'credential_source': credential_source,
                         'credential_response': last_credential_error,
                     }
-                return {
-                    'success': False,
-                    'message': f"获取上传凭证失败: {raw_error or '未知错误'}",
-                    'error': 'GET_USERKEY_FAILED',
-                    'errno': errno,
-                    'credential_source': credential_source,
-                    'credential_response': last_credential_error,
-                }
+                credential_warning = raw_error or '未知错误'
+                credential_source = 'none'
 
             init_result = self._run_upload_init_with_credentials(
                 file_name='codex-upload-chain-probe.txt',
@@ -465,6 +544,7 @@ class Client115:
                     'success': True,
                     'message': msg,
                     'credential_source': credential_source,
+                    'credential_warning': credential_warning,
                     'init_status': status,
                     'reuse': bool(init_result.get('reuse')),
                     'target': target_value,
@@ -479,6 +559,8 @@ class Client115:
                 'error': 'UPLOAD_INIT_FAILED',
                 'errno': errno,
                 'credential_source': credential_source,
+                'credential_warning': credential_warning,
+                'credential_response': last_credential_error if credential_warning else None,
                 'target': target_value,
                 'response': init_result,
             }
@@ -528,7 +610,8 @@ class Client115:
             print(f"[执行] 调用 p115client.fs_copy({file_id}, {target_cid})")
             
             # 使用p115client的fs_copy方法（不是fs_copy_app）
-            result = self.p115_client.fs_copy(file_id, target_cid)
+            with _P115SerializedOperation("fs_copy"):
+                result = self.p115_client.fs_copy(file_id, target_cid)
             
             print(f"[复制结果] {result}")
             
@@ -545,7 +628,8 @@ class Client115:
                         
                         # fs_copy后，file_id仍然有效（指向目标文件夹中的新副本）
                         # 调用fs_rename重命名：payload参数需要是tuple (file_id, new_name)
-                        rename_result = self.p115_client.fs_rename((file_id, file_name))
+                        with _P115SerializedOperation("fs_rename"):
+                            rename_result = self.p115_client.fs_rename((file_id, file_name))
                         print(f"[重命名结果] {rename_result}")
                         
                         if rename_result.get('state') == True:
@@ -699,13 +783,14 @@ class Client115:
         items = []
         if not selected_ids:
             try:
-                snap_resp = self.p115_client.share_snap({
-                    'share_code': share_code,
-                    'receive_code': receive_code,
-                    'cid': 0,
-                    'limit': list_limit,
-                    'offset': 0,
-                })
+                with _P115SerializedOperation("share_snap"):
+                    snap_resp = self.p115_client.share_snap({
+                        'share_code': share_code,
+                        'receive_code': receive_code,
+                        'cid': 0,
+                        'limit': list_limit,
+                        'offset': 0,
+                    })
                 items = self._extract_share_items(snap_resp)
             except Exception as e:
                 return {
@@ -743,7 +828,8 @@ class Client115:
             }
             if target_cid:
                 recv_payload['cid'] = target_cid
-            resp = self.p115_client.share_receive(recv_payload)
+            with _P115SerializedOperation("share_receive"):
+                resp = self.p115_client.share_receive(recv_payload)
             if isinstance(resp, dict) and resp.get('state', True):
                 return {
                     'success': True,
@@ -766,6 +852,66 @@ class Client115:
                 'success': False,
                 'message': f'转存失败: {e}',
                 'error': 'SHARE_RECEIVE_EXCEPTION'
+            }
+
+    def receive_offline_link(self, link: str, target_cid: str = "") -> Dict[str, Any]:
+        """Add an offline download task for ed2k/magnet/http links."""
+        if not self.p115_client:
+            return {
+                'success': False,
+                'message': 'p115client未初始化，无法添加离线任务',
+                'error': 'P115CLIENT_NOT_AVAILABLE'
+            }
+
+        url = str(link or "").strip()
+        if not url:
+            return {
+                'success': False,
+                'message': '离线链接为空',
+                'error': 'EMPTY_OFFLINE_LINK'
+            }
+
+        payload = {'url': url}
+        if target_cid:
+            payload['wp_path_id'] = str(target_cid).replace('U_1_', '').strip()
+
+        method = getattr(self.p115_client, 'offline_add_url', None)
+        method_name = 'offline_add_url'
+        if method is None:
+            method = getattr(self.p115_client, 'offline_add_urls', None)
+            method_name = 'offline_add_urls'
+        if method is None:
+            return {
+                'success': False,
+                'message': '当前 p115client 不支持离线任务接口 offline_add_url/offline_add_urls',
+                'error': 'P115CLIENT_OFFLINE_NOT_AVAILABLE'
+            }
+
+        try:
+            with _P115SerializedOperation(method_name):
+                resp = method(payload)
+            if isinstance(resp, dict):
+                state = resp.get('state')
+                errno = resp.get('errno')
+                if state is False or (errno not in (None, 0, "0")):
+                    return {
+                        'success': False,
+                        'message': resp.get('error') or resp.get('message') or f'离线任务添加失败: {resp}',
+                        'error': 'OFFLINE_ADD_FAILED',
+                        'response': resp,
+                    }
+            return {
+                'success': True,
+                'message': '✅ 离线任务已添加',
+                'response': resp,
+                'link': url,
+                'target_cid': target_cid,
+            }
+        except Exception as e:
+            return {
+                'success': False,
+                'message': f'离线任务添加失败: {e}',
+                'error': 'OFFLINE_ADD_EXCEPTION'
             }
 
     def check_file_exists_legacy(self, file_sha1: str, file_size: int, file_name: str) -> Dict[str, Any]:

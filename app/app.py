@@ -59,7 +59,7 @@ app.secret_key = "tg-file-monitor-v0.4.6-rapid-upload-key"
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
-VERSION = "0.6.12"
+VERSION = "0.6.36"
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
@@ -260,6 +260,11 @@ def _default_emby_gap_fill_config() -> dict:
         "delete_access_token": "",
         "delete_user_id": "",
         "delete_user_name": "",
+        # Duplicate/media-version scan controls (0 = unlimited, use built-in protection cap).
+        "duplicate_scan_max_items": 0,
+        "duplicate_scan_max_scan_seconds": 0,
+        "duplicate_scan_max_enrich_items": 0,
+        "duplicate_scan_enrich_timeout_seconds": 0,
         "duplicate_source_rules": [
             {"label": "115", "path": "/CloudNAS/115open/"},
             {"label": "123", "path": "/CloudNAS/123云盘/"},
@@ -6046,9 +6051,11 @@ def _sort_hdhive_resources(resources: list, *, resolution_preference: str = "") 
         official = bool(item.get("is_official", False))
         resolution_match = _resource_match_resolution(item, resolution_preference) if resolution_preference else None
         resolution_rank = 0 if resolution_match is True else (1 if resolution_match is None else 2)
+        pack_rank = _pansou_pack_sort_key(item)
         return (
             0 if unlocked else 1,
             resolution_rank,
+            *pack_rank,
             0 if official else 1,
             points if points is not None else 999999,
         )
@@ -6199,6 +6206,28 @@ def _resource_title(item: dict) -> str:
         if text:
             return text
     return ""
+
+
+def _resource_source_label(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    provider = str(item.get("provider") or item.get("_provider") or "").strip().lower()
+    source_marker = str(item.get("_source") or "").strip().lower()
+    source = _resource_display_text(
+        item.get("source")
+        or item.get("source_title")
+        or item.get("channel")
+        or item.get("plugin"),
+        max_len=80,
+    )
+    source_norm = source.strip().lower()
+    if provider == "pansou" or source_marker == "pansou":
+        if source and source_norm not in {"pansou", "pan sou"}:
+            return f"PanSou / {source}"
+        return "PanSou"
+    if provider == "hdhive" or source_marker in {"hdhive", "hdhive_site", "tmdb", "keyword", "open_api"}:
+        return "影巢"
+    return source
 
 
 def _resource_query_match_score(item: dict, query_texts: list) -> int:
@@ -6369,6 +6398,7 @@ def _extract_pansou_115_urls_from_text(text: str) -> list:
     for chunk in normalized_chunks:
         for match in pattern.finditer(chunk):
             url = html.unescape(unquote(match.group(0))).strip().rstrip(".,;，。；)")
+            url = re.split(r"\s+", url, maxsplit=1)[0].strip()
             if not _is_115_url(url):
                 continue
             if url in seen:
@@ -6414,6 +6444,172 @@ def _pansou_detail_page_candidates(base_url: str, html_text: str) -> list:
     return candidates[:8]
 
 
+def _pansou_plain_text_from_html(html_text: str) -> str:
+    text = str(html_text or "")
+    if not text:
+        return ""
+    text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
+    text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+    text = re.sub(r"(?i)</(?:p|div|h[1-6]|li|tr)>", "\n", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(unquote(text))
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def _pansou_query_match_terms(keyword: str) -> list:
+    raw = str(keyword or "").strip()
+    terms = []
+
+    def _add(value: str) -> None:
+        value = str(value or "").strip()
+        value = re.sub(r"\s+", " ", value)
+        norm = _normalize_title_for_match(value)
+        if len(norm) < 2:
+            return
+        if norm not in {_normalize_title_for_match(item) for item in terms}:
+            terms.append(value)
+
+    _add(raw)
+    without_year = re.sub(r"[\(\[【]?\b(?:19|20)\d{2}\b[\)\]】]?", " ", raw)
+    _add(without_year)
+    without_media_type = re.sub(r"\b(?:movie|tv|film|drama)\b|电影|电视剧|剧集|综艺|动漫", " ", without_year, flags=re.IGNORECASE)
+    _add(without_media_type)
+    without_season = re.sub(r"\bS(?:eason)?\s*\d{1,2}\b|第\s*[一二三四五六七八九十百零两0-9]{1,3}\s*季", " ", without_media_type, flags=re.IGNORECASE)
+    _add(without_season)
+    return sorted(terms, key=lambda item: len(_normalize_title_for_match(item)), reverse=True)
+
+
+def _pansou_text_matches_keyword(text: str, keyword: str) -> bool:
+    body_norm = _normalize_title_for_match(_pansou_plain_text_from_html(text))
+    if not body_norm:
+        return False
+    for term in _pansou_query_match_terms(keyword):
+        norm = _normalize_title_for_match(term)
+        if norm and norm in body_norm:
+            return True
+    return False
+
+
+def _pansou_telegram_public_message_blocks(html_text: str) -> list:
+    text = str(html_text or "")
+    starts = [match.start() for match in re.finditer(r'<div\s+class="tgme_widget_message_wrap\b', text, re.IGNORECASE)]
+    if not starts:
+        return []
+    starts.append(len(text))
+    return [text[starts[idx]:starts[idx + 1]] for idx in range(len(starts) - 1)]
+
+
+def _pansou_clean_detail_title(text: str, fallback: str = "") -> str:
+    raw = html.unescape(unquote(str(text or ""))).strip()
+    raw = re.sub(r"\s+", " ", raw)
+    raw = re.sub(r"\s*[-_]+\s*", " ", raw)
+    raw = raw.strip(" -_/\t\r\n")
+    if not raw:
+        return str(fallback or "").strip()
+    return raw[:220]
+
+
+def _pansou_detail_title_from_url(url: str, fallback: str = "") -> str:
+    text = str(url or "").strip()
+    if not text:
+        return str(fallback or "").strip()
+    text = text.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    slug = text.rsplit("/", 1)[-1] if "/" in text else text
+    return _pansou_clean_detail_title(slug, fallback=fallback)
+
+
+def _pansou_detail_title_from_html(html_text: str, fallback: str = "") -> str:
+    text = str(html_text or "")
+    for pattern in (
+        r"(?is)<h1\b[^>]*>(.*?)</h1>",
+        r"(?is)<title\b[^>]*>(.*?)</title>",
+        r"(?is)<meta\b[^>]*(?:property|name)=[\"'](?:og:title|twitter:title|title)[\"'][^>]*content=[\"']([^\"']+)[\"']",
+    ):
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        title = _pansou_clean_detail_title(re.sub(r"<[^>]+>", " ", match.group(1) or ""), fallback="")
+        if title:
+            return title
+    return _pansou_detail_title_from_url(fallback, fallback=fallback) if fallback else ""
+
+
+def _pansou_cached_detail_title(url: str) -> str:
+    key = str(url or "").strip()
+    if not key:
+        return ""
+    with _PANSOU_NESTED_115_CACHE_LOCK:
+        cached = _PANSOU_NESTED_115_CACHE.get(key)
+        if not isinstance(cached, dict):
+            return ""
+        if (time.time() - float(cached.get("ts") or 0)) >= _PANSOU_NESTED_115_CACHE_TTL_SECONDS:
+            return ""
+        return str(cached.get("title") or "").strip()
+
+
+def _pansou_pack_sort_key_from_text(text: str) -> tuple:
+    blob = _pansou_clean_detail_title(text)
+    compact = re.sub(r"\s+", "", blob).lower()
+    complete = bool(
+        re.search(r"(?:全|全集|完结|已完结)\d{1,3}集", compact)
+        or re.search(r"(?:全集|完结|已完结)", compact)
+    )
+    updating = bool(re.search(r"更新(?:至|到)?\d{1,3}", compact) or re.search(r"更新\d{1,3}", compact))
+    episode_score = 0
+    for pattern in (
+        r"全(\d{1,3})集",
+        r"更新(?:至|到)?(\d{1,3})集",
+        r"更新(\d{1,3})(?:至|到)(\d{1,3})集",
+        r"(\d{1,3})[\/／](\d{1,3})集",
+    ):
+        for match in re.finditer(pattern, compact):
+            nums = []
+            for group in match.groups():
+                try:
+                    nums.append(int(group))
+                except Exception:
+                    pass
+            if nums:
+                episode_score = max(episode_score, max(nums))
+    quality = 0
+    if "4k" in compact:
+        quality -= 2
+    if "hdr" in compact:
+        quality -= 1
+    if "60帧" in compact or "60fps" in compact:
+        quality -= 1
+    size_score = 0
+    for match in re.finditer(r"(\d+(?:\.\d+)?)\s*(t|tb|g|gb)\b", blob, re.IGNORECASE):
+        try:
+            value = float(match.group(1))
+        except Exception:
+            continue
+        unit = match.group(2).lower()
+        if unit in ("t", "tb"):
+            value *= 1024
+        size_score = max(size_score, int(value * 100))
+    return (
+        0 if complete else 1,
+        1 if updating else 0,
+        -episode_score,
+        quality,
+        -size_score,
+        compact,
+    )
+
+
+def _pansou_pack_sort_key(item) -> tuple:
+    if isinstance(item, dict):
+        text = " ".join(
+            str(item.get(key) or "")
+            for key in ("title", "resource_title", "release_name", "description", "full_url", "url")
+        )
+    else:
+        text = str(item or "")
+    return _pansou_pack_sort_key_from_text(text)
+
+
 def _pansou_iter_strings(value, *, max_items: int = 200) -> list:
     found = []
 
@@ -6451,6 +6647,7 @@ def _pansou_extract_urls_from_obj(value) -> list:
     for text in _pansou_iter_strings(value):
         for match in pattern.finditer(str(text or "")):
             url = html.unescape(unquote(match.group(0))).strip().rstrip(".,;，。；)")
+            url = re.split(r"\s+", url, maxsplit=1)[0].strip()
             if url and url not in seen:
                 seen.add(url)
                 urls.append(url)
@@ -6649,11 +6846,16 @@ def _search_telegram_resource_button_urls(peer: str, keyword: str, *, limit: int
     return urls[:8]
 
 
-def _search_telegram_public_resource_button_urls(peer: str, keyword: str, *, timeout: int = 12) -> list:
+def _search_telegram_public_resource_button_urls(peer: str, keyword: str, *, timeout: int = 12, max_results: int = 24) -> list:
     peer = str(peer or "").strip().lstrip("@")
     keyword = str(keyword or "").strip()
     if not peer or not keyword:
         return []
+    try:
+        max_results = int(max_results or 24)
+    except Exception:
+        max_results = 24
+    max_results = max(1, min(max_results, 40))
     url = f"https://t.me/s/{quote(peer, safe='')}?q={quote_plus(keyword)}"
     try:
         resp = _requests_get(
@@ -6671,20 +6873,27 @@ def _search_telegram_public_resource_button_urls(peer: str, keyword: str, *, tim
     if not getattr(resp, "ok", False):
         return []
     text = getattr(resp, "text", "") or ""
-    candidates = _pansou_detail_page_candidates(getattr(resp, "url", url) or url, text)
     # Telegram public search may include the channel header and unrelated buttons.
     # Keep resource/detail links and let the next resolver verify whether they
-    # actually contain a 115 share.
+    # actually contain a 115 share.  Do not require strict title matching here:
+    # Lsp115 messages and detail pages often use aliases, punctuation variants,
+    # or only put the final title on the detail page.
     result = []
     seen = set()
-    for candidate in candidates:
-        if candidate in seen:
-            continue
-        lower = candidate.lower()
-        if _is_115_url(candidate) or "telegra.ph" in lower or "graph.org" in lower or "t.me/" in lower:
-            seen.add(candidate)
-            result.append(candidate)
-    return result[:8]
+    blocks = _pansou_telegram_public_message_blocks(text)
+    search_blocks = [block for block in blocks if _pansou_text_matches_keyword(block, keyword)]
+    if not search_blocks:
+        search_blocks = [text]
+    for block in search_blocks:
+        for candidate in _pansou_detail_page_candidates(getattr(resp, "url", url) or url, block):
+            if candidate in seen:
+                continue
+            lower = candidate.lower()
+            if _is_115_url(candidate) or "telegra.ph" in lower or "graph.org" in lower:
+                seen.add(candidate)
+                result.append(candidate)
+    result.sort(key=lambda item: _pansou_pack_sort_key_from_text(_pansou_detail_title_from_url(item, fallback=keyword)))
+    return result[:max_results]
 
 
 def _pansou_build_resource_from_url(
@@ -6701,7 +6910,10 @@ def _pansou_build_resource_from_url(
         sep = "&" if "?" in full_url else "?"
         full_url = f"{full_url}{sep}password={quote_plus(password)}"
     norm_cloud = "115" if _is_115_url(full_url) else ""
-    title_text = str(title or "").strip() or f"PanSou {norm_cloud or '资源'}"
+    detail_title = ""
+    if source_url and not _is_115_url(source_url):
+        detail_title = _pansou_cached_detail_title(source_url) or _pansou_detail_title_from_url(source_url, fallback="")
+    title_text = str(title or "").strip() or detail_title or f"PanSou {norm_cloud or '资源'}"
     return {
         "title": title_text,
         "resource_title": title_text,
@@ -6724,13 +6936,60 @@ def _pansou_build_resource_from_url(
     }
 
 
-def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10) -> list:
+def _sort_pansou_resources(resources: list, keyword: str, cloud_types: list) -> list:
+    if not resources:
+        return []
+    query_terms = _pansou_query_match_terms(keyword) or [keyword]
+    preferred_clouds = [_normalize_pansou_cloud_type(item) for item in (cloud_types or []) if _normalize_pansou_cloud_type(item)]
+    if not preferred_clouds:
+        preferred_clouds = ["115", "123", "quark", "uc", "aliyun", "baidu", "tianyi", "xunlei"]
+
+    def _cloud_rank(item: dict) -> int:
+        storage = _normalize_pansou_cloud_type(item.get("storage_type") or item.get("type") or "")
+        full_url = _build_hdhive_full_url(item)
+        if full_url:
+            if _is_115_url(full_url):
+                storage = "115"
+            elif _is_123_url(full_url):
+                storage = "123"
+        if storage in preferred_clouds:
+            return preferred_clouds.index(storage)
+        return len(preferred_clouds) + (0 if not storage else 1)
+
+    def _source_rank(item: dict) -> int:
+        source_blob = " ".join(str(item.get(key) or "") for key in ("source", "description", "release_name", "title"))
+        lower = source_blob.lower()
+        if "lsp115" in lower:
+            return 0
+        if "115" in lower:
+            return 1
+        return 2
+
+    def _score(item: dict):
+        full_url = _build_hdhive_full_url(item)
+        query_score = _resource_query_match_score(item, query_terms)
+        title_key = _normalize_title_for_match(_resource_title(item))
+        return (
+            -query_score,
+            _cloud_rank(item),
+            _source_rank(item),
+            *_pansou_pack_sort_key(item),
+            0 if full_url and _is_115_url(full_url) else 1,
+            title_key,
+            full_url,
+        )
+
+    return sorted([item for item in resources if isinstance(item, dict)], key=_score)
+
+
+def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_title: str = "") -> list:
     target = str(url or "").strip()
     if not target.startswith(("http://", "https://")):
         return []
+    cache_key = target
     now = time.time()
     with _PANSOU_NESTED_115_CACHE_LOCK:
-        cached = _PANSOU_NESTED_115_CACHE.get(target)
+        cached = _PANSOU_NESTED_115_CACHE.get(cache_key)
         if cached and (now - float(cached.get("ts") or 0)) < _PANSOU_NESTED_115_CACHE_TTL_SECONDS:
             return list(cached.get("urls") or [])
 
@@ -6761,6 +7020,7 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10) -> list:
     if resp is not None:
         _remember(getattr(resp, "url", ""))
         text = getattr(resp, "text", "") or ""
+        detail_title = _pansou_detail_title_from_html(text, fallback=target)
         for found in _extract_pansou_115_urls_from_text(text):
             _remember(found)
         if not urls:
@@ -6779,13 +7039,16 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10) -> list:
                 except Exception:
                     continue
                 _remember(getattr(nested, "url", ""))
-                for found in _extract_pansou_115_urls_from_text(getattr(nested, "text", "") or ""):
+                nested_text = getattr(nested, "text", "") or ""
+                for found in _extract_pansou_115_urls_from_text(nested_text):
                     _remember(found)
                 if urls:
                     break
+    else:
+        detail_title = _pansou_detail_title_from_url(target)
 
     with _PANSOU_NESTED_115_CACHE_LOCK:
-        _PANSOU_NESTED_115_CACHE[target] = {"ts": now, "urls": list(urls)}
+        _PANSOU_NESTED_115_CACHE[cache_key] = {"ts": now, "urls": list(urls), "title": detail_title}
         if len(_PANSOU_NESTED_115_CACHE) > 256:
             oldest = sorted(
                 _PANSOU_NESTED_115_CACHE.items(),
@@ -6917,7 +7180,7 @@ def _pansou_search_resources(
             for button_url in _search_telegram_resource_button_urls("Lsp115", search_keyword, limit=8):
                 if button_url not in raw_urls:
                     raw_urls.append(button_url)
-            for button_url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword):
+            for button_url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword, max_results=24):
                 if button_url not in raw_urls:
                     raw_urls.append(button_url)
         raw_urls = [
@@ -6947,7 +7210,7 @@ def _pansou_search_resources(
             )
             candidate_urls = [url]
             if should_expand_nested_115:
-                nested_urls = _resolve_pansou_nested_115_urls(url)
+                nested_urls = _resolve_pansou_nested_115_urls(url, expected_title=note or source_title or kw)
                 if nested_urls:
                     candidate_urls = nested_urls
                     current_cloud = "115"
@@ -6961,7 +7224,10 @@ def _pansou_search_resources(
                 if key in seen:
                     continue
                 seen.add(key)
-                title_text = note or source_title or f"PanSou {current_cloud or '资源'}"
+                detail_title = ""
+                if url and not _is_115_url(url):
+                    detail_title = _pansou_cached_detail_title(url) or _pansou_detail_title_from_url(url, fallback="")
+                title_text = detail_title or note or source_title or f"PanSou {current_cloud or '资源'}"
                 resources.append({
                     "title": title_text,
                     "resource_title": title_text,
@@ -7014,17 +7280,22 @@ def _pansou_search_resources(
                     break
 
     has_requested_115 = "115" in normalized_cloud_types or not normalized_cloud_types
-    has_115_resource = any(_is_115_url(_build_hdhive_full_url(item)) for item in resources if isinstance(item, dict))
-    if has_requested_115 and not has_115_resource:
+    lsp115_channel_enabled = (
+        not parsed_channels
+        or any(str(item or "").strip().lstrip("@").lower() == "lsp115" for item in parsed_channels)
+    )
+    if has_requested_115 and lsp115_channel_enabled:
         public_urls = []
         for search_keyword in [kw, re.sub(r"\s+S\d{1,2}\b", "", kw, flags=re.IGNORECASE).strip()]:
             if not search_keyword:
                 continue
-            for url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword):
+            for url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword, max_results=24):
                 if url not in public_urls:
                     public_urls.append(url)
-        for detail_url in public_urls[:8]:
-            nested_urls = [detail_url] if _is_115_url(detail_url) else _resolve_pansou_nested_115_urls(detail_url)
+        public_urls.sort(key=lambda item: _pansou_pack_sort_key_from_text(_pansou_detail_title_from_url(item, fallback=kw)))
+        for detail_url in public_urls[:24]:
+            nested_urls = [detail_url] if _is_115_url(detail_url) else _resolve_pansou_nested_115_urls(detail_url, expected_title=kw)
+            resource_title = _pansou_cached_detail_title(detail_url) or _pansou_detail_title_from_url(detail_url, fallback=kw)
             for nested_url in nested_urls:
                 if not _is_115_url(nested_url):
                     continue
@@ -7035,12 +7306,12 @@ def _pansou_search_resources(
                 resources.append(_pansou_build_resource_from_url(
                     url=nested_url,
                     source_url=detail_url,
-                    title=kw,
+                    title=resource_title,
                     source="Lsp115",
                 ))
         if public_urls:
             _append_self_service_log([
-                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] pansou lsp115 public fallback keyword={kw} detail_urls={len(public_urls)} total_resources={len(resources)}"
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] pansou lsp115 public supplement keyword={kw} detail_urls={len(public_urls)} total_resources={len(resources)}"
             ])
 
     if not resources:
@@ -7048,6 +7319,14 @@ def _pansou_search_resources(
         if type_label:
             return [], f"PanSou 未返回 {type_label} 资源（当前已按网盘类型过滤）"
         return [], "PanSou 未返回可解析资源链接"
+
+    matched_resources = [
+        item for item in resources
+        if isinstance(item, dict) and _resource_query_match_score(item, _pansou_query_match_terms(kw) or [kw]) > 0
+    ]
+    if matched_resources:
+        resources = matched_resources
+    resources = _sort_pansou_resources(resources, kw, normalized_cloud_types)
 
     return resources[:max(max_results * 4, max_results, 20)], ""
 
@@ -7174,9 +7453,17 @@ def _build_self_service_interactive_resources(
         if not isinstance(raw_item, dict):
             continue
         base_item = dict(raw_item)
+        item_provider = str(base_item.get("provider") or base_item.get("_provider") or "").strip().lower()
+        item_source = str(base_item.get("_source") or "").strip().lower()
+        is_pansou_item = item_provider == "pansou" or item_source == "pansou"
         slug = str(base_item.get("slug") or "").strip()
         title = _resource_title(base_item)
-        uniq_key = slug or f"{index}:{title}"
+        full_url_for_key = _build_hdhive_full_url(base_item)
+        uniq_key = (
+            f"pansou:{full_url_for_key}"
+            if is_pansou_item and full_url_for_key
+            else (slug or full_url_for_key or f"{index}:{title}")
+        )
         if uniq_key in seen:
             continue
         seen.add(uniq_key)
@@ -7226,6 +7513,7 @@ def _build_self_service_interactive_resources(
             max_items=6,
             max_len=420,
         ) or description
+        source_label = _resource_source_label(merged)
         season_match = _resource_match_seasons(merged, requested_seasons) if requested_seasons else None
         resolution_match = _resource_match_resolution(merged, resolution_preference) if resolution_preference else None
         is_dolby = _resource_is_dolby(merged)
@@ -7235,6 +7523,7 @@ def _build_self_service_interactive_resources(
         detail = _build_self_service_detail([
             f"状态: {'已拥有/已解锁' if unlocked else (f'{points} 积分' if points is not None else '积分未知')}",
             f"官方: {'是' if official else '否'}",
+            f"来源: {source_label}" if source_label else "",
             f"网盘: {_storage_guess_label(storage_guess)}",
             f"分辨率: {resolution_text}" if resolution_text else "",
             f"标签: {tags_text}" if tags_text else "",
@@ -7264,6 +7553,7 @@ def _build_self_service_interactive_resources(
             "is_dolby": is_dolby,
             "storage_guess": storage_guess,
             "storage_guess_label": _storage_guess_label(storage_guess),
+            "source_label": source_label,
             "full_url": full_url,
             "last_action_status": "",
             "last_action_note": "",
@@ -7375,6 +7665,14 @@ def _build_115_transfer_payload(config: dict) -> dict:
         "115_cookie": _get_115_cookie(config),
         "115_target_cid": _get_115_target_cid(config),
     }
+
+
+def _build_emby_gap_self_service_queries(title: str, year: str = "") -> tuple[str, str]:
+    clean_title = str(title or "").strip()
+    clean_year = str(year or "").strip()
+    query = " ".join(part for part in (clean_title, clean_year, "电视剧") if part)
+    pansou_query = " ".join(part for part in (clean_title, clean_year) if part)
+    return query, pansou_query
 
 
 def _get_self_service_runtime(config: dict) -> dict:
@@ -7854,10 +8152,15 @@ def _submit_self_service_request(
     if request_type:
         query_parts.append(request_type)
     query = " ".join([p for p in query_parts if p])
+    pansou_query_parts = [title]
+    if request_year:
+        pansou_query_parts.append(request_year)
+    pansou_query = " ".join([p for p in pansou_query_parts if p])
 
     request_id = uuid.uuid4().hex
     payload = {
         "query": query,
+        "pansou_query": pansou_query,
         "title": title,
         "targets": runtime.get("targets") or [],
         "notify_targets": runtime.get("effective_targets") or [],
@@ -7948,13 +8251,32 @@ def _try_115_share_transfer(real_url: str, payload: dict) -> tuple[bool, str]:
         client = Client115(cookie=cookie)
     except Exception as e:
         return False, f"client_init:{e}"
+
+    timeout_seconds = 90
     try:
-        result = client.receive_share_link(real_url, target_cid=target_cid, accept_all=True)
+        raw_timeout = payload.get("115_transfer_timeout_seconds") or payload.get("transfer_115_timeout_seconds")
+        if raw_timeout:
+            timeout_seconds = max(20, min(300, int(raw_timeout)))
+    except Exception:
+        timeout_seconds = 90
+
+    def _receive_once():
+        return client.receive_share_link(real_url, target_cid=target_cid, accept_all=True)
+
+    try:
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(_receive_once)
+        try:
+            result = future.result(timeout=timeout_seconds)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
         if isinstance(result, dict) and result.get("success"):
             return True, "transfer_ok"
         if isinstance(result, dict):
             return False, result.get("message") or "transfer_failed"
         return False, "transfer_failed"
+    except FuturesTimeoutError:
+        return False, f"115 转存超时（{timeout_seconds}秒），链接已解析，可稍后重试或手动转存"
     except Exception as e:
         return False, str(e)
 
@@ -9193,6 +9515,26 @@ def _run_self_service_request(payload: dict) -> None:
             _set_self_service_result(request_id, status, msg, detail, extras=result_extras_base)
         _self_service_notify_result(target_ids, success, detail=detail, resolved=resolved)
 
+    def _try_interactive_fallback(reason: str = "") -> bool:
+        if advanced_mode or not bool(payload.get("allow_interactive_fallback")):
+            return False
+        if not (use_open_api or wants_pansou_provider):
+            return False
+        fallback_payload = dict(payload)
+        fallback_payload["advanced_mode"] = True
+        fallback_payload["allow_interactive_fallback"] = False
+        fallback_note = str(fallback_payload.get("note") or "").strip()
+        reason_text = str(reason or "").strip()
+        marker = "interactive_fallback"
+        if reason_text:
+            marker = f"{marker}:{reason_text}"
+        fallback_payload["note"] = f"{fallback_note}; {marker}" if fallback_note else marker
+        _append_self_service_log([
+            f"[{ts}] [INFO] fallback_to_interactive query={query} reason={reason_text or '-'}"
+        ])
+        _run_self_service_request(fallback_payload)
+        return True
+
     if not wants_hdhive_provider:
         use_open_api = False
     if use_open_api and direct_url and not allow_open_api_direct:
@@ -9275,9 +9617,10 @@ def _run_self_service_request(payload: dict) -> None:
             return [], "PanSou 未启用"
         pansou_base_url = str(payload.get("pansou_base_url") or "").strip().rstrip("/")
         cloud_types = _pansou_cloud_types_for_storage(payload.get("pansou_cloud_types") or [], storage_mode)
+        pansou_keyword = str(payload.get("pansou_query") or "").strip() or title_for_search or title or query
         return _pansou_search_resources(
             base_url=pansou_base_url,
-            keyword=query or title or title_for_search,
+            keyword=pansou_keyword,
             max_results=max(search_fetch_limit, max_results),
             auth_token=str(payload.get("pansou_auth_token") or "").strip(),
             cloud_types=cloud_types,
@@ -9311,11 +9654,15 @@ def _run_self_service_request(payload: dict) -> None:
             matched = [item for item in resource_items if _resource_match_resolution(item, resolution_preference)]
             if matched:
                 resource_items = matched
-        if provider_key == "pansou" and storage_mode in ("115", "115_123"):
+        if storage_mode in ("115", "115_123"):
             expanded_items = []
             expanded_seen = set()
             expand_count = 0
             for item in resource_items:
+                item_provider = str(item.get("provider") or "").strip().lower()
+                item_source = str(item.get("_source") or "").strip().lower()
+                if provider_key != "pansou" and item_provider != "pansou" and item_source != "pansou":
+                    continue
                 full_url = _build_hdhive_full_url(item)
                 if (
                     full_url
@@ -9323,7 +9670,7 @@ def _run_self_service_request(payload: dict) -> None:
                     and not _is_115_url(full_url)
                     and expand_count < 8
                 ):
-                    nested_urls = _resolve_pansou_nested_115_urls(full_url)
+                    nested_urls = _resolve_pansou_nested_115_urls(full_url, expected_title=_resource_title(item) or title or query)
                     expand_count += 1
                     for nested_url in nested_urls:
                         if not _is_115_url(nested_url) or nested_url in expanded_seen:
@@ -9512,6 +9859,8 @@ def _run_self_service_request(payload: dict) -> None:
         if resource_provider == "pansou":
             if _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
                 return
+            if pansou_resources and _try_interactive_fallback("pansou_candidates_not_auto_usable"):
+                return
             if pansou_resources and not pansou_error:
                 filter_notes = []
                 if storage_label != "不限":
@@ -9533,6 +9882,24 @@ def _run_self_service_request(payload: dict) -> None:
                 f"分辨率: {resolution_label}" if resolution_preference else "",
             ], max_lines=10)
             _record_result(False, detail=detail, resolved=False)
+            return
+        if advanced_mode and not use_open_api:
+            if _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
+                return
+            fallback_lines = [
+                f"片名: {title}" if title else "",
+                "模式: 高级交互",
+                f"网盘: {storage_label}" if storage_label != "不限" else "",
+                "来源: PanSou 搜索",
+                f"说明: {pansou_error}" if pansou_error else "说明: PanSou 未找到可展示候选",
+            ]
+            if wants_hdhive_provider:
+                fallback_lines.append("说明: 影巢 Cookie 解析不能生成高级候选列表；如需影巢候选请启用 Open API，或关闭高级交互走自动解析")
+            detail = _build_self_service_detail(fallback_lines, max_lines=10)
+            _record_result(False, detail=detail, resolved=False)
+            _append_self_service_log([
+                f"[{ts}] [WARN] interactive all cookie mode no pansou resources query={query} error={pansou_error[:160] if pansou_error else '-'}"
+            ])
             return
 
     if use_open_api:
@@ -9708,16 +10075,28 @@ def _run_self_service_request(payload: dict) -> None:
             if not isinstance(raw_item, dict):
                 return
             item = dict(raw_item)
-            slug = _normalize_hdhive_test_slug(
-                item.get("slug")
-                or item.get("resource_slug")
-                or item.get("url")
-                or item.get("full_url")
-                or ""
-            )
-            if slug:
+            provider = str(meta.get("provider") or item.get("provider") or item.get("_provider") or "").strip().lower()
+            source_marker = str(meta.get("_source") or item.get("_source") or "").strip().lower()
+            is_pansou_item = provider == "pansou" or source_marker == "pansou"
+            full_url = _build_hdhive_full_url(item)
+            slug = ""
+            if not is_pansou_item:
+                slug = _normalize_hdhive_test_slug(
+                    item.get("slug")
+                    or item.get("resource_slug")
+                    or item.get("url")
+                    or item.get("full_url")
+                    or ""
+                )
+            elif item.get("slug"):
+                slug = str(item.get("slug") or "").strip()
+            if slug and not is_pansou_item:
                 item["slug"] = slug
-            key = slug or str(item.get("full_url") or item.get("url") or "").strip() or _normalize_title_for_match(_resource_title(item))
+            key = (
+                f"pansou:{full_url or str(item.get('url') or '').strip() or _normalize_title_for_match(_resource_title(item))}"
+                if is_pansou_item
+                else (slug or full_url or str(item.get("url") or "").strip() or _normalize_title_for_match(_resource_title(item)))
+            )
             if not key or key in seen_resource_keys:
                 return
             seen_resource_keys.add(key)
@@ -9725,9 +10104,11 @@ def _run_self_service_request(payload: dict) -> None:
                 item.update(meta)
             collected_resources.append(item)
 
-        if pansou_resources:
-            for item in pansou_resources:
+        def _append_pansou_resources_to_collection() -> int:
+            before_count = len(collected_resources)
+            for item in pansou_resources or []:
                 _append_open_api_resource(item, _source="pansou", provider="pansou")
+            return len(collected_resources) - before_count
 
         keyword_search_limit = max(max_results * 2, 8)
         keyword_probe_limit = min(max(max_results, 1), 2)
@@ -9765,7 +10146,10 @@ def _run_self_service_request(payload: dict) -> None:
         search_cache_entry = _self_service_open_api_search_cache_get(search_cache_key)
         if isinstance(search_cache_entry, dict):
             cached_resources = search_cache_entry.get("resources") if isinstance(search_cache_entry.get("resources"), list) else []
-            collected_resources = [dict(item) for item in cached_resources if isinstance(item, dict)]
+            collected_resources = []
+            seen_resource_keys.clear()
+            for item in cached_resources:
+                _append_open_api_resource(item)
             tmdb_ids = [str(x) for x in (search_cache_entry.get("tmdb_ids") or []) if str(x).strip()]
             tmdb_call_count = int(search_cache_entry.get("tmdb_calls") or 0)
             keyword_slug_count = max(0, int(search_cache_entry.get("keyword_slug_count") or 0))
@@ -9969,6 +10353,11 @@ def _run_self_service_request(payload: dict) -> None:
                 _append_self_service_log([
                     f"[{ts}] [INFO] open_api skip_search_miss_cache query={query} transient_errors={resource_query_transient_error_count}"
                 ])
+        appended_pansou_count = _append_pansou_resources_to_collection()
+        if appended_pansou_count:
+            _append_self_service_log([
+                f"[{ts}] [INFO] merged pansou candidates query={query} added={appended_pansou_count} total={len(collected_resources)}"
+            ])
         _append_self_service_log([
             f"[{ts}] [INFO] open_api candidates query={query} keyword_slugs={keyword_slug_count} tmdb_ids={len(tmdb_ids)} tmdb_calls={tmdb_call_count} resources={len(collected_resources)}"
         ])
@@ -10174,6 +10563,8 @@ def _run_self_service_request(payload: dict) -> None:
                 candidate_pool = dolby_items + non_dolby_items
 
         if not candidate_pool:
+            if collected_resources and _try_interactive_fallback("open_api_candidates_not_auto_usable"):
+                return
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
@@ -10256,6 +10647,8 @@ def _run_self_service_request(payload: dict) -> None:
             picked_fallback_note = ""
 
         if not picked:
+            if candidate_pool and _try_interactive_fallback("open_api_no_usable_resource"):
+                return
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
@@ -10660,6 +11053,25 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     except Exception:
         cfg["auto_sync_interval_minutes"] = 360
     cfg["auto_sync_interval_minutes"] = max(1, min(cfg["auto_sync_interval_minutes"], 24 * 60))
+
+    def _parse_scan_limit(key: str, default: int, max_value: int) -> int:
+        raw = cfg.get(key, default)
+        if isinstance(raw, str):
+            raw = raw.strip()
+        if raw in (None, ""):
+            return default
+        try:
+            value = int(raw)
+        except Exception:
+            return default
+        if value <= 0:
+            return 0
+        return max(1, min(value, max_value))
+
+    cfg["duplicate_scan_max_items"] = _parse_scan_limit("duplicate_scan_max_items", 0, 300000)
+    cfg["duplicate_scan_max_scan_seconds"] = _parse_scan_limit("duplicate_scan_max_scan_seconds", 0, 3600)
+    cfg["duplicate_scan_max_enrich_items"] = _parse_scan_limit("duplicate_scan_max_enrich_items", 0, 300000)
+    cfg["duplicate_scan_enrich_timeout_seconds"] = _parse_scan_limit("duplicate_scan_enrich_timeout_seconds", 0, 3600)
     return cfg
 
 
@@ -10932,7 +11344,8 @@ def _extract_emby_missing_seasons(items: list, *, only_aired: bool = True) -> di
 
         if only_aired:
             premiere = _parse_emby_datetime(item.get("PremiereDate"))
-            if premiere and premiere > now_utc:
+            # Unknown dates cannot prove the placeholder has aired.
+            if not premiere or premiere > now_utc:
                 continue
 
         season = _coerce_season_int(item.get("ParentIndexNumber"))
@@ -11026,7 +11439,8 @@ def _extract_emby_missing_seasons_from_season_items(items: list, *, only_aired: 
 
         if only_aired:
             premiere = _parse_emby_datetime(item.get("PremiereDate"))
-            if premiere and premiere > now_utc:
+            # Unknown season dates are validated by TMDB when available, not counted directly.
+            if not premiere or premiere > now_utc:
                 continue
 
         is_missing = item.get("IsMissing")
@@ -11058,6 +11472,225 @@ def _extract_emby_missing_seasons_from_season_items(items: list, *, only_aired: 
             continue
         season_counts[season] = 1
     return dict(sorted(season_counts.items(), key=lambda kv: kv[0]))
+
+
+def _normalize_episode_numbers(values) -> list:
+    if values in (None, ""):
+        return []
+    raw_values = []
+    if isinstance(values, str):
+        text = str(values or "").strip()
+        for part in re.split(r"[,，、\s]+", text):
+            part = part.strip()
+            if not part:
+                continue
+            range_match = re.match(r"^[Ee]?\s*(\d{1,4})\s*[-~至]\s*[Ee]?\s*(\d{1,4})$", part)
+            if range_match:
+                start = int(range_match.group(1))
+                end = int(range_match.group(2))
+                if 0 < start <= end <= 2000 and (end - start) <= 500:
+                    raw_values.extend(range(start, end + 1))
+                continue
+            raw_values.append(part)
+    elif isinstance(values, (list, tuple, set)):
+        raw_values = list(values)
+    else:
+        raw_values = [values]
+
+    episodes = []
+    seen = set()
+    for value in raw_values:
+        episode = _coerce_episode_int(value)
+        if not episode:
+            episode = _extract_episode_index_from_name(str(value or ""))
+        if not episode or episode <= 0 or episode > 2000 or episode in seen:
+            continue
+        seen.add(episode)
+        episodes.append(episode)
+    return sorted(episodes)
+
+
+def _format_episode_number(number: int) -> str:
+    try:
+        num = int(number)
+    except Exception:
+        num = 0
+    if num <= 0:
+        return ""
+    return f"E{num:02d}" if num < 100 else f"E{num}"
+
+
+def _format_episode_numbers(values) -> str:
+    episodes = _normalize_episode_numbers(values)
+    if not episodes:
+        return ""
+    ranges = []
+    start = prev = episodes[0]
+    for episode in episodes[1:]:
+        if episode == prev + 1:
+            prev = episode
+            continue
+        ranges.append((start, prev))
+        start = prev = episode
+    ranges.append((start, prev))
+
+    labels = []
+    for start, end in ranges:
+        if start == end:
+            labels.append(_format_episode_number(start))
+        else:
+            labels.append(f"{_format_episode_number(start)}-{_format_episode_number(end)}")
+    return "、".join(label for label in labels if label)
+
+
+def _format_emby_missing_episode_detail(values, total_count: int = 0) -> str:
+    episodes = _normalize_episode_numbers(values)
+    label = _format_episode_numbers(episodes)
+    try:
+        total = max(0, int(total_count or 0))
+    except Exception:
+        total = 0
+    unknown_count = max(0, total - len(episodes))
+    if label and unknown_count:
+        return f"{label}（另 {unknown_count} 集未知）"
+    if label:
+        return label
+    if total > 0:
+        return "未知"
+    return ""
+
+
+def _extract_emby_missing_episode_numbers(items: list, *, only_aired: bool = True) -> dict:
+    episode_numbers = {}
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    explicit_missing_detected = False
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        is_missing = item.get("IsMissing")
+        location_type = str(item.get("LocationType") or "").strip().lower()
+        has_missing_marker = (is_missing is True) or (location_type in ("virtual", "missing"))
+        if not has_missing_marker:
+            continue
+        explicit_missing_detected = True
+        if only_aired:
+            premiere = _parse_emby_datetime(item.get("PremiereDate"))
+            if not premiere or premiere > now_utc:
+                continue
+        season = _coerce_season_int(item.get("ParentIndexNumber"))
+        if not season:
+            season = _coerce_season_int(_extract_season_request(str(item.get("Name") or "")))
+        episode = _coerce_episode_int(item.get("IndexNumber"))
+        if not episode:
+            episode = _extract_episode_index_from_name(str(item.get("Name") or ""))
+        if not season or not episode:
+            continue
+        episode_numbers.setdefault(season, set()).add(episode)
+    if not explicit_missing_detected:
+        return {}
+    return {season: sorted(nums) for season, nums in sorted(episode_numbers.items(), key=lambda kv: kv[0])}
+
+
+def _extract_emby_missing_episode_numbers_by_index_gap(items: list, *, only_aired: bool = True) -> dict:
+    seasons = {}
+    future_by_season = {}
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        season = _coerce_season_int(item.get("ParentIndexNumber"))
+        if not season:
+            season = _coerce_season_int(_extract_season_request(str(item.get("Name") or "")))
+        if not season:
+            continue
+        episode = _coerce_episode_int(item.get("IndexNumber"))
+        if not episode:
+            episode = _extract_episode_index_from_name(str(item.get("Name") or ""))
+        if not episode:
+            continue
+        premiere = _parse_emby_datetime(item.get("PremiereDate"))
+        is_future = bool(premiere and premiere > now_utc)
+        if only_aired and is_future:
+            future_by_season.setdefault(season, set()).add(episode)
+            continue
+        seasons.setdefault(season, set()).add(episode)
+
+    missing_by_season = {}
+    for season, episode_nums in seasons.items():
+        if not episode_nums:
+            continue
+        start = min(episode_nums)
+        end = max(episode_nums)
+        missing = []
+        if start > 1 and start <= 20:
+            missing.extend(range(1, start))
+        if end > start:
+            missing.extend(sorted(set(range(start, end + 1)) - set(episode_nums)))
+        if only_aired and missing:
+            known_future = future_by_season.get(season) or set()
+            if known_future:
+                missing = [ep for ep in missing if ep not in known_future]
+        if missing:
+            missing_by_season[season] = _normalize_episode_numbers(missing)
+    return dict(sorted(missing_by_season.items(), key=lambda kv: kv[0]))
+
+
+def _count_emby_present_episode_numbers_by_season(items: list, *, only_aired: bool = True) -> dict:
+    season_numbers = {}
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        is_missing = item.get("IsMissing")
+        location_type = str(item.get("LocationType") or "").strip().lower()
+        if (is_missing is True) or (location_type in ("virtual", "missing")):
+            continue
+        if only_aired:
+            premiere = _parse_emby_datetime(item.get("PremiereDate"))
+            if premiere and premiere > now_utc:
+                continue
+        season = _coerce_season_int(item.get("ParentIndexNumber"))
+        if not season:
+            season = _coerce_season_int(_extract_season_request(str(item.get("Name") or "")))
+        episode = _coerce_episode_int(item.get("IndexNumber"))
+        if not episode:
+            episode = _extract_episode_index_from_name(str(item.get("Name") or ""))
+        if not season or not episode:
+            continue
+        season_numbers.setdefault(season, set()).add(episode)
+    return {season: sorted(nums) for season, nums in sorted(season_numbers.items(), key=lambda kv: kv[0])}
+
+
+def _tmdb_expected_episode_numbers_for_season(season_detail: Optional[dict], *, only_aired: bool = True) -> Optional[list]:
+    if not isinstance(season_detail, dict):
+        return None
+    episodes = season_detail.get("episodes")
+    if not isinstance(episodes, list):
+        return None
+    episode_list = [ep for ep in episodes if isinstance(ep, dict)]
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    has_known_air_date = False
+    expected = []
+    for ep in episode_list:
+        episode_num = _coerce_episode_int(ep.get("episode_number"))
+        if not episode_num:
+            continue
+        if not only_aired:
+            expected.append(episode_num)
+            continue
+        air_date = _parse_tmdb_date(ep.get("air_date") or "")
+        if air_date is not None:
+            has_known_air_date = True
+        if air_date and air_date <= today:
+            expected.append(episode_num)
+    if not only_aired:
+        return _normalize_episode_numbers(expected)
+    if has_known_air_date:
+        return _normalize_episode_numbers(expected)
+    season_air = _parse_tmdb_date(season_detail.get("air_date") or "")
+    if season_air and season_air > today:
+        return []
+    return None
 
 
 def _extract_emby_tmdb_id(series_item: dict) -> str:
@@ -11617,6 +12250,12 @@ def _emby_version_count(item: dict) -> int:
     return max(1, len(_emby_split_media_sources(item)))
 
 
+def _emby_item_has_inline_media_versions(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return len(_emby_collapse_strm_proxy_versions(_emby_media_source_details(item))) >= 2
+
+
 def _emby_is_strm_path(path: str) -> bool:
     normalized = str(path or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
     return normalized.endswith(".strm")
@@ -11795,22 +12434,65 @@ def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "") ->
     return libraries, last_err
 
 
+def _emby_scan_option_int(raw, *, default: int, max_value: int, allow_zero: bool = True) -> int:
+    value = raw
+    if isinstance(value, str):
+        value = value.strip()
+    if value in (None, ""):
+        return default
+    try:
+        value = int(value)
+    except Exception:
+        return default
+    if allow_zero and value <= 0:
+        return 0
+    if value <= 0:
+        return default
+    return max(1, min(value, max_value))
+
+
+def _emby_year_filter_request_params(year_filter: Optional[dict]) -> dict:
+    filt = year_filter if isinstance(year_filter, dict) else {}
+    mode = str(filt.get("mode") or "").strip().lower()
+    if mode == "exact":
+        year = _normalize_emby_duplicate_year(filt.get("year"))
+        return {"Years": year} if year else {}
+    if mode == "range":
+        year_from = _normalize_emby_duplicate_year(filt.get("year_from"))
+        year_to = _normalize_emby_duplicate_year(filt.get("year_to"))
+        if not year_from and not year_to:
+            return {}
+        start = int(year_from or "1900")
+        end = int(year_to or str(datetime.datetime.now().year + 1))
+        if start > end:
+            start, end = end, start
+        if end - start <= 50:
+            return {"Years": ",".join(str(year) for year in range(start, end + 1))}
+    return {}
+
+
 def _emby_fetch_media_items_for_dedupe(
     base_url: str,
     api_key: str,
     user_id: str,
     library_ids: list,
-    limit_total: int = 12000,
+    limit_total: int = 0,
+    max_scan_seconds: int = 0,
+    year_filter: Optional[dict] = None,
 ) -> Tuple[list, str]:
     items_out = []
     seen_ids = set()
     errors = []
-    page_size = 200
-    max_total = max(100, min(int(limit_total or 12000), 50000))
+    page_size = 500
+    hard_cap_total = 300000
+    configured_limit = _emby_scan_option_int(limit_total, default=0, max_value=hard_cap_total, allow_zero=True)
+    max_total = configured_limit if configured_limit > 0 else hard_cap_total
+    scan_seconds = _emby_scan_option_int(max_scan_seconds, default=0, max_value=3600, allow_zero=True)
     parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
     user_path = f"/Users/{quote(str(user_id or '').strip(), safe='')}/Items"
     started_at = time.time()
-    max_scan_seconds = 95
+    deadline = (started_at + scan_seconds) if scan_seconds > 0 else 0
+    year_params = _emby_year_filter_request_params(year_filter)
 
     def _fetch_parent(parent_id: str, per_parent_limit: int) -> tuple[list, list]:
         parent_items = []
@@ -11818,18 +12500,19 @@ def _emby_fetch_media_items_for_dedupe(
         parent_seen = set()
         start_index = 0
         while len(parent_items) < per_parent_limit:
-            if time.time() - started_at > max_scan_seconds:
-                parent_errors.append(f"媒体列表扫描超过 {max_scan_seconds} 秒，已提前返回部分结果")
+            if deadline and time.time() > deadline:
+                parent_errors.append(f"媒体列表扫描超过 {scan_seconds} 秒，已提前返回部分结果")
                 break
             params = {
                 "Recursive": "true",
                 "IncludeItemTypes": "Movie,Episode",
-                "Fields": "Path,ProviderIds,ProductionYear,DateCreated,MediaSources,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber",
+                "Fields": "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber",
                 "SortBy": "SeriesName,ParentIndexNumber,IndexNumber,SortName",
                 "SortOrder": "Ascending",
                 "Limit": str(min(page_size, per_parent_limit - len(parent_items))),
                 "StartIndex": str(start_index),
             }
+            params.update(year_params)
             if parent_id:
                 params["ParentId"] = parent_id
             ok, payload, err = _emby_request_json(base_url, api_key, user_path, params=params, timeout=20)
@@ -11867,13 +12550,14 @@ def _emby_fetch_media_items_for_dedupe(
                 for parent_id in parent_ids
             }
             try:
-                for future in as_completed(future_map, timeout=max_scan_seconds + 10):
+                as_completed_iter = as_completed(future_map, timeout=scan_seconds + 10) if scan_seconds > 0 else as_completed(future_map)
+                for future in as_completed_iter:
                     try:
                         parent_results.append(future.result())
                     except Exception as e:
                         errors.append(f"{future_map[future] or '全部库'}: {type(e).__name__}: {e}")
             except FuturesTimeoutError:
-                errors.append(f"媒体库并发扫描超过 {max_scan_seconds} 秒，已提前返回部分结果")
+                errors.append(f"媒体库并发扫描超过 {scan_seconds} 秒，已提前返回部分结果")
                 for future in future_map:
                     future.cancel()
 
@@ -11890,7 +12574,10 @@ def _emby_fetch_media_items_for_dedupe(
         if len(items_out) >= max_total:
             break
     if len(items_out) >= max_total:
-        errors.append(f"媒体条目超过 {max_total} 个，已提前停止；建议选择具体媒体库或年份")
+        if configured_limit > 0:
+            errors.append(f"媒体条目超过配置上限 {max_total} 个，已提前停止；如需扫全请调大 duplicate_scan_max_items")
+        else:
+            errors.append(f"媒体条目超过保护上限 {hard_cap_total} 个，已提前停止；建议选择具体媒体库或年份")
     return items_out, "；".join([e for e in errors if e])
 
 
@@ -12045,21 +12732,36 @@ def _emby_fetch_additional_parts_for_versions(base_url: str, api_key: str, user_
     return [], last_err
 
 
-def _emby_enrich_items_with_version_details(base_url: str, api_key: str, user_id: str, items: list) -> Tuple[list, str]:
+def _emby_enrich_items_with_version_details(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    items: list,
+    *,
+    max_enrich_items: int = 0,
+    max_enrich_seconds: int = 0,
+    progress_cb=None,
+) -> Tuple[list, str]:
     source_items = [item for item in (items or []) if isinstance(item, dict) and str(item.get("Id") or "").strip()]
     if not source_items:
         return [], ""
 
     enriched_by_id = {}
     errors = []
-    max_enrich_items = 2500
-    truncated = len(source_items) > max_enrich_items
+    hard_cap_items = 300000
+    enrich_item_limit = _emby_scan_option_int(max_enrich_items, default=0, max_value=hard_cap_items, allow_zero=True)
+    enrich_seconds = _emby_scan_option_int(max_enrich_seconds, default=0, max_value=3600, allow_zero=True)
+    effective_limit = enrich_item_limit if enrich_item_limit > 0 else hard_cap_items
+    truncated = len(source_items) > effective_limit
     if truncated:
-        source_items = source_items[:max_enrich_items]
+        source_items = source_items[:effective_limit]
     max_workers = min(8, max(1, len(source_items)))
-    deadline = time.time() + 110
+    check_additional_parts = len(source_items) <= 300
+    skipped_additional_parts = False
+    deadline = (time.time() + enrich_seconds) if enrich_seconds > 0 else 0
     executor = ThreadPoolExecutor(max_workers=max_workers)
     timed_out = False
+    completed_count = 0
     try:
         future_map = {
             executor.submit(
@@ -12071,47 +12773,65 @@ def _emby_enrich_items_with_version_details(base_url: str, api_key: str, user_id
             ): item
             for item in source_items
         }
-        for future in as_completed(future_map, timeout=115):
+        as_completed_iter = as_completed(future_map, timeout=enrich_seconds + 5) if enrich_seconds > 0 else as_completed(future_map)
+        for future in as_completed_iter:
             original = future_map[future]
             item_id = str(original.get("Id") or "").strip()
+            completed_count += 1
             try:
                 detail, err = future.result()
             except Exception as e:
                 detail, err = {}, f"{type(e).__name__}: {e}"
             if detail:
-                additional_parts, parts_err = _emby_fetch_additional_parts_for_versions(
-                    base_url,
-                    api_key,
-                    user_id,
-                    item_id,
-                )
                 merged = dict(original)
                 merged.update(detail)
-                if additional_parts:
-                    merged["__additional_parts"] = additional_parts
+                item_type = str(merged.get("Type") or "").strip().lower()
+                source_count = len(_emby_split_media_sources(merged))
+                # AdditionalParts 查询很重；全库扫描时优先返回 MediaSources 多版本结果，避免长时间卡住。
+                if item_type in ("movie", "episode") and source_count <= 1 and check_additional_parts:
+                    additional_parts, parts_err = _emby_fetch_additional_parts_for_versions(
+                        base_url,
+                        api_key,
+                        user_id,
+                        item_id,
+                    )
+                    if additional_parts:
+                        merged["__additional_parts"] = additional_parts
+                    if parts_err and len(errors) < 5:
+                        errors.append(f"{merged.get('Name') or item_id}: {parts_err}")
+                elif item_type in ("movie", "episode") and source_count <= 1:
+                    skipped_additional_parts = True
                 enriched_by_id[item_id] = merged
-                if parts_err and len(errors) < 5:
-                    errors.append(f"{merged.get('Name') or item_id}: {parts_err}")
             else:
                 enriched_by_id[item_id] = original
                 if err and len(errors) < 5:
                     errors.append(f"{original.get('Name') or item_id}: {err}")
-            if time.time() > deadline:
+            if deadline and time.time() > deadline:
                 timed_out = True
                 break
+            if progress_cb and (completed_count == 1 or completed_count % 50 == 0 or completed_count == len(source_items)):
+                try:
+                    progress_cb(completed_count, len(source_items))
+                except Exception:
+                    pass
     except FuturesTimeoutError:
         timed_out = True
     finally:
         executor.shutdown(wait=not timed_out, cancel_futures=timed_out)
     if timed_out:
-        errors.append("详情补全超过 110 秒，已提前返回部分结果")
+        errors.append(f"详情补全超过 {enrich_seconds} 秒，已提前返回已完成的 {completed_count}/{len(source_items)} 个结果")
+    if skipped_additional_parts:
+        errors.append("候选媒体超过 300 个，已跳过逐条拆分版本补查；MediaSources 多版本仍会正常识别。可选择具体媒体库或年份后重扫以补查拆分版本")
 
     enriched = []
     for item in source_items:
         item_id = str(item.get("Id") or "").strip()
         enriched.append(enriched_by_id.get(item_id) or item)
     if truncated:
-        errors.append(f"候选媒体过多，仅补全前 {max_enrich_items} 个；建议先按媒体库或年份缩小范围")
+        if enrich_item_limit > 0:
+            errors.append(f"候选媒体过多，仅补全前 {effective_limit} 个；如需扫全请调大 duplicate_scan_max_enrich_items")
+        else:
+            errors.append(f"候选媒体过多，仅补全前 {hard_cap_items} 个（保护上限）；建议先按媒体库或年份缩小范围")
     if errors:
         return enriched, "部分媒体详情获取失败：" + "；".join(errors)
     return enriched, ""
@@ -12282,6 +13002,87 @@ def _filter_emby_duplicate_groups_by_year(groups: list, year_filter: dict) -> li
     ]
 
 
+def _emby_item_year_text(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    year = _normalize_emby_duplicate_year(item.get("ProductionYear"))
+    if year:
+        return year
+    premiere = str(item.get("PremiereDate") or "").strip()
+    match = re.match(r"^((?:19|20)\d{2})", premiere)
+    return _normalize_emby_duplicate_year(match.group(1)) if match else ""
+
+
+def _emby_path_year_text(path: str) -> str:
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    matches = re.findall(r"[\(\[\{（【]\s*((?:19|20)\d{2})\s*[\)\]\}）】]", text)
+    for year in matches:
+        normalized = _normalize_emby_duplicate_year(year)
+        if normalized:
+            return normalized
+    return ""
+
+
+def _emby_item_display_year_text(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    item_type = str(item.get("Type") or "").strip().lower()
+    if item_type == "episode":
+        for path in _emby_media_source_paths(item) + [str(item.get("Path") or "").strip()]:
+            year = _emby_path_year_text(path)
+            if year:
+                return year
+    return _emby_item_year_text(item)
+
+
+def _emby_episode_group_meta_from_path(item: dict) -> Optional[dict]:
+    if not isinstance(item, dict):
+        return None
+    item_type = str(item.get("Type") or "").strip().lower()
+    if item_type != "episode":
+        return None
+    paths = _emby_media_source_paths(item) + [str(item.get("Path") or "").strip()]
+    for raw_path in paths:
+        path = str(raw_path or "").strip().replace("\\", "/")
+        if not path:
+            continue
+        season_match = re.search(r"/Season\s*(\d{1,3})(?:/|$)", path, flags=re.IGNORECASE)
+        episode_match = re.search(r"S(\d{1,3})E\d{1,4}", path, flags=re.IGNORECASE)
+        season = 0
+        if season_match:
+            season = _coerce_season_int(season_match.group(1)) or 0
+        elif episode_match:
+            season = _coerce_season_int(episode_match.group(1)) or 0
+        if season <= 0:
+            continue
+        before_season = path[:season_match.start()] if season_match else path.rsplit("/", 1)[0]
+        series_folder = before_season.rstrip("/").rsplit("/", 1)[-1].strip()
+        series_name = re.sub(r"\s*[\(\[\{（【]\s*(?:19|20)\d{2}.*$", "", series_folder).strip() or series_folder
+        series_key = _normalize_title_for_match(series_folder or series_name)
+        if not series_key:
+            continue
+        return {
+            "key": f"episode-season:path:{series_key}:s{season:02d}",
+            "title": f"{series_name or '未命名剧集'} S{season:02d}",
+            "type": "Season",
+            "season": season,
+            "series_name": series_name,
+        }
+    return None
+
+
+def _emby_episode_year_filter_key(item: dict) -> str:
+    group_meta = _emby_episode_group_meta(item)
+    if group_meta:
+        return str(group_meta.get("key") or "").strip()
+    path_meta = _emby_episode_group_meta_from_path(item)
+    if path_meta:
+        return str(path_meta.get("key") or "").strip()
+    return ""
+
+
 def _filter_emby_items_by_year(items: list, year_filter: dict) -> list:
     filt = year_filter if isinstance(year_filter, dict) else {}
     mode = str(filt.get("mode") or "")
@@ -12293,14 +13094,109 @@ def _filter_emby_items_by_year(items: list, year_filter: dict) -> list:
         if not isinstance(item, dict):
             continue
         key = str(item.get("Id") or idx)
-        group = {"key": key, "year": str(item.get("ProductionYear") or "").strip()}
+        group = {"key": key, "year": _emby_item_year_text(item)}
         groups.append(group)
         by_key[key] = item
     kept_keys = {str(group.get("key") or "") for group in _filter_emby_duplicate_groups_by_year(groups, filt)}
+    if mode in ("exact", "range"):
+        kept_episode_groups = {
+            _emby_episode_year_filter_key(by_key.get(key) or {})
+            for key in kept_keys
+            if _emby_episode_year_filter_key(by_key.get(key) or {})
+        }
+        if kept_episode_groups:
+            for item in items or []:
+                item_id = str((item or {}).get("Id") or "").strip()
+                episode_key = _emby_episode_year_filter_key(item)
+                if item_id and episode_key in kept_episode_groups:
+                    kept_keys.add(item_id)
     return [item for item in (items or []) if isinstance(item, dict) and str(item.get("Id") or "") in kept_keys]
 
 
-def _emby_duplicate_scan_query(active_tab: str, selected_library_ids: list, year_filter: Optional[dict] = None) -> list:
+def _normalize_emby_organize_filter(raw: Optional[dict]) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+
+    def _to_int(value) -> int:
+        try:
+            return max(0, int(float(str(value or "").strip())))
+        except Exception:
+            return 0
+
+    def _to_float(value) -> float:
+        try:
+            return max(0.0, float(str(value or "").strip()))
+        except Exception:
+            return 0.0
+
+    def _clean_list(values) -> list:
+        result = []
+        for value in values or []:
+            text = str(value or "").strip()
+            if text:
+                result.append(text)
+        return result
+
+    return {
+        "sources": _clean_list(raw.get("sources") or raw.get("source_paths") or []),
+        "features": _clean_list(raw.get("features") or []),
+        "min_height": _to_int(raw.get("min_height")),
+        "max_height": _to_int(raw.get("max_height")),
+        "min_size_gb": _to_float(raw.get("min_size_gb")),
+        "max_size_gb": _to_float(raw.get("max_size_gb")),
+        "max_bitrate_mbps": _to_float(raw.get("max_bitrate_mbps")),
+        "video_codec": str(raw.get("video_codec") or "").strip().lower(),
+        "audio_codec": str(raw.get("audio_codec") or "").strip().lower(),
+        "container": str(raw.get("container") or "").strip().lower().lstrip("."),
+    }
+
+
+def _emby_organize_filter_from_form() -> dict:
+    return _normalize_emby_organize_filter({
+        "sources": request.form.getlist("organize_source"),
+        "features": request.form.getlist("organize_feature"),
+        "min_height": request.form.get("organize_min_height"),
+        "max_height": request.form.get("organize_max_height"),
+        "min_size_gb": request.form.get("organize_min_size_gb"),
+        "max_size_gb": request.form.get("organize_max_size_gb"),
+        "max_bitrate_mbps": request.form.get("organize_max_bitrate_mbps"),
+        "video_codec": request.form.get("organize_video_codec"),
+        "audio_codec": request.form.get("organize_audio_codec"),
+        "container": request.form.get("organize_container"),
+    })
+
+
+def _emby_organize_filter_from_request_args() -> dict:
+    return _normalize_emby_organize_filter({
+        "sources": request.args.getlist("organize_source"),
+        "features": request.args.getlist("organize_feature"),
+        "min_height": request.args.get("organize_min_height"),
+        "max_height": request.args.get("organize_max_height"),
+        "min_size_gb": request.args.get("organize_min_size_gb"),
+        "max_size_gb": request.args.get("organize_max_size_gb"),
+        "max_bitrate_mbps": request.args.get("organize_max_bitrate_mbps"),
+        "video_codec": request.args.get("organize_video_codec"),
+        "audio_codec": request.args.get("organize_audio_codec"),
+        "container": request.args.get("organize_container"),
+    })
+
+
+def _emby_organize_filter_active(filt: Optional[dict]) -> bool:
+    filt = _normalize_emby_organize_filter(filt)
+    return any([
+        filt.get("sources"),
+        filt.get("features"),
+        filt.get("min_height"),
+        filt.get("max_height"),
+        filt.get("min_size_gb"),
+        filt.get("max_size_gb"),
+        filt.get("max_bitrate_mbps"),
+        filt.get("video_codec"),
+        filt.get("audio_codec"),
+        filt.get("container"),
+    ])
+
+
+def _emby_duplicate_scan_query(active_tab: str, selected_library_ids: list, year_filter: Optional[dict] = None, organize_filter: Optional[dict] = None) -> list:
     active_tab = str(active_tab or "duplicates").strip()
     if active_tab not in ("duplicates", "organize"):
         active_tab = "duplicates"
@@ -12319,6 +13215,25 @@ def _emby_duplicate_scan_query(active_tab: str, selected_library_ids: list, year
     excluded_text = str(filt.get("exclude_years_text") or ",".join(filt.get("exclude_years") or [])).strip()
     if excluded_text:
         query.append(("exclude_years", excluded_text))
+    if active_tab == "organize":
+        org = _normalize_emby_organize_filter(organize_filter)
+        for source in org.get("sources") or []:
+            query.append(("organize_source", source))
+        for feature in org.get("features") or []:
+            query.append(("organize_feature", feature))
+        for key, query_key in (
+            ("min_height", "organize_min_height"),
+            ("max_height", "organize_max_height"),
+            ("min_size_gb", "organize_min_size_gb"),
+            ("max_size_gb", "organize_max_size_gb"),
+            ("max_bitrate_mbps", "organize_max_bitrate_mbps"),
+            ("video_codec", "organize_video_codec"),
+            ("audio_codec", "organize_audio_codec"),
+            ("container", "organize_container"),
+        ):
+            value = org.get(key)
+            if value:
+                query.append((query_key, str(value)))
     return query
 
 
@@ -12328,7 +13243,7 @@ def _emby_redirect_to_duplicate_scan(selected_library_ids: list, year_filter: Op
     return redirect(f"{url_for('emby_manage')}?{urlencode(query)}")
 
 
-def _emby_duplicate_scan_key(active_tab: str, selected_library_ids: list, year_filter: Optional[dict]) -> str:
+def _emby_duplicate_scan_key(active_tab: str, selected_library_ids: list, year_filter: Optional[dict], organize_filter: Optional[dict] = None) -> str:
     filt = year_filter if isinstance(year_filter, dict) else {}
     payload = {
         "tab": str(active_tab or "duplicates").strip(),
@@ -12340,6 +13255,7 @@ def _emby_duplicate_scan_key(active_tab: str, selected_library_ids: list, year_f
             "year_to": _normalize_emby_duplicate_year(filt.get("year_to")),
             "exclude_years": _parse_emby_duplicate_excluded_years(filt.get("exclude_years") or filt.get("exclude_years_text")),
         },
+        "organize_filter": _normalize_emby_organize_filter(organize_filter) if str(active_tab or "").strip() == "organize" else {},
     }
     return hashlib.sha1(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -12362,17 +13278,211 @@ def _save_emby_duplicate_scan_state(state: dict) -> None:
         pass
 
 
-def _get_matching_emby_duplicate_scan_state(active_tab: str, selected_library_ids: list, year_filter: Optional[dict]) -> dict:
-    wanted_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter)
+def _emby_duplicate_scan_process_alive(pid) -> bool:
+    try:
+        pid_int = int(pid or 0)
+    except Exception:
+        return False
+    if pid_int <= 0:
+        return False
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
+def _emby_duplicate_scan_thread_alive_for_state(state: dict) -> bool:
+    if not isinstance(state, dict) or state.get("status") != "running":
+        return False
+    try:
+        pid_int = int(state.get("pid") or 0)
+    except Exception:
+        pid_int = 0
+    if pid_int == os.getpid():
+        return bool(_EMBY_DUPLICATE_SCAN_THREAD and _EMBY_DUPLICATE_SCAN_THREAD.is_alive())
+    if pid_int > 0:
+        return _emby_duplicate_scan_process_alive(pid_int)
+    try:
+        updated_at = float(state.get("updated_at") or state.get("started_at") or 0)
+    except Exception:
+        updated_at = 0
+    return updated_at > 0 and (time.time() - updated_at) < 15 * 60
+
+
+def _update_emby_duplicate_scan_progress(scan_key: str, message: str, scanned_count: int = 0) -> None:
+    if not scan_key:
+        return
     with _EMBY_DUPLICATE_SCAN_LOCK:
         state = _load_emby_duplicate_scan_state()
+        if str(state.get("key") or "") != scan_key or state.get("status") != "running":
+            return
+        state["message"] = message
+        if scanned_count:
+            state["scanned_count"] = int(scanned_count)
+        state["updated_at"] = time.time()
+        _save_emby_duplicate_scan_state(state)
+
+
+def _get_matching_emby_duplicate_scan_state(active_tab: str, selected_library_ids: list, year_filter: Optional[dict], organize_filter: Optional[dict] = None) -> dict:
+    wanted_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter, organize_filter)
+    with _EMBY_DUPLICATE_SCAN_LOCK:
+        state = _load_emby_duplicate_scan_state()
+        if (
+            str(state.get("key") or "") == wanted_key
+            and state.get("status") == "running"
+            and not _emby_duplicate_scan_thread_alive_for_state(state)
+        ):
+            state["status"] = "error"
+            state["message"] = "上一次扫描已中断，请重新扫描。"
+            state["error"] = "后台扫描进程已不存在"
+            state["finished_at"] = time.time()
+            state["updated_at"] = time.time()
+            _save_emby_duplicate_scan_state(state)
     if str(state.get("key") or "") != wanted_key:
         return {"status": "idle", "matches": False}
     state["matches"] = True
     return state
 
 
-def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict) -> dict:
+def _parse_emby_human_size_gb(text) -> float:
+    raw = str(text or "").strip().lower()
+    match = re.search(r"([0-9.]+)\s*(tb|gb|mb|kb|b)?", raw)
+    if not match:
+        return 0.0
+    try:
+        value = float(match.group(1) or 0)
+    except Exception:
+        value = 0.0
+    unit = match.group(2) or "gb"
+    if unit == "tb":
+        return value * 1024
+    if unit == "gb":
+        return value
+    if unit == "mb":
+        return value / 1024
+    if unit == "kb":
+        return value / 1024 / 1024
+    return value / 1024 / 1024 / 1024
+
+
+def _parse_emby_human_bitrate_mbps(text) -> float:
+    raw = str(text or "").strip().lower()
+    match = re.search(r"([0-9.]+)\s*(mbps|kbps|bps)?", raw)
+    if not match:
+        return 0.0
+    try:
+        value = float(match.group(1) or 0)
+    except Exception:
+        value = 0.0
+    unit = match.group(2) or "mbps"
+    if unit == "mbps":
+        return value
+    if unit == "kbps":
+        return value / 1000
+    return value / 1000 / 1000
+
+
+def _parse_emby_resolution_height(text) -> int:
+    raw = str(text or "").strip().lower()
+    pair = re.search(r"(\d{3,4})\s*x\s*(\d{3,4})", raw)
+    if pair:
+        try:
+            return int(pair.group(2) or 0)
+        except Exception:
+            return 0
+    progressive = re.search(r"(\d{3,4})p", raw)
+    if progressive:
+        try:
+            return int(progressive.group(1) or 0)
+        except Exception:
+            return 0
+    return 0
+
+
+def _emby_source_matches_organize_filter(source: dict, filt: dict) -> bool:
+    filt = _normalize_emby_organize_filter(filt)
+    path = str((source or {}).get("path") or "").strip()
+    path_lower = path.lower()
+    source_rules = [str(value or "").strip().lower() for value in (filt.get("sources") or []) if str(value or "").strip()]
+    if source_rules and not any(path_lower.startswith(rule) for rule in source_rules):
+        return False
+
+    height = _parse_emby_resolution_height((source or {}).get("resolution"))
+    if filt.get("min_height") and (not height or height < int(filt.get("min_height") or 0)):
+        return False
+    if filt.get("max_height") and (not height or height > int(filt.get("max_height") or 0)):
+        return False
+
+    size_gb = _parse_emby_human_size_gb((source or {}).get("size"))
+    if filt.get("min_size_gb") and (not size_gb or size_gb < float(filt.get("min_size_gb") or 0)):
+        return False
+    if filt.get("max_size_gb") and (not size_gb or size_gb > float(filt.get("max_size_gb") or 0)):
+        return False
+
+    bitrate_mbps = _parse_emby_human_bitrate_mbps((source or {}).get("bitrate"))
+    if filt.get("max_bitrate_mbps") and (not bitrate_mbps or bitrate_mbps > float(filt.get("max_bitrate_mbps") or 0)):
+        return False
+
+    video_codec = str((source or {}).get("video_codec") or "").strip().lower()
+    audio_codec = str((source or {}).get("audio_codec") or "").strip().lower()
+    container = str((source or {}).get("container") or "").strip().lower().lstrip(".")
+    if filt.get("video_codec") and str(filt.get("video_codec")).lower() not in video_codec:
+        return False
+    if filt.get("audio_codec") and str(filt.get("audio_codec")).lower() not in audio_codec:
+        return False
+    wanted_container = str(filt.get("container") or "").lower().lstrip(".")
+    if wanted_container and wanted_container not in container and not path_lower.endswith(f".{wanted_container}"):
+        return False
+
+    flags = " ".join(str(value or "") for value in ((source or {}).get("flags") or [])).lower()
+    for feature in filt.get("features") or []:
+        feature = str(feature or "").strip().lower()
+        if feature == "dolby" and "dolby" not in flags:
+            return False
+        if feature == "not-dolby" and "dolby" in flags:
+            return False
+        if feature == "hdr" and "hdr" not in flags:
+            return False
+        if feature == "not-hdr" and "hdr" in flags:
+            return False
+        if feature == "strm" and ".strm" not in path_lower:
+            return False
+        if feature == "not-strm" and ".strm" in path_lower:
+            return False
+    return True
+
+
+def _filter_emby_items_by_organize_rules(items: list, organize_filter: Optional[dict]) -> list:
+    if not _emby_organize_filter_active(organize_filter):
+        return items or []
+    kept = []
+    filt = _normalize_emby_organize_filter(organize_filter)
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        source_details = _emby_collapse_strm_proxy_versions(_emby_media_source_details(item))
+        if not source_details:
+            source_details = [{
+                "path": _emby_media_display_path(item),
+                "resolution": "",
+                "video_codec": "",
+                "audio_codec": "",
+                "container": str(item.get("Container") or "").strip(),
+                "size": _format_bytes_human(item.get("Size")),
+                "bitrate": _format_bitrate_human(item.get("Bitrate")),
+                "flags": [],
+            }]
+        if any(_emby_source_matches_organize_filter(source, filt) for source in source_details):
+            kept.append(item)
+    return kept
+
+
+def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict, organize_filter: Optional[dict] = None, scan_key: str = "") -> dict:
     drama_cfg = config.get("drama_calendar") or {}
     emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
     base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
@@ -12382,6 +13492,30 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
     user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "")
     if not user_id:
         return {"groups": [], "scanned_count": 0, "error": user_err or "未能解析 Emby 用户 ID"}
+    scan_max_items = _emby_scan_option_int(
+        emby_cfg.get("duplicate_scan_max_items"),
+        default=0,
+        max_value=300000,
+        allow_zero=True,
+    )
+    scan_max_seconds = _emby_scan_option_int(
+        emby_cfg.get("duplicate_scan_max_scan_seconds"),
+        default=0,
+        max_value=3600,
+        allow_zero=True,
+    )
+    enrich_max_items = _emby_scan_option_int(
+        emby_cfg.get("duplicate_scan_max_enrich_items"),
+        default=0,
+        max_value=300000,
+        allow_zero=True,
+    )
+    enrich_timeout_seconds = _emby_scan_option_int(
+        emby_cfg.get("duplicate_scan_enrich_timeout_seconds"),
+        default=0,
+        max_value=3600,
+        allow_zero=True,
+    )
 
     emby_libraries, library_error = _emby_fetch_library_items(base_url, api_key, user_id)
     scan_library_ids = selected_library_ids or []
@@ -12396,11 +13530,15 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
     generic_items = []
     tv_episode_items = []
     if movie_library_ids or unknown_library_ids or not scan_library_ids:
+        _update_emby_duplicate_scan_progress(scan_key, "正在读取电影/混合媒体库条目...")
         media_items, media_err = _emby_fetch_media_items_for_dedupe(
             base_url,
             api_key,
             user_id,
             movie_library_ids + unknown_library_ids,
+            limit_total=scan_max_items,
+            max_scan_seconds=scan_max_seconds,
+            year_filter=duplicate_year_filter,
         )
         generic_items = [
             item for item in media_items
@@ -12410,7 +13548,19 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             warning_parts.append(media_err)
 
     if tv_library_ids:
-        episodes, episode_err = _emby_fetch_media_items_for_dedupe(base_url, api_key, user_id, tv_library_ids)
+        _update_emby_duplicate_scan_progress(scan_key, "正在读取剧集媒体库分集...")
+        episodes, episode_err = _emby_fetch_media_items_for_dedupe(
+            base_url,
+            api_key,
+            user_id,
+            tv_library_ids,
+            limit_total=scan_max_items,
+            max_scan_seconds=scan_max_seconds,
+            # Do not push year filters to Emby for TV episodes. Emby applies
+            # Years per episode, which can slice a cross-year season before the
+            # local whole-season filter has a chance to keep it together.
+            year_filter=None,
+        )
         tv_episode_items.extend([
             item for item in episodes
             if isinstance(item, dict) and str(item.get("Type") or "").strip().lower() == "episode"
@@ -12418,7 +13568,6 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
         if episode_err:
             warning_parts.append(episode_err)
 
-    scanned_count = len(generic_items) + len(tv_episode_items)
     candidates_by_id = {}
     for item in generic_items + tv_episode_items:
         item_id = str((item or {}).get("Id") or "").strip()
@@ -12426,11 +13575,55 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             candidates_by_id[item_id] = item
     candidate_items = _filter_emby_items_by_year(list(candidates_by_id.values()), duplicate_year_filter)
     if active_tab == "organize":
+        candidate_items = _filter_emby_items_by_organize_rules(candidate_items, organize_filter)
+    scanned_count = len(candidate_items)
+    if active_tab == "organize":
         enriched_items = candidate_items
     else:
-        enriched_items, detail_err = _emby_enrich_items_with_version_details(base_url, api_key, user_id, candidate_items)
+        enrich_candidates = candidate_items
+        if len(candidate_items) > 300:
+            inline_version_candidates = [
+                item for item in candidate_items
+                if _emby_item_has_inline_media_versions(item)
+            ]
+            if inline_version_candidates:
+                skipped_count = len(candidate_items) - len(inline_version_candidates)
+                enrich_candidates = inline_version_candidates
+                warning_parts.append(
+                    f"电视剧大库快筛已跳过 {skipped_count} 个列表中显示为单版本的条目；"
+                    "如需深查拆分版本，请选择更小媒体库或年份后重扫"
+                )
+            else:
+                warning_parts.append("当前 Emby 列表接口未返回可用于快筛的多版本信息，已自动回退为完整详情扫描")
+        effective_enrich_timeout_seconds = enrich_timeout_seconds
+        if effective_enrich_timeout_seconds <= 0 and len(enrich_candidates) > 1000:
+            effective_enrich_timeout_seconds = 300
+            warning_parts.append("大库详情补全已启用 300 秒保护时间；如需完整深扫，请在设置中调大 duplicate_scan_enrich_timeout_seconds")
+
+        def _publish_enrich_progress(done: int, total: int) -> None:
+            _update_emby_duplicate_scan_progress(
+                scan_key,
+                f"正在补全媒体详情 {done} / {total}（候选 {len(enrich_candidates)} / {len(candidate_items)}）...",
+                scanned_count,
+            )
+
+        _update_emby_duplicate_scan_progress(
+            scan_key,
+            f"正在补全 {len(enrich_candidates)} / {len(candidate_items)} 个候选媒体详情...",
+            scanned_count,
+        )
+        enriched_items, detail_err = _emby_enrich_items_with_version_details(
+            base_url,
+            api_key,
+            user_id,
+            enrich_candidates,
+            max_enrich_items=enrich_max_items,
+            max_enrich_seconds=effective_enrich_timeout_seconds,
+            progress_cb=_publish_enrich_progress,
+        )
         if detail_err:
             warning_parts.append(detail_err)
+    _update_emby_duplicate_scan_progress(scan_key, "正在整理扫描结果...", scanned_count)
     duplicate_groups = _build_emby_organize_groups(enriched_items) if active_tab == "organize" else _build_emby_duplicate_groups(enriched_items)
     duplicate_groups = _filter_emby_duplicate_groups_by_year(duplicate_groups, duplicate_year_filter)
     if library_error:
@@ -12442,9 +13635,9 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
     }
 
 
-def _run_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict, scan_key: str) -> None:
+def _run_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict, organize_filter: Optional[dict], scan_key: str) -> None:
     try:
-        result = _build_emby_duplicate_scan_result(config, active_tab, selected_library_ids, duplicate_year_filter)
+        result = _build_emby_duplicate_scan_result(config, active_tab, selected_library_ids, duplicate_year_filter, organize_filter=organize_filter, scan_key=scan_key)
         status = "success"
         message = f"扫描完成：已扫描 {int(result.get('scanned_count') or 0)} 个条目，找到 {len(result.get('groups') or [])} 组结果。"
         update = {
@@ -12474,9 +13667,9 @@ def _run_emby_duplicate_scan_background(config: dict, active_tab: str, selected_
         _save_emby_duplicate_scan_state(state)
 
 
-def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict) -> bool:
+def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict, organize_filter: Optional[dict] = None) -> bool:
     global _EMBY_DUPLICATE_SCAN_THREAD
-    scan_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, duplicate_year_filter)
+    scan_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, duplicate_year_filter, organize_filter)
     now = time.time()
     with _EMBY_DUPLICATE_SCAN_LOCK:
         state = _load_emby_duplicate_scan_state()
@@ -12484,15 +13677,18 @@ def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selecte
             state.get("status") == "running"
             and str(state.get("key") or "") == scan_key
             and (now - float(state.get("updated_at") or state.get("started_at") or 0)) < 15 * 60
+            and _emby_duplicate_scan_thread_alive_for_state(state)
         ):
             return False
         state = {
             "key": scan_key,
             "status": "running",
             "message": "扫描正在后台运行，切换页面不会中断。",
+            "pid": os.getpid(),
             "active_tab": active_tab,
             "selected_library_ids": selected_library_ids or [],
             "year_filter": duplicate_year_filter if isinstance(duplicate_year_filter, dict) else {},
+            "organize_filter": _normalize_emby_organize_filter(organize_filter) if active_tab == "organize" else {},
             "groups": [],
             "scanned_count": 0,
             "error": "",
@@ -12502,7 +13698,7 @@ def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selecte
         _save_emby_duplicate_scan_state(state)
         _EMBY_DUPLICATE_SCAN_THREAD = threading.Thread(
             target=_run_emby_duplicate_scan_background,
-            args=(copy.deepcopy(config), active_tab, list(selected_library_ids or []), copy.deepcopy(duplicate_year_filter or {}), scan_key),
+            args=(copy.deepcopy(config), active_tab, list(selected_library_ids or []), copy.deepcopy(duplicate_year_filter or {}), copy.deepcopy(organize_filter or {}), scan_key),
             daemon=True,
         )
         _EMBY_DUPLICATE_SCAN_THREAD.start()
@@ -12552,8 +13748,41 @@ def _emby_delete_selected_versions(config: dict, version_payloads: list) -> tupl
     return success_count, errors
 
 
+def _emby_episode_group_meta(item: dict) -> Optional[dict]:
+    item_type = str((item or {}).get("Type") or "").strip().lower()
+    if item_type != "episode":
+        return None
+    series_id = str((item or {}).get("SeriesId") or "").strip()
+    series_name = str((item or {}).get("SeriesName") or "").strip()
+    season = _coerce_season_int((item or {}).get("ParentIndexNumber")) or 0
+    if not series_id and not series_name:
+        return _emby_episode_group_meta_from_path(item)
+    series_key = series_id or _normalize_title_for_match(series_name)
+    season_label = f"S{season:02d}" if season > 0 else "未知季"
+    title = f"{series_name or '未命名剧集'} {season_label}"
+    return {
+        "key": f"episode-season:{series_key}:s{season:02d}",
+        "title": title,
+        "type": "Season",
+        "season": season,
+        "series_name": series_name,
+    }
+
+
 def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
-    groups = []
+    groups_by_key = {}
+    all_episode_numbers_by_group = {}
+    duplicate_episode_numbers_by_group = {}
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        group_meta = _emby_episode_group_meta(item)
+        if not group_meta:
+            continue
+        episode_num = _coerce_episode_int(item.get("IndexNumber")) or 0
+        if episode_num > 0:
+            all_episode_numbers_by_group.setdefault(group_meta["key"], set()).add(episode_num)
+
     for item in (items or []):
         if not isinstance(item, dict):
             continue
@@ -12566,53 +13795,94 @@ def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
             continue
         source_paths = [str(detail.get("path") or "").strip() for detail in source_details if str(detail.get("path") or "").strip()]
         title = _emby_media_version_title(item)
-        year = str(item.get("ProductionYear") or "").strip()
+        year = _emby_item_display_year_text(item)
         media_type = str(item.get("Type") or "").strip()
-        groups.append({
-            "key": item_id,
-            "title": title,
-            "year": year,
-            "type": media_type,
-            "count": total_versions,
-            "item_count": 1,
-            "items": [{
-                "id": item_id,
-                "name": title,
+        group_meta = _emby_episode_group_meta(item)
+        if group_meta:
+            group_key = group_meta["key"]
+            episode_num = _coerce_episode_int(item.get("IndexNumber")) or 0
+            if episode_num > 0:
+                duplicate_episode_numbers_by_group.setdefault(group_key, set()).add(episode_num)
+            group = groups_by_key.setdefault(group_key, {
+                "key": group_key,
+                "title": group_meta["title"],
+                "year": year,
+                "type": group_meta["type"],
+                "count": 0,
+                "item_count": 0,
+                "items": [],
+                "_sort_season": group_meta["season"],
+                "_sort_series": group_meta["series_name"],
+            })
+            if not group.get("year") and year:
+                group["year"] = year
+        else:
+            group_key = item_id
+            group = groups_by_key.setdefault(group_key, {
+                "key": item_id,
+                "title": title,
                 "year": year,
                 "type": media_type,
-                "path": source_paths[0] if source_paths else _emby_media_display_path(item),
-                "paths": source_paths or _emby_media_source_paths(item),
-                "sources": source_details,
-                "version_count": total_versions,
-                "date_created": str(item.get("DateCreated") or "").strip(),
-            }],
+                "count": 0,
+                "item_count": 0,
+                "items": [],
+                "_sort_season": 0,
+                "_sort_series": title,
+            })
+
+        group["items"].append({
+            "id": item_id,
+            "name": title,
+            "year": year,
+            "type": media_type,
+            "path": source_paths[0] if source_paths else _emby_media_display_path(item),
+            "paths": source_paths or _emby_media_source_paths(item),
+            "sources": source_details,
+            "version_count": total_versions,
+            "date_created": str(item.get("DateCreated") or "").strip(),
+            "_sort_season": _coerce_season_int(item.get("ParentIndexNumber")) or 0,
+            "_sort_episode": _coerce_episode_int(item.get("IndexNumber")) or 0,
         })
-    groups.sort(key=lambda g: (-int(g.get("count") or 0), str(g.get("title") or "")))
+        group["count"] = int(group.get("count") or 0) + total_versions
+        group["item_count"] = int(group.get("item_count") or 0) + 1
+
+    groups = list(groups_by_key.values())
+    for group in groups:
+        group_key = str(group.get("key") or "")
+        if not group_key:
+            continue
+        all_numbers = all_episode_numbers_by_group.get(group_key) or set()
+        duplicate_numbers = duplicate_episode_numbers_by_group.get(group_key) or set()
+        missing_numbers = sorted(num for num in all_numbers if num not in duplicate_numbers)
+        if missing_numbers:
+            group["single_version_episode_numbers"] = missing_numbers
+
+    for group in groups:
+        group["items"].sort(key=lambda row: (
+            int(row.get("_sort_season") or 0),
+            int(row.get("_sort_episode") or 0),
+            str(row.get("name") or ""),
+        ))
+        for row in group["items"]:
+            row.pop("_sort_season", None)
+            row.pop("_sort_episode", None)
+
+    def _sort_key(group: dict) -> tuple:
+        return (
+            str((group or {}).get("title") or ""),
+            int((group or {}).get("_sort_season") or 0),
+            -int((group or {}).get("count") or 0),
+        )
+
+    groups.sort(key=_sort_key)
+    for group in groups:
+        group.pop("_sort_season", None)
+        group.pop("_sort_series", None)
     return groups[:max(1, int(max_groups or 80))]
 
 
 def _build_emby_organize_groups(items: list, max_groups: int = 1000) -> list:
     groups_by_key = {}
-
-    def _episode_group_meta(item: dict) -> Optional[dict]:
-        item_type = str(item.get("Type") or "").strip().lower()
-        if item_type != "episode":
-            return None
-        series_id = str(item.get("SeriesId") or "").strip()
-        series_name = str(item.get("SeriesName") or "").strip()
-        season = _coerce_season_int(item.get("ParentIndexNumber")) or 0
-        if not series_id and not series_name:
-            return None
-        series_key = series_id or _normalize_title_for_match(series_name)
-        season_label = f"S{season:02d}" if season > 0 else "未知季"
-        title = f"{series_name or '未命名剧集'} {season_label}"
-        return {
-            "key": f"episode-season:{series_key}:s{season:02d}",
-            "title": title,
-            "type": "Season",
-            "season": season,
-            "series_name": series_name,
-        }
 
     for item in (items or []):
         if not isinstance(item, dict):
@@ -12641,9 +13911,9 @@ def _build_emby_organize_groups(items: list, max_groups: int = 1000) -> list:
             }]
         source_paths = [str(detail.get("path") or "").strip() for detail in source_details if str(detail.get("path") or "").strip()]
         title = _emby_media_version_title(item)
-        year = str(item.get("ProductionYear") or "").strip()
+        year = _emby_item_display_year_text(item)
         media_type = str(item.get("Type") or "").strip()
-        group_meta = _episode_group_meta(item)
+        group_meta = _emby_episode_group_meta(item)
         if group_meta:
             group_key = group_meta["key"]
             group = groups_by_key.setdefault(group_key, {
@@ -13090,6 +14360,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids"))
     selected_duplicate_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
     duplicate_year_filter = _emby_duplicate_year_filter_from_request_args()
+    organize_filter = _emby_organize_filter_from_request_args()
     active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings") else "dashboard"
     if (not scan_duplicates) and active_tab in ("duplicates", "organize"):
         with _EMBY_DUPLICATE_SCAN_LOCK:
@@ -13103,12 +14374,16 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
             latest_status == "running"
             and str(latest_duplicate_scan_state.get("active_tab") or "") == active_tab
             and (time.time() - latest_updated_at) < 15 * 60
+            and _emby_duplicate_scan_thread_alive_for_state(latest_duplicate_scan_state)
         ):
             scan_duplicates = True
             selected_duplicate_library_ids = _parse_emby_library_ids(latest_duplicate_scan_state.get("selected_library_ids") or [])
             latest_year_filter = latest_duplicate_scan_state.get("year_filter")
             if isinstance(latest_year_filter, dict):
                 duplicate_year_filter = latest_year_filter
+            latest_organize_filter = latest_duplicate_scan_state.get("organize_filter")
+            if isinstance(latest_organize_filter, dict):
+                organize_filter = _normalize_emby_organize_filter(latest_organize_filter)
     needs_user = active_tab in ("dashboard", "duplicates", "organize") or bool(scan_duplicates)
     needs_libraries = active_tab in ("dashboard", "duplicates", "organize") or bool(scan_duplicates)
     needs_dashboard = active_tab == "dashboard"
@@ -13182,6 +14457,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
                     active_tab,
                     selected_duplicate_library_ids,
                     duplicate_year_filter,
+                    organize_filter,
                 )
                 if duplicate_scan_state.get("status") == "success":
                     duplicate_groups = duplicate_scan_state.get("groups") if isinstance(duplicate_scan_state.get("groups"), list) else []
@@ -13196,7 +14472,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     missing_items = scheduler_state.get("last_missing_items") if isinstance(scheduler_state.get("last_missing_items"), list) else []
     submitted_items = scheduler_state.get("last_submitted_items") if isinstance(scheduler_state.get("last_submitted_items"), list) else []
     emby_summary = scheduler_state.get("last_summary") if isinstance(scheduler_state.get("last_summary"), dict) else {}
-    duplicate_scan_query = _emby_duplicate_scan_query(active_tab, selected_duplicate_library_ids, duplicate_year_filter)
+    duplicate_scan_query = _emby_duplicate_scan_query(active_tab, selected_duplicate_library_ids, duplicate_year_filter, organize_filter)
     return {
         "emby_cfg": emby_cfg,
         "base_url": base_url,
@@ -13208,6 +14484,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "selected_duplicate_library_ids": selected_duplicate_library_ids,
         "selected_duplicate_year": duplicate_year_filter.get("year") or "",
         "duplicate_year_filter": duplicate_year_filter,
+        "organize_filter": organize_filter,
         "duplicate_year_filter_label": _emby_duplicate_year_filter_label(duplicate_year_filter),
         "duplicate_year_options": _emby_duplicate_year_options(duplicate_year_filter.get("year") or "", duplicate_groups),
         "connection_error": connection_error,
@@ -13473,6 +14750,169 @@ def _emby_fetch_missing_episode_items(
         series_id=series_id,
         is_missing=True,
     )
+
+
+def _emby_fetch_missing_episode_items_bulk(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    library_ids: list,
+    progress_cb=None,
+) -> Tuple[dict, str]:
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {}, "Emby 用户为空"
+
+    parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()]
+    if not parent_ids:
+        parent_ids = [""]
+
+    max_fetch_seconds = 300
+    max_pages_per_parent = 300
+    page_size = 1000
+
+    def _has_missing_marker(item: dict) -> bool:
+        if not isinstance(item, dict):
+            return False
+        location_type = str(item.get("LocationType") or "").strip().lower()
+        return item.get("IsMissing") is True or location_type in ("virtual", "missing")
+
+    def _fetch_variant(path: str, *, include_user_id: bool, variant_label: str) -> Tuple[dict, list]:
+        grouped = {}
+        seen_keys = set()
+        errors = []
+        fetch_started_at = time.time()
+        for parent_id in parent_ids:
+            start_index = 0
+            page_guard = 0
+            no_new_pages = 0
+            repeat_page_count = 0
+            last_page_signature = None
+            raw_parent_label = f"库 {parent_id}" if parent_id else "全部库"
+            parent_label = f"{variant_label}/{raw_parent_label}"
+
+            while True:
+                if (time.time() - fetch_started_at) > max_fetch_seconds:
+                    errors.append(f"{parent_label}: 批量查漏超时（>{max_fetch_seconds}s），已提前停止")
+                    break
+
+                params = {
+                    "Recursive": "true",
+                    "IncludeItemTypes": "Episode",
+                    "IsMissing": "true",
+                    "Fields": "PremiereDate,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Name,SeriesName,SeriesId,Path",
+                    "Limit": str(page_size),
+                    "StartIndex": str(start_index),
+                }
+                if include_user_id:
+                    params["UserId"] = uid
+                if parent_id:
+                    params["ParentId"] = parent_id
+
+                ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=25)
+                if not ok or not isinstance(payload, dict):
+                    errors.append(f"{parent_label}: {err or '批量查漏失败'}")
+                    break
+
+                items = payload.get("Items")
+                if not isinstance(items, list):
+                    errors.append(f"{parent_label}: Emby 批量查漏响应格式异常")
+                    break
+                if not items:
+                    break
+
+                added = 0
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    if not _has_missing_marker(item):
+                        # Some Emby/Jellyfin versions ignore IsMissing=true on the
+                        # global Items endpoint. Ignore non-marked rows so a full
+                        # episode list does not create false gaps.
+                        continue
+                    sid = str(item.get("SeriesId") or "").strip()
+                    if not sid:
+                        continue
+                    item_id = str(item.get("Id") or "").strip()
+                    dedupe_key = (
+                        item_id
+                        or sid,
+                        _coerce_season_int(item.get("ParentIndexNumber")) or 0,
+                        _coerce_episode_int(item.get("IndexNumber")) or 0,
+                        str(item.get("Name") or "").strip(),
+                    )
+                    if dedupe_key in seen_keys:
+                        continue
+                    seen_keys.add(dedupe_key)
+                    grouped.setdefault(sid, []).append(item)
+                    added += 1
+
+                page_items = len(items)
+                first_id = str((items[0] or {}).get("Id") or "") if items else ""
+                last_id = str((items[-1] or {}).get("Id") or "") if items else ""
+                page_signature = (page_items, first_id, last_id)
+                if page_signature == last_page_signature:
+                    repeat_page_count += 1
+                else:
+                    repeat_page_count = 0
+                last_page_signature = page_signature
+
+                if added <= 0:
+                    no_new_pages += 1
+                else:
+                    no_new_pages = 0
+
+                if progress_cb:
+                    try:
+                        progress_cb({
+                            "parent_id": parent_id,
+                            "parent_label": parent_label,
+                            "pages": page_guard + 1,
+                            "collected": sum(len(v) for v in grouped.values()),
+                            "start_index": start_index,
+                        })
+                    except Exception:
+                        pass
+
+                if repeat_page_count >= 2:
+                    errors.append(f"{parent_label}: 批量查漏分页结果重复，已提前停止")
+                    break
+                if no_new_pages >= 3:
+                    break
+
+                start_index += page_items
+                total = payload.get("TotalRecordCount")
+                if isinstance(total, int) and total >= 0:
+                    if start_index >= total:
+                        break
+                elif page_items < page_size:
+                    break
+
+                page_guard += 1
+                if page_guard >= max_pages_per_parent:
+                    errors.append(f"{parent_label}: 批量查漏分页次数过多（>{max_pages_per_parent}），已提前停止")
+                    break
+        return grouped, errors
+
+    variants = [
+        (f"/Users/{quote(uid, safe='')}/Items", False, "用户库"),
+        ("/Items", True, "全库"),
+    ]
+    variant_errors = []
+    for path, include_user_id, variant_label in variants:
+        grouped, errors = _fetch_variant(path, include_user_id=include_user_id, variant_label=variant_label)
+        if grouped and not errors:
+            return grouped, ""
+        if grouped and errors:
+            variant_errors.extend(errors)
+            continue
+        if errors:
+            variant_errors.extend(errors)
+
+    if variant_errors:
+        detail = " | ".join(variant_errors[:3])
+        return {}, f"批量查漏未拿到可靠缺集结果，回退逐剧扫描: {detail}"
+    return {}, "批量查漏未返回缺失条目，回退逐剧扫描"
 
 
 def _emby_fetch_season_items(
@@ -13778,9 +15218,84 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     _set_emby_gap_fill_scheduler_state(last_missing_items=list(missing_items_out))
                     last_preview_sync_ts = now_progress_ts
 
+        bulk_missing_threshold = max(24, series_workers * 4)
+        bulk_missing_used = False
+        bulk_missing_error = ""
+        season_level_probe_limit = max(24, series_workers * 4)
+        season_level_probe_enabled = total_series <= season_level_probe_limit
+        season_level_probe_skipped = 0
+        season_level_probe_skip_logged = False
+
+        def _publish_bulk_missing_progress(meta: dict) -> None:
+            try:
+                pages = int((meta or {}).get("pages") or 0)
+            except Exception:
+                pages = 0
+            try:
+                collected = int((meta or {}).get("collected") or 0)
+            except Exception:
+                collected = 0
+            parent_label = str((meta or {}).get("parent_label") or "全部库").strip() or "全部库"
+            _publish_running(
+                f"后台执行中：批量查漏（{parent_label} 第 {max(1, pages)} 页，已发现缺集条目 {collected}）...",
+                scanned=0,
+                missing=0,
+                pending=0,
+                submitted=0,
+            )
+
         fetch_results = {}
         if valid_series:
-            if total_series <= 1 or series_workers <= 1:
+            use_bulk_missing_scan = total_series > bulk_missing_threshold
+            if use_bulk_missing_scan:
+                _publish_running(
+                    f"后台执行中：正在批量查漏 {total_series} 部剧集...",
+                    scanned=0,
+                    missing=0,
+                    pending=0,
+                    submitted=0,
+                )
+                bulk_results, bulk_err = _emby_fetch_missing_episode_items_bulk(
+                    base_url=base_url,
+                    api_key=api_key,
+                    user_id=user_id,
+                    library_ids=library_ids,
+                    progress_cb=_publish_bulk_missing_progress,
+                )
+                if bulk_err:
+                    bulk_missing_error = bulk_err
+                    _append_emby_gap_fill_log([
+                        f"[{now_str}] [WARN] 批量查漏失败，回退逐剧查漏: {bulk_err}"
+                    ])
+                else:
+                    valid_sid_set = {sid for sid, _title, _production_year in valid_series}
+                    bulk_missing_used = True
+                    bulk_missing_count = 0
+                    for sid, _title, _production_year in valid_series:
+                        items = bulk_results.get(sid) if isinstance(bulk_results, dict) else None
+                        if not isinstance(items, list):
+                            items = []
+                        fetch_results[sid] = (items, "")
+                        bulk_missing_count += len(items)
+                    orphan_count = 0
+                    if isinstance(bulk_results, dict):
+                        orphan_count = sum(
+                            len(items)
+                            for sid, items in bulk_results.items()
+                            if sid not in valid_sid_set and isinstance(items, list)
+                        )
+                    _append_emby_gap_fill_log([
+                        f"[{now_str}] [INFO] 批量查漏完成 series={total_series} missing_episode_items={bulk_missing_count} orphan_items={orphan_count}"
+                    ])
+                    _publish_running(
+                        f"后台执行中：批量查漏完成，发现缺集条目 {bulk_missing_count}，开始汇总...",
+                        scanned=total_series,
+                        missing=0,
+                        pending=0,
+                        submitted=0,
+                    )
+
+            if not bulk_missing_used and (total_series <= 1 or series_workers <= 1):
                 completed_fetch = 0
                 for sid, title, _production_year in valid_series:
                     missing_items, missing_err = _emby_fetch_missing_episode_items(base_url, api_key, user_id, sid)
@@ -13794,7 +15309,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                             pending=0,
                             submitted=0,
                         )
-            else:
+            elif not bulk_missing_used:
                 _publish_running(
                     f"后台执行中：正在并发查漏 {total_series} 部剧集（并发 {series_workers}）...",
                     scanned=0,
@@ -13827,7 +15342,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
 
         _publish_running(
             (
-                f"后台执行中：查漏请求完成，开始逐条汇总（共 {total_series} 部"
+                f"后台执行中：{'批量查漏' if bulk_missing_used else '查漏请求'}完成，开始逐条汇总（共 {total_series} 部"
                 + (f"，TMDB 校验 {tmdb_total_series} 部" if tmdb_total_series > 0 else "")
                 + "）..."
             ),
@@ -13856,25 +15371,47 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 )
                 continue
 
+            tmdb_validation_candidate_counts = _extract_emby_missing_seasons(missing_items, only_aired=False)
             missing_seasons = _extract_emby_missing_seasons(missing_items, only_aired=only_aired)
+            missing_episode_numbers_by_season = _extract_emby_missing_episode_numbers(
+                missing_items,
+                only_aired=only_aired,
+            )
             if not strict_missing_markers_only and not missing_seasons and not missing_items:
-                season_items, season_err = _emby_fetch_season_items(
-                    base_url=base_url,
-                    api_key=api_key,
-                    user_id=user_id,
-                    series_id=sid,
-                )
-                if season_err:
-                    _append_emby_gap_fill_log([
-                        f"[{now_str}] [WARN] 查询季度列表失败 series={title}({sid}) err={season_err}"
-                    ])
-                else:
-                    season_level_missing = _extract_emby_missing_seasons_from_season_items(
-                        season_items,
-                        only_aired=only_aired,
+                if season_level_probe_enabled:
+                    season_items, season_err = _emby_fetch_season_items(
+                        base_url=base_url,
+                        api_key=api_key,
+                        user_id=user_id,
+                        series_id=sid,
                     )
-                    if season_level_missing:
-                        missing_seasons = season_level_missing
+                    if season_err:
+                        _append_emby_gap_fill_log([
+                            f"[{now_str}] [WARN] 查询季度列表失败 series={title}({sid}) err={season_err}"
+                        ])
+                    else:
+                        season_level_missing = _extract_emby_missing_seasons_from_season_items(
+                            season_items,
+                            only_aired=only_aired,
+                        )
+                        season_level_candidates = _extract_emby_missing_seasons_from_season_items(
+                            season_items,
+                            only_aired=False,
+                        )
+                        for season_key, season_count in season_level_candidates.items():
+                            tmdb_validation_candidate_counts[season_key] = max(
+                                int(tmdb_validation_candidate_counts.get(season_key, 0) or 0),
+                                int(season_count or 0),
+                            )
+                        if season_level_missing:
+                            missing_seasons = season_level_missing
+                else:
+                    season_level_probe_skipped += 1
+                    if not season_level_probe_skip_logged:
+                        season_level_probe_skip_logged = True
+                        _append_emby_gap_fill_log([
+                            f"[{now_str}] [INFO] 大库扫描已跳过逐剧季度兜底 probe_limit={season_level_probe_limit} total_series={total_series}"
+                        ])
             if not strict_missing_markers_only and not missing_seasons and missing_items:
                 has_missing_markers = any(
                     isinstance(item, dict) and (
@@ -13901,9 +15438,18 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                         inferred = _extract_emby_missing_seasons_by_index_gap(missing_items, only_aired=only_aired)
                         if inferred:
                             missing_seasons = inferred
+                            missing_episode_numbers_by_season = _extract_emby_missing_episode_numbers_by_index_gap(
+                                missing_items,
+                                only_aired=only_aired,
+                            )
+                            for season_key, season_count in inferred.items():
+                                tmdb_validation_candidate_counts[season_key] = max(
+                                    int(tmdb_validation_candidate_counts.get(season_key, 0) or 0),
+                                    int(season_count or 0),
+                                )
                             inferred_missing_count += sum(int(v or 0) for v in inferred.values())
                             missing_filter_ignored_series += 1
-            if tmdb_validation_enabled and (not strict_missing_markers_only or bool(missing_seasons)):
+            if tmdb_validation_enabled and (tmdb_validation_candidate_counts or missing_seasons):
                 tmdb_id = str(tmdb_id_by_series.get(sid) or "").strip()
                 if tmdb_id:
                     tmdb_checked_series += 1
@@ -13937,31 +15483,19 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                             # Use full on-disk episode count for present side to avoid
                             # false positives caused by Emby premiere-date drift.
                             present_counts = _count_emby_present_episodes_by_season(present_items, only_aired=False)
+                            present_episode_numbers = _count_emby_present_episode_numbers_by_season(
+                                present_items,
+                                only_aired=False,
+                            )
 
                             tmdb_candidate_seasons = set()
-                            if strict_missing_markers_only:
-                                for season in list((missing_seasons or {}).keys()):
-                                    season_num = _coerce_season_int(season)
-                                    if season_num:
-                                        tmdb_candidate_seasons.add(season_num)
-                            else:
-                                if tmdb_total_seasons > 0:
-                                    for season_num in range(1, min(tmdb_total_seasons, 60) + 1):
-                                        tmdb_candidate_seasons.add(season_num)
-                                seasons_meta = tv_detail.get("seasons")
-                                if isinstance(seasons_meta, list):
-                                    for season_meta in seasons_meta:
-                                        if not isinstance(season_meta, dict):
-                                            continue
-                                        season_num = _coerce_season_int(season_meta.get("season_number"))
-                                        if season_num and season_num <= 99:
-                                            tmdb_candidate_seasons.add(season_num)
-                                for season in list((missing_seasons or {}).keys()):
-                                    season_num = _coerce_season_int(season)
-                                    if season_num:
-                                        tmdb_candidate_seasons.add(season_num)
+                            for season in list((tmdb_validation_candidate_counts or {}).keys()) + list((missing_seasons or {}).keys()):
+                                season_num = _coerce_season_int(season)
+                                if season_num and season_num <= 99:
+                                    tmdb_candidate_seasons.add(season_num)
 
                             validated_missing = {}
+                            validated_missing_numbers = {}
                             conflict_items = []
                             tmdb_sorted_seasons = sorted(tmdb_candidate_seasons)
                             tmdb_season_total = len(tmdb_sorted_seasons)
@@ -13986,14 +15520,33 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                                 if not isinstance(season_detail, dict):
                                     if miss_count > 0:
                                         validated_missing[season_num] = miss_count
+                                        existing_numbers = _normalize_episode_numbers(missing_episode_numbers_by_season.get(season_num) or [])
+                                        if existing_numbers:
+                                            validated_missing_numbers[season_num] = existing_numbers
                                     continue
                                 expected_count = _tmdb_expected_episode_count_for_season(season_detail, only_aired=only_aired)
                                 if expected_count is None:
                                     if miss_count > 0:
                                         validated_missing[season_num] = miss_count
+                                        existing_numbers = _normalize_episode_numbers(missing_episode_numbers_by_season.get(season_num) or [])
+                                        if existing_numbers:
+                                            validated_missing_numbers[season_num] = existing_numbers
                                     continue
                                 present_count = int(present_counts.get(season_num, 0) or 0)
-                                tmdb_gap = max(0, int(expected_count) - present_count)
+                                expected_numbers = _tmdb_expected_episode_numbers_for_season(
+                                    season_detail,
+                                    only_aired=only_aired,
+                                )
+                                tmdb_missing_numbers = []
+                                if expected_numbers is not None:
+                                    present_numbers = set(_normalize_episode_numbers(present_episode_numbers.get(season_num) or []))
+                                    tmdb_missing_numbers = [
+                                        ep for ep in _normalize_episode_numbers(expected_numbers)
+                                        if ep not in present_numbers
+                                    ]
+                                    tmdb_gap = len(tmdb_missing_numbers)
+                                else:
+                                    tmdb_gap = max(0, int(expected_count) - present_count)
                                 if tmdb_gap > 0:
                                     # In only_aired mode TMDB gap already reflects aired episodes only.
                                     # Keep it as the authoritative count to avoid counting unaired episodes
@@ -14002,6 +15555,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                                         validated_missing[season_num] = tmdb_gap
                                     else:
                                         validated_missing[season_num] = max(miss_count, tmdb_gap)
+                                    if tmdb_missing_numbers:
+                                        validated_missing_numbers[season_num] = _normalize_episode_numbers(tmdb_missing_numbers)
                                 elif miss_count > 0:
                                     conflict_items.append((season_num, "no_gap_by_tmdb", int(expected_count), present_count))
                             if conflict_items:
@@ -14011,6 +15566,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                                         f"[{now_str}] [INFO] TMDB 校验冲突跳过 series={title}({sid}) season=S{season_num:02d} reason={reason} expected={expected_count} present={present_count}"
                                     ])
                             missing_seasons = validated_missing
+                            missing_episode_numbers_by_season = validated_missing_numbers
             if not missing_seasons:
                 continue
             series_with_missing += 1
@@ -14033,12 +15589,19 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 if cooldown_active:
                     remaining_seconds = max(0, int(cooldown_seconds - (now_ts - last_submit_ts)))
                 season_label = f"S{season_num:02d}"
+                missing_episode_numbers = _normalize_episode_numbers(missing_episode_numbers_by_season.get(season_num) or [])
+                missing_episode_label = _format_emby_missing_episode_detail(
+                    missing_episode_numbers,
+                    int(miss_episodes or 0),
+                )
                 missing_item = {
                     "series_id": sid,
                     "title": title,
                     "season": season_num,
                     "season_label": season_label,
                     "missing_episodes": int(miss_episodes or 0),
+                    "missing_episode_numbers": missing_episode_numbers,
+                    "missing_episode_label": missing_episode_label,
                     "year": production_year,
                     "cooldown_active": bool(cooldown_active),
                     "cooldown_remaining_hours": round(remaining_seconds / 3600, 1) if cooldown_active else 0,
@@ -14053,6 +15616,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "title": title,
                     "season": season_num,
                     "missing_episodes": int(miss_episodes or 0),
+                    "missing_episode_numbers": missing_episode_numbers,
+                    "missing_episode_label": missing_episode_label,
                     "year": production_year,
                 })
 
@@ -14099,9 +15664,19 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 season_label = f"S{season:02d}"
                 title = str(item.get("title") or "").strip()
                 year = str(item.get("year") or "").strip()
+                query, pansou_query = _build_emby_gap_self_service_queries(title, year)
+                missing_episode_numbers = _normalize_episode_numbers(item.get("missing_episode_numbers") or [])
+                missing_episode_label = _format_emby_missing_episode_detail(
+                    missing_episode_numbers,
+                    int(item.get("missing_episodes") or 0),
+                )
+                missing_note = f"缺失 {int(item.get('missing_episodes') or 0)} 集"
+                if missing_episode_label:
+                    missing_note += f"：{missing_episode_label}"
                 request_id = uuid.uuid4().hex
                 payload = {
-                    "query": f"{title} {season_label}".strip(),
+                    "query": query,
+                    "pansou_query": pansou_query,
                     "title": title,
                     "targets": runtime.get("targets") or [],
                     "notify_targets": runtime.get("effective_targets") or [],
@@ -14110,8 +15685,10 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "base_url": runtime.get("base_url") or "https://hdhive.com",
                     "type": "电视剧",
                     "year": year,
-                    "note": f"Emby 自动补缺 {season_label}（缺失 {int(item.get('missing_episodes') or 0)} 集）",
+                    "note": f"Emby 自动补缺 {season_label}（{missing_note}）",
                     "missing_episodes": int(item.get("missing_episodes") or 0),
+                    "missing_episode_numbers": missing_episode_numbers,
+                    "missing_episode_label": missing_episode_label,
                     "hdhive_url": "",
                     "tmdb_api_key": runtime.get("tmdb_api_key") or "",
                     "tmdb_id": "",
@@ -14132,6 +15709,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "season": season_label,
                     "resolution": "",
                     "advanced_mode": False,
+                    "allow_interactive_fallback": True,
                     "request_id": request_id,
                 }
                 payload.update(_build_115_transfer_payload(config))
@@ -14140,6 +15718,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     f"季: {season_label}",
                     f"来源: Emby 自动补缺（{trigger_label}）",
                     f"缺失集数: {int(item.get('missing_episodes') or 0)}",
+                    f"具体缺集: {missing_episode_label}" if missing_episode_label else "",
                 ])
                 _set_self_service_result(request_id, "processing", "Emby 自动补缺已提交，正在解析资源。", processing_detail)
                 try:
@@ -14159,6 +15738,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "season": int(season),
                     "season_label": season_label,
                     "missing_episodes": int(item.get("missing_episodes") or 0),
+                    "missing_episode_numbers": missing_episode_numbers,
+                    "missing_episode_label": missing_episode_label,
                 })
                 _publish_running(
                     f"后台执行中：已提交补缺 {len(submitted)}/{submit_target_count}。",
@@ -14241,6 +15822,9 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
             f"tmdb_checked_series={tmdb_checked_series} tmdb_conflicts={tmdb_conflicts} "
             f"tmdb_validation_enabled={str(bool(tmdb_validation_enabled)).lower()} "
             f"strict_missing={str(bool(strict_missing_markers_only)).lower()} "
+            f"missing_fetch_mode={'bulk' if bulk_missing_used else 'per_series'} "
+            f"bulk_missing_error={bulk_missing_error or '-'} "
+            f"season_level_probe_skipped={int(season_level_probe_skipped)} "
             f"resource_provider={effective_resource_provider} "
             f"missing_filter_ignored_series={int(missing_filter_ignored_series)} "
             f"missing_filter_ignored={str(missing_filter_ignored_series > 0).lower()}"
@@ -14250,11 +15834,12 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 title = str(item.get("title") or "").strip()
                 season_label = str(item.get("season_label") or "").strip()
                 miss = int(item.get("missing_episodes") or 0)
+                episode_label = str(item.get("missing_episode_label") or "").strip()
                 cooldown_note = ""
                 if item.get("cooldown_active"):
                     cooldown_note = f" cooldown={item.get('cooldown_remaining_hours', 0)}h"
                 log_lines.append(
-                    f"[{now_str}] [INFO] missing title={title} season={season_label} miss={miss}{cooldown_note}"
+                    f"[{now_str}] [INFO] missing title={title} season={season_label} miss={miss} episodes={episode_label or '-'}{cooldown_note}"
                 )
             if len(missing_items_out) > 20:
                 log_lines.append(f"[{now_str}] [INFO] more_missing={len(missing_items_out) - 20}")
@@ -14264,8 +15849,9 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 if not season_text:
                     season_num = _coerce_season_int(item.get("season")) or 0
                     season_text = f"S{season_num:02d}" if season_num > 0 else ""
+                episode_label = str(item.get("missing_episode_label") or "").strip()
                 log_lines.append(
-                    f"[{now_str}] [INFO] submitted title={item['title']} season={season_text} miss={item['missing_episodes']}"
+                    f"[{now_str}] [INFO] submitted title={item['title']} season={season_text} miss={item['missing_episodes']} episodes={episode_label or '-'}"
                 )
             if len(submitted) > 10:
                 log_lines.append(f"[{now_str}] [INFO] more_submitted={len(submitted) - 10}")
@@ -14329,6 +15915,7 @@ def _submit_emby_gap_item(
     title: str,
     season: int,
     missing_episodes: int = 0,
+    missing_episode_numbers=None,
     year: str = "",
     trigger: str = "manual_item",
 ) -> dict:
@@ -14340,7 +15927,11 @@ def _submit_emby_gap_item(
     show_title = str(title or "").strip()
     show_year = str(year or "").strip()
     season_num = _coerce_season_int(season) or 0
+    missing_numbers = _normalize_episode_numbers(missing_episode_numbers or [])
     miss_count = max(0, int(missing_episodes or 0))
+    if miss_count <= 0 and missing_numbers:
+        miss_count = len(missing_numbers)
+    missing_episode_label = _format_emby_missing_episode_detail(missing_numbers, miss_count)
     if not sid or not show_title or season_num <= 0:
         return {
             "ok": False,
@@ -14408,9 +15999,14 @@ def _submit_emby_gap_item(
         }
 
     season_label = f"S{season_num:02d}"
+    query, pansou_query = _build_emby_gap_self_service_queries(show_title, show_year)
+    missing_note = f"缺失 {miss_count} 集"
+    if missing_episode_label:
+        missing_note += f"：{missing_episode_label}"
     request_id = uuid.uuid4().hex
     payload = {
-        "query": f"{show_title} {season_label}".strip(),
+        "query": query,
+        "pansou_query": pansou_query,
         "title": show_title,
         "targets": runtime.get("targets") or [],
         "notify_targets": runtime.get("effective_targets") or [],
@@ -14419,8 +16015,10 @@ def _submit_emby_gap_item(
         "base_url": runtime.get("base_url") or "https://hdhive.com",
         "type": "电视剧",
         "year": show_year,
-        "note": f"Emby 手动补缺 {season_label}（缺失 {miss_count} 集）",
+        "note": f"Emby 手动补缺 {season_label}（{missing_note}）",
         "missing_episodes": miss_count,
+        "missing_episode_numbers": missing_numbers,
+        "missing_episode_label": missing_episode_label,
         "hdhive_url": "",
         "tmdb_api_key": runtime.get("tmdb_api_key") or "",
         "tmdb_id": "",
@@ -14441,6 +16039,7 @@ def _submit_emby_gap_item(
         "season": season_label,
         "resolution": "",
         "advanced_mode": False,
+        "allow_interactive_fallback": True,
         "request_id": request_id,
     }
     payload.update(_build_115_transfer_payload(config))
@@ -14449,6 +16048,7 @@ def _submit_emby_gap_item(
         f"季: {season_label}",
         f"来源: Emby 手动补缺（{trigger_label}）",
         f"缺失集数: {miss_count}",
+        f"具体缺集: {missing_episode_label}" if missing_episode_label else "",
     ])
     _set_self_service_result(request_id, "processing", "Emby 手动补缺已提交，正在解析资源。", processing_detail)
 
@@ -14468,7 +16068,7 @@ def _submit_emby_gap_item(
     state["requested"] = requested_map
     _save_emby_gap_fill_state_data(state)
     _append_emby_gap_fill_log([
-        f"[{now_str}] [INFO] trigger={trigger_label} manual_submit title={show_title} season={season_label} miss={miss_count}"
+        f"[{now_str}] [INFO] trigger={trigger_label} manual_submit title={show_title} season={season_label} miss={miss_count} episodes={missing_episode_label or '-'}"
     ])
     return {
         "ok": True,
@@ -14479,6 +16079,9 @@ def _submit_emby_gap_item(
             "season": season_num,
             "season_label": season_label,
             "title": show_title,
+            "missing_episodes": miss_count,
+            "missing_episode_numbers": missing_numbers,
+            "missing_episode_label": missing_episode_label,
         },
     }
 
@@ -14614,13 +16217,18 @@ def _start_emby_gap_item_background_task(
     title: str,
     season: int,
     missing_episodes: int = 0,
+    missing_episode_numbers=None,
     year: str = "",
     trigger: str = "manual_item",
 ) -> None:
     sid = str(series_id or "").strip()
     show_title = str(title or "").strip()
     season_num = _coerce_season_int(season) or 0
+    missing_numbers = _normalize_episode_numbers(missing_episode_numbers or [])
     miss_count = max(0, int(missing_episodes or 0))
+    if miss_count <= 0 and missing_numbers:
+        miss_count = len(missing_numbers)
+    missing_episode_label = _format_emby_missing_episode_detail(missing_numbers, miss_count)
     show_year = str(year or "").strip()
     trigger_label = str(trigger or "manual_item").strip().lower() or "manual_item"
     season_label = f"S{season_num:02d}" if season_num > 0 else ""
@@ -14637,7 +16245,7 @@ def _start_emby_gap_item_background_task(
         next_run_at=current_state.get("next_run_at", "未启用"),
     )
     _append_emby_gap_fill_log([
-        f"[{now_str}] [INFO] trigger={trigger_label} mode=item 后台单项补缺任务已启动 title={show_title} season={season_label} miss={miss_count}"
+        f"[{now_str}] [INFO] trigger={trigger_label} mode=item 后台单项补缺任务已启动 title={show_title} season={season_label} miss={miss_count} episodes={missing_episode_label or '-'}"
     ])
 
     def _worker() -> None:
@@ -14649,6 +16257,7 @@ def _start_emby_gap_item_background_task(
                 title=show_title,
                 season=season_num,
                 missing_episodes=miss_count,
+                missing_episode_numbers=missing_numbers,
                 year=show_year,
                 trigger=trigger_label,
             )
@@ -17676,7 +19285,8 @@ def downloader_page():
     )
 
 
-@app.route('/emby', methods=['GET', 'POST'])
+@app.route('/emby_manage', methods=['GET', 'POST'], strict_slashes=False)
+@app.route('/emby', methods=['GET', 'POST'], strict_slashes=False)
 @login_required
 def emby_manage():
     config = load_config()
@@ -17711,6 +19321,7 @@ def emby_manage():
             season_raw = (request.form.get("emby_season") or "").strip()
             season_label_raw = (request.form.get("emby_season_label") or "").strip()
             missing_raw = (request.form.get("emby_missing_episodes") or "").strip()
+            missing_numbers_raw = (request.form.get("emby_missing_episode_numbers") or "").strip()
             season_num = _coerce_season_int(season_raw)
             if not season_num and season_label_raw:
                 m = re.search(r"(\d{1,2})", season_label_raw)
@@ -17722,6 +19333,9 @@ def emby_manage():
                 missing_episodes = max(0, int(missing_raw or 0))
             except Exception:
                 missing_episodes = 0
+            missing_episode_numbers = _normalize_episode_numbers(missing_numbers_raw)
+            if missing_episodes <= 0 and missing_episode_numbers:
+                missing_episodes = len(missing_episode_numbers)
             if not series_id or not title or season_num <= 0:
                 flash("缺少提交参数（剧名/季/series_id）。", "danger")
             else:
@@ -17730,6 +19344,7 @@ def emby_manage():
                     title=title,
                     season=season_num,
                     missing_episodes=missing_episodes,
+                    missing_episode_numbers=missing_episode_numbers,
                     year=year,
                     trigger="manual_emby_manage",
                 )
@@ -17742,6 +19357,7 @@ def emby_manage():
     return render_template("emby_manage.html", **context)
 
 
+@app.route('/emby_manage_scan_status', strict_slashes=False)
 @app.route('/emby_scan_status', strict_slashes=False)
 @login_required
 def emby_scan_status():
@@ -17749,8 +19365,9 @@ def emby_scan_status():
     active_tab = active_tab if active_tab in ("duplicates", "organize") else "duplicates"
     selected_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
     year_filter = _emby_duplicate_year_filter_from_request_args()
-    state = _get_matching_emby_duplicate_scan_state(active_tab, selected_library_ids, year_filter)
-    query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter)
+    organize_filter = _emby_organize_filter_from_request_args()
+    state = _get_matching_emby_duplicate_scan_state(active_tab, selected_library_ids, year_filter, organize_filter)
+    query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter)
     status = str(state.get("status") or "idle")
     return jsonify({
         "found": bool(state.get("matches")),
@@ -17769,11 +19386,12 @@ def _handle_emby_media_post(config: dict, action: str):
     if action == "scan_duplicates":
         selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
         year_filter = _emby_duplicate_year_filter_from_form()
+        organize_filter = _emby_organize_filter_from_form()
         active_tab = str(request.form.get("tab") or request.args.get("tab") or "duplicates").strip()
         if active_tab not in ("duplicates", "organize"):
             active_tab = "duplicates"
-        started = _start_emby_duplicate_scan_background(config, active_tab, selected_library_ids, year_filter)
-        query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter)
+        started = _start_emby_duplicate_scan_background(config, active_tab, selected_library_ids, year_filter, organize_filter if active_tab == "organize" else {})
+        query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter)
         redirect_url = f"{url_for('emby_manage')}?{urlencode(query)}"
         status_url = f"{url_for('emby_scan_status')}?{urlencode(query)}"
         message = "Emby 扫描已转入后台运行，切换页面不会中断。" if started else "当前已有 Emby 扫描正在后台运行，请稍后查看结果。"

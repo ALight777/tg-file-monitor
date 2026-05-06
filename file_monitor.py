@@ -646,8 +646,14 @@ def monitor_files():
                                             monitored_file_states[filepath] = {"completed": True}
                                         
                                 else:
-                                    # 秒传失败（文件不在115），执行本地同步
-                                    log_message(f"⚠️  秒传失败，执行本地 {action_type} 操作: {filename}")
+                                    # 秒传未命中或检查失败，执行本地同步（例如 CD2 挂载目录硬传）
+                                    check_error = check.get('error') or check.get('message') or ''
+                                    if check.get('need_upload'):
+                                        log_message(f"⚠️  秒传未命中，执行本地 {action_type} 操作: {filename}")
+                                    elif check_error:
+                                        log_message(f"⚠️  秒传检查失败，执行本地 {action_type} 操作: {filename}\n原因: {check_error}")
+                                    else:
+                                        log_message(f"⚠️  秒传未完成，执行本地 {action_type} 操作: {filename}")
                                     if perform_local_action(
                                         filepath,
                                         filename,

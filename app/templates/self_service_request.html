@@ -547,6 +547,7 @@ function metaBadge(text, kind = 'neutral') {
         match_yes: 'text-bg-success',
         match_no: 'text-bg-danger',
         match_unknown: 'bg-light text-dark border',
+        source: 'bg-info-subtle text-info-emphasis border border-info-subtle',
         neutral: 'bg-light text-dark border',
     };
     return buildBadge(text, classes[kind] || classes.neutral);
@@ -586,6 +587,7 @@ function renderResources(data) {
         const pointsBadge = item.unlock_points !== null && item.unlock_points !== undefined
             ? metaBadge(`积分: ${escapeHtml(item.unlock_points)}`, Number(item.unlock_points) === 0 ? 'points_free' : 'points_paid')
             : '';
+        const sourceBadge = item.source_label ? metaBadge(`来源: ${item.source_label}`, 'source') : '';
         const resolutionBadge = item.resolution_text ? metaBadge(`分辨率: ${escapeHtml(item.resolution_text)}`, 'resolution') : '';
         const seasonBadge = item.season_match !== null && item.season_match !== undefined
             ? metaBadge(`季匹配: ${escapeHtml(matchLabel(item.season_match, '匹配', '不匹配'))}`, item.season_match === true ? 'match_yes' : 'match_no')
@@ -602,6 +604,7 @@ function renderResources(data) {
                             <div class="text-muted small mt-1">${escapeHtml(item.summary || '')}</div>
                             ${noteHtml}
                             <div class="d-flex flex-wrap gap-2 mt-2">
+                                ${sourceBadge}
                                 ${metaBadge(`网盘: ${escapeHtml(item.storage_guess_label || '待解析')}`, 'storage')}
                                 ${metaBadge(`官方: ${item.official ? '是' : '否'}`, item.official ? 'official_yes' : 'official_no')}
                                 ${metaBadge(`杜比: ${item.is_dolby ? '是' : '否'}`, item.is_dolby ? 'dolby_yes' : 'dolby_no')}

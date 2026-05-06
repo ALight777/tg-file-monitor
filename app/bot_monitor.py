@@ -6,6 +6,7 @@ import sqlite3
 import time
 import fcntl
 import hashlib
+import html
 import importlib
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ from telethon import TelegramClient, events, functions, types
 from telethon.sessions import SQLiteSession
 import sys
 from dotenv import load_dotenv
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse, unquote
 
 # Add current directory to sys.path to find downloader_module when running from app directory
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -84,6 +85,8 @@ _HDHIVE_RESOURCE_RE = re.compile(
     r'(?:https?://)?(?:www\.)?[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64}',
     re.IGNORECASE,
 )
+_ED2K_URL_RE = re.compile(r'ed2k://\|file\|[^\r\n\"<>\\\']+?\|/', re.IGNORECASE)
+_MAGNET_URL_RE = re.compile(r'magnet:\?[^\s\"<>\\\']+', re.IGNORECASE)
 
 # Load environment variables
 load_dotenv(os.path.join(CONFIG_DIR, '.env'))
@@ -353,6 +356,369 @@ def _extract_115_share_link_from_message(msg) -> str:
         pass
 
     return ''
+
+
+def _is_lsp115_detail_url(url: str) -> bool:
+    if not url:
+        return False
+    lower = str(url or '').lower()
+    return (
+        'telegra.ph/' in lower
+        or 'graph.org/' in lower
+        or re.search(r'https?://t\.me/(?:s/)?lsp115(?:/|\?|$)', lower) is not None
+    )
+
+
+def _message_looks_like_lsp115_resource(text: str) -> bool:
+    lower = str(text or '').lower()
+    return (
+        '@lsp115' in lower
+        or 'lsp115' in lower
+        or '@sougou115' in lower
+        or 'sougou115' in lower
+        or '@tpbox_bot' in lower
+        or '115网盘资源分享频道' in text
+    )
+
+
+def _resource_link_type(url: str) -> str:
+    lower = str(url or '').strip().lower()
+    if _extract_115_share_link(lower):
+        return '115'
+    if lower.startswith('ed2k://'):
+        return 'ed2k'
+    if lower.startswith('magnet:?'):
+        return 'magnet'
+    return ''
+
+
+def _resource_link_label(link_type: str) -> str:
+    if link_type == 'ed2k':
+        return '电驴 ed2k'
+    if link_type == 'magnet':
+        return '磁力 magnet'
+    if link_type == '115':
+        return '115'
+    return '资源'
+
+
+def _extract_direct_resource_links_from_text(text: str) -> List[str]:
+    raw = str(text or '')
+    if not raw:
+        return []
+    chunks = []
+    for candidate in (raw, html.unescape(raw), unquote(raw), html.unescape(unquote(raw))):
+        candidate = str(candidate or '')
+        if not candidate:
+            continue
+        chunks.append(
+            candidate
+            .replace('\\/', '/')
+            .replace('\\u0026', '&')
+            .replace('\\u003d', '=')
+        )
+
+    links: List[str] = []
+    seen: Set[str] = set()
+
+    def _remember(candidate: str) -> None:
+        candidate = html.unescape(unquote(str(candidate or ''))).strip().rstrip('.,;，。；)')
+        if not candidate.lower().startswith('ed2k://'):
+            candidate = re.split(r'\s+', candidate, maxsplit=1)[0].strip()
+        if not _resource_link_type(candidate):
+            return
+        if candidate in seen:
+            return
+        seen.add(candidate)
+        links.append(candidate)
+
+    for chunk in chunks:
+        for match in _115_SHARE_URL_RE.finditer(chunk):
+            _remember(match.group(0))
+        for match in _ED2K_URL_RE.finditer(chunk):
+            _remember(match.group(0))
+        for match in _MAGNET_URL_RE.finditer(chunk):
+            _remember(match.group(0))
+
+    return links
+
+
+async def _add_115_offline_links_reply(event, config: dict, links: List[str], source_url: str = "") -> bool:
+    offline_links = [link for link in (links or []) if _resource_link_type(link) in ('ed2k', 'magnet')]
+    if not offline_links:
+        return False
+
+    target_cid = _extract_115_target_cid((getattr(event, 'text', None) or '').strip(), config)
+    first_type = _resource_link_type(offline_links[0])
+    label = _resource_link_label(first_type)
+    if len(offline_links) > 1:
+        label = f"{label} 等 {len(offline_links)} 条"
+
+    client_115, err_msg = get_115_client(config)
+    if not client_115:
+        await event.reply(
+            f"✅ 已解析到 {label} 链接:\n"
+            f"{offline_links[0]}\n\n"
+            f"⚠️ 未自动添加 115 离线任务：{err_msg}\n"
+            "如需自动离线，请配置 115 Cookie 并发送 `cid=目标目录`。"
+        )
+        return True
+
+    if not target_cid:
+        await event.reply(
+            f"✅ 已解析到 {label} 链接:\n"
+            f"{offline_links[0]}\n\n"
+            "⚠️ 未自动添加 115 离线任务：请在消息中带上 `cid=目标目录`。"
+        )
+        return True
+
+    await event.reply(f"检测到 {label} 资源，正在添加到 115 离线任务...")
+    success_count = 0
+    failed = []
+    for idx, link in enumerate(offline_links[:20], start=1):
+        result = await _receive_115_offline_link_with_timeout(
+            client_115,
+            config,
+            link,
+            target_cid=target_cid,
+        )
+        if result.get('success'):
+            success_count += 1
+        else:
+            failed.append((idx, link, result.get('message') or '未知错误'))
+
+    skipped = max(0, len(offline_links) - 20)
+    if not failed and skipped == 0:
+        await event.reply(f"✅ 115 离线任务已添加：{success_count} 条")
+    else:
+        lines = [f"⚠️ 115 离线任务处理完成：成功 {success_count} 条，失败 {len(failed)} 条"]
+        if skipped:
+            lines.append(f"为避免刷屏，本次仅处理前 20 条，跳过 {skipped} 条。")
+        if failed:
+            idx, link, msg = failed[0]
+            lines.append(f"首个失败({idx}): {msg}")
+            lines.append(f"链接: {link}")
+        if source_url:
+            lines.append(f"来源: {source_url}")
+        await event.reply("\n".join(lines))
+    return True
+
+
+def _resolve_lsp115_direct_resource_links_sync(detail_url: str, web_app=None, timeout: int = 10) -> List[str]:
+    target = str(detail_url or '').strip()
+    if not target.startswith(('http://', 'https://')):
+        return []
+    if web_app is None:
+        web_app = _load_hdhive_app_helpers()
+
+    links: List[str] = []
+    seen: Set[str] = set()
+
+    def _remember_many(candidates) -> None:
+        for candidate in candidates or []:
+            candidate = str(candidate or '').strip()
+            if not _resource_link_type(candidate) or candidate in seen:
+                continue
+            seen.add(candidate)
+            links.append(candidate)
+
+    try:
+        resp = web_app._requests_get(
+            target,
+            allow_redirects=True,
+            timeout=timeout,
+            headers={
+                'User-Agent': 'Mozilla/5.0 (compatible; tg-file-monitor/Bot-Lsp115)',
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            },
+            proxy_scope='service',
+        )
+    except Exception:
+        resp = None
+
+    if resp is None:
+        return links
+
+    _remember_many(_extract_direct_resource_links_from_text(getattr(resp, 'url', '') or ''))
+    text = getattr(resp, 'text', '') or ''
+    _remember_many(_extract_direct_resource_links_from_text(text))
+    if links:
+        return links
+
+    detail_candidates = []
+    try:
+        detail_candidates = web_app._pansou_detail_page_candidates(getattr(resp, 'url', target) or target, text)
+    except Exception:
+        detail_candidates = []
+
+    for candidate in detail_candidates[:8]:
+        if _resource_link_type(candidate):
+            _remember_many([candidate])
+            continue
+        if not str(candidate or '').startswith(('http://', 'https://')):
+            continue
+        try:
+            nested = web_app._requests_get(
+                candidate,
+                allow_redirects=True,
+                timeout=timeout,
+                headers={'User-Agent': 'Mozilla/5.0 (compatible; tg-file-monitor/Bot-Lsp115)'},
+                proxy_scope='service',
+            )
+        except Exception:
+            continue
+        _remember_many(_extract_direct_resource_links_from_text(getattr(nested, 'url', '') or ''))
+        _remember_many(_extract_direct_resource_links_from_text(getattr(nested, 'text', '') or ''))
+        if links:
+            break
+
+    return links
+
+
+def _extract_lsp115_detail_urls_from_message(msg) -> List[str]:
+    text = getattr(msg, 'message', None) or getattr(msg, 'text', None) or ''
+    urls: List[str] = []
+    seen: Set[str] = set()
+    force_text_urls = _message_looks_like_lsp115_resource(text)
+
+    def _remember(candidate: str, *, force: bool = False) -> None:
+        candidate = str(candidate or '').strip()
+        if not candidate:
+            return
+        candidate = candidate.rstrip(')>,.;!\"\'')
+        if not candidate.startswith(('http://', 'https://')):
+            return
+        if not force and not (_extract_115_share_link(candidate) or _is_lsp115_detail_url(candidate)):
+            return
+        if candidate in seen:
+            return
+        seen.add(candidate)
+        urls.append(candidate)
+
+    for m in re.finditer(r'https?://\S+', text or '', re.IGNORECASE):
+        _remember(m.group(0), force=force_text_urls)
+
+    entities = getattr(msg, 'entities', None) or []
+    for ent in entities:
+        ent_url = getattr(ent, 'url', None)
+        force_entity_url = force_text_urls
+        if ent_url:
+            try:
+                offset = int(getattr(ent, 'offset', 0))
+                length = int(getattr(ent, 'length', 0))
+                fragment = text[offset:offset + length] if length and text else ''
+                if any(token in fragment for token in ('查看资源', '查看链接', '点击跳转', '跳转', '115')):
+                    force_entity_url = True
+            except Exception:
+                fragment = ''
+            _remember(ent_url, force=force_entity_url)
+        try:
+            offset = int(getattr(ent, 'offset', 0))
+            length = int(getattr(ent, 'length', 0))
+            if length and text:
+                _remember(text[offset:offset + length], force=force_text_urls)
+        except Exception:
+            pass
+
+    try:
+        media = getattr(msg, 'media', None)
+        if isinstance(media, types.MessageMediaWebPage):
+            wp = getattr(media, 'webpage', None)
+            for candidate in (getattr(wp, 'url', None), getattr(wp, 'display_url', None)):
+                _remember(candidate, force=force_text_urls)
+    except Exception:
+        pass
+
+    reply_markup = getattr(msg, 'reply_markup', None)
+    rows = getattr(reply_markup, 'rows', None) if reply_markup else None
+    for row in rows or []:
+        for btn in getattr(row, 'buttons', None) or []:
+            btn_url = str(getattr(btn, 'url', None) or '').strip()
+            btn_text = str(getattr(btn, 'text', None) or '').strip()
+            if not btn_url:
+                continue
+            if (
+                '查看资源' in btn_text
+                or '查看链接' in btn_text
+                or '点击跳转' in btn_text
+                or '跳转' in btn_text
+                or '115' in btn_text
+                or _extract_115_share_link(btn_url)
+                or _is_lsp115_detail_url(btn_url)
+            ):
+                _remember(btn_url, force=True)
+
+    return urls[:8]
+
+
+async def _resolve_lsp115_resource_links_from_message(msg) -> List[Tuple[str, str, str]]:
+    resources: List[Tuple[str, str, str]] = []
+    seen: Set[str] = set()
+
+    def _remember(link: str, source_url: str, link_type: str = "") -> None:
+        link = str(link or '').strip()
+        link_type = link_type or _resource_link_type(link)
+        if not link or not link_type or link in seen:
+            return
+        seen.add(link)
+        resources.append((link, source_url, link_type))
+
+    for detail_url in _extract_lsp115_detail_urls_from_message(msg):
+        direct = _extract_115_share_link(detail_url)
+        if direct:
+            _remember(direct, detail_url, '115')
+            continue
+        try:
+            web_app = _load_hdhive_app_helpers()
+            to_thread = getattr(asyncio, 'to_thread', None)
+            if to_thread:
+                nested_urls = await to_thread(
+                    web_app._resolve_pansou_nested_115_urls,
+                    detail_url,
+                    expected_title='',
+                )
+            else:
+                loop = asyncio.get_running_loop()
+                nested_urls = await loop.run_in_executor(
+                    None,
+                    lambda: web_app._resolve_pansou_nested_115_urls(detail_url, expected_title=''),
+                )
+        except Exception as e:
+            downloader.log(f"Lsp115 详情页解析失败: {detail_url}, err={e}", "warning")
+            nested_urls = []
+            web_app = None
+        for nested_url in nested_urls or []:
+            resolved = _extract_115_share_link(nested_url) or str(nested_url or '').strip()
+            _remember(resolved, detail_url, _resource_link_type(resolved) or '115')
+
+        try:
+            to_thread = getattr(asyncio, 'to_thread', None)
+            if to_thread:
+                direct_links = await to_thread(_resolve_lsp115_direct_resource_links_sync, detail_url, web_app)
+            else:
+                loop = asyncio.get_running_loop()
+                direct_links = await loop.run_in_executor(
+                    None,
+                    lambda: _resolve_lsp115_direct_resource_links_sync(detail_url, web_app),
+                )
+        except Exception as e:
+            downloader.log(f"Lsp115 直链资源解析失败: {detail_url}, err={e}", "warning")
+            direct_links = []
+        for direct_link in direct_links or []:
+            _remember(direct_link, detail_url)
+    return resources
+
+
+async def _resolve_lsp115_resource_link_from_message(msg) -> Tuple[str, str, str]:
+    """Resolve Lsp115 detail/button links into 115, ed2k, or magnet resources."""
+    for link, source_url, link_type in await _resolve_lsp115_resource_links_from_message(msg):
+        return link, source_url, link_type
+    return '', '', ''
+
+
+async def _resolve_lsp115_115_link_from_message(msg) -> Tuple[str, str]:
+    link, source_url, _ = await _resolve_lsp115_resource_link_from_message(msg)
+    return link, source_url
 
 
 def _extract_hdhive_link(text: str) -> str:
@@ -729,27 +1095,80 @@ def get_115_client(config: dict):
         except Exception as e:
             return None, f"初始化 115 客户端失败: {e}"
     return CLIENT_115, ""
+
+
+def _get_115_transfer_timeout(config: dict) -> int:
+    for key in ("115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
+        try:
+            value = int((config or {}).get(key) or 0)
+        except Exception:
+            value = 0
+        if value > 0:
+            return max(20, min(300, value))
+    return 90
+
+
+async def _receive_115_share_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
+    global CLIENT_115, CLIENT_115_COOKIE
+    timeout_seconds = _get_115_transfer_timeout(config)
     try:
-        parsed = urlparse(url)
+        task = asyncio.to_thread(client_115.receive_share_link, link, **kwargs)
+    except AttributeError:
+        loop = asyncio.get_running_loop()
+        task = loop.run_in_executor(None, lambda: client_115.receive_share_link(link, **kwargs))
+    try:
+        return await asyncio.wait_for(task, timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        CLIENT_115 = None
+        CLIENT_115_COOKIE = None
+        logger.warning("115 share receive timed out after %ss link=%s", timeout_seconds, link)
+        return {
+            "success": False,
+            "message": f"115 转存超时（{timeout_seconds}秒），链接已解析，请稍后重试或手动转存。",
+            "error": "TRANSFER_TIMEOUT",
+        }
     except Exception:
-        return url
-    host = (parsed.netloc or '').lower()
-    if 'threads.com' not in host and 'threads.net' not in host:
-        return url
-    path = parsed.path or ''
-    parts = [p for p in path.split('/') if p]
-    shortcode = None
-    if parts:
-        if parts[0] == 't' and len(parts) > 1:
-            shortcode = parts[1]
-        elif 'post' in parts:
-            idx = parts.index('post')
-            if idx + 1 < len(parts):
-                shortcode = parts[idx + 1]
-    if shortcode:
-        return f"https://www.threads.net/t/{shortcode}"
-    # fallback: keep path but strip query
-    return urlparse(url)._replace(netloc='www.threads.net', query='', fragment='').geturl()
+        logger.exception("115 share receive failed link=%s", link)
+        return {
+            "success": False,
+            "message": "115 转存异常，请稍后重试或手动转存。",
+            "error": "TRANSFER_EXCEPTION",
+        }
+
+
+async def _receive_115_offline_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
+    global CLIENT_115, CLIENT_115_COOKIE
+    timeout_seconds = _get_115_transfer_timeout(config)
+    method = getattr(client_115, 'receive_offline_link', None)
+    if method is None:
+        return {
+            "success": False,
+            "message": "当前 115 组件不支持离线任务接口，请更新后重试。",
+            "error": "OFFLINE_NOT_AVAILABLE",
+        }
+    try:
+        task = asyncio.to_thread(method, link, **kwargs)
+    except AttributeError:
+        loop = asyncio.get_running_loop()
+        task = loop.run_in_executor(None, lambda: method(link, **kwargs))
+    try:
+        return await asyncio.wait_for(task, timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        CLIENT_115 = None
+        CLIENT_115_COOKIE = None
+        logger.warning("115 offline add timed out after %ss link=%s", timeout_seconds, link)
+        return {
+            "success": False,
+            "message": f"115 离线任务添加超时（{timeout_seconds}秒），请稍后重试或手动添加。",
+            "error": "OFFLINE_TIMEOUT",
+        }
+    except Exception:
+        logger.exception("115 offline add failed link=%s", link)
+        return {
+            "success": False,
+            "message": "115 离线任务添加异常，请稍后重试或手动添加。",
+            "error": "OFFLINE_EXCEPTION",
+        }
 
 
 def _extract_bot_id_from_token(bot_token: str) -> Optional[int]:
@@ -1866,7 +2285,9 @@ async def main():
                     return
 
                 await event.reply("收到选择，开始转存...")
-                result = client_115.receive_share_link(
+                result = await _receive_115_share_link_with_timeout(
+                    client_115,
+                    config,
                     link,
                     target_cid=target_cid,
                     file_ids=selected_ids,
@@ -1893,7 +2314,9 @@ async def main():
 
             accept_all = ('all' in text.lower()) or ('全部' in text)
             await event.reply("收到 115 分享链接，正在转存...")
-            result = client_115.receive_share_link(
+            result = await _receive_115_share_link_with_timeout(
+                client_115,
+                config,
                 share_link,
                 target_cid=target_cid,
                 accept_all=accept_all,
@@ -1918,6 +2341,88 @@ async def main():
                 await event.reply("✅ 转存完成")
             else:
                 await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}")
+            return
+
+        direct_offline_links = [
+            link for link in _extract_direct_resource_links_from_text(text)
+            if _resource_link_type(link) in ('ed2k', 'magnet')
+        ]
+        if direct_offline_links:
+            if await _add_115_offline_links_reply(event, config, direct_offline_links):
+                return
+
+        # --- 3.55 Lsp115 detail/button link -> resource link ---
+        lsp115_detail_urls = _extract_lsp115_detail_urls_from_message(event.message)
+        lsp115_resources = await _resolve_lsp115_resource_links_from_message(event.message)
+        lsp115_offline_links = [
+            link for link, _, link_type in lsp115_resources
+            if link_type in ('ed2k', 'magnet')
+        ]
+        if lsp115_offline_links:
+            source_url = next((source for link, source, link_type in lsp115_resources if link_type in ('ed2k', 'magnet')), '')
+            if await _add_115_offline_links_reply(event, config, lsp115_offline_links, source_url=source_url):
+                return
+
+        lsp115_link, lsp115_source_url, lsp115_link_type = next(
+            ((link, source, link_type) for link, source, link_type in lsp115_resources if link_type == '115'),
+            ('', '', ''),
+        )
+        if lsp115_link:
+            target_cid = _extract_115_target_cid(text, config)
+            client_115, err_msg = get_115_client(config)
+            if not client_115:
+                await event.reply(
+                    "✅ 已解析 Lsp115 里的 115 链接:\n"
+                    f"{lsp115_link}\n\n"
+                    f"⚠️ 未自动转存：{err_msg}\n"
+                    "如需转存，请配置 115 Cookie 并发送 `cid=目标目录`。"
+                )
+                return
+
+            if not target_cid:
+                await event.reply(
+                    "✅ 已解析 Lsp115 里的 115 链接:\n"
+                    f"{lsp115_link}\n\n"
+                    "⚠️ 未自动转存：请在消息中带上 `cid=目标目录`。"
+                )
+                return
+
+            await event.reply("检测到 Lsp115 资源，已解析 115 链接，正在转存...")
+            result = await _receive_115_share_link_with_timeout(
+                client_115,
+                config,
+                lsp115_link,
+                target_cid=target_cid,
+                accept_all=('all' in text.lower()) or ('全部' in text),
+            )
+            if result.get('need_select'):
+                items = result.get('items') or []
+                if items:
+                    PENDING_115_SHARE[sender_id] = {
+                        'link': lsp115_link,
+                        'items': items,
+                        'target_cid': target_cid,
+                    }
+                    await event.reply(
+                        "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
+                        + _format_115_items(items)
+                    )
+                else:
+                    await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
+                return
+
+            if result.get('success'):
+                await event.reply("✅ 转存完成")
+            else:
+                source_note = f"\n来源: {lsp115_source_url}" if lsp115_source_url else ""
+                await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}{source_note}")
+            return
+
+        if lsp115_detail_urls:
+            await event.reply(
+                "❌ Lsp115 详情页解析失败，未从“查看资源”页面提取到 115/ed2k/magnet 链接。\n"
+                f"详情页: {lsp115_detail_urls[0]}"
+            )
             return
 
         # --- 3.6 HDHive Link -> 115 Share Transfer ---
@@ -1954,7 +2459,9 @@ async def main():
                 return
 
             await msg.edit("解析成功，开始转存到 115 ...")
-            result = client_115.receive_share_link(
+            result = await _receive_115_share_link_with_timeout(
+                client_115,
+                config,
                 reply_link,
                 target_cid=target_cid,
                 accept_all=('all' in text.lower()) or ('全部' in text),

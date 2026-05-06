@@ -9,6 +9,7 @@ from app.app import (
     _extract_emby_missing_seasons_from_season_items,
     _count_emby_present_episodes_by_season,
     _emby_fetch_episode_items,
+    _emby_fetch_missing_episode_items_bulk,
     _normalize_emby_gap_fill_config,
     _emby_fetch_series_items,
     _prune_emby_gap_missing_items,
@@ -70,7 +71,20 @@ class EmbyGapFillTestCase(unittest.TestCase):
         ]
 
         result = _extract_emby_missing_seasons(items, only_aired=True)
-        self.assertEqual(result, {1: 1, 2: 1})
+        self.assertEqual(result, {1: 1})
+
+    def test_extract_emby_missing_seasons_keeps_unknown_dates_when_not_limited_to_aired(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        past = (now - datetime.timedelta(days=1)).isoformat().replace("+00:00", "Z")
+        future = (now + datetime.timedelta(days=3)).isoformat().replace("+00:00", "Z")
+        items = [
+            {"IsMissing": True, "ParentIndexNumber": 1, "PremiereDate": past},
+            {"IsMissing": True, "ParentIndexNumber": 1, "PremiereDate": future},
+            {"IsMissing": True, "ParentIndexNumber": 2},
+        ]
+
+        result = _extract_emby_missing_seasons(items, only_aired=False)
+        self.assertEqual(result, {1: 2, 2: 1})
 
     def test_extract_emby_missing_seasons_ignores_entries_without_missing_markers(self):
         items = [
@@ -129,6 +143,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
             {"IndexNumber": 2, "Name": "Season 2", "ChildCount": 0, "LocationType": "FileSystem", "IsMissing": False, "PremiereDate": past},
             {"IndexNumber": 3, "Name": "Season 3", "LocationType": "Virtual", "IsMissing": None, "PremiereDate": past},
             {"IndexNumber": 4, "Name": "Season 4", "ChildCount": 0, "LocationType": "Virtual", "IsMissing": True, "PremiereDate": future},
+            {"IndexNumber": 5, "Name": "Season 5", "ChildCount": 0, "LocationType": "Virtual", "IsMissing": True},
         ]
         result = _extract_emby_missing_seasons_from_season_items(season_items, only_aired=True)
         self.assertEqual(result, {2: 1, 3: 1})
@@ -296,13 +311,98 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(len(items), 1050)
         self.assertEqual(calls[:2], [0, 1000])
 
+    def test_emby_fetch_missing_episode_items_bulk_groups_by_series_and_paginates(self):
+        calls = []
+
+        def _fake_emby_request_json(_base_url, _api_key, path, params=None, timeout=25):
+            params = params or {}
+            calls.append((path, params.get("ParentId"), int(params.get("StartIndex", "0") or 0)))
+            self.assertEqual(params.get("IncludeItemTypes"), "Episode")
+            self.assertEqual(params.get("IsMissing"), "true")
+            start_index = int(params.get("StartIndex", "0") or 0)
+            if start_index == 0:
+                return True, {
+                    "Items": [
+                        {"Id": "m1", "SeriesId": "series-1", "IsMissing": True, "ParentIndexNumber": 1, "IndexNumber": 2},
+                        {"Id": "ok1", "SeriesId": "series-1", "IsMissing": False, "ParentIndexNumber": 1, "IndexNumber": 1},
+                        {"Id": "m2", "SeriesId": "series-2", "LocationType": "Virtual", "ParentIndexNumber": 1, "IndexNumber": 5},
+                    ],
+                    "TotalRecordCount": 4,
+                }, ""
+            if start_index == 3:
+                return True, {
+                    "Items": [
+                        {"Id": "m3", "SeriesId": "series-1", "IsMissing": True, "ParentIndexNumber": 1, "IndexNumber": 3},
+                    ],
+                    "TotalRecordCount": 4,
+                }, ""
+            return True, {"Items": [], "TotalRecordCount": 4}, ""
+
+        with patch("app.app._emby_request_json", side_effect=_fake_emby_request_json):
+            grouped, err = _emby_fetch_missing_episode_items_bulk(
+                base_url="http://127.0.0.1:8096",
+                api_key="emby-key",
+                user_id="user-1",
+                library_ids=["lib-1"],
+            )
+
+        self.assertEqual(err, "")
+        self.assertEqual([call[2] for call in calls], [0, 3])
+        self.assertEqual(calls[0][1], "lib-1")
+        self.assertEqual(len(grouped.get("series-1") or []), 2)
+        self.assertEqual(len(grouped.get("series-2") or []), 1)
+
+    def test_emby_fetch_missing_episode_items_bulk_tries_root_items_when_user_items_empty(self):
+        paths = []
+
+        def _fake_emby_request_json(_base_url, _api_key, path, params=None, timeout=25):
+            params = params or {}
+            paths.append(path)
+            if path.startswith("/Users/"):
+                return True, {"Items": [], "TotalRecordCount": 0}, ""
+            self.assertEqual(path, "/Items")
+            self.assertEqual(params.get("UserId"), "user-1")
+            return True, {
+                "Items": [
+                    {"Id": "m1", "SeriesId": "series-9", "IsMissing": True, "ParentIndexNumber": 1, "IndexNumber": 6},
+                ],
+                "TotalRecordCount": 1,
+            }, ""
+
+        with patch("app.app._emby_request_json", side_effect=_fake_emby_request_json):
+            grouped, err = _emby_fetch_missing_episode_items_bulk(
+                base_url="http://127.0.0.1:8096",
+                api_key="emby-key",
+                user_id="user-1",
+                library_ids=[],
+            )
+
+        self.assertEqual(err, "")
+        self.assertEqual(paths, ["/Users/user-1/Items", "/Items"])
+        self.assertEqual(len(grouped.get("series-9") or []), 1)
+
+    def test_emby_fetch_missing_episode_items_bulk_empty_result_requires_fallback(self):
+        def _fake_emby_request_json(_base_url, _api_key, _path, params=None, timeout=25):
+            return True, {"Items": [], "TotalRecordCount": 0}, ""
+
+        with patch("app.app._emby_request_json", side_effect=_fake_emby_request_json):
+            grouped, err = _emby_fetch_missing_episode_items_bulk(
+                base_url="http://127.0.0.1:8096",
+                api_key="emby-key",
+                user_id="user-1",
+                library_ids=[],
+            )
+
+        self.assertEqual(grouped, {})
+        self.assertIn("回退逐剧扫描", err)
+
     def test_run_emby_gap_fill_scheduler_submits_all_candidates(self):
         config = self._build_base_config(max_missing_requests=1)
         series_items = [{"Id": "series-1", "Name": "示例剧", "ProductionYear": 2026}]
         missing_items = [
-            {"IsMissing": True, "ParentIndexNumber": 1, "PremiereDate": "2026-01-01T00:00:00Z"},
-            {"IsMissing": True, "ParentIndexNumber": 1, "PremiereDate": "2026-01-02T00:00:00Z"},
-            {"IsMissing": True, "ParentIndexNumber": 2, "PremiereDate": "2026-01-03T00:00:00Z"},
+            {"IsMissing": True, "ParentIndexNumber": 1, "IndexNumber": 2, "PremiereDate": "2026-01-01T00:00:00Z"},
+            {"IsMissing": True, "ParentIndexNumber": 1, "IndexNumber": 3, "PremiereDate": "2026-01-02T00:00:00Z"},
+            {"IsMissing": True, "ParentIndexNumber": 2, "IndexNumber": 1, "PremiereDate": "2026-01-03T00:00:00Z"},
         ]
 
         with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
@@ -322,6 +422,135 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(run_request.call_count, 2)
         submitted_seasons = [call.args[0].get("season") for call in run_request.call_args_list]
         self.assertEqual(submitted_seasons, ["S01", "S02"])
+        first_payload = run_request.call_args_list[0].args[0]
+        self.assertEqual(first_payload.get("query"), "示例剧 2026 电视剧")
+        self.assertEqual(first_payload.get("pansou_query"), "示例剧 2026")
+        self.assertNotIn("S01", first_payload.get("query", ""))
+        self.assertEqual(first_payload.get("missing_episode_numbers"), [2, 3])
+        self.assertEqual(first_payload.get("missing_episode_label"), "E02-E03")
+        self.assertFalse(bool(first_payload.get("advanced_mode")))
+        self.assertTrue(bool(first_payload.get("allow_interactive_fallback")))
+
+    def test_run_emby_gap_fill_large_scan_uses_bulk_missing_query(self):
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["emby_gap_fill"]["enabled"] = False
+        series_items = [
+            {"Id": f"series-{idx}", "Name": f"剧{idx}", "ProductionYear": 2026}
+            for idx in range(1, 31)
+        ]
+        bulk_missing = {
+            "series-2": [
+                {
+                    "Id": "m2",
+                    "SeriesId": "series-2",
+                    "IsMissing": True,
+                    "ParentIndexNumber": 1,
+                    "IndexNumber": 4,
+                    "PremiereDate": "2026-01-01T00:00:00Z",
+                },
+            ],
+        }
+
+        with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_missing_episode_items_bulk", return_value=(bulk_missing, "")) as fetch_bulk, \
+             patch("app.app._emby_fetch_missing_episode_items") as fetch_per_series, \
+             patch("app.app._emby_fetch_season_items") as fetch_seasons, \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"), \
+             patch("app.app._run_self_service_request") as run_request:
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("summary", {}).get("missing"), 1)
+        self.assertEqual(result.get("summary", {}).get("pending"), 1)
+        self.assertEqual(result.get("missing_items", [])[0].get("title"), "剧2")
+        fetch_bulk.assert_called_once()
+        fetch_per_series.assert_not_called()
+        fetch_seasons.assert_not_called()
+        run_request.assert_not_called()
+
+    def test_run_emby_gap_fill_large_scan_falls_back_when_bulk_missing_fails(self):
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["emby_gap_fill"]["enabled"] = False
+        series_items = [
+            {"Id": f"series-{idx}", "Name": f"剧{idx}", "ProductionYear": 2026}
+            for idx in range(1, 31)
+        ]
+
+        def _fake_missing(_base_url, _api_key, _user_id, sid):
+            if sid == "series-3":
+                return [
+                    {
+                        "IsMissing": True,
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": 2,
+                        "PremiereDate": "2026-01-01T00:00:00Z",
+                    },
+                ], ""
+            return [], ""
+
+        with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_missing_episode_items_bulk", return_value=({}, "HTTP 500")) as fetch_bulk, \
+             patch("app.app._emby_fetch_missing_episode_items", side_effect=_fake_missing) as fetch_per_series, \
+             patch("app.app._emby_fetch_season_items") as fetch_seasons, \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"), \
+             patch("app.app._run_self_service_request") as run_request:
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("summary", {}).get("missing"), 1)
+        self.assertEqual(result.get("summary", {}).get("pending"), 1)
+        fetch_bulk.assert_called_once()
+        self.assertEqual(fetch_per_series.call_count, 30)
+        fetch_seasons.assert_not_called()
+        run_request.assert_not_called()
+
+    def test_run_emby_gap_fill_large_scan_falls_back_when_bulk_missing_empty(self):
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["emby_gap_fill"]["enabled"] = False
+        series_items = [
+            {"Id": f"series-{idx}", "Name": f"剧{idx}", "ProductionYear": 2026}
+            for idx in range(1, 31)
+        ]
+
+        def _fake_missing(_base_url, _api_key, _user_id, sid):
+            if sid == "series-5":
+                return [
+                    {
+                        "IsMissing": True,
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": 7,
+                        "PremiereDate": "2026-01-01T00:00:00Z",
+                    },
+                ], ""
+            return [], ""
+
+        with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_missing_episode_items_bulk", return_value=({}, "批量查漏未返回缺失条目，回退逐剧扫描")) as fetch_bulk, \
+             patch("app.app._emby_fetch_missing_episode_items", side_effect=_fake_missing) as fetch_per_series, \
+             patch("app.app._emby_fetch_season_items") as fetch_seasons, \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"), \
+             patch("app.app._run_self_service_request") as run_request:
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("summary", {}).get("missing"), 1)
+        self.assertEqual(result.get("summary", {}).get("pending"), 1)
+        fetch_bulk.assert_called_once()
+        self.assertEqual(fetch_per_series.call_count, 30)
+        fetch_seasons.assert_not_called()
+        run_request.assert_not_called()
 
     def test_run_emby_gap_fill_manual_submits_all_candidates(self):
         config = self._build_base_config(max_missing_requests=1)
@@ -382,10 +611,12 @@ class EmbyGapFillTestCase(unittest.TestCase):
     def test_run_emby_gap_fill_scheduler_falls_back_to_season_items_when_missing_episode_list_empty(self):
         config = self._build_base_config(max_missing_requests=1)
         series_items = [{"Id": "series-1", "Name": "示例剧", "ProductionYear": 2026}]
+        now = datetime.datetime.now(datetime.timezone.utc)
+        past = (now - datetime.timedelta(days=1)).isoformat().replace("+00:00", "Z")
         season_items = [
-            {"IndexNumber": 1, "Name": "Season 1", "ChildCount": 12, "LocationType": "FileSystem", "IsMissing": False},
-            {"IndexNumber": 2, "Name": "Season 2", "ChildCount": 0, "LocationType": "Virtual", "IsMissing": True},
-            {"IndexNumber": 3, "Name": "Season 3", "ChildCount": 0, "LocationType": "Virtual", "IsMissing": True},
+            {"IndexNumber": 1, "Name": "Season 1", "ChildCount": 12, "LocationType": "FileSystem", "IsMissing": False, "PremiereDate": past},
+            {"IndexNumber": 2, "Name": "Season 2", "ChildCount": 0, "LocationType": "Virtual", "IsMissing": True, "PremiereDate": past},
+            {"IndexNumber": 3, "Name": "Season 3", "ChildCount": 0, "LocationType": "Virtual", "IsMissing": True, "PremiereDate": past},
         ]
 
         with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
@@ -607,8 +838,12 @@ class EmbyGapFillTestCase(unittest.TestCase):
         missing_items_out = result.get("missing_items") or []
         self.assertEqual(len(missing_items_out), 1)
         self.assertEqual(int(missing_items_out[0].get("missing_episodes") or 0), 1)
+        self.assertEqual(missing_items_out[0].get("missing_episode_numbers"), [10])
+        self.assertEqual(missing_items_out[0].get("missing_episode_label"), "E10")
         submitted_payload = run_request.call_args[0][0]
         self.assertEqual(int(submitted_payload.get("missing_episodes") or 0), 1)
+        self.assertEqual(submitted_payload.get("missing_episode_numbers"), [10])
+        self.assertEqual(submitted_payload.get("missing_episode_label"), "E10")
 
     def test_run_emby_gap_fill_scheduler_tmdb_present_compare_uses_unfiltered_episode_list(self):
         config = self._build_base_config(max_missing_requests=1)
@@ -658,7 +893,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertIn(None, present_calls)
         run_request.assert_called_once()
 
-    def test_run_emby_gap_fill_scheduler_tmdb_infers_missing_full_seasons_even_when_emby_reports_none(self):
+    def test_run_emby_gap_fill_scheduler_skips_tmdb_full_scan_without_emby_candidates(self):
         config = self._build_base_config(max_missing_requests=1)
         config["drama_calendar"]["tmdb_api_key"] = "tmdb-key"
         series_items = [
@@ -673,21 +908,15 @@ class EmbyGapFillTestCase(unittest.TestCase):
         season_items = [
             {"IndexNumber": 1, "Name": "Season 1", "ChildCount": 8, "LocationType": "FileSystem", "IsMissing": False},
         ]
-        present_items = [
-            {"ParentIndexNumber": 1, "IndexNumber": 1, "PremiereDate": "2025-01-01T00:00:00Z", "IsMissing": False, "LocationType": "FileSystem"},
-        ]
-        season_detail_s1 = {"episodes": [{"episode_number": 1, "air_date": "2025-01-01"}]}
-        season_detail_s2 = {"episodes": [{"episode_number": 1, "air_date": "2025-01-01"}]}
-        season_detail_s3 = {"episodes": [{"episode_number": 1, "air_date": "2025-01-01"}]}
 
         with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
              patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
              patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
              patch("app.app._emby_fetch_missing_episode_items", return_value=(missing_items, "")), \
              patch("app.app._emby_fetch_season_items", return_value=(season_items, "")), \
-             patch("app.app._emby_fetch_episode_items", return_value=(present_items, "")), \
-             patch("app.app._tmdb_fetch_tv_detail", return_value={"number_of_seasons": 3, "seasons": [{"season_number": 1}, {"season_number": 2}, {"season_number": 3}]}), \
-             patch("app.app._tmdb_fetch_tv_season_detail", side_effect=[season_detail_s1, season_detail_s2, season_detail_s3]), \
+             patch("app.app._emby_fetch_episode_items") as fetch_episode_items, \
+             patch("app.app._tmdb_fetch_tv_detail") as fetch_tv_detail, \
+             patch("app.app._tmdb_fetch_tv_season_detail") as fetch_tv_season_detail, \
              patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
              patch("app.app._save_emby_gap_fill_state_data"), \
              patch("app.app._append_emby_gap_fill_log"), \
@@ -697,10 +926,13 @@ class EmbyGapFillTestCase(unittest.TestCase):
             result = _run_emby_gap_fill_once(config, trigger="scheduler")
 
         self.assertEqual(result.get("status"), "success")
-        self.assertEqual(result.get("summary", {}).get("missing"), 2)
-        self.assertEqual(result.get("summary", {}).get("submitted"), 2)
-        submitted_seasons = [call.args[0].get("season") for call in run_request.call_args_list]
-        self.assertEqual(submitted_seasons, ["S02", "S03"])
+        self.assertEqual(result.get("summary", {}).get("missing"), 0)
+        self.assertEqual(result.get("summary", {}).get("submitted"), 0)
+        self.assertEqual(result.get("summary", {}).get("tmdb_checked_series"), 0)
+        fetch_episode_items.assert_not_called()
+        fetch_tv_detail.assert_not_called()
+        fetch_tv_season_detail.assert_not_called()
+        run_request.assert_not_called()
 
     def test_run_emby_gap_fill_scheduler_skips_ignored_season(self):
         config = self._build_base_config(max_missing_requests=2)
@@ -898,6 +1130,9 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(result.get("summary", {}).get("inferred_missing"), 1)
         self.assertTrue(bool(result.get("missing_filter_ignored")))
         self.assertIn("按集号断档推断", result.get("message", ""))
+        missing_list = result.get("missing_items", [])
+        self.assertEqual(missing_list[0].get("missing_episode_numbers"), [2])
+        self.assertEqual(missing_list[0].get("missing_episode_label"), "E02")
         run_request.assert_not_called()
 
     def test_run_emby_gap_fill_preview_filter_probe_is_per_series(self):
@@ -1031,6 +1266,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
                 title="示例剧",
                 season=1,
                 missing_episodes=2,
+                missing_episode_numbers=[2, 4],
                 year="2026",
             )
 
@@ -1040,6 +1276,15 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(submitted_item.get("series_id"), "series-1")
         self.assertEqual(submitted_item.get("season"), 1)
         run_request.assert_called_once()
+        payload = run_request.call_args.args[0]
+        self.assertEqual(payload.get("query"), "示例剧 2026 电视剧")
+        self.assertEqual(payload.get("pansou_query"), "示例剧 2026")
+        self.assertEqual(payload.get("season"), "S01")
+        self.assertEqual(payload.get("missing_episode_numbers"), [2, 4])
+        self.assertEqual(payload.get("missing_episode_label"), "E02、E04")
+        self.assertFalse(bool(payload.get("advanced_mode")))
+        self.assertTrue(bool(payload.get("allow_interactive_fallback")))
+        self.assertNotIn("S01", payload.get("query", ""))
         save_state.assert_called_once()
 
     def test_prune_emby_gap_missing_items_filters_submitted(self):

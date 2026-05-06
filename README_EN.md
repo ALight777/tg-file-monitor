@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.12-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.36-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.12`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.36`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.12
+y1nf0x/tg-file-monitor:0.6.36
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -423,7 +423,14 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.12 (2026-05-03) - 当前版本
+### v0.6.36 (2026-05-06) - 当前版本
+- ✅ PanSou/Lsp115 search now matches public-channel message blocks and prioritizes complete, 4K/HDR, and richer packs
+- ✅ Self-service `all` provider mode keeps PanSou and HDHive candidates together, including when HDHive cache hits
+- ✅ Emby gap fill now shows exact missing episode numbers and carries those details into automatic/manual submissions
+- ✅ Emby duplicate media scanning adds background status, year/path/media filters, scan limit settings, and bulk delete actions
+- ✅ 115 offline tasks and rapid-upload checks are more tolerant, with upload_init fallback after credential timeouts
+
+### v0.6.12 (2026-05-03)
 - ✅ Self-service advanced interaction is enabled by default for choosing PanSou/HDHive candidates
 - ✅ PanSou default channels now include `Lsp115`, `oneonefivewpfx`, `QukanMovie`, and other 115 resource channels
 - ✅ PanSou search can follow Lsp115 two-step Telegram button/detail-page redirects to real 115 links
