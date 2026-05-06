@@ -581,13 +581,38 @@ class Downloader:
             return 'bestvideo+bestaudio/best'
         return 'bestvideo[height<=2160]+bestaudio/best[height<=2160]/best'
 
+    def _normalize_bilibili_url(self, url: str) -> str:
+        raw = html.unescape(str(url or '').strip())
+        if not raw:
+            return ''
+        raw = re.sub(r'[\u200b-\u200f\ufeff]+', '', raw)
+        raw = re.sub(r'\s+', '', raw)
+
+        video_match = re.search(
+            r'(?:https?://)?(?:(?:www|m)\.)?bilibili\.com/video/((?:[bB][vV][0-9A-Za-z]+)|(?:[aA][vV]\d+))',
+            raw,
+        )
+        if video_match:
+            return f"https://www.bilibili.com/video/{video_match.group(1)}"
+
+        bangumi_match = re.search(
+            r'(?:https?://)?(?:(?:www|m)\.)?bilibili\.com/bangumi/play/((?:ep|ss)\d+)',
+            raw,
+            re.IGNORECASE,
+        )
+        if bangumi_match:
+            return f"https://www.bilibili.com/bangumi/play/{bangumi_match.group(1)}"
+
+        return raw
+
     def _build_bilibili_url_candidates(self, url: str) -> list:
         candidates = []
         raw = str(url or '').strip()
-        if raw:
-            candidates.append(raw)
+        normalized = self._normalize_bilibili_url(raw)
+        if normalized:
+            candidates.append(normalized)
         try:
-            parsed = urlparse(raw)
+            parsed = urlparse(normalized or raw)
         except Exception:
             parsed = None
         if parsed:
@@ -603,6 +628,8 @@ class Downloader:
                     parsed.fragment or '',
                 ))
                 candidates.append(mobile_url)
+        if raw and raw != normalized:
+            candidates.append(raw)
         seen = set()
         result = []
         for candidate in candidates:
@@ -629,6 +656,10 @@ class Downloader:
         if normalized_url and normalized_url != url:
             self.log(f"Threads 链接已规范化: {url} -> {normalized_url}", "info")
             url = normalized_url
+        bilibili_normalized_url = self._normalize_bilibili_url(url or '')
+        if bilibili_normalized_url and bilibili_normalized_url != url and self._is_bilibili_url(url):
+            self.log(f"Bilibili 链接已规范化: {url} -> {bilibili_normalized_url}", "info")
+            url = bilibili_normalized_url
 
         # Reset per-run state regardless of output_dir existence.
         self.last_error_message = ""

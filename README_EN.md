@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.43-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.44-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.43`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.44`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.43
+y1nf0x/tg-file-monitor:0.6.44
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.43 (2026-05-06) - 当前版本
+### v0.6.44 (2026-05-06) - 当前版本
+- ✅ Bilibili URLs are normalized before download, stripping tracking parameters such as `spm_id_from`
+- ✅ Fixed tracked Bilibili links falling into yt-dlp's generic extractor and returning 412
+
+### v0.6.43 (2026-05-06)
 - ✅ Bilibili downloads now use stronger browser-like headers and avoid default `Origin`, reducing `HTTP 412 Precondition Failed`
 - ✅ Bilibili video pages now automatically retry through `m.bilibili.com` mobile-page fallback
 

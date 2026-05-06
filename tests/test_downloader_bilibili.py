@@ -22,12 +22,23 @@ class DownloaderBilibiliTestCase(unittest.TestCase):
             "https://www.bilibili.com/video/BV1xx411c7mD?p=1"
         )
 
-        self.assertEqual(candidates[0], "https://www.bilibili.com/video/BV1xx411c7mD?p=1")
-        self.assertEqual(candidates[1], "https://m.bilibili.com/video/BV1xx411c7mD?p=1")
+        self.assertEqual(candidates[0], "https://www.bilibili.com/video/BV1xx411c7mD")
+        self.assertEqual(candidates[1], "https://m.bilibili.com/video/BV1xx411c7mD")
+        self.assertEqual(candidates[2], "https://www.bilibili.com/video/BV1xx411c7mD?p=1")
+
+    def test_bilibili_url_normalization_strips_tracking_query(self):
+        downloader = Downloader()
+
+        normalized = downloader._normalize_bilibili_url(
+            "https://www.bilibili.com/video/BV16woRBfEsH/?spm_id_from=333.1007.tianma.1-1-1.click"
+        )
+
+        self.assertEqual(normalized, "https://www.bilibili.com/video/BV16woRBfEsH")
 
     def test_bilibili_download_uses_platform_headers_and_format(self):
         downloader = Downloader()
         seen_opts = []
+        seen_urls = []
 
         class FakeYDL:
             def __init__(self, opts):
@@ -40,6 +51,7 @@ class DownloaderBilibiliTestCase(unittest.TestCase):
                 return False
 
             def extract_info(self, url, download=True):
+                seen_urls.append(url)
                 return {"title": "Bili Video", "id": "BV1xx411c7mD", "webpage_url": url}
 
         with tempfile.TemporaryDirectory() as tmpdir, \
@@ -47,12 +59,13 @@ class DownloaderBilibiliTestCase(unittest.TestCase):
              patch("app.downloader_module.yt_dlp.YoutubeDL", FakeYDL), \
              patch.object(downloader, "_process_info", return_value=os.path.join(tmpdir, "bili.mp4")):
             result = downloader.download_video(
-                "https://www.bilibili.com/video/BV1xx411c7mD",
+                "https://www.bilibili.com/video/BV1xx411c7mD/?spm_id_from=333.1007.tianma.1-1-1.click",
                 tmpdir,
                 quality_mode_override="fast_compatible",
             )
 
         self.assertTrue(result.endswith("bili.mp4"))
+        self.assertEqual(seen_urls[0], "https://www.bilibili.com/video/BV1xx411c7mD")
         self.assertEqual(seen_opts[0]["format"], "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
         self.assertEqual(seen_opts[0]["http_headers"]["Referer"], "https://www.bilibili.com/")
         self.assertEqual(
