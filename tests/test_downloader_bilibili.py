@@ -15,6 +15,16 @@ class DownloaderBilibiliTestCase(unittest.TestCase):
         self.assertTrue(downloader._is_bilibili_url("https://m.bilibili.com/video/BV1xx411c7mD"))
         self.assertFalse(downloader._is_bilibili_url("https://example.com/video/BV1xx411c7mD"))
 
+    def test_bilibili_url_candidates_include_mobile_fallback(self):
+        downloader = Downloader()
+
+        candidates = downloader._build_bilibili_url_candidates(
+            "https://www.bilibili.com/video/BV1xx411c7mD?p=1"
+        )
+
+        self.assertEqual(candidates[0], "https://www.bilibili.com/video/BV1xx411c7mD?p=1")
+        self.assertEqual(candidates[1], "https://m.bilibili.com/video/BV1xx411c7mD?p=1")
+
     def test_bilibili_download_uses_platform_headers_and_format(self):
         downloader = Downloader()
         seen_opts = []
@@ -45,7 +55,11 @@ class DownloaderBilibiliTestCase(unittest.TestCase):
         self.assertTrue(result.endswith("bili.mp4"))
         self.assertEqual(seen_opts[0]["format"], "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best")
         self.assertEqual(seen_opts[0]["http_headers"]["Referer"], "https://www.bilibili.com/")
-        self.assertEqual(seen_opts[0]["http_headers"]["Origin"], "https://www.bilibili.com")
+        self.assertEqual(
+            seen_opts[0]["http_headers"]["Accept"],
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        )
+        self.assertNotIn("Origin", seen_opts[0]["http_headers"])
 
 
 if __name__ == "__main__":

@@ -581,6 +581,37 @@ class Downloader:
             return 'bestvideo+bestaudio/best'
         return 'bestvideo[height<=2160]+bestaudio/best[height<=2160]/best'
 
+    def _build_bilibili_url_candidates(self, url: str) -> list:
+        candidates = []
+        raw = str(url or '').strip()
+        if raw:
+            candidates.append(raw)
+        try:
+            parsed = urlparse(raw)
+        except Exception:
+            parsed = None
+        if parsed:
+            host = (parsed.netloc or '').lower()
+            path = parsed.path or ''
+            if host in {'www.bilibili.com', 'bilibili.com'} and path.startswith('/video/'):
+                mobile_url = urlunparse((
+                    parsed.scheme or 'https',
+                    'm.bilibili.com',
+                    path,
+                    '',
+                    parsed.query or '',
+                    parsed.fragment or '',
+                ))
+                candidates.append(mobile_url)
+        seen = set()
+        result = []
+        for candidate in candidates:
+            if not candidate or candidate in seen:
+                continue
+            seen.add(candidate)
+            result.append(candidate)
+        return result
+
     def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None):
         """
         Downloads a video using yt-dlp synchronously. 
@@ -922,21 +953,57 @@ class Downloader:
                     bilibili_attempt_headers = [
                         {
                             'Referer': 'https://www.bilibili.com/',
-                            'Origin': 'https://www.bilibili.com',
+                            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+                            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                            'Cache-Control': 'no-cache',
+                            'Pragma': 'no-cache',
+                            'Sec-Fetch-Dest': 'document',
+                            'Sec-Fetch-Mode': 'navigate',
+                            'Sec-Fetch-Site': 'none',
+                            'Sec-Fetch-User': '?1',
+                            'Upgrade-Insecure-Requests': '1',
                             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
                         },
                         {
                             'Referer': 'https://m.bilibili.com/',
-                            'Origin': 'https://m.bilibili.com',
+                            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                            'Cache-Control': 'no-cache',
+                            'Pragma': 'no-cache',
+                            'Sec-Fetch-Dest': 'document',
+                            'Sec-Fetch-Mode': 'navigate',
+                            'Sec-Fetch-Site': 'none',
+                            'Upgrade-Insecure-Requests': '1',
                             'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Mobile/15E148 Safari/604.1',
                         },
                         {
                             'Referer': 'https://www.bilibili.com/',
+                            'Accept': '*/*',
+                            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
                             'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
                         },
                     ]
                     self.log("Bilibili 链接已识别，使用 B站专用下载策略", "info")
-                    return _run_non_youtube_retry(bilibili_attempt_headers, 'Bilibili')
+                    bilibili_candidates = self._build_bilibili_url_candidates(url)
+                    last_error = None
+                    for idx, target_url in enumerate(bilibili_candidates, start=1):
+                        try:
+                            self.log(f"Bilibili URL {idx}/{len(bilibili_candidates)}: {target_url}", "info")
+                            result = _run_non_youtube_retry(
+                                bilibili_attempt_headers,
+                                'Bilibili',
+                                target_url=target_url,
+                            )
+                            if result:
+                                return result
+                        except Exception as e:
+                            last_error = e
+                            self.log(f"Bilibili URL {idx} 失败: {type(e).__name__}: {e!r}", "warning")
+                    if last_error and ('412' in str(last_error) or 'Precondition Failed' in str(last_error)):
+                        self.log("Bilibili 返回 412：建议配置下载器代理或上传登录后的 B站 cookies 后重试。", "error")
+                    if last_error:
+                        raise last_error
+                    return None
 
                 if is_instagram:
                     base_ydl_opts.setdefault('http_headers', {})['Referer'] = 'https://www.instagram.com/'

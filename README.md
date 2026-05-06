@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.42-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.6.43-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.42`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.6.43`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.42
+y1nf0x/tg-file-monitor:0.6.43
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.42 (2026-05-06) - 当前版本
+### v0.6.43 (2026-05-06) - 当前版本
+- ✅ Bilibili 下载增强浏览器请求头并移除默认 `Origin`，降低网页 `HTTP 412 Precondition Failed` 拦截
+- ✅ Bilibili 视频页失败时自动尝试 `m.bilibili.com` 移动端页面回退
+
+### v0.6.42 (2026-05-06)
 - ✅ 万能下载/Bot 链接下载新增 Bilibili 专用识别，支持 `bilibili.com`、`b23.tv` 等链接
 - ✅ Bilibili 下载使用专用 Referer/User-Agent 和按画质模式选择的格式策略
 
