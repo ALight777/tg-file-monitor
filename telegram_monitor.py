@@ -1,6 +1,7 @@
 import os
 import json
 import asyncio
+import base64
 import time
 import threading
 import traceback
@@ -9,6 +10,8 @@ import sqlite3
 import re
 import codecs
 import shutil
+import subprocess
+import importlib
 from functools import lru_cache
 from collections import deque
 from dataclasses import dataclass
@@ -68,9 +71,24 @@ _HDHIVE_OPEN_API_RATE_LIMIT_LOCK = threading.Lock()
 _HDHIVE_OPEN_API_RATE_LIMIT_CACHE = {}
 _HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS = 60
 _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS = 3
+_HDHIVE_OPEN_API_RATE_LIMIT_CODES = frozenset({
+    "GLOBAL_RATE_LIMIT_EXCEEDED",
+    "OPENAPI_COOLDOWN",
+    "APP_RATE_LIMIT_EXCEEDED",
+    "USER_RATE_LIMIT_EXCEEDED",
+    "IP_COUNT_EXCEEDED",
+    "RATE_LIMIT_EXCEEDED",
+    "ENDPOINT_QUOTA_EXCEEDED",
+    "QUOTA_EXCEEDED",
+})
 _HDHIVE_OPEN_API_BACKOFF_LOCK = threading.Lock()
 _HDHIVE_OPEN_API_BACKOFF_CACHE = {}
 _HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS = 10 * 60
+_HDHIVE_OPEN_API_TOKEN_LOCK = threading.Lock()
+_HDHIVE_COOKIE_AUTO_LOGIN_LOCK = threading.Lock()
+_HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK = threading.Lock()
+_HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE = {}
+_HDHIVE_SYMEDIA_BRIDGE_TOKEN_TTL_SECONDS = 50 * 60
 
 
 def log_message(message: str, level: str = "INFO"):
@@ -246,8 +264,29 @@ def load_config() -> dict:
         "trace_media_detection": False,
         "hdhive_base_url": "https://hdhive.com",
         "hdhive_open_api_key": "",
+        "hdhive_open_api_access_token": "",
+        "hdhive_open_api_refresh_token": "",
         "hdhive_open_api_direct_unlock": False,
+        "hdhive_open_api_relay_enabled": False,
+        "hdhive_open_api_relay_base_url": "",
+        "hdhive_open_api_relay_token": "",
+        "hdhive_symedia_bridge_enabled": False,
+        "hdhive_symedia_bridge_base_url": "",
+        "hdhive_symedia_bridge_username": "",
+        "hdhive_symedia_bridge_password": "",
+        "hdhive_symedia_bridge_cloud_type": "channel_115",
+        "hdhive_symedia_bridge_transfer_mode": "local_115",
+        "hdhive_symedia_bridge_share_resolve_path": "",
+        "hdhive_symedia_bridge_115_parent_id": "",
+        "hdhive_symedia_bridge_relay_enabled": False,
+        "hdhive_symedia_bridge_relay_base_url": "",
+        "hdhive_symedia_bridge_relay_token": "",
         "hdhive_cookie": "",
+        "hdhive_auth": {
+            "auto_login": False,
+            "username": "",
+            "password": "",
+        },
         "hdhive_auto_unlock_points_threshold": 0,
         "download_risk_control": {
             "enabled": True,
@@ -335,10 +374,47 @@ def load_config() -> dict:
             config['hdhive_base_url'] = 'https://hdhive.com'
         if 'hdhive_open_api_key' not in config:
             config['hdhive_open_api_key'] = ''
+        if 'hdhive_open_api_access_token' not in config:
+            config['hdhive_open_api_access_token'] = ''
+        if 'hdhive_open_api_refresh_token' not in config:
+            config['hdhive_open_api_refresh_token'] = ''
         if 'hdhive_open_api_direct_unlock' not in config:
             config['hdhive_open_api_direct_unlock'] = False
+        for hdhive_key in (
+            'hdhive_open_api_relay_enabled',
+            'hdhive_open_api_relay_base_url',
+            'hdhive_open_api_relay_token',
+            'hdhive_symedia_bridge_enabled',
+            'hdhive_symedia_bridge_base_url',
+            'hdhive_symedia_bridge_username',
+            'hdhive_symedia_bridge_password',
+            'hdhive_symedia_bridge_cloud_type',
+            'hdhive_symedia_bridge_transfer_mode',
+            'hdhive_symedia_bridge_share_resolve_path',
+            'hdhive_symedia_bridge_115_parent_id',
+            'hdhive_symedia_bridge_relay_enabled',
+            'hdhive_symedia_bridge_relay_base_url',
+            'hdhive_symedia_bridge_relay_token',
+        ):
+            if hdhive_key not in config:
+                config[hdhive_key] = default_config.get(hdhive_key, '')
+        env_hdhive_open_api_key = (os.environ.get('HDHIVE_OPEN_API_KEY') or '').strip()
+        if env_hdhive_open_api_key:
+            config['hdhive_open_api_key'] = env_hdhive_open_api_key
+        env_hdhive_open_api_access_token = (os.environ.get('HDHIVE_OPEN_API_ACCESS_TOKEN') or '').strip()
+        if env_hdhive_open_api_access_token:
+            config['hdhive_open_api_access_token'] = env_hdhive_open_api_access_token
+        env_hdhive_open_api_refresh_token = (os.environ.get('HDHIVE_OPEN_API_REFRESH_TOKEN') or '').strip()
+        if env_hdhive_open_api_refresh_token:
+            config['hdhive_open_api_refresh_token'] = env_hdhive_open_api_refresh_token
         if 'hdhive_cookie' not in config:
             config['hdhive_cookie'] = ''
+        if 'hdhive_auth' not in config or not isinstance(config.get('hdhive_auth'), dict):
+            config['hdhive_auth'] = dict(default_config['hdhive_auth'])
+        else:
+            merged_auth = dict(default_config['hdhive_auth'])
+            merged_auth.update(config.get('hdhive_auth') or {})
+            config['hdhive_auth'] = merged_auth
         if 'hdhive_auto_unlock_points_threshold' not in config:
             config['hdhive_auto_unlock_points_threshold'] = 0
         if 'download_risk_control' not in config or not isinstance(config.get('download_risk_control'), dict):
@@ -529,6 +605,129 @@ _HDHIVE_UNLOCK_ACTION_ID_LAST_REFRESH_TS = 0.0
 _HDHIVE_UNLOCK_ACTION_ID_TTL_SECONDS = 6 * 60 * 60
 
 
+def _extract_hdhive_next_f_payload_text(html_text: str) -> str:
+    if not html_text:
+        return ""
+    parts: List[str] = []
+    for match in re.finditer(r"self\.__next_f\.push\((\[.*?\])\)</script>", html_text, flags=re.S):
+        raw = match.group(1)
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            payload = None
+        if isinstance(payload, list) and len(payload) > 1 and isinstance(payload[1], str):
+            parts.append(payload[1])
+    if not parts:
+        parts = re.findall(r'self\.__next_f\.push\(\[1,"([\s\S]*?)"\]\)', html_text)
+    if not parts:
+        parts = re.findall(r"__next_f\.push\(\[\d+,\\\"(.*?)\\\"\\]\)", html_text)
+    if not parts:
+        return ""
+    joined = "\n".join(parts)
+    try:
+        joined = joined.encode("utf-8").decode("unicode_escape")
+    except Exception:
+        pass
+    return joined
+
+
+def _extract_hdhive_chunk_paths_from_html(html_text: str) -> List[str]:
+    if not html_text:
+        return []
+    candidates = [str(html_text or "")]
+    flight_text = _extract_hdhive_next_f_payload_text(html_text)
+    if flight_text:
+        candidates.append(flight_text)
+
+    found: List[str] = []
+
+    def _add(path: str) -> None:
+        path = html.unescape(str(path or "").strip())
+        if not path:
+            return
+        path = path.replace("\\/", "/")
+        if path.startswith("static/"):
+            path = f"/_next/{path}"
+        if not path.startswith("/_next/static/") or not path.endswith(".js"):
+            return
+        if path not in found:
+            found.append(path)
+
+    for text in candidates:
+        for match in re.findall(r"(/_next/static/[^\"'<>\\\s]+?\.js)", text, flags=re.I):
+            _add(match)
+        for match in re.findall(r'(?<!/_next/)(static/[^"\'<>\\\s]+?\.js)', text, flags=re.I):
+            _add(match)
+
+    return found
+
+
+def _parse_hdhive_cookie_pairs(cookie_header: str) -> dict:
+    pairs = {}
+    for part in str(cookie_header or "").split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if name:
+            pairs[name] = value.strip()
+    return pairs
+
+
+def _decode_hdhive_jwt_payload(token: str) -> Optional[dict]:
+    parts = str(token or "").split(".")
+    if len(parts) < 2:
+        return None
+    payload = parts[1].replace("-", "+").replace("_", "/")
+    payload += "=" * ((4 - len(payload) % 4) % 4)
+    try:
+        decoded = base64.b64decode(payload.encode("ascii"), validate=False)
+        data = json.loads(decoded.decode("utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _hdhive_cookie_expired_message(cookie_header: str, *, now_ts: Optional[float] = None) -> str:
+    token = str(_parse_hdhive_cookie_pairs(cookie_header).get("token") or "").strip()
+    payload = _decode_hdhive_jwt_payload(token)
+    if not isinstance(payload, dict):
+        return ""
+    try:
+        exp = int(payload.get("exp") or 0)
+    except Exception:
+        exp = 0
+    if exp <= 0:
+        return ""
+    now = time.time() if now_ts is None else float(now_ts)
+    if exp > (now + 60):
+        return ""
+    try:
+        exp_text = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(exp))
+    except Exception:
+        exp_text = str(exp)
+    return f"Cookie token 已过期（{exp_text}），请重新登录刷新 Cookie"
+
+
+def _hdhive_error_indicates_auth_failure(message: str) -> bool:
+    lowered = str(message or "").lower()
+    if not lowered:
+        return False
+    return any(
+        marker in lowered
+        for marker in (
+            "invalid token",
+            "token expired",
+            "jwt expired",
+            "not a valid go or flask jwt token",
+            "请先登录",
+            "未登录",
+            "unauthorized",
+            "unauthenticated",
+        )
+    )
+
+
 def _refresh_hdhive_action_ids_if_needed():
     global HDHIVE_ACTION_DECRYPT_ID, HDHIVE_ACTION_ENCRYPTE_ID, _HDHIVE_ACTION_IDS_LAST_REFRESH_TS
 
@@ -550,10 +749,7 @@ def _refresh_hdhive_action_ids_if_needed():
         return
 
     try:
-        chunk_paths = sorted(set(re.findall(r"(/_next/static/[^\"<> ]+\.js)", html_text)))
-        if not chunk_paths:
-            # Fallback: broader match for any .js under /_next/static
-            chunk_paths = sorted(set(re.findall(r"(/_next/static/[^\s\"'<>]+?\.js)", html_text, re.IGNORECASE)))
+        chunk_paths = _extract_hdhive_chunk_paths_from_html(html_text)
         if not chunk_paths:
             snippet = (html_text[:160] if isinstance(html_text, str) else "").replace("\n", " ")
             plain_count = html_text.count("/_next/static/") if isinstance(html_text, str) else 0
@@ -646,8 +842,8 @@ def _refresh_hdhive_unlock_action_id_if_needed(slug: str) -> Optional[str]:
         return _HDHIVE_UNLOCK_ACTION_ID
 
     try:
-        # Extract chunk paths from resource page
-        chunk_paths = sorted(set(re.findall(r"(/_next/static/[^\"<> ]+\.js)", html_text)))
+        # Extract chunk paths from resource page, including paths embedded in Next Flight data.
+        chunk_paths = _extract_hdhive_chunk_paths_from_html(html_text)
         if not chunk_paths:
             return _HDHIVE_UNLOCK_ACTION_ID
 
@@ -706,19 +902,9 @@ def _get_hdhive_router_state_tree_json(slug: str) -> str:
                 headers=headers,
                 proxy_scope="service",
             ).text
-            # New Next.js format: embedded flight data in self.__next_f.push([1,"..."])
-            parts = re.findall(r'self\.__next_f\.push\(\[1,"([\s\S]*?)"\]\)', html_text)
-            # Fallback to legacy pattern if new format is not found
-            if not parts:
-                parts = re.findall(r"__next_f\.push\(\[\d+,\\\"(.*?)\\\"\\]\)", html_text)
-            if not parts:
+            joined = _extract_hdhive_next_f_payload_text(html_text)
+            if not joined:
                 continue
-
-            joined = "\n".join(parts)
-            try:
-                joined = joined.encode("utf-8").decode("unicode_escape")
-            except Exception:
-                pass
 
             for line in joined.splitlines():
                 if not line.startswith("0:"):
@@ -1405,6 +1591,139 @@ def _get_hdhive_open_api_key() -> str:
         return ''
 
 
+def _get_hdhive_open_api_tokens(config_obj: Optional[dict] = None) -> Tuple[str, str]:
+    try:
+        cfg = config_obj if isinstance(config_obj, dict) else (current_config or {})  # type: ignore[name-defined]
+    except Exception:
+        cfg = {}
+    return (
+        str((cfg or {}).get('hdhive_open_api_access_token') or '').strip(),
+        str((cfg or {}).get('hdhive_open_api_refresh_token') or '').strip(),
+    )
+
+
+def _persist_hdhive_open_api_tokens(access_token: str = '', refresh_token: str = '') -> None:
+    access_token = str(access_token or '').strip()
+    refresh_token = str(refresh_token or '').strip()
+    if not access_token and not refresh_token:
+        return
+    with _HDHIVE_OPEN_API_TOKEN_LOCK:
+        try:
+            cfg = current_config if isinstance(current_config, dict) else load_config()  # type: ignore[name-defined]
+        except Exception:
+            cfg = load_config()
+        changed = False
+        if access_token and access_token != str(cfg.get('hdhive_open_api_access_token') or ''):
+            cfg['hdhive_open_api_access_token'] = access_token
+            changed = True
+        if refresh_token and refresh_token != str(cfg.get('hdhive_open_api_refresh_token') or ''):
+            cfg['hdhive_open_api_refresh_token'] = refresh_token
+            changed = True
+        if changed:
+            save_config(cfg)
+
+
+def _hdhive_cookie_headers_equivalent(left: str, right: str) -> bool:
+    try:
+        return _parse_hdhive_cookie_pairs(left) == _parse_hdhive_cookie_pairs(right)
+    except Exception:
+        return _normalize_hdhive_cookie(left) == _normalize_hdhive_cookie(right)
+
+
+def _hdhive_note_join(*parts: str) -> str:
+    notes: List[str] = []
+    for part in parts:
+        text = str(part or '').strip()
+        if text and text not in notes:
+            notes.append(text)
+    return '；'.join(notes)
+
+
+def _hdhive_auto_login_enabled(config_obj: Optional[dict] = None) -> bool:
+    cfg = config_obj if isinstance(config_obj, dict) else {}
+    auth_cfg = cfg.get('hdhive_auth') if isinstance(cfg.get('hdhive_auth'), dict) else {}
+    env_auto_login = (
+        os.environ.get('HDHIVE_AUTO_LOGIN')
+        or os.environ.get('HDHIVE_LOGIN_AUTO')
+        or ''
+    ).strip().lower()
+    if env_auto_login in ('1', 'true', 'yes', 'on'):
+        return True
+    if env_auto_login in ('0', 'false', 'no', 'off'):
+        return False
+    return bool((auth_cfg or {}).get('auto_login', False))
+
+
+def _hdhive_auto_login_refresh_cookie_from_web(config_obj: dict, reason: str = '') -> dict:
+    cached_app = sys.modules.get('app')
+    if cached_app is not None and not hasattr(cached_app, '__path__'):
+        sys.modules.pop('app', None)
+    web_app = importlib.import_module('app.app')
+    refresher = getattr(web_app, '_hdhive_auto_login_refresh_cookie', None)
+    if refresher is None:
+        return {
+            'success': False,
+            'status': 'missing',
+            'message': '当前 Web 组件不支持 HDHive 自动登录刷新',
+        }
+    return refresher(config_obj, reason=reason)
+
+
+def _try_hdhive_auto_login_refresh_cookie(reason: str = '', stale_cookie: str = '') -> Tuple[str, str]:
+    global current_config, _LAST_GOOD_CONFIG
+    try:
+        cfg = current_config if isinstance(current_config, dict) else load_config()  # type: ignore[name-defined]
+    except Exception:
+        cfg = load_config()
+    if not isinstance(cfg, dict):
+        cfg = {}
+    if not _hdhive_auto_login_enabled(cfg):
+        return '', '未启用 HDHive 账号密码自动登录'
+
+    with _HDHIVE_COOKIE_AUTO_LOGIN_LOCK:
+        try:
+            cfg = current_config if isinstance(current_config, dict) else load_config()  # type: ignore[name-defined]
+        except Exception:
+            cfg = load_config()
+        if not isinstance(cfg, dict):
+            cfg = {}
+        if not _hdhive_auto_login_enabled(cfg):
+            return '', '未启用 HDHive 账号密码自动登录'
+
+        stale_cookie = _normalize_hdhive_cookie(stale_cookie)
+        latest_cookie = _normalize_hdhive_cookie((cfg or {}).get('hdhive_cookie') or '')
+        if (
+            latest_cookie
+            and stale_cookie
+            and not _hdhive_cookie_headers_equivalent(latest_cookie, stale_cookie)
+            and not _hdhive_cookie_expired_message(latest_cookie)
+        ):
+            return latest_cookie, '检测到 HDHive Cookie 已更新，使用新 Cookie 重试'
+
+        try:
+            result = _hdhive_auto_login_refresh_cookie_from_web(cfg, reason=reason)
+        except Exception as e:
+            return '', f'HDHive 自动登录刷新异常：{type(e).__name__}: {e}'
+
+        if isinstance(result, dict) and result.get('success') is True:
+            refreshed = _normalize_hdhive_cookie(
+                result.get('refreshed_cookie')
+                or (cfg or {}).get('hdhive_cookie')
+                or ''
+            )
+            if refreshed:
+                cfg['hdhive_cookie'] = refreshed
+                current_config = cfg
+                _LAST_GOOD_CONFIG = cfg
+                log_message('HDHive Cookie 已通过账号密码自动登录刷新。')
+                return refreshed, str(result.get('message') or 'HDHive 自动登录成功，已刷新 Cookie').strip()
+            return '', 'HDHive 自动登录成功，但未返回新的 Cookie'
+
+        if isinstance(result, dict):
+            return '', str(result.get('message') or 'HDHive 自动登录刷新失败').strip()
+        return '', 'HDHive 自动登录刷新失败'
+
+
 def _reserve_hdhive_open_api_slot(
     url: str,
     api_key: str,
@@ -1481,6 +1800,134 @@ def _set_hdhive_open_api_backoff(url: str, api_key: str, seconds: int) -> None:
         _HDHIVE_OPEN_API_BACKOFF_CACHE[key] = new_until
 
 
+def _hdhive_open_api_base_from_url(url: str) -> str:
+    try:
+        parsed = urlparse(str(url or '').strip())
+    except Exception:
+        return ''
+    if not parsed.scheme or not parsed.netloc:
+        return ''
+    return f"{parsed.scheme}://{parsed.netloc}".rstrip('/')
+
+
+def _extract_hdhive_open_api_token_pair(resp: dict, old_refresh_token: str = '') -> Tuple[str, str]:
+    data = resp.get('data') if isinstance(resp, dict) else None
+    if not isinstance(data, dict):
+        data = resp if isinstance(resp, dict) else {}
+    access_token = str(data.get('access_token') or data.get('accessToken') or '').strip()
+    refresh_token = str(data.get('refresh_token') or data.get('refreshToken') or old_refresh_token or '').strip()
+    return access_token, refresh_token
+
+
+def _config_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on", "enabled", "enable", "开启", "启用"}:
+        return True
+    if text in {"0", "false", "no", "off", "disabled", "disable", "关闭", "禁用"}:
+        return False
+    return default
+
+
+def _get_hdhive_runtime_config(config_obj: Optional[dict] = None) -> dict:
+    if isinstance(config_obj, dict):
+        return config_obj
+    try:
+        if isinstance(current_config, dict):  # type: ignore[name-defined]
+            return current_config  # type: ignore[name-defined]
+    except Exception:
+        pass
+    return load_config()
+
+
+_HDHIVE_OPEN_API_META_PATHS = frozenset({
+    "/api/open/ping",
+    "/api/open/quota",
+    "/api/open/usage",
+    "/api/open/usage/today",
+})
+
+
+def _hdhive_open_api_requires_user_token(url: str) -> bool:
+    try:
+        path = urlparse(str(url or "").strip()).path.rstrip("/")
+    except Exception:
+        path = ""
+    if not path:
+        return True
+    return path not in _HDHIVE_OPEN_API_META_PATHS
+
+
+def _hdhive_open_api_missing_secret_response() -> dict:
+    return {
+        "success": False,
+        "code": "MISSING_API_KEY",
+        "status": 401,
+        "message": "Open API 应用 Secret 为空",
+    }
+
+
+def _hdhive_open_api_user_required_response() -> dict:
+    return {
+        "success": False,
+        "code": "OPENAPI_USER_REQUIRED",
+        "status": 401,
+        "message": "Open API 非 meta 接口需要用户 OAuth 授权 Token，请先完成授权。",
+    }
+
+
+def _hdhive_open_api_refresh_access_token(
+    base_url: str,
+    api_key: str,
+    refresh_token: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    base = str(base_url or '').strip().rstrip('/')
+    token = str(refresh_token or '').strip()
+    if not base:
+        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API base_url 为空"}
+    if not api_key:
+        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API 应用 Secret 为空"}
+    if not token:
+        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API Refresh Token 为空"}
+    headers = {
+        "X-API-Key": api_key,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = _requests_request(
+            'POST',
+            f"{base}/api/public/openapi/oauth/refresh",
+            headers=headers,
+            json={"refresh_token": token},
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
+    status_code = int(getattr(resp, 'status_code', 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    try:
+        raw_text = (resp.text or '').strip()
+    except Exception:
+        raw_text = ''
+    compact_text = re.sub(r"\s+", " ", raw_text)[:240] or "Invalid JSON response"
+    return {"success": False, "code": str(status_code), "message": compact_text}
+
+
 def _parse_retry_after_seconds(value, default_seconds: int = 20) -> int:
     text = str(value or "").strip()
     if not text:
@@ -1522,21 +1969,73 @@ def _simple_cache_set(cache: dict, lock: threading.Lock, key, value, max_items: 
             pass
 
 
-def _hdhive_open_api_request(method: str, url: str, api_key: str, json_body: dict = None, timeout: int = 20) -> dict:
+def _hdhive_open_api_request(
+    method: str,
+    url: str,
+    api_key: str,
+    json_body: dict = None,
+    timeout: int = 20,
+    *,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+) -> dict:
+    if access_token is None or refresh_token is None:
+        configured_access_token, configured_refresh_token = _get_hdhive_open_api_tokens()
+        if access_token is None:
+            access_token = configured_access_token
+        if refresh_token is None:
+            refresh_token = configured_refresh_token
+    api_key = str(api_key or "").strip()
+    access_token = str(access_token or "").strip()
+    refresh_token = str(refresh_token or "").strip()
+    if not api_key:
+        return _hdhive_open_api_missing_secret_response()
+    requires_user_token = _hdhive_open_api_requires_user_token(url)
+    refreshed_once = False
+    if requires_user_token and not access_token:
+        if not refresh_token:
+            return _hdhive_open_api_user_required_response()
+        refresh_resp = _hdhive_open_api_refresh_access_token(
+            _hdhive_open_api_base_from_url(url),
+            api_key,
+            refresh_token,
+            timeout=timeout,
+        )
+        if isinstance(refresh_resp, dict) and refresh_resp.get("success") is True:
+            new_access_token, new_refresh_token = _extract_hdhive_open_api_token_pair(refresh_resp, refresh_token)
+            if new_access_token:
+                access_token = new_access_token
+                refresh_token = new_refresh_token or refresh_token
+                refreshed_once = True
+                headers_token = access_token
+                try:
+                    _persist_hdhive_open_api_tokens(access_token, refresh_token)
+                except Exception:
+                    pass
+            else:
+                headers_token = ""
+        else:
+            headers_token = ""
+        if not access_token:
+            return refresh_resp if isinstance(refresh_resp, dict) else _hdhive_open_api_user_required_response()
+    else:
+        headers_token = access_token
     headers = {
         "X-API-Key": api_key,
         "Accept": "application/json",
     }
+    if headers_token:
+        headers["Authorization"] = f"Bearer {headers_token}"
     if method.upper() in ("POST", "PATCH"):
         headers["Content-Type"] = "application/json"
     backoff_seconds = _get_hdhive_open_api_backoff_seconds(url, api_key)
     if backoff_seconds > 0:
         return {"success": False, "code": "429", "message": f"Open API 冷却中，请 {backoff_seconds} 秒后重试"}
-    max_attempts = 2
+    max_attempts = 3 if refresh_token else 2
     for attempt in range(max_attempts):
         _wait_for_hdhive_open_api_slot(url, api_key)
         try:
-            resp = _requests_request(method, url, headers=headers, json=json_body, timeout=timeout, proxy_scope="service")
+            resp = _requests_request(method, url, headers=dict(headers), json=json_body, timeout=timeout, proxy_scope="service")
         except Exception as e:
             return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
 
@@ -1562,13 +2061,44 @@ def _hdhive_open_api_request(method: str, url: str, api_key: str, json_body: dic
         except Exception:
             data = None
         if isinstance(data, dict):
+            if status_code >= 400 and "status" not in data:
+                data = dict(data)
+                data["status"] = status_code
             code = str(data.get("code") or "").strip()
-            if code == "429":
+            try:
+                data_status = int(data.get("status") or 0)
+            except Exception:
+                data_status = 0
+            if code == "429" or code in _HDHIVE_OPEN_API_RATE_LIMIT_CODES or data_status == 429:
                 retry_after = _parse_retry_after_seconds(
                     data.get("retry_after_seconds") or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
                     default_seconds=20,
                 )
                 _set_hdhive_open_api_backoff(url, api_key, retry_after)
+                if attempt < (max_attempts - 1):
+                    time.sleep(retry_after)
+                    continue
+                return {"success": False, "code": code or "429", "status": 429, "message": f"Open API 请求过于频繁，请 {retry_after} 秒后重试"}
+            if code == "OPENAPI_REFRESH_REQUIRED" and refresh_token and not refreshed_once:
+                refreshed_once = True
+                refresh_resp = _hdhive_open_api_refresh_access_token(
+                    _hdhive_open_api_base_from_url(url),
+                    api_key,
+                    refresh_token,
+                    timeout=timeout,
+                )
+                if isinstance(refresh_resp, dict) and refresh_resp.get("success") is True:
+                    new_access_token, new_refresh_token = _extract_hdhive_open_api_token_pair(refresh_resp, refresh_token)
+                    if new_access_token:
+                        access_token = new_access_token
+                        refresh_token = new_refresh_token or refresh_token
+                        headers["Authorization"] = f"Bearer {access_token}"
+                        try:
+                            _persist_hdhive_open_api_tokens(access_token, refresh_token)
+                        except Exception:
+                            pass
+                        continue
+                return refresh_resp if isinstance(refresh_resp, dict) else data
             return data
 
         try:
@@ -1591,23 +2121,653 @@ def _hdhive_open_api_unlock(base_url: str, api_key: str, slug: str) -> dict:
     return _hdhive_open_api_request("POST", url, api_key, json_body={"slug": slug})
 
 
+def _normalize_hdhive_open_api_relay_base_url(raw_base_url: str) -> str:
+    base = str(raw_base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    suffix = "/api/hdhive/relay"
+    if base.endswith(suffix):
+        return base
+    return base + suffix
+
+
+def _get_hdhive_open_api_relay_config(config_obj: Optional[dict] = None) -> dict:
+    cfg = _get_hdhive_runtime_config(config_obj)
+    enabled = _config_bool((cfg or {}).get("hdhive_open_api_relay_enabled"), default=False)
+    base_url = str((cfg or {}).get("hdhive_open_api_relay_base_url") or "").strip().rstrip("/")
+    token = str((cfg or {}).get("hdhive_open_api_relay_token") or "").strip()
+    return {
+        "enabled": enabled,
+        "base_url": base_url,
+        "api_base": _normalize_hdhive_open_api_relay_base_url(base_url),
+        "token": token,
+        "ready": bool(enabled and base_url and token),
+    }
+
+
+def _hdhive_open_api_relay_request(
+    relay_base_url: str,
+    relay_token: str,
+    method: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    timeout: int = 20,
+) -> dict:
+    base = _normalize_hdhive_open_api_relay_base_url(relay_base_url)
+    token = str(relay_token or "").strip()
+    if not base or not token:
+        return {"success": False, "code": "OPENAPI_RELAY_NOT_CONFIGURED", "message": "Open API 中转站地址或 Token 缺失"}
+    route_path = "/" + str(path or "").lstrip("/")
+    method_upper = str(method or "GET").upper()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    if method_upper in ("POST", "PATCH"):
+        headers["Content-Type"] = "application/json"
+    try:
+        resp = _requests_request(
+            method_upper,
+            f"{base}{route_path}",
+            headers=headers,
+            json=json_body,
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    try:
+        raw_text = (resp.text or "").strip()
+    except Exception:
+        raw_text = ""
+    compact_text = re.sub(r"\s+", " ", raw_text)[:240] or "Invalid JSON response"
+    return {"success": False, "code": str(status_code), "message": compact_text}
+
+
+def _hdhive_open_api_relay_unlock(relay_base_url: str, relay_token: str, slug: str) -> dict:
+    clean_slug = _extract_hdhive_slug(str(slug or "")) or str(slug or "").strip()
+    if not clean_slug:
+        return {"success": False, "code": "400", "message": "Open API 中转解锁参数无效，缺少资源 slug", "local_validation": True}
+    return _hdhive_open_api_relay_request(
+        relay_base_url,
+        relay_token,
+        "POST",
+        "/unlock",
+        json_body={"slug": clean_slug},
+    )
+
+
+def _normalize_hdhive_symedia_bridge_cloud_type(raw) -> str:
+    value = str(raw or "").strip().lower()
+    aliases = {
+        "115": "channel_115",
+        "115网盘": "channel_115",
+        "115云盘": "channel_115",
+        "channel115": "channel_115",
+        "channel_115": "channel_115",
+        "123": "channel_123",
+        "123pan": "channel_123",
+        "123网盘": "channel_123",
+        "channel123": "channel_123",
+        "channel_123": "channel_123",
+    }
+    return aliases.get(value, value or "channel_115")
+
+
+def _hdhive_symedia_bridge_storage_from_cloud_type(raw) -> str:
+    cloud_type = _normalize_hdhive_symedia_bridge_cloud_type(raw)
+    if cloud_type == "channel_115":
+        return "115"
+    if cloud_type == "channel_123":
+        return "123"
+    return ""
+
+
+def _normalize_hdhive_symedia_bridge_relay_base_url(raw_base_url: str) -> str:
+    base = str(raw_base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    suffix = "/api/hdhive/symedia-relay"
+    if base.endswith(suffix):
+        return base
+    return base + suffix
+
+
+def _hdhive_symedia_bridge_api_base(raw_base_url: str) -> str:
+    base = str(raw_base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    if base.endswith("/api/v1"):
+        return base
+    return base + "/api/v1"
+
+
+def _get_hdhive_symedia_bridge_relay_config(config_obj: Optional[dict] = None) -> dict:
+    cfg = _get_hdhive_runtime_config(config_obj)
+    enabled = _config_bool(
+        (cfg or {}).get("hdhive_symedia_bridge_relay_enabled", (cfg or {}).get("relay_enabled")),
+        default=False,
+    )
+    base_url = str(
+        (cfg or {}).get("hdhive_symedia_bridge_relay_base_url")
+        or (cfg or {}).get("relay_base_url")
+        or ""
+    ).strip().rstrip("/")
+    token = str(
+        (cfg or {}).get("hdhive_symedia_bridge_relay_token")
+        or (cfg or {}).get("relay_token")
+        or ""
+    ).strip()
+    return {
+        "enabled": enabled,
+        "base_url": base_url,
+        "api_base": _normalize_hdhive_symedia_bridge_relay_base_url(base_url),
+        "token": token,
+        "ready": bool(enabled and base_url and token),
+    }
+
+
+def _get_hdhive_symedia_bridge_config(config_obj: Optional[dict] = None) -> dict:
+    cfg = _get_hdhive_runtime_config(config_obj)
+    relay = _get_hdhive_symedia_bridge_relay_config(cfg)
+    direct_enabled = _config_bool(
+        (cfg or {}).get("hdhive_symedia_bridge_enabled", (cfg or {}).get("enabled")),
+        default=False,
+    )
+    relay_enabled = bool(relay.get("enabled"))
+    base_url = str((cfg or {}).get("hdhive_symedia_bridge_base_url") or (cfg or {}).get("base_url") or "").strip().rstrip("/")
+    username = str((cfg or {}).get("hdhive_symedia_bridge_username") or (cfg or {}).get("username") or "").strip()
+    password = str((cfg or {}).get("hdhive_symedia_bridge_password") or (cfg or {}).get("password") or "").strip()
+    cloud_type = _normalize_hdhive_symedia_bridge_cloud_type(
+        (cfg or {}).get("hdhive_symedia_bridge_cloud_type")
+        or (cfg or {}).get("cloud_type")
+        or "channel_115"
+    )
+    share_resolve_path = str(
+        (cfg or {}).get("hdhive_symedia_bridge_share_resolve_path")
+        or (cfg or {}).get("share_resolve_path")
+        or ""
+    ).strip()
+    direct_auth_ready = bool(direct_enabled and base_url and username and password)
+    relay_ready = bool(relay.get("ready"))
+    return {
+        "enabled": bool(direct_enabled or relay_enabled),
+        "direct_enabled": direct_enabled,
+        "base_url": base_url,
+        "api_base": _hdhive_symedia_bridge_api_base(base_url),
+        "username": username,
+        "password": password,
+        "direct_auth_ready": direct_auth_ready,
+        "relay_enabled": relay_enabled,
+        "relay_base_url": relay.get("base_url") or "",
+        "relay_api_base": relay.get("api_base") or "",
+        "relay_token": relay.get("token") or "",
+        "relay_ready": relay_ready,
+        "cloud_type": cloud_type,
+        "storage": _hdhive_symedia_bridge_storage_from_cloud_type(cloud_type),
+        "share_resolve_path": share_resolve_path,
+        "auth_ready": bool(direct_auth_ready or relay_ready),
+        "ready": bool(direct_auth_ready or relay_ready),
+    }
+
+
+def _hdhive_symedia_bridge_token_cache_key(bridge: dict) -> tuple:
+    return (
+        str((bridge or {}).get("api_base") or ""),
+        str((bridge or {}).get("username") or ""),
+        str((bridge or {}).get("password") or ""),
+    )
+
+
+def _hdhive_symedia_bridge_login(bridge: dict, *, force: bool = False, timeout: int = 15) -> tuple[str, str]:
+    if not (bridge or {}).get("direct_auth_ready"):
+        return "", "Symedia 桥接未配置地址、账号或密码"
+    cache_key = _hdhive_symedia_bridge_token_cache_key(bridge)
+    now_ts = time.time()
+    if not force:
+        with _HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK:
+            cached = _HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE.get(cache_key)
+            if isinstance(cached, dict):
+                token = str(cached.get("token") or "").strip()
+                try:
+                    created_at = float(cached.get("created_at") or 0)
+                except Exception:
+                    created_at = 0
+                if token and (now_ts - created_at) < _HDHIVE_SYMEDIA_BRIDGE_TOKEN_TTL_SECONDS:
+                    return token, ""
+    try:
+        resp = _requests_request(
+            "POST",
+            f"{bridge.get('api_base')}/login/access-token",
+            headers={"Accept": "application/json"},
+            data={
+                "username": bridge.get("username") or "",
+                "password": bridge.get("password") or "",
+            },
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return "", f"Symedia 登录异常: {type(e).__name__}: {e}"
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        token = str(data.get("access_token") or data.get("accessToken") or "").strip()
+        if token:
+            with _HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK:
+                _HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE[cache_key] = {"token": token, "created_at": now_ts}
+            return token, ""
+        msg = str(data.get("message") or data.get("detail") or data.get("error") or "").strip()
+        return "", f"Symedia 登录失败: {msg or status_code or '未返回 Token'}"
+    try:
+        raw_text = re.sub(r"\s+", " ", (resp.text or "").strip())[:160]
+    except Exception:
+        raw_text = ""
+    return "", f"Symedia 登录响应异常: {status_code} {raw_text}".strip()
+
+
+def _hdhive_symedia_bridge_relay_request(
+    bridge: dict,
+    method: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    timeout: int = 20,
+) -> dict:
+    base = str((bridge or {}).get("relay_api_base") or "").strip().rstrip("/")
+    token = str((bridge or {}).get("relay_token") or "").strip()
+    if not base or not token:
+        return {"success": False, "code": "SYMEDIA_RELAY_NOT_CONFIGURED", "message": "Symedia 授权网关地址或 Token 缺失"}
+    route_path = "/" + str(path or "").lstrip("/")
+    method_upper = str(method or "GET").upper()
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    if method_upper in ("POST", "PATCH", "PUT"):
+        headers["Content-Type"] = "application/json"
+    try:
+        resp = _requests_request(
+            method_upper,
+            f"{base}{route_path}",
+            headers=headers,
+            json=json_body,
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"Symedia 授权网关请求异常: {type(e).__name__}: {e}"}
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    try:
+        raw_text = re.sub(r"\s+", " ", (resp.text or "").strip())[:240]
+    except Exception:
+        raw_text = ""
+    return {"success": False, "code": str(status_code), "message": raw_text or "Symedia 授权网关响应不是 JSON"}
+
+
+def _hdhive_symedia_bridge_request(
+    bridge: dict,
+    method: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    timeout: int = 20,
+) -> dict:
+    if (bridge or {}).get("relay_ready") and not (bridge or {}).get("direct_auth_ready"):
+        return _hdhive_symedia_bridge_relay_request(
+            bridge,
+            method,
+            path,
+            json_body=json_body,
+            timeout=timeout,
+        )
+    if not (bridge or {}).get("direct_auth_ready"):
+        return {"success": False, "code": "SYMEDIA_BRIDGE_NOT_CONFIGURED", "message": "Symedia 桥接未配置地址、账号或密码"}
+    route_path = "/" + str(path or "").lstrip("/")
+    method_upper = str(method or "GET").upper()
+    last_login_error = ""
+    for attempt in range(2):
+        token, login_error = _hdhive_symedia_bridge_login(bridge, force=attempt > 0, timeout=timeout)
+        last_login_error = login_error
+        if not token:
+            break
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        }
+        if method_upper in ("POST", "PATCH", "PUT"):
+            headers["Content-Type"] = "application/json"
+        try:
+            resp = _requests_request(
+                method_upper,
+                f"{bridge.get('api_base')}{route_path}",
+                headers=headers,
+                json=json_body,
+                timeout=timeout,
+                proxy_scope="service",
+            )
+        except Exception as e:
+            return {"success": False, "code": "NETWORK_ERROR", "message": f"Symedia 请求异常: {type(e).__name__}: {e}"}
+        status_code = int(getattr(resp, "status_code", 0) or 0)
+        if status_code == 401 and attempt == 0:
+            with _HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK:
+                _HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE.pop(_hdhive_symedia_bridge_token_cache_key(bridge), None)
+            continue
+        try:
+            data = resp.json()
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            if status_code >= 400 and "status" not in data:
+                data = dict(data)
+                data["status"] = status_code
+            return data
+        try:
+            raw_text = re.sub(r"\s+", " ", (resp.text or "").strip())[:240]
+        except Exception:
+            raw_text = ""
+        return {"success": False, "code": str(status_code), "message": raw_text or "Symedia 响应不是 JSON"}
+    return {"success": False, "code": "SYMEDIA_LOGIN_FAILED", "message": last_login_error or "Symedia 登录失败"}
+
+
+def _hdhive_is_hdhive_resource_url(url: str) -> bool:
+    text = str(url or "").strip()
+    if not text.startswith(("http://", "https://")):
+        return False
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return False
+    host = (parsed.netloc or "").lower()
+    path = (parsed.path or "").strip("/")
+    return "hdhive." in host and path.startswith("resource/")
+
+
+def _hdhive_symedia_bridge_storage_from_url(url: str) -> str:
+    try:
+        path = (urlparse(str(url or "")).path or "").strip("/")
+    except Exception:
+        path = ""
+    parts = [part for part in path.split("/") if part]
+    if len(parts) >= 2 and parts[0].lower() == "resource":
+        pan_type = parts[1].lower()
+        if pan_type in ("115", "channel_115"):
+            return "115"
+        if pan_type in ("123", "123pan", "channel_123"):
+            return "123"
+    return ""
+
+
+def _hdhive_resource_url_for_slug(slug: str, base_url: str = "https://hdhive.com", pan_type: str = "115") -> str:
+    clean_slug = _extract_hdhive_slug(str(slug or "")) or str(slug or "").strip()
+    if not clean_slug:
+        return ""
+    clean_pan_type = str(pan_type or "115").strip().lower()
+    if clean_pan_type in ("channel_115", "115网盘", "115云盘"):
+        clean_pan_type = "115"
+    elif clean_pan_type in ("channel_123", "123pan", "123网盘"):
+        clean_pan_type = "123"
+    elif clean_pan_type not in ("115", "123"):
+        clean_pan_type = "115"
+    return f"{str(base_url or 'https://hdhive.com').strip().rstrip('/')}/resource/{clean_pan_type}/{clean_slug}"
+
+
+def _hdhive_symedia_bridge_normalize_api_path(raw_path: str) -> str:
+    text = str(raw_path or "").strip()
+    if not text:
+        return ""
+    if text.startswith(("http://", "https://")):
+        try:
+            text = urlparse(text).path or ""
+        except Exception:
+            text = ""
+    if text.startswith("/api/v1/"):
+        text = text[len("/api/v1"):]
+    elif text == "/api/v1":
+        text = ""
+    return "/" + text.lstrip("/") if text else ""
+
+
+def _hdhive_symedia_bridge_share_resolve_paths(bridge: dict) -> list:
+    configured = _hdhive_symedia_bridge_normalize_api_path((bridge or {}).get("share_resolve_path") or "")
+    paths = [
+        configured,
+        "/discover/hdhive/share/resolve",
+        "/discover/share/resolve",
+        "/plugin/hdhive/share/resolve",
+        "/plugin/hdhive/resolve",
+    ]
+    result = []
+    for path in paths:
+        if path and path not in result:
+            result.append(path)
+    return result
+
+
+def _hdhive_is_115_url(url: str) -> bool:
+    lower = str(url or "").lower()
+    return ("115.com" in lower) or ("115cdn" in lower)
+
+
+def _hdhive_symedia_bridge_extract_115_share_url(node) -> str:
+    preferred_keys = (
+        "full_url",
+        "share_url",
+        "shareUrl",
+        "share_link",
+        "shareLink",
+        "cloud_link",
+        "cloudLink",
+        "url",
+        "link",
+    )
+    found = []
+
+    def _maybe_add(value):
+        text = str(value or "").strip()
+        normalized = _normalize_hdhive_direct_share_url(text) if text else None
+        if normalized and _hdhive_is_115_url(normalized) and normalized not in found:
+            found.append(normalized)
+
+    def _walk(value):
+        if len(found) >= 5:
+            return
+        if isinstance(value, dict):
+            for key in preferred_keys:
+                if key in value:
+                    _maybe_add(value.get(key))
+            for child in value.values():
+                _walk(child)
+                if found:
+                    return
+        elif isinstance(value, (list, tuple, set)):
+            for child in value:
+                _walk(child)
+                if found:
+                    return
+        elif isinstance(value, str):
+            _maybe_add(value)
+
+    _walk(node)
+    return found[0] if found else ""
+
+
+def _hdhive_symedia_bridge_response_message(resp: dict, fallback: str = "") -> str:
+    if not isinstance(resp, dict):
+        return fallback
+    for key in ("message", "detail", "error", "description"):
+        value = resp.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    data = resp.get("data")
+    if isinstance(data, dict):
+        for key in ("message", "detail", "error", "description"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return fallback
+
+
+def _hdhive_symedia_bridge_resolve_115_share_url(
+    hdhive_url_or_slug: str,
+    *,
+    config_obj: Optional[dict] = None,
+) -> dict:
+    cfg = _get_hdhive_runtime_config(config_obj)
+    bridge = _get_hdhive_symedia_bridge_config(cfg)
+    if not bridge.get("auth_ready"):
+        return {"success": False, "code": "SYMEDIA_BRIDGE_NOT_CONFIGURED", "message": "Symedia 桥接未配置或未授权"}
+    base_url = str((cfg or {}).get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+    target_url = str(hdhive_url_or_slug or "").strip()
+    slug = _extract_hdhive_slug(target_url) or target_url
+    if not _hdhive_is_hdhive_resource_url(target_url):
+        target_url = _hdhive_resource_url_for_slug(
+            slug,
+            base_url=base_url,
+            pan_type=bridge.get("storage") or "115",
+        )
+    if not target_url or not _hdhive_is_hdhive_resource_url(target_url):
+        return {"success": False, "code": "400", "message": "Symedia 桥接解析参数无效，无法识别影巢资源链接"}
+    storage = _hdhive_symedia_bridge_storage_from_url(target_url) or bridge.get("storage") or ""
+    if storage != "115":
+        return {"success": False, "code": "NOT_115_URL", "message": "Symedia 桥接资源不是 115 网盘"}
+    body = {
+        "url": target_url,
+        "resource_url": target_url,
+        "share_url": target_url,
+        "source_type": "hdhive",
+        "cloud_type": bridge.get("cloud_type") or "channel_115",
+        "target": "hdhive",
+    }
+    clean_slug = _extract_hdhive_slug(target_url)
+    if clean_slug:
+        body["slug"] = clean_slug
+    tried = []
+    last_message = ""
+    for path in _hdhive_symedia_bridge_share_resolve_paths(bridge):
+        tried.append(path)
+        resp = _hdhive_symedia_bridge_request(
+            bridge,
+            "POST",
+            path,
+            json_body=body,
+            timeout=20,
+        )
+        if not isinstance(resp, dict):
+            last_message = "响应不是 JSON"
+            continue
+        status_value = str(resp.get("status") or resp.get("status_code") or resp.get("code") or "").strip()
+        if status_value in ("404", "405"):
+            continue
+        share_url = _hdhive_symedia_bridge_extract_115_share_url(resp)
+        if share_url:
+            return {
+                "success": True,
+                "message": "解析成功",
+                "data": {
+                    "full_url": share_url,
+                    "url": share_url,
+                    "slug": clean_slug or slug,
+                },
+            }
+        last_message = _hdhive_symedia_bridge_response_message(resp, status_value or "未返回 115 分享链接")
+        if resp.get("success") is False:
+            continue
+    suffix = f"；已尝试: {', '.join(tried)}" if tried else ""
+    return {
+        "success": False,
+        "code": "SYMEDIA_SHARE_RESOLVE_UNAVAILABLE",
+        "message": (last_message or "Symedia 未提供 115 分享链接解析接口") + suffix,
+    }
+
+
+def _coerce_hdhive_unlock_points(value) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, int):
+            return value if value >= 0 else None
+        if isinstance(value, float):
+            if value < 0:
+                return None
+            return int(value)
+    except Exception:
+        pass
+
+    text = str(value).strip()
+    if not text:
+        return None
+
+    try:
+        parsed = int(text)
+        return parsed if parsed >= 0 else None
+    except Exception:
+        pass
+
+    try:
+        parsed_float = float(text)
+        if parsed_float >= 0:
+            return int(parsed_float)
+    except Exception:
+        pass
+
+    m = re.search(r"(\d+)\s*积分", text)
+    if not m:
+        m = re.search(r"(\d+)", text)
+    if m:
+        try:
+            return int(m.group(1))
+        except Exception:
+            return None
+    return None
+
+
 def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
     if not isinstance(data, dict):
         return None
     for key in ("unlock_points", "unlockPoints", "points", "unlock_point", "unlockPoint"):
         if key in data:
-            try:
-                return int(data.get(key))
-            except Exception:
-                return None
+            parsed = _coerce_hdhive_unlock_points(data.get(key))
+            if parsed is not None:
+                return parsed
     unlock_info = data.get("unlock") if isinstance(data.get("unlock"), dict) else None
     if unlock_info:
         for key in ("points", "unlock_points", "unlockPoints"):
             if key in unlock_info:
-                try:
-                    return int(unlock_info.get(key))
-                except Exception:
-                    return None
+                parsed = _coerce_hdhive_unlock_points(unlock_info.get(key))
+                if parsed is not None:
+                    return parsed
+    for key in ("message", "description", "__error"):
+        if key in data:
+            text_value = str(data.get(key) or "")
+            if not re.search(r"(积分|points?|point)", text_value, flags=re.I):
+                continue
+            parsed = _coerce_hdhive_unlock_points(data.get(key))
+            if parsed is not None:
+                return parsed
     return None
 
 
@@ -1620,6 +2780,455 @@ def _build_hdhive_full_url(data: dict) -> Optional[str]:
         data.get("url") or "",
         access_code,
     )
+
+
+_HDHIVE_SIGNED_FETCH_NODE_SCRIPT = r"""
+const crypto = require("crypto");
+globalThis.crypto = crypto.webcrypto;
+const base = "https://hdhive.com";
+const ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+globalThis.navigator = { userAgent: ua, languages: ["zh-CN", "zh", "en"] };
+
+function b64(bytes) {
+  return Buffer.from(bytes).toString("base64");
+}
+
+function hex(bytes) {
+  return Buffer.from(bytes).toString("hex");
+}
+
+async function discoverSecurityChunkUrl() {
+  try {
+    const html = await (await fetch(base + "/", { headers: { "User-Agent": ua } })).text();
+    const webpackMatch = html.match(/\/_next\/static\/chunks\/webpack-[^"'<>\s]+\.js/);
+    if (webpackMatch) {
+      const runtime = await (await fetch(base + webpackMatch[0], { headers: { "User-Agent": ua } })).text();
+      const chunkSuffix = runtime.match(/c\.u=e=>["']static\/chunks\/["']\+e\+["']([^"']+\.js)["']/);
+      if (chunkSuffix) {
+        return base + "/_next/static/chunks/1918" + chunkSuffix[1];
+      }
+    }
+  } catch (err) {
+  }
+  return base + "/_next/static/chunks/1918.0aa34f8a6c95b35e.js";
+}
+
+async function loadSecurityModule() {
+  const chunkUrl = await discoverSecurityChunkUrl();
+  const chunkText = await (await fetch(chunkUrl, { headers: { "User-Agent": ua } })).text();
+  const modules = {};
+  globalThis.self = globalThis;
+  globalThis.webpackChunk_N_E = {
+    push(arr) {
+      Object.assign(modules, arr[1]);
+    },
+  };
+  eval(chunkText);
+
+  const cache = {};
+  function req(id) {
+    if (cache[id]) return cache[id].exports;
+    if (!modules[id]) throw new Error("webpack module not found: " + id);
+    const module = { id, loaded: false, exports: {} };
+    cache[id] = module;
+    modules[id](module, module.exports, req);
+    module.loaded = true;
+    return module.exports;
+  }
+  req.d = (exports, defs) => {
+    for (const key in defs) {
+      if (!Object.prototype.hasOwnProperty.call(exports, key)) {
+        Object.defineProperty(exports, key, { enumerable: true, get: defs[key] });
+      }
+    }
+  };
+  req.r = (exports) => {
+    Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
+    Object.defineProperty(exports, "__esModule", { value: true });
+  };
+  req.hmd = (module) => module;
+  req.p = base + "/_next/";
+  req.U = (value) => new URL(value, base).toString();
+
+  const mod = req(1918);
+  const wasmMatch = chunkText.match(/static\/media\/hdh_security_bg\.[0-9a-f]+\.wasm/);
+  const wasmUrl = wasmMatch
+    ? base + "/_next/" + wasmMatch[0]
+    : base + "/_next/static/media/hdh_security_bg.2a8c5639.wasm";
+  await mod.default(wasmUrl);
+  return mod;
+}
+
+function userIdFromCookie(cookie) {
+  const pairs = {};
+  for (const part of String(cookie || "").split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const idx = trimmed.indexOf("=");
+    if (idx < 0) continue;
+    pairs[trimmed.slice(0, idx)] = trimmed.slice(idx + 1);
+  }
+  if (pairs.hdh_uid && /^[1-9]\d*$/.test(pairs.hdh_uid)) return pairs.hdh_uid;
+  const payload = String(pairs.token || "").split(".")[1] || "";
+  if (payload) {
+    try {
+      const padded = payload + "=".repeat((4 - (payload.length % 4)) % 4);
+      const decoded = Buffer.from(padded.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString();
+      const data = JSON.parse(decoded);
+      for (const value of [data.user_id, data.sub]) {
+        if (Number.isInteger(value) && value > 0) return String(value);
+        if (typeof value === "string" && /^\d+$/.test(value)) return value;
+      }
+    } catch (err) {
+    }
+  }
+  return "0";
+}
+
+async function signedRequest(input) {
+  const mod = await loadSecurityModule();
+  const clientPub = mod.init();
+  const fingerprintInput = new TextEncoder().encode(ua + "|zh-CN,zh,en");
+  const uaFingerprint = hex(await crypto.webcrypto.subtle.digest("SHA-256", fingerprintInput));
+  const handshakeResp = await fetch(base + "/api/public/security/session/handshake", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Cookie": input.cookie,
+      "User-Agent": ua,
+    },
+    body: JSON.stringify({
+      client_pub: b64(clientPub),
+      ua_fingerprint: uaFingerprint,
+      ts: Date.now(),
+    }),
+  });
+  const handshakeText = await handshakeResp.text();
+  let handshakeJson = null;
+  try {
+    handshakeJson = JSON.parse(handshakeText);
+  } catch (err) {
+    throw new Error("handshake returned invalid JSON: HTTP " + handshakeResp.status);
+  }
+  if (!handshakeResp.ok || !handshakeJson || handshakeJson.success !== true || !handshakeJson.data) {
+    throw new Error("handshake failed: HTTP " + handshakeResp.status + " " + JSON.stringify(handshakeJson).slice(0, 300));
+  }
+
+  const cid = handshakeJson.data.cid;
+  const serverPub = handshakeJson.data.server_pub;
+  mod.finalizeHandshake(cid, new Uint8Array(Buffer.from(serverPub, "base64")), 1);
+
+  let body = undefined;
+  let bodyBytes = new Uint8Array(0);
+  const headers = {
+    "Cookie": input.cookie,
+    "User-Agent": ua,
+    "Accept": "application/json,*/*",
+    "Origin": base,
+    "Referer": base + "/resource/115/" + (input.slug || ""),
+  };
+  if (input.body !== null && input.body !== undefined) {
+    body = typeof input.body === "string" ? input.body : JSON.stringify(input.body);
+    bodyBytes = new TextEncoder().encode(body);
+    headers["Content-Type"] = "application/json";
+  }
+
+  const url = new URL(input.url, base);
+  const ts = String(Date.now());
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const sig = mod.signRequest(
+    String(input.method || "GET").toUpperCase(),
+    url.pathname,
+    ts,
+    nonce,
+    bodyBytes,
+    userIdFromCookie(input.cookie)
+  );
+
+  headers["X-HDH-Cid"] = cid;
+  headers["X-HDH-TS"] = ts;
+  headers["X-HDH-Nonce"] = nonce;
+  headers["X-HDH-Sig"] = sig;
+  headers["X-HDH-Kid"] = "1";
+
+  const resp = await fetch(url.toString(), {
+    method: String(input.method || "GET").toUpperCase(),
+    headers,
+    body,
+  });
+  const respBytes = new Uint8Array(await resp.arrayBuffer());
+  const respText = Buffer.from(respBytes).toString("utf8");
+  let respJson = null;
+  try {
+    respJson = respText ? JSON.parse(respText) : null;
+  } catch (err) {
+  }
+
+  const responseSig = resp.headers.get("X-HDH-RSig") || "";
+  let verified = null;
+  if (responseSig) {
+    try {
+      verified = mod.verifyResponse(
+        url.pathname,
+        resp.status,
+        resp.headers.get("X-HDH-RTS") || "",
+        respBytes,
+        responseSig
+      );
+    } catch (err) {
+      verified = false;
+    }
+  }
+
+  return {
+    ok: resp.ok,
+    status: resp.status,
+    verified,
+    has_response_signature: Boolean(responseSig),
+    json: respJson,
+    text: respJson ? "" : respText.slice(0, 1000),
+  };
+}
+
+let rawInput = "";
+process.stdin.on("data", (chunk) => {
+  rawInput += chunk;
+});
+process.stdin.on("end", () => {
+  signedRequest(JSON.parse(rawInput))
+    .then((result) => console.log(JSON.stringify(result)))
+    .catch((err) => {
+      console.log(JSON.stringify({
+        error: err && err.message ? err.message : String(err),
+      }));
+      process.exitCode = 1;
+    });
+});
+"""
+
+
+def _hdhive_signed_api_request(
+    cookie_header: str,
+    method: str,
+    path: str,
+    *,
+    slug: str = "",
+    json_body=None,
+    timeout: int = 60,
+) -> dict:
+    cookie_header = _normalize_hdhive_cookie(cookie_header)
+    if not cookie_header:
+        return {"success": False, "code": "COOKIE_MISSING", "message": "未配置 HDHive Cookie"}
+    expired_msg = _hdhive_cookie_expired_message(cookie_header)
+    if expired_msg:
+        return {"success": False, "code": "COOKIE_EXPIRED", "message": expired_msg, "__error": expired_msg}
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return {
+            "success": False,
+            "code": "SIGNED_FETCH_NODE_UNAVAILABLE",
+            "message": "缺少 Node.js，无法执行 HDHive 签名请求",
+            "__error": "缺少 Node.js，无法执行 HDHive 签名请求",
+        }
+
+    payload = {
+        "cookie": cookie_header,
+        "method": str(method or "GET").upper(),
+        "url": str(path or ""),
+        "slug": slug,
+        "body": json_body,
+    }
+    try:
+        proc = subprocess.run(
+            [node_bin, "-e", _HDHIVE_SIGNED_FETCH_NODE_SCRIPT],
+            input=json.dumps(payload, ensure_ascii=False),
+            text=True,
+            capture_output=True,
+            timeout=max(10, int(timeout)),
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "success": False,
+            "code": "SIGNED_FETCH_TIMEOUT",
+            "message": "HDHive 签名请求超时",
+            "__error": "HDHive 签名请求超时",
+        }
+    except Exception as e:
+        return {
+            "success": False,
+            "code": "SIGNED_FETCH_FAILED",
+            "message": f"{type(e).__name__}: {e}",
+            "__error": f"{type(e).__name__}: {e}",
+        }
+
+    stdout = (proc.stdout or "").strip()
+    last_line = stdout.splitlines()[-1].strip() if stdout else ""
+    try:
+        wrapper = json.loads(last_line)
+    except Exception:
+        message = (proc.stderr or stdout or "HDHive 签名请求无有效输出").strip()
+        message = re.sub(r"\s+", " ", message)[:240]
+        return {
+            "success": False,
+            "code": "SIGNED_FETCH_BAD_OUTPUT",
+            "message": message,
+            "__error": message,
+        }
+
+    if proc.returncode != 0 or wrapper.get("error"):
+        message = str(wrapper.get("error") or (proc.stderr or "HDHive 签名请求失败")).strip()
+        return {
+            "success": False,
+            "code": "SIGNED_FETCH_FAILED",
+            "message": message,
+            "__error": message,
+        }
+
+    status = int(wrapper.get("status") or 0)
+    body = wrapper.get("json")
+    if isinstance(body, dict):
+        result = dict(body)
+        result.setdefault("status", status)
+        if status >= 400 and "__error" not in result:
+            result["__error"] = str(result.get("message") or result.get("description") or f"HTTP {status}")
+        return result
+    text = str(wrapper.get("text") or "").strip()
+    if text:
+        return {
+            "success": False,
+            "status": status,
+            "code": str(status or "SIGNED_FETCH_TEXT_RESPONSE"),
+            "message": re.sub(r"\s+", " ", text)[:240],
+            "__error": re.sub(r"\s+", " ", text)[:240],
+        }
+    return {"success": bool(wrapper.get("ok")), "status": status}
+
+
+def _hdhive_api_error_data(raw: dict, fallback: str = "go-api error") -> dict:
+    msg = str((raw or {}).get("message") or (raw or {}).get("description") or (raw or {}).get("__error") or fallback)
+    data = {"__error": msg}
+    code = (raw or {}).get("code")
+    if code is not None:
+        data["code"] = code
+    status = (raw or {}).get("status")
+    if status is not None:
+        data["status"] = status
+    if _hdhive_error_indicates_auth_failure(msg) or str(code) in {"401", "COOKIE_EXPIRED"}:
+        data["__auth_error"] = True
+    try:
+        points = _coerce_hdhive_unlock_points((raw or {}).get("__unlock_points"))
+        if points is None:
+            points = _coerce_hdhive_unlock_points(msg)
+        if points is not None:
+            data["__unlock_points"] = points
+    except Exception:
+        pass
+    return data
+
+
+def _hdhive_extract_api_data_response(raw: dict, cookie_header: str, slug: str) -> Optional[dict]:
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("__error"):
+        return _hdhive_api_error_data(raw)
+    if raw.get("success") is False or int(raw.get("status") or 0) >= 400:
+        return _hdhive_api_error_data(raw)
+
+    data = raw.get("data") if "data" in raw else raw
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, str) and data:
+        decrypted = _hdhive_decrypt_sync(cookie_header, slug, data)
+        if isinstance(decrypted, dict):
+            return decrypted
+        try:
+            parsed = json.loads(data)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    if any(key in raw for key in ("url", "full_url", "access_code", "unlock_points", "unlockPoints")):
+        return raw
+    return None
+
+
+def _walk_hdhive_resource_payload(node, slug: str = "") -> Optional[dict]:
+    if isinstance(node, dict):
+        node_slug = str(node.get("slug") or "").strip()
+        if (
+            "data" in node
+            and isinstance(node.get("data"), dict)
+            and (not slug or not node_slug or node_slug == slug)
+        ):
+            return node
+        for value in node.values():
+            found = _walk_hdhive_resource_payload(value, slug)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _walk_hdhive_resource_payload(item, slug)
+            if found:
+                return found
+    return None
+
+
+def _extract_hdhive_resource_payload_from_html(html_text: str, slug: str = "") -> Optional[dict]:
+    flight_text = _extract_hdhive_next_f_payload_text(html_text)
+    if not flight_text:
+        return None
+    for line in flight_text.splitlines():
+        if ":" not in line:
+            continue
+        _, payload_text = line.split(":", 1)
+        payload_text = payload_text.strip()
+        if not payload_text:
+            continue
+        try:
+            payload = json.loads(payload_text)
+        except Exception:
+            continue
+        found = _walk_hdhive_resource_payload(payload, slug)
+        if found:
+            return found
+    return None
+
+
+def _hdhive_resource_page_get_url_info_sync(cookie_header: str, slug: str) -> Optional[dict]:
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Cookie': cookie_header,
+        'Referer': f'https://hdhive.com/resource/115/{slug}',
+    }
+    try:
+        resp = _requests_get(
+            f"https://hdhive.com/resource/115/{slug}",
+            allow_redirects=True,
+            timeout=25,
+            headers=headers,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"__error": f"{type(e).__name__}: {e}"}
+    try:
+        html_text = resp.text or ""
+    except Exception:
+        html_text = ""
+    payload = _extract_hdhive_resource_payload_from_html(html_text, slug)
+    if not isinstance(payload, dict):
+        if "/login?redirect=" in html_text or "请先登录" in html_text:
+            return {"__error": "请先登录", "__auth_error": True}
+        return None
+    error = payload.get("error")
+    if isinstance(error, dict) and error:
+        return _hdhive_api_error_data(error)
+    data = payload.get("data")
+    if isinstance(data, dict):
+        return data
+    return None
+
 
 def _parse_next_action_rsc_result(text: str):
     """Parse Next.js Server Action (text/x-component) response.
@@ -1744,6 +3353,38 @@ def _hdhive_encrypte_sync(cookie_header: str, slug: str, plaintext_json: str):
 
 
 def _hdhive_go_api_get_url_info_sync(cookie_header: str, slug: str) -> Optional[dict]:
+    expired_msg = _hdhive_cookie_expired_message(cookie_header)
+    if expired_msg:
+        return {"__error": expired_msg, "__auth_error": True, "code": "COOKIE_EXPIRED"}
+
+    # Current HDHive deployments require signed requests for resource customer APIs.
+    signed_query = json.dumps({
+        'slug': slug,
+        'utctimestamp': int(time.time()),
+    }, ensure_ascii=False)
+    signed_raw = _hdhive_signed_api_request(
+        cookie_header,
+        "GET",
+        f"/api/customer/resources/{slug}/url?{urlencode({'query': signed_query})}",
+        slug=slug,
+    )
+    signed_info = _hdhive_extract_api_data_response(signed_raw, cookie_header, slug)
+    if isinstance(signed_info, dict):
+        code = str(signed_info.get("code") or "")
+        message = str(signed_info.get("__error") or "")
+        if not signed_info.get("__error") or code not in {
+            "SIGNED_FETCH_NODE_UNAVAILABLE",
+            "SIGNED_FETCH_TIMEOUT",
+            "SIGNED_FETCH_FAILED",
+            "SIGNED_FETCH_BAD_OUTPUT",
+        }:
+            return signed_info
+        debug_log(f"[HDHive] signed url info failed, trying page/go-api fallback: {message}")
+
+    page_info = _hdhive_resource_page_get_url_info_sync(cookie_header, slug)
+    if isinstance(page_info, dict):
+        return page_info
+
     # Build encrypted query from {slug, utctimestamp}
     payload = json.dumps({
         'slug': slug,
@@ -1786,6 +3427,29 @@ def _hdhive_go_api_get_url_info_sync(cookie_header: str, slug: str) -> Optional[
 
 
 def _hdhive_go_api_unlock_sync(cookie_header: str, slug: str) -> Optional[dict]:
+    expired_msg = _hdhive_cookie_expired_message(cookie_header)
+    if expired_msg:
+        return {"__error": expired_msg, "__auth_error": True, "code": "COOKIE_EXPIRED"}
+
+    signed_raw = _hdhive_signed_api_request(
+        cookie_header,
+        "POST",
+        f"/api/customer/resources/{slug}/unlock",
+        slug=slug,
+    )
+    signed_info = _hdhive_extract_api_data_response(signed_raw, cookie_header, slug)
+    if isinstance(signed_info, dict):
+        code = str(signed_info.get("code") or "")
+        message = str(signed_info.get("__error") or "")
+        if not signed_info.get("__error") or code not in {
+            "SIGNED_FETCH_NODE_UNAVAILABLE",
+            "SIGNED_FETCH_TIMEOUT",
+            "SIGNED_FETCH_FAILED",
+            "SIGNED_FETCH_BAD_OUTPUT",
+        }:
+            return signed_info
+        debug_log(f"[HDHive] signed unlock failed, trying legacy action/go-api fallback: {message}")
+
     # Frontend sends encrypted body {data: encrypte(JSON({utctimestamp}))}
     payload = json.dumps({'utctimestamp': int(time.time())}, ensure_ascii=False)
     encrypted_body = _hdhive_encrypte_sync(cookie_header, slug, payload)
@@ -1820,12 +3484,21 @@ def _hdhive_go_api_unlock_sync(cookie_header: str, slug: str) -> Optional[dict]:
 
 
 def _hdhive_unlock_resource_sync(cookie_header: str, slug: str) -> Optional[dict]:
-    """Unlock via Next.js server action (unlockResource)."""
+    """Unlock a resource using the current signed API, with legacy action fallback."""
+    direct = _hdhive_go_api_unlock_sync(cookie_header, slug)
+    if isinstance(direct, dict):
+        if not direct.get("__error"):
+            return direct
+        direct_error = str(direct.get("__error") or "")
+        if direct.get("__auth_error") or _hdhive_error_indicates_auth_failure(direct_error):
+            return direct
+
+    # Legacy fallback: some deployments still expose a Next.js server action.
     unlock_id = _refresh_hdhive_unlock_action_id_if_needed(slug)
     if not unlock_id:
-        return {
-            "__error": "无法获取解锁 action id"
-        }
+        if isinstance(direct, dict) and direct.get("__error"):
+            return direct
+        return {"__error": "无法获取解锁 action id"}
     page_path = f"/resource/115/{slug}"
     router_state_tree_json = _get_hdhive_router_state_tree_json(slug)
     result = _hdhive_next_action_call_sync(
@@ -1845,6 +3518,11 @@ def _hdhive_unlock_resource_sync(cookie_header: str, slug: str) -> Optional[dict
             return {"__error": "解锁返回格式异常"}
         msg = resp.get("message") or resp.get("description") or "unlock error"
         return {"__error": msg}
+    if isinstance(result, dict) and isinstance(result.get("error"), dict):
+        err = result.get("error") or {}
+        return _hdhive_api_error_data(err, fallback="解锁响应异常")
+    if isinstance(direct, dict) and direct.get("__error"):
+        return direct
     return {"__error": "解锁响应异常"}
 
 
@@ -2233,18 +3911,12 @@ def _resolve_hdhive_115_url_sync(hdhive_url: str) -> Optional[str]:
             unlock_points = None
             if isinstance(url_info, dict) and url_info.get("__error"):
                 api_error = str(url_info.get("__error") or "").strip()
-                try:
-                    if url_info.get("__unlock_points") is not None:
-                        unlock_points = int(url_info.get("__unlock_points"))
-                except Exception:
-                    unlock_points = unlock_points
+                unlock_points = _coerce_hdhive_unlock_points(url_info.get("__unlock_points"))
 
             if isinstance(url_info, dict):
-                unlock_points_raw = url_info.get('unlock_points')
-                try:
-                    unlock_points = int(unlock_points_raw) if unlock_points_raw is not None else None
-                except Exception:
-                    unlock_points = None
+                parsed_points = _hdhive_open_api_extract_unlock_points(url_info)
+                if parsed_points is not None:
+                    unlock_points = parsed_points
 
                 full_url = url_info.get('full_url')
                 url = url_info.get('url')
@@ -2325,6 +3997,7 @@ def _resolve_hdhive_115_url_with_note_sync(
     hdhive_url: str,
     *,
     episode_hint_text: str = "",
+    _auto_login_attempted: bool = False,
 ) -> Tuple[Optional[str], str]:
     """Resolve HDHive url and return a friendly note for forwarding messages."""
     slug = _extract_hdhive_slug(hdhive_url) or hdhive_url.rstrip('/').split('/')[-1]
@@ -2336,6 +4009,30 @@ def _resolve_hdhive_115_url_with_note_sync(
     episode_marker = ""
     skip_unlock_by_episode = False
     episode_skip_note = ""
+
+    def _retry_after_auto_login_refresh(reason: str) -> Optional[Tuple[Optional[str], str]]:
+        if _auto_login_attempted:
+            return None
+        refreshed_cookie, refresh_note = _try_hdhive_auto_login_refresh_cookie(
+            reason,
+            stale_cookie=cookie,
+        )
+        if not refreshed_cookie:
+            debug_log(f"[HDHive] Cookie 自动登录刷新未执行/失败: {refresh_note or 'unknown'}")
+            return None
+        resolved, note = _resolve_hdhive_115_url_with_note_sync(
+            hdhive_url,
+            episode_hint_text=episode_hint_text,
+            _auto_login_attempted=True,
+        )
+        return resolved, _hdhive_note_join(refresh_note or 'HDHive Cookie 已自动刷新', note)
+
+    if cookie:
+        expired_msg = _hdhive_cookie_expired_message(cookie)
+        if expired_msg:
+            retry = _retry_after_auto_login_refresh(expired_msg)
+            if retry is not None:
+                return retry
 
     def _remember_resolved_url(value: str) -> str:
         resolved = _normalize_hdhive_direct_share_url(value) or str(value or "").strip()
@@ -2382,47 +4079,103 @@ def _resolve_hdhive_115_url_with_note_sync(
 
     def _try_open_api_unlock_fallback(reason: str) -> Tuple[Optional[str], str]:
         reason = str(reason or "").strip()
-        if not open_api_key:
+        relay_cfg = _get_hdhive_open_api_relay_config()
+        symedia_cfg = _get_hdhive_symedia_bridge_config()
+        relay_ready = bool(relay_cfg.get("ready"))
+        symedia_ready = bool(symedia_cfg.get("ready"))
+        if not (open_api_key or relay_ready or symedia_ready):
+            missing_note = "未配置 HDHive Open API 应用 Secret、中转站或 Symedia 桥接"
             if reason:
-                return None, f"{reason}；未配置 HDHive Open API Key"
-            return None, "未配置 HDHive Open API Key"
+                return None, f"{reason}；{missing_note}"
+            return None, missing_note
         if not allow_open_api_direct:
             if reason:
                 return None, f"{reason}；Open API 直链解锁已关闭"
             return None, "Open API 直链解锁已关闭"
 
-        resp = _hdhive_open_api_unlock(base_url, open_api_key, slug)
-        if isinstance(resp, dict) and resp.get("success") is True:
-            data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
-            real = _build_hdhive_full_url(data)
-            already_owned = bool(data.get("already_owned", False) or data.get("is_unlocked", False)) if isinstance(data, dict) else False
-            msg = str(resp.get("message") or "解锁成功")
-            if real:
-                if already_owned:
-                    note = "Open API：已拥有该资源，获取当前链接"
-                else:
-                    note = f"Open API：{msg}"
-                if reason:
-                    note = f"{reason}；{note}"
-                return _remember_resolved_url(real), note
-            note = f"Open API：{msg}，但未返回链接"
-            if reason:
-                note = f"{reason}；{note}"
-            return None, note
+        def _with_reason(note: str) -> str:
+            note = str(note or "").strip()
+            if reason and note:
+                return f"{reason}；{note}"
+            return reason or note
 
-        code = str((resp or {}).get("code") or "")
-        msg = str((resp or {}).get("message") or (resp or {}).get("description") or "解锁失败")
-        if code.upper() == "INSUFFICIENT_POINTS" or code == "402":
-            return None, f"Open API：积分不足（{msg}）"
-        if code == "404":
-            return None, f"Open API：资源不存在（{msg}）"
-        if code == "400":
-            return None, f"Open API：资源参数无效（{msg}）"
-        if code == "401":
-            return None, f"Open API：认证失败（{msg}）"
-        if code == "NETWORK_ERROR":
-            return None, f"Open API：网络错误（{msg}）"
-        return None, f"Open API：解锁失败（{msg}）"
+        def _result_from_unlock_response(resp: dict, label: str) -> Tuple[Optional[str], str]:
+            if isinstance(resp, dict) and resp.get("success") is True:
+                data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+                real = _build_hdhive_full_url(data)
+                already_owned = bool(data.get("already_owned", False) or data.get("is_unlocked", False)) if isinstance(data, dict) else False
+                msg = str(resp.get("message") or "解锁成功")
+                if real:
+                    if already_owned:
+                        note = f"{label}：已拥有该资源，获取当前链接"
+                    else:
+                        note = f"{label}：{msg}"
+                    return _remember_resolved_url(real), _with_reason(note)
+                return None, _with_reason(f"{label}：{msg}，但未返回链接")
+
+            code = str((resp or {}).get("code") or "")
+            msg = str((resp or {}).get("message") or (resp or {}).get("description") or "解锁失败")
+            if code.upper() == "INSUFFICIENT_POINTS" or code == "402":
+                return None, _with_reason(f"{label}：积分不足（{msg}）")
+            if code == "404":
+                return None, _with_reason(f"{label}：资源不存在（{msg}）")
+            if code == "400":
+                return None, _with_reason(f"{label}：资源参数无效（{msg}）")
+            if code == "OPENAPI_USER_REQUIRED":
+                return None, _with_reason(f"{label}：需要用户 OAuth 授权 Token（{msg}）")
+            if code in {"INVALID_OPENAPI_USER_TOKEN", "OPENAPI_REFRESH_REQUIRED", "OPENAPI_REAUTH_REQUIRED", "USER_NOT_FOUND"}:
+                return None, _with_reason(f"{label}：用户授权已失效，需要重新授权（{msg}）")
+            if code in {"SCOPE_NOT_ALLOWED", "USER_SCOPE_NOT_ALLOWED", "INSUFFICIENT_SCOPE", "OPENAPI_SCOPE_REQUIRED"}:
+                return None, _with_reason(f"{label}：授权 scope 不足（{msg}）")
+            if code in {"401", "MISSING_API_KEY", "INVALID_API_KEY", "OPENAPI_RELAY_NOT_CONFIGURED", "SYMEDIA_RELAY_NOT_CONFIGURED", "SYMEDIA_BRIDGE_NOT_CONFIGURED"}:
+                return None, _with_reason(f"{label}：认证或配置失败（{msg}）")
+            if code == "NETWORK_ERROR":
+                return None, _with_reason(f"{label}：网络错误（{msg}）")
+            if code in {"NOT_115_URL", "SYMEDIA_SHARE_RESOLVE_UNAVAILABLE"}:
+                return None, _with_reason(f"{label}：解析失败（{msg}）")
+            return None, _with_reason(f"{label}：解锁失败（{msg}）")
+
+        failure_notes: List[str] = []
+
+        if relay_ready:
+            resp = _hdhive_open_api_relay_unlock(
+                relay_cfg.get("base_url") or "",
+                relay_cfg.get("token") or "",
+                slug,
+            )
+            real, note = _result_from_unlock_response(resp, "Open API 中转")
+            if real:
+                return real, note
+            if note:
+                failure_notes.append(note)
+
+        if symedia_ready:
+            resp = _hdhive_symedia_bridge_resolve_115_share_url(
+                _hdhive_resource_url_for_slug(slug, base_url=base_url, pan_type=symedia_cfg.get("storage") or "115"),
+            )
+            real, note = _result_from_unlock_response(resp, "Symedia 桥接")
+            if real:
+                return real, note
+            if note:
+                failure_notes.append(note)
+
+        official_access_token, official_refresh_token = _get_hdhive_open_api_tokens()
+        should_try_official = bool(open_api_key) and (not failure_notes or official_access_token or official_refresh_token)
+        if not should_try_official:
+            if failure_notes:
+                return None, failure_notes[-1]
+            missing_note = "未配置 HDHive Open API OAuth Token"
+            return None, _with_reason(missing_note)
+
+        resp = _hdhive_open_api_unlock(base_url, open_api_key, slug)
+        real, note = _result_from_unlock_response(resp, "Open API")
+        if real:
+            return real, note
+        if note:
+            return None, note
+        if failure_notes:
+            return None, failure_notes[-1]
+        return None, _with_reason("Open API：解锁失败")
 
     if not cookie:
         return _try_open_api_unlock_fallback("未配置 HDHive Cookie，无法通过 Cookie 获取当前链接")
@@ -2447,17 +4200,10 @@ def _resolve_hdhive_115_url_with_note_sync(
         if isinstance(url_info, dict):
             if url_info.get("__error"):
                 api_error = str(url_info.get("__error") or "").strip()
-                # Try extract points from error message
-                try:
-                    if url_info.get("__unlock_points") is not None:
-                        unlock_points = int(url_info.get("__unlock_points"))
-                except Exception:
-                    unlock_points = unlock_points
-            try:
-                if url_info.get('unlock_points') is not None:
-                    unlock_points = int(url_info.get('unlock_points'))
-            except Exception:
-                unlock_points = None
+                unlock_points = _coerce_hdhive_unlock_points(url_info.get("__unlock_points"))
+            parsed_points = _hdhive_open_api_extract_unlock_points(url_info)
+            if parsed_points is not None:
+                unlock_points = parsed_points
             already_owned = bool(url_info.get('already_owned', False))
             if unlock_points is not None and unlock_points > 0 and not already_owned:
                 locked_required = True
@@ -2486,7 +4232,10 @@ def _resolve_hdhive_115_url_with_note_sync(
             # Locked case: has points requirement but not owned and no full_url
             if unlock_points is not None and unlock_points > 0 and not already_owned:
                 if unlock_points > threshold:
-                    return None, f"需要 {unlock_points} 积分 > 阈值 {threshold}，未自动解锁"
+                    note = f"需要 {unlock_points} 积分 > 阈值 {threshold}，未自动解锁"
+                    if open_api_note:
+                        note = f"{open_api_note}；{note}"
+                    return None, note
 
         if api_error and unlock_points is None and "找不到记录" in api_error and attempt == 0:
             _force_refresh_hdhive_state(slug)
@@ -2494,7 +4243,13 @@ def _resolve_hdhive_115_url_with_note_sync(
         break
 
     if api_error and unlock_points is None:
-        note = f"Cookie 解析失败（{api_error}，可能是网页加密动作失效/接口变更）"
+        if isinstance(url_info, dict) and url_info.get("__auth_error"):
+            retry = _retry_after_auto_login_refresh(api_error)
+            if retry is not None:
+                return retry
+            note = f"Cookie 登录态失效（{api_error}）"
+        else:
+            note = f"Cookie 解析失败（{api_error}，可能是网页加密动作失效/接口变更）"
         if open_api_note:
             note = f"{open_api_note}；{note}"
         return _try_open_api_unlock_fallback(note)
@@ -2520,6 +4275,10 @@ def _resolve_hdhive_115_url_with_note_sync(
         except Exception:
             unlocked = None
         if isinstance(unlocked, dict) and unlocked.get("__error"):
+            if unlocked.get("__auth_error"):
+                retry = _retry_after_auto_login_refresh(str(unlocked.get("__error") or "Cookie 登录态失效"))
+                if retry is not None:
+                    return retry
             return None, f"尝试自动解锁失败（{unlocked.get('__error')}）"
         if isinstance(unlocked, dict):
             full_url2 = unlocked.get('full_url')
@@ -2812,6 +4571,57 @@ async def _disconnect_client_safely(target_client) -> None:
     except Exception as e:
         debug_log(f"断开 Telegram 客户端时忽略异常: {e}")
 
+
+def _compute_reconnect_backoff_seconds(
+    failure_count: int,
+    *,
+    base_delay: int = 5,
+    max_delay: int = 300,
+) -> int:
+    try:
+        count = int(failure_count)
+    except Exception:
+        count = 1
+    if count <= 0:
+        count = 1
+
+    try:
+        base = int(base_delay)
+    except Exception:
+        base = 5
+    if base <= 0:
+        base = 5
+
+    try:
+        cap = int(max_delay)
+    except Exception:
+        cap = 300
+    if cap < base:
+        cap = base
+
+    # 5, 10, 20, 40, 80, 160, 300, 300...
+    step = min(count - 1, 6)
+    delay = base * (2 ** step)
+    return max(base, min(delay, cap))
+
+
+def _is_likely_transient_disconnect_error(err: Exception) -> bool:
+    text = str(err or "").strip().lower()
+    if not text:
+        return False
+    markers = (
+        "server closed the connection",
+        "0 bytes read on a total of 8 expected bytes",
+        "incompletereaderror",
+        "connection reset",
+        "connection aborted",
+        "broken pipe",
+        "timed out",
+        "timeout",
+        "eof",
+    )
+    return any(marker in text for marker in markers)
+
 # Semaphore for concurrency limiting
 # Limit concurrent "expensive" operations (download/forward)
 def _resolve_download_concurrency(cfg: dict) -> int:
@@ -3060,7 +4870,16 @@ async def ensure_client_connected():
         except Exception as e:
             log_message(f"警告: 无法预配置数据库 (将继续): {e}")
         
-        client_args = {'session': session_file_path, 'api_id': api_id, 'api_hash': api_hash}
+        client_args = {
+            'session': session_file_path,
+            'api_id': api_id,
+            'api_hash': api_hash,
+            # Keep reconnection policy under our own keep_client_connected() loop.
+            # This avoids Telethon internal tight reconnect loops that can spam stderr.
+            'auto_reconnect': False,
+            'connection_retries': 1,
+            'retry_delay': 1,
+        }
 
         telethon_proxy = _build_telethon_proxy_from_config(current_config)
         if telethon_proxy:
@@ -3117,32 +4936,68 @@ def _register_event_handlers():
 
 
 async def keep_client_connected():
-    reconnect_delay = 5
+    base_reconnect_delay = 5
+    max_reconnect_delay = 300
+    consecutive_failures = 0
     while True:
+        sleep_seconds = base_reconnect_delay
         try:
             ok = await ensure_client_connected()
             if not ok:
-                log_message(f"Telegram 客户端暂不可用，{reconnect_delay} 秒后重试。")
-                await asyncio.sleep(reconnect_delay)
+                consecutive_failures += 1
+                sleep_seconds = _compute_reconnect_backoff_seconds(
+                    consecutive_failures,
+                    base_delay=base_reconnect_delay,
+                    max_delay=max_reconnect_delay,
+                )
+                log_message(f"Telegram 客户端暂不可用，{sleep_seconds} 秒后重试。")
+                await asyncio.sleep(sleep_seconds)
                 continue
 
             _register_event_handlers()
             active_client = client
+            started_at = time.monotonic()
             try:
                 await active_client.run_until_disconnected()
-                log_message("Telegram 长连接已断开，准备自动重连...")
+                online_seconds = int(max(0.0, time.monotonic() - started_at))
+                # If connection stayed healthy for a while, reset backoff.
+                if online_seconds >= 120:
+                    consecutive_failures = 0
+                else:
+                    consecutive_failures += 1
+                sleep_seconds = _compute_reconnect_backoff_seconds(
+                    consecutive_failures,
+                    base_delay=base_reconnect_delay,
+                    max_delay=max_reconnect_delay,
+                )
+                log_message(f"Telegram 长连接已断开（在线 {online_seconds} 秒），{sleep_seconds} 秒后重连...")
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log_message(f"Telegram 长连接异常断开，将自动重连: {e}")
-                traceback.print_exc()
+                consecutive_failures += 1
+                sleep_seconds = _compute_reconnect_backoff_seconds(
+                    consecutive_failures,
+                    base_delay=base_reconnect_delay,
+                    max_delay=max_reconnect_delay,
+                )
+                if _is_likely_transient_disconnect_error(e):
+                    log_message(f"Telegram 网络连接中断，将在 {sleep_seconds} 秒后重连: {e}")
+                else:
+                    log_message(f"Telegram 长连接异常断开，将在 {sleep_seconds} 秒后重连: {e}")
+                    traceback.print_exc()
             finally:
                 if active_client is not None and active_client.is_connected():
                     await _disconnect_client_safely(active_client)
         except Exception as e:
-            log_message(f"重连检查失败: {e}")
+            consecutive_failures += 1
+            sleep_seconds = _compute_reconnect_backoff_seconds(
+                consecutive_failures,
+                base_delay=base_reconnect_delay,
+                max_delay=max_reconnect_delay,
+            )
+            log_message(f"重连检查失败，将在 {sleep_seconds} 秒后重试: {e}")
             traceback.print_exc()
-        await asyncio.sleep(reconnect_delay)
+        await asyncio.sleep(sleep_seconds)
 
 async def reliable_action(action_name, coro_func, *args, **kwargs):
     """

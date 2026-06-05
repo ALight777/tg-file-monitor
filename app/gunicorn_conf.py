@@ -28,6 +28,8 @@ def post_worker_init(worker):
         start_file_monitor_process,
         start_bot_monitor_process,
         start_drama_scheduler,
+        start_emby_gap_fill_scheduler,
+        start_emby_role_localization_auto_scheduler,
         start_hdhive_cookie_monitor,
         start_hdhive_checkin_scheduler,
     )
@@ -36,6 +38,8 @@ def post_worker_init(worker):
     start_file_monitor_process()
     start_bot_monitor_process()
     start_drama_scheduler()
+    start_emby_gap_fill_scheduler()
+    start_emby_role_localization_auto_scheduler()
     start_hdhive_cookie_monitor()
     start_hdhive_checkin_scheduler()
     worker.log.info("Background monitor tasks started in worker pid=%s", worker.pid)
@@ -48,6 +52,8 @@ def worker_exit(server, worker):
             file_monitor_mgr,
             bot_monitor_mgr,
             _DRAMA_SCHEDULER_STOP_EVENT,
+            _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT,
+            _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT,
             _HDHIVE_COOKIE_MONITOR_STOP_EVENT,
             _HDHIVE_CHECKIN_STOP_EVENT,
         )
@@ -56,6 +62,8 @@ def worker_exit(server, worker):
         file_monitor_mgr.stop()
         bot_monitor_mgr.stop()
         _DRAMA_SCHEDULER_STOP_EVENT.set()
+        _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.set()
+        _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.set()
         _HDHIVE_COOKIE_MONITOR_STOP_EVENT.set()
         _HDHIVE_CHECKIN_STOP_EVENT.set()
     except Exception as exc:

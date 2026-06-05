@@ -3,9 +3,9 @@ services:
     image: ghcr.io/fish2018/pansou:latest
     container_name: pansou
     ports:
-      # PanSou 纯后端 API；浏览器测试请访问 http://服务器IP:8888/api/health
-      # 根路径 / 不一定提供 Web 页面。
-      - "8888:8888"
+      # PanSou 纯后端 API；默认只绑定 VPS 本机，避免无鉴权 API 裸露公网。
+      # 在 VPS 上测试：curl http://127.0.0.1:8888/api/health
+      - "127.0.0.1:8888:8888"
     environment:
       - PORT=8888
       # 关闭 PanSou API 鉴权；若你想开启鉴权，请改为 true 并在主程序里配置 PanSou Token。
@@ -32,9 +32,9 @@ services:
     # 容器名：便于 docker logs / docker exec / docker restart 快速定位。
     container_name: tg-file-monitor
     ports:
-      # Web 管理端口映射：宿主机 5001 -> 容器 5001。
-      # 若与宿主机端口冲突，可改为 "15001:5001"。
-      - "5001:5001"
+      # Web 管理端口默认只绑定 VPS 本机；公网访问建议走 Nginx/Caddy HTTPS 反代或 SSH/Tailscale。
+      # 若确认要直接公网暴露，再改为 "5001:5001"。
+      - "127.0.0.1:5001:5001"
     volumes:
       # 配置目录持久化：包含 config.json、会话文件、运行日志等关键状态。
       # 强烈建议定期备份此目录。
@@ -59,6 +59,11 @@ services:
       # 时区设置：影响日志时间、定时任务触发时间等。
       # 如需统一 UTC，可改为 TZ=UTC。
       - TZ=Asia/Shanghai
+      # Flask 会话签名密钥：默认会在 /app/config/.flask_secret_key 自动生成并持久化。
+      # 如需显式指定，可取消下一行注释并填入足够长的随机字符串。
+      # - FLASK_SECRET_KEY=please-change-to-a-long-random-secret
+      # 如果你通过 HTTPS 反代访问 Web 管理端，建议开启 Secure Cookie。
+      # - SESSION_COOKIE_SECURE=true
       # Compose 内部服务名，主程序容器会通过这个地址调用 PanSou。
       - PANSOU_BASE_URL=http://pansou:8888
       - PANSOU_ENABLED=true

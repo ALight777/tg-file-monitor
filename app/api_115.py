@@ -9,7 +9,7 @@ import tempfile
 import threading
 import fcntl
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Iterable
 from urllib.parse import urlencode
 
 # 导入p115client用于文件复制
@@ -27,6 +27,13 @@ _P115_OPERATION_LOCK = threading.Lock()
 _P115_OPERATION_LOCK_FILE = os.environ.get("P115_OPERATION_LOCK_FILE", "/tmp/tg-file-monitor-115.lock")
 _P115_OPERATION_LOCK_WAIT_SECONDS = max(1, int(os.environ.get("P115_OPERATION_LOCK_WAIT_SECONDS", "120") or "120"))
 _P115_API_CALL_TIMEOUT_SECONDS = max(5, int(os.environ.get("P115_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
+_P115_SHARE_API_CALL_TIMEOUT_SECONDS = max(10, int(os.environ.get("P115_SHARE_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
+_P115_SHARE_USE_OPERATION_LOCK = os.environ.get("P115_SHARE_USE_OPERATION_LOCK", "").lower() in ("1", "true", "yes", "on")
+
+
+def _p115_looks_like_timeout(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return isinstance(exc, (TimeoutError, FuturesTimeoutError)) or "timeout" in text or "timed out" in text
 
 
 class _P115SerializedOperation:
@@ -691,6 +698,247 @@ class Client115:
                 'error': str(e)
             }
 
+    def _normalize_cid(self, target_cid: str) -> str:
+        raw = str(target_cid or "").strip()
+        if raw.startswith("U_"):
+            parts = raw.split("_")
+            raw = parts[-1] if parts else ""
+        return raw
+
+    def _extract_fs_items(self, fs_resp: Dict[str, Any]) -> list:
+        if not isinstance(fs_resp, dict):
+            return []
+
+        candidates = []
+        data = fs_resp.get("data")
+        if isinstance(data, list):
+            candidates = data
+        elif isinstance(data, dict):
+            for key in ("list", "files", "items", "data"):
+                value = data.get(key)
+                if isinstance(value, list):
+                    candidates = value
+                    break
+        elif isinstance(fs_resp.get("list"), list):
+            candidates = fs_resp.get("list")
+
+        items = []
+        for entry in candidates or []:
+            if not isinstance(entry, dict):
+                continue
+
+            fid = entry.get("fid") or entry.get("file_id") or entry.get("id")
+            cid = entry.get("cid") or entry.get("folder_id")
+            name = (
+                entry.get("n")
+                or entry.get("fn")
+                or entry.get("file_name")
+                or entry.get("name")
+                or entry.get("title")
+            )
+            size = entry.get("s") or entry.get("file_size") or entry.get("size") or entry.get("fs") or 0
+
+            is_dir = bool(entry.get("is_dir") or entry.get("is_directory") or entry.get("isfolder"))
+            if not is_dir and (not fid) and cid:
+                is_dir = True
+
+            item_id = cid if is_dir else fid
+            if not item_id:
+                continue
+
+            items.append(
+                {
+                    "id": str(item_id),
+                    "name": str(name or item_id),
+                    "is_dir": bool(is_dir),
+                    "size": size,
+                }
+            )
+        return items
+
+    def list_folder_items(self, target_cid: str, offset: int = 0, limit: int = 200) -> Dict[str, Any]:
+        """列出目录中的文件/目录信息。"""
+        if not self.p115_client:
+            return {
+                "success": False,
+                "message": "p115client未初始化，无法读取目录",
+                "error": "P115CLIENT_NOT_AVAILABLE",
+                "items": [],
+            }
+
+        cid = self._normalize_cid(target_cid)
+        if not cid:
+            return {
+                "success": False,
+                "message": "目标目录CID为空",
+                "error": "EMPTY_TARGET_CID",
+                "items": [],
+            }
+
+        safe_limit = max(1, min(1150, int(limit or 200)))
+        safe_offset = max(0, int(offset or 0))
+        payload = {
+            "cid": cid,
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "show_dir": 1,
+            "count_folders": 1,
+            "record_open_time": 0,
+        }
+
+        try:
+            with _P115SerializedOperation("fs_files"):
+                resp = self.p115_client.fs_files(payload)
+            items = self._extract_fs_items(resp if isinstance(resp, dict) else {})
+            return {
+                "success": True,
+                "message": "目录读取成功",
+                "items": items,
+                "response": resp,
+                "cid": cid,
+                "offset": safe_offset,
+                "limit": safe_limit,
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "message": f"读取目录失败: {e}",
+                "error": "FS_FILES_EXCEPTION",
+                "items": [],
+                "cid": cid,
+            }
+
+    def delete_items(self, item_ids: Iterable[str]) -> Dict[str, Any]:
+        """批量删除文件/目录（进入回收站）。"""
+        if not self.p115_client:
+            return {
+                "success": False,
+                "message": "p115client未初始化，无法删除文件",
+                "error": "P115CLIENT_NOT_AVAILABLE",
+            }
+
+        cleaned_ids = []
+        for raw in item_ids or []:
+            sid = str(raw or "").strip()
+            if sid:
+                cleaned_ids.append(sid)
+
+        if not cleaned_ids:
+            return {
+                "success": True,
+                "message": "没有可删除的项目",
+                "deleted_count": 0,
+                "response": {"state": True},
+            }
+
+        try:
+            with _P115SerializedOperation("fs_delete"):
+                resp = self.p115_client.fs_delete(cleaned_ids)
+            if isinstance(resp, dict):
+                state = resp.get("state")
+                errno = resp.get("errno")
+                if state is False or (errno not in (None, 0, "0")):
+                    return {
+                        "success": False,
+                        "message": resp.get("error") or resp.get("message") or "删除失败",
+                        "error": "FS_DELETE_FAILED",
+                        "response": resp,
+                        "deleted_count": 0,
+                    }
+            return {
+                "success": True,
+                "message": "删除成功",
+                "deleted_count": len(cleaned_ids),
+                "response": resp,
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "message": f"删除失败: {e}",
+                "error": "FS_DELETE_EXCEPTION",
+                "deleted_count": 0,
+            }
+
+    def cleanup_folder(self, target_cid: str, include_dirs: bool = False, limit: int = 1150) -> Dict[str, Any]:
+        """清理目录下项目（默认仅删除文件）。"""
+        cid = self._normalize_cid(target_cid)
+        if cid in ("", "0"):
+            return {
+                "success": False,
+                "message": "拒绝清理根目录或空CID，请指定具体目录",
+                "error": "INVALID_TARGET_CID",
+                "cid": cid,
+            }
+
+        listed_total = 0
+        to_delete = []
+        offset = 0
+        safe_limit = max(1, min(1150, int(limit or 1150)))
+
+        while True:
+            list_result = self.list_folder_items(cid, offset=offset, limit=safe_limit)
+            if not list_result.get("success"):
+                return {
+                    "success": False,
+                    "message": list_result.get("message") or "读取目录失败",
+                    "error": list_result.get("error") or "LIST_FOLDER_FAILED",
+                    "cid": cid,
+                    "listed_total": listed_total,
+                    "candidate_delete_count": len(to_delete),
+                }
+
+            items = list_result.get("items") or []
+            if not items:
+                break
+
+            listed_total += len(items)
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                if (not include_dirs) and item.get("is_dir"):
+                    continue
+                item_id = str(item.get("id") or "").strip()
+                if item_id:
+                    to_delete.append(item_id)
+
+            if len(items) < safe_limit:
+                break
+            offset += len(items)
+
+        if not to_delete:
+            return {
+                "success": True,
+                "message": "目录清理完成：没有匹配的可删除项目",
+                "cid": cid,
+                "include_dirs": bool(include_dirs),
+                "listed_total": listed_total,
+                "deleted_count": 0,
+            }
+
+        delete_result = self.delete_items(to_delete)
+        if not delete_result.get("success"):
+            return {
+                "success": False,
+                "message": delete_result.get("message") or "目录清理删除失败",
+                "error": delete_result.get("error") or "DELETE_ITEMS_FAILED",
+                "cid": cid,
+                "include_dirs": bool(include_dirs),
+                "listed_total": listed_total,
+                "candidate_delete_count": len(to_delete),
+                "deleted_count": int(delete_result.get("deleted_count") or 0),
+                "response": delete_result.get("response"),
+            }
+
+        return {
+            "success": True,
+            "message": "目录清理完成",
+            "cid": cid,
+            "include_dirs": bool(include_dirs),
+            "listed_total": listed_total,
+            "deleted_count": int(delete_result.get("deleted_count") or 0),
+            "response": delete_result.get("response"),
+        }
+
     def _extract_share_items(self, snap_resp: Dict[str, Any]) -> list:
         if not isinstance(snap_resp, dict):
             return []
@@ -740,6 +988,28 @@ class Client115:
                 })
         return items
 
+    def _coerce_share_api_timeout(self, timeout_seconds: int = None) -> int:
+        try:
+            value = int(timeout_seconds or _P115_SHARE_API_CALL_TIMEOUT_SECONDS)
+        except Exception:
+            value = _P115_SHARE_API_CALL_TIMEOUT_SECONDS
+        return max(10, min(600, value))
+
+    def _call_share_api(self, name: str, method, payload: dict, timeout_seconds: int):
+        api_timeout = self._coerce_share_api_timeout(timeout_seconds)
+        started = time.monotonic()
+        try:
+            def _invoke():
+                return method(payload, timeout=api_timeout)
+
+            if _P115_SHARE_USE_OPERATION_LOCK:
+                with _P115SerializedOperation(name, wait_seconds=api_timeout):
+                    return self._call_p115_with_timeout(_invoke, timeout_seconds=api_timeout)
+            return self._call_p115_with_timeout(_invoke, timeout_seconds=api_timeout)
+        finally:
+            elapsed = time.monotonic() - started
+            print(f"[P115Client] {name} finished in {elapsed:.1f}s (timeout={api_timeout}s)")
+
     def receive_share_link(
         self,
         link: str,
@@ -747,6 +1017,7 @@ class Client115:
         file_ids: Optional[list] = None,
         accept_all: bool = False,
         list_limit: int = 200,
+        api_timeout_seconds: int = None,
     ) -> Dict[str, Any]:
         if not self.p115_client:
             return {
@@ -780,19 +1051,30 @@ class Client115:
             }
 
         selected_ids = [str(fid) for fid in (file_ids or []) if fid]
+        api_timeout_seconds = self._coerce_share_api_timeout(api_timeout_seconds)
         items = []
         if not selected_ids:
             try:
-                with _P115SerializedOperation("share_snap"):
-                    snap_resp = self.p115_client.share_snap({
+                snap_resp = self._call_share_api(
+                    "share_snap",
+                    self.p115_client.share_snap,
+                    {
                         'share_code': share_code,
                         'receive_code': receive_code,
                         'cid': 0,
                         'limit': list_limit,
                         'offset': 0,
-                    })
+                    },
+                    api_timeout_seconds,
+                )
                 items = self._extract_share_items(snap_resp)
             except Exception as e:
+                if _p115_looks_like_timeout(e):
+                    return {
+                        'success': False,
+                        'message': f'读取分享列表超时（{api_timeout_seconds}秒），请稍后重试',
+                        'error': 'SHARE_SNAP_TIMEOUT'
+                    }
                 return {
                     'success': False,
                     'message': f'读取分享列表失败: {e}',
@@ -828,8 +1110,12 @@ class Client115:
             }
             if target_cid:
                 recv_payload['cid'] = target_cid
-            with _P115SerializedOperation("share_receive"):
-                resp = self.p115_client.share_receive(recv_payload)
+            resp = self._call_share_api(
+                "share_receive",
+                self.p115_client.share_receive,
+                recv_payload,
+                api_timeout_seconds,
+            )
             if isinstance(resp, dict) and resp.get('state', True):
                 return {
                     'success': True,
@@ -848,6 +1134,12 @@ class Client115:
                 'response': resp,
             }
         except Exception as e:
+            if _p115_looks_like_timeout(e):
+                return {
+                    'success': False,
+                    'message': f'转存接口超时（{api_timeout_seconds}秒），链接已解析，请稍后重试或手动转存',
+                    'error': 'SHARE_RECEIVE_TIMEOUT'
+                }
             return {
                 'success': False,
                 'message': f'转存失败: {e}',

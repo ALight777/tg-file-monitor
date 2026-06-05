@@ -357,6 +357,64 @@
         font-size: 0.62rem;
     }
 
+    .home-toolbar-item.is-version {
+        gap: 0.32rem;
+    }
+
+    .home-version-check {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.24rem;
+        min-height: 24px;
+        padding: 0.16rem 0.52rem;
+        border: 1px solid rgba(63, 224, 255, 0.16);
+        border-radius: 999px;
+        background: rgba(0, 234, 255, 0.1);
+        color: #e8fbff;
+        font-size: 0.68rem;
+        font-weight: 800;
+        line-height: 1;
+        white-space: nowrap;
+        box-shadow: none;
+    }
+
+    .home-version-check:hover,
+    .home-version-check:focus {
+        border-color: rgba(0, 234, 255, 0.32);
+        background: rgba(0, 234, 255, 0.16);
+        color: #fff;
+    }
+
+    .home-version-check:disabled {
+        opacity: 0.68;
+        cursor: progress;
+    }
+
+    .home-version-check.is-checking i {
+        animation: version-spin 0.8s linear infinite;
+    }
+
+    .home-version-hint {
+        color: #d9f8ff;
+        font-size: 0.64rem;
+        font-weight: 800;
+        line-height: 1;
+        white-space: nowrap;
+    }
+
+    .home-version-hint.has-update {
+        color: #dc2626;
+    }
+
+    .home-version-hint.is-ok {
+        color: #0f8b6a;
+    }
+
+    .home-version-hint.is-error {
+        color: #b91c1c;
+    }
+
     .home-section-header {
         position: relative;
         padding-bottom: 0.35rem;
@@ -1517,6 +1575,23 @@
         color: #17314c !important;
     }
 
+    .home-version-check {
+        border-color: rgba(125, 160, 190, 0.16);
+        background: rgba(84, 208, 255, 0.12);
+        color: #17314c;
+    }
+
+    .home-version-check:hover,
+    .home-version-check:focus {
+        border-color: rgba(14, 165, 233, 0.26);
+        background: rgba(14, 165, 233, 0.16);
+        color: #0f2943;
+    }
+
+    .home-version-hint {
+        color: #45607c;
+    }
+
     .home-section-header::after {
         background: linear-gradient(90deg, rgba(14, 165, 233, 0.24), transparent);
     }
@@ -1786,6 +1861,13 @@
                         <div class="home-toolbar-item is-status">
                             <span class="text-muted">{{ window_label }}</span>
                             <span class="badge">待处理 {{ attention.total }}</span>
+                        </div>
+
+                        <div class="home-toolbar-item is-version">
+                            <button type="button" class="home-version-check" id="versionCheckButton" title="强制检查更新" aria-label="强制检查更新">
+                                <i class="bi bi-arrow-clockwise"></i><span>检查更新</span>
+                            </button>
+                            <span class="home-version-hint d-none" id="versionCheckHint" aria-live="polite"></span>
                         </div>
                     </div>
                 </div>

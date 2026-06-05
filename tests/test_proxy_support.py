@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 import tempfile
+import asyncio
 from unittest.mock import AsyncMock
 from unittest.mock import Mock
 
@@ -63,22 +64,24 @@ class ProxySupportTestCase(unittest.TestCase):
         })
         self.assertEqual(with_http, ("http", "127.0.0.1", 8080, True, "u", "p"))
 
-    def test_config_page_renders_proxy_settings_section(self):
+    def test_config_page_links_extension_config(self):
         self._login()
         response = self.client.get("/config", follow_redirects=False)
         body = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("代理设置", body)
-        self.assertIn("/proxy_config", body)
+        self.assertIn("扩展配置", body)
+        self.assertIn("/extension_config", body)
 
-    def test_proxy_config_page_renders_three_proxy_forms(self):
+    def test_extension_config_page_renders_three_proxy_forms(self):
         self._login()
-        response = self.client.get("/proxy_config", follow_redirects=False)
+        response = self.client.get("/extension_config", follow_redirects=False)
         body = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
         self.assertIn("保存 Telegram 代理", body)
         self.assertIn("保存 HDHive / TMDB 代理", body)
         self.assertIn("保存下载器代理", body)
+        self.assertIn("保存 115 设置", body)
+        self.assertIn("保存下载风控设置", body)
 
     def test_tmdb_proxy_env_builder_exports_proxy_url(self):
         config = {"proxy": {"service": {"addr": "127.0.0.1", "port": "7890"}}}
@@ -91,9 +94,10 @@ class ProxySupportTestCase(unittest.TestCase):
             "115_target_cid": "123456",
         }
         fake_client = type("FakeClient", (), {
-            "receive_share_link": lambda self, real_url, target_cid="", accept_all=False: {"success": True}
+            "receive_share_link": lambda self, real_url, target_cid="", accept_all=False, **kwargs: {"success": True}
         })()
-        with patch("app.app.Client115", return_value=fake_client) as client_cls:
+        with patch("app.app.Client115", return_value=fake_client) as client_cls, \
+             patch("app.app._append_transfer_log_record"):
             ok, reason = _try_115_share_transfer("https://115cdn.com/s/test?password=abcd", payload)
         self.assertTrue(ok)
         self.assertEqual(reason, "transfer_ok")
@@ -244,9 +248,9 @@ class ProxySupportTestCase(unittest.TestCase):
         self._login()
         with tempfile.TemporaryDirectory() as tmpdir:
             scheduled = []
-            def _close_task(coro):
+            def _capture_task(coro):
                 scheduled.append(coro)
-                coro.close()
+                return Mock()
             with patch("app.app.load_config", return_value={
                     "downloader": {},
                     "proxy": {
@@ -256,7 +260,7 @@ class ProxySupportTestCase(unittest.TestCase):
                     },
                 }), \
                  patch("app.app.save_config"), \
-                 patch("app.app.asyncio.create_task", side_effect=_close_task), \
+                 patch("app.app.asyncio.create_task", side_effect=_capture_task), \
                  patch("app.app.downloader.download_task", new_callable=AsyncMock) as download_task:
                 response = self.client.post(
                     "/api/download",
@@ -266,11 +270,12 @@ class ProxySupportTestCase(unittest.TestCase):
                         "quality_mode": "balanced_hd",
                     },
                 )
+                self.assertEqual(len(scheduled), 1)
+                asyncio.run(scheduled[0])
 
             self.assertEqual(response.status_code, 200)
             download_task.assert_called_once()
             self.assertEqual(download_task.call_args.args[4], "http://127.0.0.1:7890")
-            self.assertEqual(len(scheduled), 1)
 
     def test_115_upload_chain_api_returns_json(self):
         self._login()

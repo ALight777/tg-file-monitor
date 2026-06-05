@@ -1,6 +1,7 @@
 venv/
 .venv/
 .git/
+.codex_tmp/
 __pycache__/
 **/__pycache__/
 *.pyc
@@ -15,6 +16,7 @@ config/*.session
 config/*.session-*
 config/session_backup_*/
 config/cookies.txt
+config/.flask_secret_key
 .env
 session_archive_*.txt
 *.session
@@ -23,6 +25,7 @@ downloads/
 app/download/
 app/downloads/
 app/temp_cookies/
+temp_cookies/
 .DS_Store
 *.code-workspace
 .vscode/
@@ -33,4 +36,5 @@ user.env.*
 conversation_*.md
 web.out
 config/drama_calendar_state.json
+config/emby_role_localization_auto_state.json
 config/tmdb_tv_status_cache.json

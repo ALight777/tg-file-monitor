@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 import sys
 import types
 import unittest
@@ -76,6 +78,15 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
             pass
         try:
             telegram_monitor._hdhive_resolve_cache.clear()
+        except Exception:
+            pass
+        try:
+            telegram_monitor._HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE.clear()
+        except Exception:
+            pass
+        try:
+            telegram_monitor._HDHIVE_UNLOCK_ACTION_ID = None
+            telegram_monitor._HDHIVE_UNLOCK_ACTION_ID_LAST_REFRESH_TS = 0
         except Exception:
             pass
         self._persist_state_patcher = patch(
@@ -235,6 +246,31 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
 
         self.assertEqual(resolved, real_url)
         self.assertEqual(note, "免积分资源，解析成功")
+        unlock.assert_not_called()
+
+    def test_resolve_with_note_honors_threshold_for_camel_case_unlock_points(self):
+        source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
+        url_info = {
+            "url": "https://115cdn.com/s/locked-resource?password=abcd",
+            "access_code": "",
+            "unlockPoints": "8",
+            "already_owned": False,
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {"hdhive_open_api_direct_unlock": False, "hdhive_auto_unlock_points_threshold": 5},
+            create=True,
+        ), \
+             patch("telegram_monitor._get_hdhive_open_api_key", return_value=""), \
+             patch("telegram_monitor._get_hdhive_cookie_header", return_value="foo=bar"), \
+             patch("telegram_monitor._hdhive_go_api_get_url_info_sync", return_value=url_info), \
+             patch("telegram_monitor._hdhive_unlock_resource_sync") as unlock:
+            resolved, note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+
+        self.assertIsNone(resolved)
+        self.assertIn("需要 8 积分 > 阈值 5", note)
         unlock.assert_not_called()
 
     def test_resolve_with_note_does_not_use_open_api_unlock_when_direct_unlock_disabled(self):
@@ -454,6 +490,129 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         self.assertEqual(req_mock.call_count, 2)
         sleep_mock.assert_called_once_with(2)
 
+    def test_open_api_request_retries_named_rate_limit_code(self):
+        too_many = Mock()
+        too_many.status_code = 200
+        too_many.headers = {"Content-Type": "application/json"}
+        too_many.text = '{"success": false, "code": "OPENAPI_COOLDOWN"}'
+        too_many.json.return_value = {
+            "success": False,
+            "code": "OPENAPI_COOLDOWN",
+            "message": "cooldown",
+            "retry_after_seconds": 1,
+        }
+        success = Mock()
+        success.status_code = 200
+        success.headers = {"Content-Type": "application/json"}
+        success.text = '{"success": true}'
+        success.json.return_value = {"success": True, "data": {"ok": True}}
+
+        with patch("telegram_monitor._wait_for_hdhive_open_api_slot"), \
+             patch("telegram_monitor.time.sleep") as sleep_mock, \
+             patch("telegram_monitor._requests_request", side_effect=[too_many, success]) as req_mock:
+            result = telegram_monitor._hdhive_open_api_request(
+                "GET",
+                "https://hdhive.com/api/open/ping",
+                "api-key",
+            )
+
+        self.assertTrue(bool(result.get("success")))
+        self.assertEqual(req_mock.call_count, 2)
+        sleep_mock.assert_called_once_with(1)
+
+    def test_open_api_request_refreshes_bearer_token_once(self):
+        expired = Mock()
+        expired.status_code = 401
+        expired.headers = {"Content-Type": "application/json"}
+        expired.text = '{"success": false, "code": "OPENAPI_REFRESH_REQUIRED"}'
+        expired.json.return_value = {
+            "success": False,
+            "code": "OPENAPI_REFRESH_REQUIRED",
+            "message": "expired",
+        }
+        refreshed = Mock()
+        refreshed.status_code = 200
+        refreshed.headers = {"Content-Type": "application/json"}
+        refreshed.text = '{"success": true}'
+        refreshed.json.return_value = {
+            "success": True,
+            "data": {
+                "access_token": "fresh-access",
+                "refresh_token": "fresh-refresh",
+            },
+        }
+        success = Mock()
+        success.status_code = 200
+        success.headers = {"Content-Type": "application/json"}
+        success.text = '{"success": true}'
+        success.json.return_value = {"success": True, "data": {"ok": True}}
+
+        with patch("telegram_monitor._wait_for_hdhive_open_api_slot"), \
+             patch("telegram_monitor._persist_hdhive_open_api_tokens") as token_updater, \
+             patch("telegram_monitor._requests_request", side_effect=[expired, refreshed, success]) as req_mock:
+            result = telegram_monitor._hdhive_open_api_request(
+                "GET",
+                "https://hdhive.com/api/open/quota",
+                "api-key",
+                access_token="expired-access",
+                refresh_token="old-refresh",
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(req_mock.call_count, 3)
+        self.assertEqual(req_mock.call_args_list[0].kwargs["headers"].get("Authorization"), "Bearer expired-access")
+        self.assertEqual(req_mock.call_args_list[1].args[1], "https://hdhive.com/api/public/openapi/oauth/refresh")
+        self.assertNotIn("Authorization", req_mock.call_args_list[1].kwargs["headers"])
+        self.assertEqual(req_mock.call_args_list[2].kwargs["headers"].get("Authorization"), "Bearer fresh-access")
+        token_updater.assert_called_once_with("fresh-access", "fresh-refresh")
+
+    def test_open_api_business_request_requires_oauth_token(self):
+        with patch("telegram_monitor._requests_request") as req_mock:
+            result = telegram_monitor._hdhive_open_api_request(
+                "GET",
+                "https://hdhive.com/api/open/resources/movie/550",
+                "api-key",
+            )
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("code"), "OPENAPI_USER_REQUIRED")
+        req_mock.assert_not_called()
+
+    def test_open_api_business_request_refreshes_before_call_when_access_missing(self):
+        refreshed = Mock()
+        refreshed.status_code = 200
+        refreshed.headers = {"Content-Type": "application/json"}
+        refreshed.text = '{"success": true}'
+        refreshed.json.return_value = {
+            "success": True,
+            "data": {
+                "access_token": "fresh-access",
+                "refresh_token": "fresh-refresh",
+            },
+        }
+        success = Mock()
+        success.status_code = 200
+        success.headers = {"Content-Type": "application/json"}
+        success.text = '{"success": true}'
+        success.json.return_value = {"success": True, "data": {"ok": True}}
+
+        with patch("telegram_monitor._wait_for_hdhive_open_api_slot"), \
+             patch("telegram_monitor._persist_hdhive_open_api_tokens") as token_updater, \
+             patch("telegram_monitor._requests_request", side_effect=[refreshed, success]) as req_mock:
+            result = telegram_monitor._hdhive_open_api_request(
+                "GET",
+                "https://hdhive.com/api/open/resources/movie/550",
+                "api-key",
+                refresh_token="old-refresh",
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(req_mock.call_count, 2)
+        self.assertEqual(req_mock.call_args_list[0].args[1], "https://hdhive.com/api/public/openapi/oauth/refresh")
+        self.assertNotIn("Authorization", req_mock.call_args_list[0].kwargs["headers"])
+        self.assertEqual(req_mock.call_args_list[1].kwargs["headers"].get("Authorization"), "Bearer fresh-access")
+        token_updater.assert_called_once_with("fresh-access", "fresh-refresh")
+
     def test_resolve_with_note_uses_cookie_without_open_api_detail_probe(self):
         source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
         cookie_url_info = {
@@ -475,6 +634,71 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
 
         self.assertEqual(resolved, "https://115cdn.com/s/cookie-fallback?password=abcd")
         self.assertIn("免积分资源，解析成功", note)
+
+    def test_hdhive_chunk_paths_include_flight_embedded_page_chunk(self):
+        flight = '1b:I[123,["887","static/chunks/app/(no-layout)/resource/115/%5Bslug%5D/page-demo.js"],"default"]\n'
+        html = f'<script>self.__next_f.push({json.dumps([1, flight])})</script>'
+
+        paths = telegram_monitor._extract_hdhive_chunk_paths_from_html(html)
+
+        self.assertIn("/_next/static/chunks/app/(no-layout)/resource/115/%5Bslug%5D/page-demo.js", paths)
+
+    def test_refresh_unlock_action_id_reads_resource_page_flight_chunk(self):
+        slug = "ABCDEFGHIJKLMNOP"
+        action_id = "60d211f19a89b5e396a2df88324d2851caf01feb1e"
+        flight = '1b:I[123,["887","static/chunks/app/(no-layout)/resource/115/%5Bslug%5D/page-demo.js"],"default"]\n'
+        html_response = Mock()
+        html_response.text = f'<script>self.__next_f.push({json.dumps([1, flight])})</script>'
+        chunk_response = Mock()
+        chunk_response.text = (
+            f'let a=(0,t.createServerReference)("{action_id}",'
+            't.callServer,void 0,t.findSourceMapURL,"unlockResource");'
+        )
+
+        telegram_monitor._HDHIVE_UNLOCK_ACTION_ID = None
+        telegram_monitor._HDHIVE_UNLOCK_ACTION_ID_LAST_REFRESH_TS = 0
+        with patch("telegram_monitor._requests_get", side_effect=[html_response, chunk_response]):
+            refreshed = telegram_monitor._refresh_hdhive_unlock_action_id_if_needed(slug)
+
+        self.assertEqual(refreshed, action_id)
+
+    def test_hdhive_go_api_get_url_info_uses_signed_resource_api(self):
+        slug = "ABCDEFGHIJKLMNOP"
+        signed_resp = {
+            "success": True,
+            "data": {
+                "url": "https://115cdn.com/s/signed-cookie?password=abcd",
+                "unlock_points": 0,
+            },
+        }
+
+        with patch("telegram_monitor._hdhive_cookie_expired_message", return_value=""), \
+             patch("telegram_monitor._hdhive_signed_api_request", return_value=signed_resp) as signed_request, \
+             patch("telegram_monitor._hdhive_encrypte_sync") as legacy_encrypt:
+            info = telegram_monitor._hdhive_go_api_get_url_info_sync("foo=bar", slug)
+
+        self.assertEqual(info.get("url"), "https://115cdn.com/s/signed-cookie?password=abcd")
+        signed_request.assert_called_once()
+        legacy_encrypt.assert_not_called()
+
+    def test_hdhive_unlock_resource_uses_signed_unlock_api(self):
+        slug = "ABCDEFGHIJKLMNOP"
+        signed_resp = {
+            "success": True,
+            "data": {
+                "full_url": "https://115cdn.com/s/signed-unlock?password=abcd",
+                "unlock_points": 0,
+            },
+        }
+
+        with patch("telegram_monitor._hdhive_cookie_expired_message", return_value=""), \
+             patch("telegram_monitor._hdhive_signed_api_request", return_value=signed_resp) as signed_request, \
+             patch("telegram_monitor._refresh_hdhive_unlock_action_id_if_needed") as legacy_action:
+            unlocked = telegram_monitor._hdhive_unlock_resource_sync("foo=bar", slug)
+
+        self.assertEqual(unlocked.get("full_url"), "https://115cdn.com/s/signed-unlock?password=abcd")
+        signed_request.assert_called_once()
+        legacy_action.assert_not_called()
 
     def test_resolve_with_note_uses_open_api_unlock_when_cookie_missing_and_direct_unlock_enabled(self):
         source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
@@ -506,6 +730,242 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         self.assertIn("Open API：免费资源", note)
         open_api_unlock.assert_called_once_with("https://hdhive.com", "api-key", "ABCDEFGHIJKLMNOP")
         cookie_resolver.assert_not_called()
+
+    def test_resolve_with_note_auto_login_refreshes_expired_cookie_and_retries(self):
+        source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
+        payload = base64.urlsafe_b64encode(json.dumps({"exp": 100}).encode()).decode().rstrip("=")
+        expired_cookie = f"token=header.{payload}.sig"
+        refreshed_cookie = "token=fresh; csrf_access_token=fresh-csrf"
+        real_url = "https://115cdn.com/s/refreshed-cookie?password=abcd"
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_cookie": expired_cookie,
+                "hdhive_auth": {
+                    "auto_login": True,
+                    "username": "alice",
+                    "password": "secret",
+                },
+                "hdhive_auto_unlock_points_threshold": 0,
+            },
+            create=True,
+        ), \
+             patch("telegram_monitor._hdhive_auto_login_refresh_cookie_from_web", return_value={
+                 "success": True,
+                 "status": "ok",
+                 "message": "HDHive 自动登录成功，已获取新 Cookie",
+                 "refreshed_cookie": refreshed_cookie,
+             }) as refresh_login, \
+             patch("telegram_monitor._fetch_hdhive_resource_title_sync", return_value=""), \
+             patch("telegram_monitor._hdhive_go_api_get_url_info_sync", return_value={
+                 "url": real_url,
+                 "unlock_points": 0,
+             }) as cookie_resolver:
+            resolved, note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+
+        self.assertEqual(resolved, real_url)
+        self.assertIn("自动登录成功", note)
+        refresh_login.assert_called_once()
+        cookie_resolver.assert_called_once_with(refreshed_cookie, "ABCDEFGHIJKLMNOP")
+
+    def test_resolve_with_note_auto_login_refreshes_server_side_auth_failure(self):
+        source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
+        old_cookie = "token=old"
+        refreshed_cookie = "token=fresh; csrf_access_token=fresh-csrf"
+        real_url = "https://115cdn.com/s/refreshed-after-auth-error?password=abcd"
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_cookie": old_cookie,
+                "hdhive_auth": {
+                    "auto_login": True,
+                    "username": "alice",
+                    "password": "secret",
+                },
+                "hdhive_auto_unlock_points_threshold": 0,
+            },
+            create=True,
+        ), \
+             patch("telegram_monitor._hdhive_auto_login_refresh_cookie_from_web", return_value={
+                 "success": True,
+                 "status": "ok",
+                 "message": "HDHive 自动登录成功，已获取新 Cookie",
+                 "refreshed_cookie": refreshed_cookie,
+             }) as refresh_login, \
+             patch("telegram_monitor._fetch_hdhive_resource_title_sync", return_value=""), \
+             patch("telegram_monitor._hdhive_go_api_get_url_info_sync", side_effect=[
+                 {"__error": "请先登录", "__auth_error": True},
+                 {"url": real_url, "unlock_points": 0},
+             ]) as cookie_resolver:
+            resolved, note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+
+        self.assertEqual(resolved, real_url)
+        self.assertIn("自动登录成功", note)
+        refresh_login.assert_called_once()
+        self.assertEqual(cookie_resolver.call_args_list[0].args, (old_cookie, "ABCDEFGHIJKLMNOP"))
+        self.assertEqual(cookie_resolver.call_args_list[1].args, (refreshed_cookie, "ABCDEFGHIJKLMNOP"))
+
+    def test_resolve_with_note_uses_open_api_relay_when_cookie_missing(self):
+        source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
+        unlock_resp = {
+            "success": True,
+            "message": "免费资源",
+            "data": {
+                "full_url": "https://115cdn.com/s/relay-unlock?password=abcd",
+                "url": "https://115cdn.com/s/relay-unlock?password=abcd",
+                "already_owned": False,
+            },
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_open_api_direct_unlock": True,
+                "hdhive_open_api_relay_enabled": True,
+                "hdhive_open_api_relay_base_url": "https://relay.example",
+                "hdhive_open_api_relay_token": "relay-token",
+                "hdhive_auto_unlock_points_threshold": 0,
+            },
+            create=True,
+        ), \
+             patch("telegram_monitor._get_hdhive_open_api_key", return_value=""), \
+             patch("telegram_monitor._hdhive_open_api_relay_unlock", return_value=unlock_resp) as relay_unlock, \
+             patch("telegram_monitor._hdhive_open_api_unlock") as direct_unlock, \
+             patch("telegram_monitor._get_hdhive_cookie_header", return_value=""), \
+             patch("telegram_monitor._hdhive_go_api_get_url_info_sync") as cookie_resolver:
+            resolved, note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+
+        self.assertEqual(resolved, "https://115cdn.com/s/relay-unlock?password=abcd")
+        self.assertIn("Open API 中转", note)
+        relay_unlock.assert_called_once_with("https://relay.example", "relay-token", "ABCDEFGHIJKLMNOP")
+        direct_unlock.assert_not_called()
+        cookie_resolver.assert_not_called()
+
+    def test_resolve_with_note_uses_symedia_bridge_when_cookie_missing(self):
+        source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
+        bridge_resp = {
+            "success": True,
+            "message": "解析成功",
+            "data": {
+                "full_url": "https://115.com/s/symedia-demo?password=abcd",
+                "url": "https://115.com/s/symedia-demo?password=abcd",
+            },
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_open_api_direct_unlock": True,
+                "hdhive_symedia_bridge_relay_enabled": True,
+                "hdhive_symedia_bridge_relay_base_url": "https://symedia-relay.example",
+                "hdhive_symedia_bridge_relay_token": "hsr-token",
+                "hdhive_symedia_bridge_cloud_type": "channel_115",
+                "hdhive_auto_unlock_points_threshold": 0,
+            },
+            create=True,
+        ), \
+             patch("telegram_monitor._get_hdhive_open_api_key", return_value=""), \
+             patch("telegram_monitor._hdhive_symedia_bridge_resolve_115_share_url", return_value=bridge_resp) as bridge_resolve, \
+             patch("telegram_monitor._hdhive_open_api_unlock") as direct_unlock, \
+             patch("telegram_monitor._get_hdhive_cookie_header", return_value=""), \
+             patch("telegram_monitor._hdhive_go_api_get_url_info_sync") as cookie_resolver:
+            resolved, note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+
+        self.assertEqual(resolved, "https://115.com/s/symedia-demo?password=abcd")
+        self.assertIn("Symedia 桥接", note)
+        bridge_resolve.assert_called_once()
+        direct_unlock.assert_not_called()
+        cookie_resolver.assert_not_called()
+
+    def test_resolve_with_note_does_not_use_relay_when_direct_unlock_disabled(self):
+        source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_open_api_direct_unlock": False,
+                "hdhive_open_api_relay_enabled": True,
+                "hdhive_open_api_relay_base_url": "https://relay.example",
+                "hdhive_open_api_relay_token": "relay-token",
+            },
+            create=True,
+        ), \
+             patch("telegram_monitor._get_hdhive_open_api_key", return_value=""), \
+             patch("telegram_monitor._hdhive_open_api_relay_unlock") as relay_unlock, \
+             patch("telegram_monitor._get_hdhive_cookie_header", return_value=""):
+            resolved, note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+
+        self.assertIsNone(resolved)
+        self.assertIn("Open API 直链解锁已关闭", note)
+        relay_unlock.assert_not_called()
+
+    def test_open_api_relay_unlock_posts_to_relay_endpoint(self):
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.text = "{}"
+        fake_response.json.return_value = {
+            "success": True,
+            "data": {
+                "full_url": "https://115cdn.com/s/relay-helper?password=abcd",
+            },
+        }
+
+        with patch("telegram_monitor._requests_request", return_value=fake_response) as request_mock:
+            result = telegram_monitor._hdhive_open_api_relay_unlock(
+                "https://relay.example",
+                "relay-token",
+                "ABCDEFGHIJKLMNOP",
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(
+            request_mock.call_args.args[:2],
+            ("POST", "https://relay.example/api/hdhive/relay/unlock"),
+        )
+        self.assertEqual(request_mock.call_args.kwargs["json"], {"slug": "ABCDEFGHIJKLMNOP"})
+        self.assertEqual(request_mock.call_args.kwargs["headers"].get("Authorization"), "Bearer relay-token")
+
+    def test_symedia_bridge_relay_resolve_extracts_115_share_url(self):
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.text = "{}"
+        fake_response.json.return_value = {
+            "success": True,
+            "data": {
+                "share_url": "https://115.com/s/symedia-helper?password=abcd",
+            },
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_base_url": "https://hdhive.com",
+                "hdhive_symedia_bridge_relay_enabled": True,
+                "hdhive_symedia_bridge_relay_base_url": "https://symedia-relay.example",
+                "hdhive_symedia_bridge_relay_token": "hsr-token",
+                "hdhive_symedia_bridge_cloud_type": "channel_115",
+            },
+            create=True,
+        ), patch("telegram_monitor._requests_request", return_value=fake_response) as request_mock:
+            result = telegram_monitor._hdhive_symedia_bridge_resolve_115_share_url(
+                "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(result.get("data", {}).get("full_url"), "https://115.com/s/symedia-helper?password=abcd")
+        self.assertEqual(
+            request_mock.call_args.args[:2],
+            ("POST", "https://symedia-relay.example/api/hdhive/symedia-relay/discover/hdhive/share/resolve"),
+        )
+        self.assertEqual(request_mock.call_args.kwargs["headers"].get("Authorization"), "Bearer hsr-token")
 
 
 if __name__ == "__main__":

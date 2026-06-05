@@ -1,0 +1,383 @@
+{% extends "base.html" %}
+
+{% block title %}Telegram 规则{% endblock %}
+
+{% block extra_head %}
+<style>
+    .tg-rules-page {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+    }
+
+    .tg-config-topbar {
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        border-radius: 0.85rem;
+        background:
+            radial-gradient(circle at top right, rgba(84, 208, 255, 0.14), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.84), rgba(236, 244, 252, 0.88));
+        box-shadow: 0 18px 36px rgba(37, 78, 122, 0.08);
+        color: #1d3650;
+    }
+
+    .tg-config-kicker {
+        color: #475569;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .tg-config-title {
+        margin: 0.2rem 0 0;
+        color: #1d3650;
+        font-size: 1.45rem;
+        font-weight: 800;
+    }
+
+    .tg-config-desc {
+        max-width: 52ch;
+        margin: 0.35rem 0 0;
+        color: #617a93;
+        font-size: 0.82rem;
+        line-height: 1.45;
+    }
+
+    .tg-config-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin-top: 0.75rem;
+    }
+
+    .tg-config-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 0.2rem 0.5rem;
+        border-radius: 999px;
+        background: rgba(236, 243, 250, 0.9);
+        color: #617a93;
+        font-size: 0.72rem;
+        font-weight: 700;
+    }
+
+    .tg-config-chip::before {
+        content: "";
+        width: 0.42rem;
+        height: 0.42rem;
+        border-radius: 999px;
+        background: currentColor;
+        opacity: 0.32;
+        flex-shrink: 0;
+    }
+
+    .tg-config-chip.is-on {
+        background: rgba(16, 185, 129, 0.14);
+        color: #0f9f78;
+    }
+
+    .tg-config-metrics {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.8rem;
+        margin-top: 1rem;
+    }
+
+    .tg-config-metric {
+        padding: 1rem 1.05rem;
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        border-radius: 0.8rem;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(241, 247, 252, 0.84));
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+    }
+
+    .tg-config-metric-label {
+        margin-bottom: 0.35rem;
+        color: #69829a;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .tg-config-metric-value {
+        color: #17314c;
+        font-size: 1.55rem;
+        line-height: 1;
+        font-weight: 800;
+    }
+
+    .tg-config-metric-note {
+        margin-top: 0.38rem;
+        color: #617a93;
+        font-size: 0.8rem;
+        line-height: 1.45;
+    }
+
+    .tg-config-nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .tg-config-nav .btn {
+        min-width: 118px;
+        border-width: 1.5px;
+        border-radius: 0.8rem;
+        font-weight: 800;
+        box-shadow: 0 12px 22px rgba(37, 78, 122, 0.12);
+    }
+
+    .tg-rules-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.25rem 0 0.35rem;
+    }
+
+    .tg-rules-kicker {
+        color: #64748b;
+        font-size: 0.76rem;
+        font-weight: 800;
+    }
+
+    .tg-rules-title {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        margin: 0.2rem 0 0;
+        color: #0f172a;
+        font-size: 1.45rem;
+        font-weight: 800;
+    }
+
+    .tg-rules-title i {
+        color: #475569;
+    }
+
+    .tg-rules-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        justify-content: flex-end;
+    }
+
+    .tg-rules-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.9rem;
+    }
+
+    .tg-rule-card {
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.5rem;
+        background: rgba(255, 255, 255, 0.74);
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+        overflow: hidden;
+    }
+
+    .tg-rule-card-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 1rem 1rem 0.75rem;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+
+    .tg-rule-card-title {
+        margin: 0;
+        color: #0f172a;
+        font-size: 1rem;
+        font-weight: 800;
+    }
+
+    .tg-rule-card-desc {
+        margin: 0.25rem 0 0;
+        color: #64748b;
+        font-size: 0.78rem;
+        line-height: 1.45;
+    }
+
+    .tg-rule-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2.3rem;
+        height: 2.3rem;
+        border-radius: 0.5rem;
+        background: rgba(71, 85, 105, 0.1);
+        color: #475569;
+        font-size: 1.05rem;
+        flex-shrink: 0;
+    }
+
+    .tg-rule-icon.is-danger {
+        background: rgba(220, 38, 38, 0.08);
+        color: #dc2626;
+    }
+
+    .tg-rule-card-body {
+        padding: 1rem;
+    }
+
+    .tg-rule-card textarea {
+        min-height: 9rem;
+        resize: vertical;
+    }
+
+    .tg-rule-token-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin-top: 0.75rem;
+    }
+
+    .tg-rule-token {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.18rem 0.5rem;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 999px;
+        background: rgba(248, 250, 252, 0.9);
+        color: #475569;
+        font-size: 0.72rem;
+        font-weight: 700;
+    }
+
+    @media (max-width: 991.98px) {
+        .tg-rules-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    @media (max-width: 575.98px) {
+        .tg-rules-head {
+            flex-direction: column;
+        }
+
+        .tg-rules-actions {
+            justify-content: flex-start;
+        }
+
+        .tg-config-metrics {
+            grid-template-columns: 1fr;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+{% set group_order = config.get('group_order', []) %}
+{% set summary = namespace(group_count=0, forwarding_count=0) %}
+{% for g_name in group_order %}
+{% set g_list = config.restricted_channels | selectattr('group_name', 'equalto', g_name) | list %}
+{% if g_list %}
+{% set summary.group_count = summary.group_count + 1 %}
+{% endif %}
+{% endfor %}
+{% for entry in config.restricted_channels %}
+{% set entry_types = entry.monitor_types or [] %}
+{% if entry.keep_video_message or entry.force_forward_all or entry.forward_only or ('all' in entry_types) %}
+{% set summary.forwarding_count = summary.forwarding_count + 1 %}
+{% endif %}
+{% endfor %}
+{% set hdhive_enabled = config.get('hdhive_cookie') or config.get('hdhive_open_api_key') or config.get('hdhive_open_api_relay_token') or config.get('hdhive_symedia_bridge_enabled') %}
+{% set bot_token_ready = config.get('bot', {}).get('token') %}
+<div class="tg-rules-page">
+    <div class="tg-config-topbar">
+        <div class="p-3">
+            <div class="tg-config-kicker">集中管理</div>
+            <h3 class="tg-config-title"><i class="bi bi-gear-fill me-2"></i>Telegram 配置中心</h3>
+            <p class="tg-config-desc">把频道任务、规则和日志拆成独立入口，但保留同一组 Telegram 管理导航。</p>
+            <div class="tg-config-chip-row">
+                <span class="tg-config-chip {% if hdhive_enabled %}is-on{% endif %}">HDHive</span>
+                <span class="tg-config-chip {% if bot_token_ready %}is-on{% endif %}">Bot Token</span>
+            </div>
+            <div class="tg-config-metrics">
+                <div class="tg-config-metric">
+                    <div class="tg-config-metric-label">频道总数</div>
+                    <div class="tg-config-metric-value">{{ config.restricted_channels | length }}</div>
+                    <div class="tg-config-metric-note">当前已经接入监控和转发流程的频道数量。</div>
+                </div>
+                <div class="tg-config-metric">
+                    <div class="tg-config-metric-label">分组数量</div>
+                    <div class="tg-config-metric-value">{{ summary.group_count }}</div>
+                    <div class="tg-config-metric-note">按你现在的顺序整理出的有效频道分组。</div>
+                </div>
+                <div class="tg-config-metric">
+                    <div class="tg-config-metric-label">转发任务</div>
+                    <div class="tg-config-metric-value">{{ summary.forwarding_count }}</div>
+                    <div class="tg-config-metric-note">开启消息转发或全类型转发的频道任务数。</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="tg-config-nav">
+        <a href="{{ url_for('manage_config') }}#section-editor" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle me-1"></i>新增频道</a>
+        <a href="/config/rules" class="btn btn-primary btn-sm"><i class="bi bi-sliders me-1"></i>规则</a>
+        <a href="{{ url_for('monitor_log') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-text me-1"></i>日志</a>
+    </div>
+
+    <div class="tg-rules-head">
+        <div>
+            <div class="tg-rules-kicker">规则中心</div>
+            <h2 class="tg-rules-title"><i class="bi bi-sliders"></i>全局过滤与清理规则</h2>
+        </div>
+        <div class="tg-rules-actions">
+            <a href="{{ url_for('manage_config') }}" class="btn btn-outline-secondary btn-sm">
+                <i class="bi bi-arrow-left me-1"></i>配置中心
+            </a>
+            <a href="{{ url_for('monitor_log') }}" class="btn btn-outline-secondary btn-sm">
+                <i class="bi bi-journal-text me-1"></i>日志
+            </a>
+        </div>
+    </div>
+
+    <div class="tg-rules-grid">
+        <div class="tg-rule-card">
+            <div class="tg-rule-card-head">
+                <div>
+                    <h3 class="tg-rule-card-title">文件名清理规则</h3>
+                    <p class="tg-rule-card-desc">下载与转发前从文件名中剔除指定词汇，多个词用逗号分隔。</p>
+                </div>
+                <span class="tg-rule-icon"><i class="bi bi-filter-square"></i></span>
+            </div>
+            <div class="tg-rule-card-body">
+                <form action="{{ url_for('telegram_rules') }}" method="POST">
+                    <input type="hidden" name="action" value="update_filename_blacklist">
+                    <textarea class="form-control form-control-sm" id="filename_blacklist_keywords"
+                        name="filename_blacklist_keywords"
+                        placeholder="剔除词汇 (逗号分隔)">{{ config.get('filename_blacklist', []) | join(', ') }}</textarea>
+                    <div class="tg-rule-token-row">
+                        <span class="tg-rule-token">{{ config.get('filename_blacklist', []) | length }} 条规则</span>
+                    </div>
+                    <button type="submit" class="btn btn-secondary btn-sm w-100 mt-3">保存规则</button>
+                </form>
+            </div>
+        </div>
+
+        <div class="tg-rule-card">
+            <div class="tg-rule-card-head">
+                <div>
+                    <h3 class="tg-rule-card-title">全局黑名单关键词</h3>
+                    <p class="tg-rule-card-desc">匹配到的消息将被全局过滤，不会下载或转发，支持正则表达式。</p>
+                </div>
+                <span class="tg-rule-icon is-danger"><i class="bi bi-ban"></i></span>
+            </div>
+            <div class="tg-rule-card-body">
+                <form action="{{ url_for('telegram_rules') }}" method="POST">
+                    <input type="hidden" name="action" value="update_global_blacklist">
+                    <textarea class="form-control form-control-sm" id="global_blacklist_keywords"
+                        name="global_blacklist_keywords"
+                        placeholder="广告,赌场,^垃圾内容.* (逗号分隔)">{{ config.get('global_blacklist_keywords', []) | join(', ') }}</textarea>
+                    <div class="tg-rule-token-row">
+                        <span class="tg-rule-token">{{ config.get('global_blacklist_keywords', []) | length }} 条关键词</span>
+                        <span class="tg-rule-token">支持正则</span>
+                    </div>
+                    <button type="submit" class="btn btn-danger btn-sm w-100 mt-3">保存黑名单</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

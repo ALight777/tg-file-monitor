@@ -148,6 +148,35 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
                 self.assertEqual(f.read(), content)
             self.assertEqual(len(client.copy_calls), 1)
 
+    def test_mid_copy_check_respects_skip_duplicate_strategy(self):
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
+            content = b"new-content"
+            src = self._make_file(src_dir, "sample.ass", content)
+            existing = self._make_file(dst_dir, "sample.ass", b"existing-target")
+            sha1 = file_monitor.compute_sha1(src)
+
+            with patch.object(file_monitor, "log_message"):
+                ok = file_monitor.perform_local_action(
+                    src,
+                    "sample.ass",
+                    dst_dir,
+                    "copy_and_delete",
+                    "skip",
+                    enable_mid_copy_check=True,
+                    client_115=_ExceptionClient(),
+                    file_sha1=sha1,
+                    file_size=len(content),
+                    target="U_1_123",
+                    check_interval=0,
+                    chunk_size=1,
+                    delete_source_after_transfer=False,
+                )
+
+            self.assertTrue(ok)
+            self.assertTrue(os.path.exists(src))
+            with open(existing, "rb") as f:
+                self.assertEqual(f.read(), b"existing-target")
+
 
 if __name__ == "__main__":
     unittest.main()

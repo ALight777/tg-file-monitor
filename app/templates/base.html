@@ -4,7 +4,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#2563eb">
     <title>{% block title %}Telegram & 文件监控器{% endblock %}</title>
+    <link rel="manifest" href="{{ url_for('static', filename='site.webmanifest') }}">
+    <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
+    <link rel="icon" href="{{ url_for('static', filename='icons/icon-32.png') }}" sizes="32x32" type="image/png">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
     <!-- Bootstrap CSS -->
     <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css') }}" rel="stylesheet">
     <!-- Bootstrap Icons -->
@@ -167,6 +172,17 @@
             text-decoration: none;
         }
 
+        .sidebar-brand-home {
+            min-width: 0;
+            color: inherit;
+            text-decoration: none;
+        }
+
+        .sidebar-brand-home:hover,
+        .sidebar-brand-home:focus {
+            color: inherit;
+        }
+
         .sidebar-brand-main {
             min-width: 0;
             display: inline-flex;
@@ -198,6 +214,31 @@
             font-size: 0.56rem !important;
             line-height: 1;
             vertical-align: middle;
+            position: relative;
+            transition: background 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .sidebar-version-badge.has-update {
+            background: linear-gradient(135deg, #f97316, #ef4444) !important;
+            box-shadow: 0 10px 18px rgba(239, 68, 68, 0.24);
+        }
+
+        .sidebar-version-badge.has-update::after {
+            content: "";
+            position: absolute;
+            top: -0.18rem;
+            right: -0.18rem;
+            width: 0.42rem;
+            height: 0.42rem;
+            border-radius: 999px;
+            background: #fef3c7;
+            border: 2px solid #ef4444;
+        }
+
+        @keyframes version-spin {
+            to {
+                transform: rotate(360deg);
+            }
         }
 
         .sidebar .nav {
@@ -355,6 +396,66 @@
             transition: all 0.3s;
             position: relative;
             min-height: 100vh;
+        }
+
+        .version-update-banner {
+            display: flex;
+            align-items: center;
+            gap: 0.8rem;
+            margin-bottom: 1rem;
+            padding: 0.78rem 0.92rem;
+            border-radius: 0.8rem;
+            border: 1px solid rgba(249, 115, 22, 0.28);
+            background:
+                linear-gradient(180deg, rgba(255, 251, 235, 0.95), rgba(255, 237, 213, 0.82));
+            color: #7c2d12;
+            box-shadow:
+                0 14px 26px rgba(154, 52, 18, 0.12),
+                inset 0 1px 0 rgba(255, 255, 255, 0.68);
+        }
+
+        .version-update-banner.d-none {
+            display: none !important;
+        }
+
+        .version-update-icon {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 2.15rem;
+            height: 2.15rem;
+            flex: 0 0 2.15rem;
+            border-radius: 0.7rem;
+            background: rgba(249, 115, 22, 0.12);
+            color: #ea580c;
+        }
+
+        .version-update-copy {
+            min-width: 0;
+            flex: 1 1 auto;
+        }
+
+        .version-update-copy strong,
+        .version-update-copy span {
+            display: block;
+            color: #7c2d12;
+        }
+
+        .version-update-copy strong {
+            font-size: 0.86rem;
+            line-height: 1.2;
+        }
+
+        .version-update-copy span {
+            font-size: 0.76rem;
+            line-height: 1.35;
+        }
+
+        .version-update-link {
+            flex: 0 0 auto;
+            border-color: rgba(249, 115, 22, 0.35);
+            color: #9a3412;
+            background: rgba(255, 255, 255, 0.48);
         }
 
         /* Glassmorphism Card */
@@ -735,6 +836,16 @@
                 padding: 5rem 1rem 2rem;
             }
 
+            .version-update-banner {
+                align-items: flex-start;
+                flex-wrap: wrap;
+                gap: 0.65rem;
+            }
+
+            .version-update-link {
+                margin-left: 2.8rem;
+            }
+
             .mobile-header {
                 display: flex;
             }
@@ -768,13 +879,15 @@
     </div>
 
     <aside class="sidebar" id="sidebar">
-        <a href="{{ url_for('index') }}" class="sidebar-brand">
-            <span class="sidebar-brand-main">
-                <i class="bi bi-shield-check"></i>
-                <span class="sidebar-brand-title">监控管理系统</span>
-            </span>
-            <span class="badge sidebar-version-badge">v{{ version }}</span>
-        </a>
+        <div class="sidebar-brand">
+            <a href="{{ url_for('index') }}" class="sidebar-brand-home">
+                <span class="sidebar-brand-main">
+                    <i class="bi bi-shield-check"></i>
+                    <span class="sidebar-brand-title">监控管理系统</span>
+                </span>
+            </a>
+            <span class="badge sidebar-version-badge" id="sidebarVersionBadge" title="当前版本 v{{ version }}">v{{ version }}</span>
+        </div>
 
         <nav class="nav flex-column mt-2" id="sidebarNav">
             <a class="nav-link {% if request.endpoint == 'index' %}active{% endif %}" href="{{ url_for('index') }}">
@@ -793,6 +906,10 @@
                 href="{{ url_for('drama_calendar_settings') }}">
                 <i class="bi bi-calendar3"></i>追剧配置中心
             </a>
+            <a class="nav-link {% if request.endpoint in ['extension_config', 'proxy_config'] %}active{% endif %}"
+                href="{{ url_for('extension_config') }}">
+                <i class="bi bi-puzzle"></i>扩展配置
+            </a>
 
             <div class="sidebar-section-label mt-2">媒体管理</div>
             <a class="nav-link {% if request.endpoint == 'emby_manage' %}active{% endif %}"
@@ -801,17 +918,9 @@
             </a>
 
             <div class="sidebar-section-label mt-2">运行状态</div>
-            <a class="nav-link {% if request.endpoint == 'monitor_log' %}active{% endif %}"
-                href="{{ url_for('monitor_log') }}">
-                <i class="bi bi-card-text"></i>Telegram 日志中心
-            </a>
-            <a class="nav-link {% if request.endpoint == 'file_monitor_log' %}active{% endif %}"
-                href="{{ url_for('file_monitor_log') }}">
-                <i class="bi bi-journal-text"></i>文件同步日志中心
-            </a>
-            <a class="nav-link {% if request.endpoint == 'drama_calendar_log' %}active{% endif %}"
-                href="{{ url_for('drama_calendar_log') }}">
-                <i class="bi bi-journal-check"></i>追剧日志中心
+            <a class="nav-link {% if request.endpoint in ['logs', 'emby_manage_log', 'monitor_log', 'file_monitor_log', 'drama_calendar_log', 'transfer_log', 'relay_bridge_log'] %}active{% endif %}"
+                href="{{ url_for('logs') }}">
+                <i class="bi bi-journal-richtext"></i>日志
             </a>
 
             <div class="sidebar-section-label mt-2">辅助工具</div>
@@ -833,6 +942,17 @@
     </aside>
 
     <main class="main-content">
+        <div class="version-update-banner d-none" id="versionUpdateBanner" role="status" aria-live="polite">
+            <span class="version-update-icon"><i class="bi bi-arrow-up-circle"></i></span>
+            <span class="version-update-copy">
+                <strong>发现新版本</strong>
+                <span id="versionUpdateText">当前版本可更新。</span>
+            </span>
+            <a href="#" class="btn btn-sm version-update-link d-none" id="versionUpdateLink" target="_blank" rel="noopener">
+                <i class="bi bi-box-arrow-up-right me-1"></i>查看
+            </a>
+        </div>
+
         {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
         <div class="mb-4">
@@ -889,6 +1009,115 @@
                 event.stopPropagation();
             }, { passive: false });
         }
+
+        (() => {
+            const badge = document.getElementById('sidebarVersionBadge');
+            const banner = document.getElementById('versionUpdateBanner');
+            const text = document.getElementById('versionUpdateText');
+            const link = document.getElementById('versionUpdateLink');
+            const checkButton = document.getElementById('versionCheckButton');
+            const hint = document.getElementById('versionCheckHint');
+            if (!badge || !banner) {
+                return;
+            }
+
+            const setHint = (message, state = '') => {
+                if (!hint) {
+                    return;
+                }
+                hint.textContent = message || '';
+                hint.classList.toggle('d-none', !message);
+                hint.classList.toggle('has-update', state === 'update');
+                hint.classList.toggle('is-ok', state === 'ok');
+                hint.classList.toggle('is-error', state === 'error');
+            };
+
+            const applyVersionState = (data, manual = false) => {
+                if (!data || !data.success) {
+                    if (manual) {
+                        setHint('检查失败', 'error');
+                    }
+                    return;
+                }
+
+                const currentVersion = data.current_version || '{{ version }}';
+                const latestVersion = data.latest_version || '';
+                const title = latestVersion
+                    ? `当前版本 v${currentVersion}，最新版本 v${latestVersion}`
+                    : `当前版本 v${currentVersion}`;
+                badge.setAttribute('title', title);
+                badge.setAttribute('aria-label', title);
+
+                if (!data.update_available) {
+                    badge.classList.remove('has-update');
+                    banner.classList.add('d-none');
+                    if (link) {
+                        link.classList.add('d-none');
+                    }
+                    if (manual) {
+                        setHint(`已是最新 v${currentVersion}`, 'ok');
+                    } else {
+                        setHint('');
+                    }
+                    return;
+                }
+
+                badge.classList.add('has-update');
+                badge.setAttribute('title', `发现新版本 v${latestVersion}，当前版本 v${currentVersion}`);
+                setHint(`有新版本 v${latestVersion}`, 'update');
+                if (text) {
+                    text.textContent = `当前 v${currentVersion}，最新 v${latestVersion}，需要更新部署。`;
+                }
+                if (link) {
+                    if (data.detail_url) {
+                        link.href = data.detail_url;
+                        link.classList.remove('d-none');
+                    } else {
+                        link.classList.add('d-none');
+                    }
+                }
+                banner.classList.remove('d-none');
+            };
+
+            const runVersionCheck = (force = false, manual = false) => {
+                if (manual) {
+                    setHint('检查中...');
+                    if (checkButton) {
+                        checkButton.disabled = true;
+                        checkButton.classList.add('is-checking');
+                    }
+                }
+                const url = force ? '{{ url_for("api_version_check") }}?force=1' : '{{ url_for("api_version_check") }}';
+                fetch(url, {
+                    cache: 'no-store',
+                    credentials: 'same-origin',
+                    headers: { 'Accept': 'application/json' }
+                })
+                    .then((response) => response.ok ? response.json() : null)
+                    .then((data) => applyVersionState(data, manual))
+                    .catch(() => {
+                        if (manual) {
+                            setHint('检查失败', 'error');
+                        }
+                    })
+                    .finally(() => {
+                        if (manual && checkButton) {
+                            checkButton.disabled = false;
+                            checkButton.classList.remove('is-checking');
+                        }
+                    });
+            };
+
+            if (checkButton) {
+                checkButton.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    runVersionCheck(true, true);
+                });
+            }
+
+            runVersionCheck(false, false);
+        })();
 
         // Auto-dismiss flash alerts
         setTimeout(() => {

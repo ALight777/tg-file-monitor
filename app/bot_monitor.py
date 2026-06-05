@@ -8,8 +8,12 @@ import fcntl
 import hashlib
 import html
 import importlib
+import multiprocessing
+import queue
 import shutil
 import subprocess
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Dict, List, Optional, Set, Tuple
 from telethon import TelegramClient, events, functions, types
@@ -73,6 +77,7 @@ if not os.path.exists(CONFIG_DIR):
     CONFIG_DIR = os.path.abspath('config')
 
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'config.json')
+TRANSFER_LOG_FILE = os.path.join(CONFIG_DIR, 'logs', 'transfer_records.jsonl')
 TELEGRAM_SESSION_NAME = "bot_session"
 BOT_LOCK_FILE = os.path.join(CONFIG_DIR, 'bot_monitor.lock')
 MESSAGE_QUEUE_FILE = os.path.join(CONFIG_DIR, 'message_queue.json')
@@ -86,6 +91,138 @@ CLIENT_115_COOKIE = None
 CLIENT_GUANGYA = None
 CLIENT_GUANGYA_TOKEN = None
 CLIENT_GUANGYA_REFRESH_TOKEN = None
+
+
+def _transfer_log_clean_text(value, limit: int = 1200) -> str:
+    text = re.sub(r"\s+", " ", str("" if value is None else value)).strip()
+    if limit and len(text) > limit:
+        return text[: max(0, limit - 1)] + "…"
+    return text
+
+
+def _transfer_log_items_summary(items, selected_ids=None, fallback: str = "", limit: int = 6) -> str:
+    selected_set = {str(item).strip() for item in (selected_ids or []) if str(item).strip()}
+    names = []
+    if isinstance(items, (list, tuple)):
+        for item in items:
+            raw_id = ""
+            name = ""
+            if isinstance(item, dict):
+                raw_id = str(item.get("id") or item.get("file_id") or item.get("fid") or item.get("cid") or "").strip()
+                name = str(
+                    item.get("name")
+                    or item.get("title")
+                    or item.get("n")
+                    or item.get("file_name")
+                    or item.get("filename")
+                    or raw_id
+                    or ""
+                ).strip()
+            else:
+                name = str(item or "").strip()
+            if selected_set and raw_id and raw_id not in selected_set:
+                continue
+            name = _transfer_log_clean_text(name, 180)
+            if name and name not in names:
+                names.append(name)
+            if len(names) >= limit:
+                break
+    if names:
+        suffix = ""
+        if isinstance(items, (list, tuple)) and len(items) > len(names):
+            suffix = f" 等 {len(items)} 项"
+        return "、".join(names) + suffix
+    return _transfer_log_clean_text(fallback, 300)
+
+
+def _transfer_log_is_probable_link(value) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    return bool(re.match(r"^[a-z][a-z0-9+.-]*://", text, flags=re.IGNORECASE)) or text.startswith("www.")
+
+
+def _transfer_log_pick_title(*values) -> str:
+    for value in values:
+        text = _transfer_log_clean_text(value, 260)
+        if not text:
+            continue
+        if _transfer_log_is_probable_link(text):
+            continue
+        return text
+    return ""
+
+
+def _append_transfer_log_record(**fields) -> None:
+    now_ts = time.time()
+    success = fields.get("success")
+    status = str(fields.get("status") or "").strip().lower()
+    if status not in {"success", "failed", "partial", "pending", "skipped"}:
+        status = "success" if success is True else "failed" if success is False else "partial"
+    extra = fields.get("extra") if isinstance(fields.get("extra"), dict) else {}
+    content = _transfer_log_clean_text(fields.get("content") or "", 500)
+    title = _transfer_log_pick_title(fields.get("title"), fields.get("movie_title"), content, extra.get("title"))
+    if _transfer_log_is_probable_link(content):
+        content = title
+    record = {
+        "id": uuid.uuid4().hex,
+        "created_at_ts": now_ts,
+        "created_at": datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S"),
+        "status": status,
+        "title": title,
+        "content": content or title,
+        "link": _transfer_log_clean_text(fields.get("link") or "", 700),
+        "source": _transfer_log_clean_text(fields.get("source") or "telegram_bot", 80),
+        "source_label": _transfer_log_clean_text(fields.get("source_label") or "Telegram Bot", 120),
+        "source_detail": _transfer_log_clean_text(fields.get("source_detail") or "", 220),
+        "cloud": _transfer_log_clean_text(fields.get("cloud") or "115", 40),
+        "target_cid": _transfer_log_clean_text(fields.get("target_cid") or "", 80),
+        "request_id": "",
+        "message": _transfer_log_clean_text(fields.get("message") or "", 400),
+        "duration_ms": fields.get("duration_ms") or "",
+        "extra": extra,
+    }
+    try:
+        os.makedirs(os.path.dirname(TRANSFER_LOG_FILE), exist_ok=True)
+        with open(TRANSFER_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    except Exception:
+        logger.debug("Failed to append transfer log", exc_info=True)
+
+
+def _log_bot_share_transfer_result(
+    result: dict,
+    link: str,
+    *,
+    target_cid: str = "",
+    items=None,
+    selected_ids=None,
+    fallback_content: str = "",
+    source: str = "telegram_bot",
+    source_label: str = "Telegram Bot",
+    source_detail: str = "",
+    cloud: str = "115",
+) -> None:
+    result = result if isinstance(result, dict) else {}
+    content = _transfer_log_items_summary(
+        result.get("items") or items,
+        selected_ids=selected_ids or result.get("file_ids") or [],
+        fallback=fallback_content or link,
+    )
+    _append_transfer_log_record(
+        status="success" if result.get("success") else "failed",
+        success=bool(result.get("success")),
+        title=content,
+        content=content,
+        link=link,
+        source=source,
+        source_label=source_label,
+        source_detail=source_detail,
+        cloud=cloud,
+        target_cid=target_cid,
+        message=str(result.get("message") or result.get("error") or "").strip(),
+    )
+
 
 _115_SHARE_URL_RE = re.compile(
     r'https?://(?:share\.115\.com/\S+|(?:www\.)?115\.com/s/\S+|115cdn\.com/s/\S+)',
@@ -443,6 +580,27 @@ def _extract_115_share_link_from_message(msg) -> str:
     return ''
 
 
+def _iter_message_button_urls(msg):
+    reply_markup = getattr(msg, 'reply_markup', None)
+    rows = getattr(reply_markup, 'rows', None) if reply_markup else None
+    for row in rows or []:
+        for btn in getattr(row, 'buttons', None) or []:
+            btn_url = str(getattr(btn, 'url', None) or '').strip()
+            if btn_url:
+                yield btn_url
+
+    for row in getattr(msg, 'buttons', None) or []:
+        button_row = row if isinstance(row, (list, tuple)) else [row]
+        for btn in button_row:
+            btn_url = str(
+                getattr(btn, 'url', None)
+                or getattr(getattr(btn, 'button', None), 'url', None)
+                or ''
+            ).strip()
+            if btn_url:
+                yield btn_url
+
+
 def _extract_guangya_share_link_from_message(msg) -> str:
     text = getattr(msg, 'message', None) or getattr(msg, 'text', None) or ''
     link = _extract_guangya_share_link(text)
@@ -478,6 +636,11 @@ def _extract_guangya_share_link_from_message(msg) -> str:
                         return link
     except Exception:
         pass
+
+    for btn_url in _iter_message_button_urls(msg):
+        link = _extract_guangya_share_link(btn_url)
+        if link:
+            return link
 
     return ''
 
@@ -961,6 +1124,63 @@ def _is_sticker_or_custom_emoji_document(document) -> bool:
     return mime_type == 'application/x-tgsticker'
 
 
+def _document_has_attribute_name(document, attribute_name: str) -> bool:
+    wanted = str(attribute_name or "").strip()
+    if not wanted:
+        return False
+    for attr in (getattr(document, 'attributes', None) or []):
+        if attr.__class__.__name__ == wanted:
+            return True
+    return False
+
+
+def _extract_document_filename(document) -> str:
+    for attr in (getattr(document, 'attributes', None) or []):
+        file_name = getattr(attr, 'file_name', None)
+        if file_name:
+            return str(file_name)
+    return ""
+
+
+def _is_telegram_gif_document(document) -> bool:
+    if not document:
+        return False
+    if _is_sticker_or_custom_emoji_document(document):
+        return False
+
+    mime_type = (getattr(document, 'mime_type', '') or '').lower()
+    if mime_type == 'image/gif':
+        return True
+
+    filename = _extract_document_filename(document).lower()
+    if filename.endswith('.gif'):
+        return True
+
+    if _document_has_attribute_name(document, 'DocumentAttributeAnimated'):
+        return mime_type.startswith('video/') or mime_type in ('', 'application/octet-stream')
+    return False
+
+
+def _guess_telegram_gif_source_extension(media) -> str:
+    document = media if isinstance(media, types.Document) else getattr(media, 'document', None)
+    filename = _extract_document_filename(document)
+    if filename:
+        ext = os.path.splitext(filename)[1].lower()
+        if ext in ('.gif', '.mp4', '.webm', '.mov', '.mkv'):
+            return ext
+
+    mime_type = (getattr(document, 'mime_type', '') or '').lower()
+    if mime_type == 'image/gif':
+        return '.gif'
+    if mime_type == 'video/webm':
+        return '.webm'
+    if mime_type == 'video/quicktime':
+        return '.mov'
+    if mime_type.startswith('video/'):
+        return '.mp4'
+    return '.mp4'
+
+
 def _extract_custom_emoji_document_ids(msg) -> List[int]:
     custom_emoji_ent_cls = getattr(types, 'MessageEntityCustomEmoji', None)
     if custom_emoji_ent_cls is None:
@@ -1113,6 +1333,61 @@ async def _collect_telegram_emoji_sources(client, msg) -> List[Tuple[str, object
     return sources
 
 
+async def _handle_telegram_gif_to_gif_file_request(client, event) -> bool:
+    msg = event.message
+    media = getattr(msg, 'media', None)
+    document = getattr(media, 'document', None)
+    if not _is_telegram_gif_document(document) and not bool(getattr(msg, 'gif', False)):
+        return False
+
+    os.makedirs(BOT_EMOJI_GIF_DIR, exist_ok=True)
+    status_msg = await event.reply("检测到 Telegram GIF 动图，正在生成可下载的 GIF 文件...")
+    ts = int(time.time() * 1000)
+    ext = _guess_telegram_gif_source_extension(media)
+    raw_path = os.path.join(BOT_EMOJI_GIF_DIR, f'telegram_gif_{event.sender_id}_{ts}{ext}')
+    gif_path = os.path.join(BOT_EMOJI_GIF_DIR, f'telegram_gif_{event.sender_id}_{ts}.gif')
+
+    try:
+        downloaded = await client.download_media(media or msg, file=raw_path)
+        if downloaded and downloaded != raw_path:
+            raw_path = downloaded
+        if not raw_path or not os.path.exists(raw_path):
+            raise RuntimeError("下载 GIF 源文件失败")
+
+        if os.path.splitext(raw_path)[1].lower() == '.gif':
+            if os.path.abspath(raw_path) != os.path.abspath(gif_path):
+                shutil.copyfile(raw_path, gif_path)
+        else:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                downloader.executor,
+                _convert_telegram_emoji_to_gif,
+                raw_path,
+                gif_path,
+            )
+        if not os.path.exists(gif_path) or os.path.getsize(gif_path) <= 0:
+            raise RuntimeError("GIF 文件为空或未生成")
+
+        await client.send_file(
+            event.chat_id,
+            gif_path,
+            caption="telegram_gif.gif",
+            force_document=True,
+        )
+        await status_msg.edit("✅ 已生成 GIF 动图文件，可直接下载。")
+    except Exception as e:
+        downloader.log(f"Telegram GIF 转文件失败 sender={event.sender_id}, err={e}", "warning")
+        await status_msg.edit(f"❌ GIF 动图转文件失败。\n原因: `{e}`")
+    finally:
+        for p in (raw_path, gif_path):
+            try:
+                if p and os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
+    return True
+
+
 async def _handle_emoji_to_gif_request(client, event) -> bool:
     sources = await _collect_telegram_emoji_sources(client, event.message)
     if not sources:
@@ -1213,7 +1488,7 @@ def get_115_client(config: dict):
     global CLIENT_115, CLIENT_115_COOKIE
     if not Client115:
         return None, "115 组件未安装（p115client 不可用）"
-    cookie = (config.get('115_cookie') or config.get('web_115_cookie') or '').strip()
+    cookie = _get_115_cookie(config)
     if not cookie:
         return None, "未配置 115 Cookie，请先在网页配置中保存"
     if CLIENT_115 is None or CLIENT_115_COOKIE != cookie:
@@ -1223,6 +1498,189 @@ def get_115_client(config: dict):
         except Exception as e:
             return None, f"初始化 115 客户端失败: {e}"
     return CLIENT_115, ""
+
+
+def _get_115_cookie(config: dict) -> str:
+    return ((config or {}).get('115_cookie') or (config or {}).get('web_115_cookie') or '').strip()
+
+
+def _close_115_client(client) -> None:
+    for target in (getattr(client, 'p115_client', None), getattr(client, 'session', None), client):
+        close = getattr(target, 'close', None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+
+def _reset_115_client_cache(client=None) -> None:
+    global CLIENT_115, CLIENT_115_COOKIE
+    cached = CLIENT_115
+    if client is not None and cached is not None and client is not cached:
+        return
+    if cached is not None:
+        _close_115_client(cached)
+    CLIENT_115 = None
+    CLIENT_115_COOKIE = None
+
+
+def _115_transfer_result_is_timeout(result: dict) -> bool:
+    if not isinstance(result, dict):
+        return False
+    error = str(result.get("error") or "").upper()
+    message = str(result.get("message") or "").lower()
+    timeout_errors = {
+        "TRANSFER_TIMEOUT",
+        "SHARE_RECEIVE_TIMEOUT",
+        "SHARE_SNAP_TIMEOUT",
+        "OFFLINE_TIMEOUT",
+    }
+    return error in timeout_errors or "timeout" in message or "timed out" in message or "超时" in message
+
+
+def _should_process_isolate_115_share(client_115, config: dict) -> bool:
+    if not Client115 or not _get_115_cookie(config):
+        return False
+    disabled = str((config or {}).get("115_transfer_process_isolation") or "").strip().lower()
+    if disabled in ("0", "false", "no", "off"):
+        return False
+    try:
+        if not isinstance(client_115, Client115):
+            return False
+    except TypeError:
+        return False
+    return "fork" in multiprocessing.get_all_start_methods()
+
+
+def _make_115_worker_result_safe(result):
+    if isinstance(result, dict):
+        try:
+            json.dumps(result, ensure_ascii=False)
+            return result
+        except Exception:
+            return {
+                "success": bool(result.get("success")),
+                "message": str(result.get("message") or "115 转存结果包含不可序列化内容"),
+                "error": str(result.get("error") or "TRANSFER_RESULT_SERIALIZE_FAILED"),
+            }
+    return {
+        "success": False,
+        "message": str(result or "115 转存返回异常"),
+        "error": "TRANSFER_RESULT_INVALID",
+    }
+
+
+def _run_115_share_transfer_worker(cookie: str, link: str, kwargs: dict, result_queue) -> None:
+    result = None
+    try:
+        if not Client115:
+            result = {
+                "success": False,
+                "message": "115 组件未安装（p115client 不可用）",
+                "error": "P115CLIENT_NOT_AVAILABLE",
+            }
+        else:
+            client = Client115(cookie=cookie)
+            result = client.receive_share_link(link, **dict(kwargs or {}))
+    except Exception as e:
+        result = {
+            "success": False,
+            "message": f"115 转存异常: {type(e).__name__}: {e}",
+            "error": "TRANSFER_EXCEPTION",
+        }
+    try:
+        result_queue.put(_make_115_worker_result_safe(result), block=False)
+    except Exception:
+        pass
+
+
+async def _receive_115_share_link_process_isolated(config: dict, link: str, timeout_seconds: int, **kwargs) -> dict:
+    cookie = _get_115_cookie(config)
+    if not cookie:
+        return {
+            "success": False,
+            "message": "未配置 115 Cookie，请先在网页配置中保存",
+            "error": "COOKIE_MISSING",
+        }
+
+    ctx = multiprocessing.get_context("fork")
+    result_queue = ctx.Queue(maxsize=1)
+    proc = ctx.Process(
+        target=_run_115_share_transfer_worker,
+        args=(cookie, link, dict(kwargs or {}), result_queue),
+        daemon=True,
+    )
+    proc.start()
+
+    result = None
+    deadline = time.monotonic() + max(1, int(timeout_seconds or 90))
+    try:
+        while time.monotonic() < deadline:
+            try:
+                result = result_queue.get_nowait()
+                break
+            except queue.Empty:
+                pass
+
+            if not proc.is_alive():
+                proc.join(timeout=0.2)
+                try:
+                    result = result_queue.get_nowait()
+                except queue.Empty:
+                    result = {
+                        "success": False,
+                        "message": f"115 转存子进程异常退出（exit={proc.exitcode}）",
+                        "error": "TRANSFER_PROCESS_EXITED",
+                    }
+                break
+
+            await asyncio.sleep(min(0.2, max(0.05, deadline - time.monotonic())))
+
+        if result is None:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=3)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=1)
+            return {
+                "success": False,
+                "message": f"115 转存超时（{timeout_seconds}秒），链接已解析，请稍后重试或手动转存。",
+                "error": "TRANSFER_TIMEOUT",
+            }
+
+        if proc.is_alive():
+            proc.join(timeout=1)
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=3)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=1)
+        return _make_115_worker_result_safe(result)
+    finally:
+        if proc.is_alive() and result is None:
+            try:
+                proc.terminate()
+                proc.join(timeout=1)
+            except Exception:
+                pass
+        try:
+            result_queue.close()
+            result_queue.join_thread()
+        except Exception:
+            pass
+
+
+async def _receive_115_share_link_threaded(client_115, link: str, timeout_seconds: int, **kwargs) -> dict:
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="p115-share")
+    future = loop.run_in_executor(executor, lambda: client_115.receive_share_link(link, **kwargs))
+    try:
+        return await asyncio.wait_for(future, timeout=timeout_seconds)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def get_guangya_client(config: dict):
@@ -1284,6 +1742,20 @@ def _get_115_transfer_timeout(config: dict) -> int:
     return 90
 
 
+def _get_115_share_api_timeout(config: dict, transfer_timeout_seconds: int) -> int:
+    for key in ("115_share_api_timeout_seconds", "share_115_api_timeout_seconds"):
+        try:
+            value = int((config or {}).get(key) or 0)
+        except Exception:
+            value = 0
+        if value > 0:
+            return max(10, min(600, value))
+    try:
+        return max(10, min(30, int(transfer_timeout_seconds) - 10))
+    except Exception:
+        return 30
+
+
 def _get_guangya_transfer_timeout(config: dict) -> int:
     for key in ("guangya_transfer_timeout_seconds", "115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
         try:
@@ -1296,18 +1768,33 @@ def _get_guangya_transfer_timeout(config: dict) -> int:
 
 
 async def _receive_115_share_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
-    global CLIENT_115, CLIENT_115_COOKIE
     timeout_seconds = _get_115_transfer_timeout(config)
+    kwargs.setdefault("api_timeout_seconds", _get_115_share_api_timeout(config, timeout_seconds))
     try:
-        task = asyncio.to_thread(client_115.receive_share_link, link, **kwargs)
-    except AttributeError:
-        loop = asyncio.get_running_loop()
-        task = loop.run_in_executor(None, lambda: client_115.receive_share_link(link, **kwargs))
-    try:
-        return await asyncio.wait_for(task, timeout=timeout_seconds)
+        if _should_process_isolate_115_share(client_115, config):
+            result = await _receive_115_share_link_process_isolated(
+                config,
+                link,
+                timeout_seconds,
+                **kwargs,
+            )
+        else:
+            result = await _receive_115_share_link_threaded(
+                client_115,
+                link,
+                timeout_seconds,
+                **kwargs,
+            )
+        if _115_transfer_result_is_timeout(result):
+            _reset_115_client_cache(client_115)
+            logger.warning(
+                "115 share receive returned timeout result error=%s link=%s",
+                result.get("error") if isinstance(result, dict) else "",
+                link,
+            )
+        return result
     except asyncio.TimeoutError:
-        CLIENT_115 = None
-        CLIENT_115_COOKIE = None
+        _reset_115_client_cache(client_115)
         logger.warning("115 share receive timed out after %ss link=%s", timeout_seconds, link)
         return {
             "success": False,
@@ -1315,6 +1802,7 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
             "error": "TRANSFER_TIMEOUT",
         }
     except Exception:
+        _reset_115_client_cache(client_115)
         logger.exception("115 share receive failed link=%s", link)
         return {
             "success": False,
@@ -1369,6 +1857,75 @@ async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict,
             "message": "光鸭转存异常，请稍后重试或手动转存。",
             "error": "TRANSFER_EXCEPTION",
         }
+
+
+def _extract_share_item_ids(items: list) -> List[str]:
+    item_ids: List[str] = []
+    seen: Set[str] = set()
+    for item in items or []:
+        raw_id = None
+        if isinstance(item, dict):
+            raw_id = (
+                item.get('id')
+                or item.get('file_id')
+                or item.get('fid')
+                or item.get('fileid')
+                or item.get('cid')
+            )
+        else:
+            raw_id = (
+                getattr(item, 'id', None)
+                or getattr(item, 'file_id', None)
+                or getattr(item, 'fid', None)
+                or getattr(item, 'fileid', None)
+                or getattr(item, 'cid', None)
+            )
+        file_id = str(raw_id or '').strip()
+        if file_id and file_id not in seen:
+            item_ids.append(file_id)
+            seen.add(file_id)
+    return item_ids
+
+
+async def _receive_share_link_auto_all(receiver, client, config: dict, link: str, **kwargs) -> dict:
+    receive_kwargs = dict(kwargs)
+    receive_kwargs['accept_all'] = True
+    result = await receiver(client, config, link, **receive_kwargs)
+    if not result.get('need_select'):
+        return result
+
+    item_ids = _extract_share_item_ids(result.get('items') or [])
+    if not item_ids:
+        return result
+
+    retry_kwargs = dict(kwargs)
+    retry_kwargs['file_ids'] = item_ids
+    retry_kwargs['accept_all'] = False
+    logger.info("Share link returned selectable items; retrying transfer for all %s items link=%s", len(item_ids), link)
+    retry_result = await receiver(client, config, link, **retry_kwargs)
+    if retry_result.get('success') and result.get('items') and not retry_result.get('items'):
+        retry_result['items'] = result.get('items')
+    return retry_result
+
+
+async def _receive_115_share_link_auto_all(client_115, config: dict, link: str, **kwargs) -> dict:
+    return await _receive_share_link_auto_all(
+        _receive_115_share_link_with_timeout,
+        client_115,
+        config,
+        link,
+        **kwargs,
+    )
+
+
+async def _receive_guangya_share_link_auto_all(client_guangya, config: dict, link: str, **kwargs) -> dict:
+    return await _receive_share_link_auto_all(
+        _receive_guangya_share_link_with_timeout,
+        client_guangya,
+        config,
+        link,
+        **kwargs,
+    )
 
 
 async def _receive_115_offline_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
@@ -2485,6 +3042,9 @@ async def main():
         if await _handle_emoji_to_gif_request(client, event):
             return
 
+        if await _handle_telegram_gif_to_gif_file_request(client, event):
+            return
+
         # --- 3.45 Guangya Share Transfer Flow ---
         if sender_id in PENDING_GUANGYA_SHARE:
             pending = PENDING_GUANGYA_SHARE.get(sender_id) or {}
@@ -2538,6 +3098,18 @@ async def main():
                     file_ids=selected_ids,
                     accept_all=False,
                 )
+                _log_bot_share_transfer_result(
+                    result,
+                    link,
+                    target_cid=target_cid,
+                    items=items,
+                    selected_ids=selected_ids,
+                    fallback_content="光鸭分享选择转存",
+                    source="telegram_bot_guangya",
+                    source_label="Telegram Bot 光鸭转存",
+                    source_detail="手动选择条目",
+                    cloud="光鸭",
+                )
                 if result.get('success'):
                     await event.reply("✅ 光鸭转存完成")
                 else:
@@ -2560,14 +3132,12 @@ async def main():
                 await event.reply("❌ 请在消息中带上光鸭目标目录，例如：`cid=123456`、`gy=123456` 或 `gypath=影视/国产剧`")
                 return
 
-            accept_all = ('all' in text.lower()) or ('全部' in text)
             await event.reply("收到光鸭分享链接，正在转存...")
-            result = await _receive_guangya_share_link_with_timeout(
+            result = await _receive_guangya_share_link_auto_all(
                 client_guangya,
                 config,
                 guangya_share_link,
                 target_cid=target_cid,
-                accept_all=accept_all,
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -2585,6 +3155,15 @@ async def main():
                     await event.reply("❌ 解析光鸭分享内容失败，未获取到文件列表。")
                 return
 
+            _log_bot_share_transfer_result(
+                result,
+                guangya_share_link,
+                target_cid=target_cid,
+                fallback_content="光鸭分享转存",
+                source="telegram_bot_guangya",
+                source_label="Telegram Bot 光鸭转存",
+                cloud="光鸭",
+            )
             if result.get('success'):
                 await event.reply("✅ 光鸭转存完成")
             else:
@@ -2639,6 +3218,18 @@ async def main():
                     file_ids=selected_ids,
                     accept_all=False,
                 )
+                _log_bot_share_transfer_result(
+                    result,
+                    link,
+                    target_cid=target_cid,
+                    items=items,
+                    selected_ids=selected_ids,
+                    fallback_content=pending.get("fallback_content") or "115 分享选择转存",
+                    source=pending.get("source") or "telegram_bot_115",
+                    source_label=pending.get("source_label") or "Telegram Bot 115 转存",
+                    source_detail=pending.get("source_detail") or "手动选择条目",
+                    cloud="115",
+                )
                 if result.get('success'):
                     await event.reply("✅ 转存完成")
                 else:
@@ -2658,14 +3249,12 @@ async def main():
                 await event.reply(f"❌ 115 转存失败: {err_msg}")
                 return
 
-            accept_all = ('all' in text.lower()) or ('全部' in text)
             await event.reply("收到 115 分享链接，正在转存...")
-            result = await _receive_115_share_link_with_timeout(
+            result = await _receive_115_share_link_auto_all(
                 client_115,
                 config,
                 share_link,
                 target_cid=target_cid,
-                accept_all=accept_all,
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -2674,6 +3263,9 @@ async def main():
                         'link': share_link,
                         'items': items,
                         'target_cid': target_cid,
+                        'source': 'telegram_bot_115',
+                        'source_label': 'Telegram Bot 115 转存',
+                        'fallback_content': '115 分享转存',
                     }
                     await event.reply(
                         "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
@@ -2683,6 +3275,15 @@ async def main():
                     await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
                 return
 
+            _log_bot_share_transfer_result(
+                result,
+                share_link,
+                target_cid=target_cid,
+                fallback_content="115 分享转存",
+                source="telegram_bot_115",
+                source_label="Telegram Bot 115 转存",
+                cloud="115",
+            )
             if result.get('success'):
                 await event.reply("✅ 转存完成")
             else:
@@ -2734,12 +3335,11 @@ async def main():
                 return
 
             await event.reply("检测到 Lsp115 资源，已解析 115 链接，正在转存...")
-            result = await _receive_115_share_link_with_timeout(
+            result = await _receive_115_share_link_auto_all(
                 client_115,
                 config,
                 lsp115_link,
                 target_cid=target_cid,
-                accept_all=('all' in text.lower()) or ('全部' in text),
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -2748,6 +3348,10 @@ async def main():
                         'link': lsp115_link,
                         'items': items,
                         'target_cid': target_cid,
+                        'source': 'telegram_bot_lsp115',
+                        'source_label': 'Telegram Bot Lsp115 转存',
+                        'source_detail': lsp115_source_url,
+                        'fallback_content': 'Lsp115 资源转存',
                     }
                     await event.reply(
                         "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
@@ -2757,6 +3361,16 @@ async def main():
                     await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
                 return
 
+            _log_bot_share_transfer_result(
+                result,
+                lsp115_link,
+                target_cid=target_cid,
+                fallback_content="Lsp115 资源转存",
+                source="telegram_bot_lsp115",
+                source_label="Telegram Bot Lsp115 转存",
+                source_detail=lsp115_source_url,
+                cloud="115",
+            )
             if result.get('success'):
                 await event.reply("✅ 转存完成")
             else:
@@ -2778,39 +3392,43 @@ async def main():
             msg = await event.reply("检测到影巢链接，正在解析为 115 分享链接...")
 
             real_url, note = await _resolve_hdhive_115_link(hdhive_link, config)
+            note_text = str(note or "").strip()
             if not real_url:
                 hint = ""
                 if not (config.get('hdhive_cookie') or config.get('hdhive_open_api_key')):
-                    hint = "未配置 HDHive Cookie/Open API Key。"
+                    hint = "未配置 HDHive Cookie/Open API 应用 Secret。"
                 await msg.edit(f"❌ 影巢链接解析失败。{note or ''} {hint}".strip())
                 return
 
             reply_link = _extract_115_share_link(real_url) or real_url
             client_115, err_msg = get_115_client(config)
             if not client_115:
-                await msg.edit(
-                    "✅ 已解析 115 链接:\n"
-                    f"{reply_link}\n\n"
-                    f"⚠️ 未自动转存：{err_msg}\n"
-                    "如需转存，请配置 115 Cookie 并发送 `cid=目标目录`。"
-                )
+                lines = ["✅ 已解析 115 链接:", reply_link]
+                if note_text:
+                    lines.append(f"解析说明: {note_text}")
+                lines.extend(["", f"⚠️ 未自动转存：{err_msg}", "如需转存，请配置 115 Cookie 并发送 `cid=目标目录`。"])
+                await msg.edit("\n".join(lines))
                 return
 
             if not target_cid:
-                await msg.edit(
-                    "✅ 已解析 115 链接:\n"
-                    f"{reply_link}\n\n"
-                    "⚠️ 未自动转存：请在消息中带上 `cid=目标目录`。"
-                )
+                lines = ["✅ 已解析 115 链接:", reply_link]
+                if note_text:
+                    lines.append(f"解析说明: {note_text}")
+                lines.extend(["", "⚠️ 未自动转存：请在消息中带上 `cid=目标目录`。"])
+                await msg.edit("\n".join(lines))
                 return
 
-            await msg.edit("解析成功，开始转存到 115 ...")
-            result = await _receive_115_share_link_with_timeout(
+            lines = ["✅ 已解析 115 链接:", reply_link]
+            if note_text:
+                lines.append(f"解析说明: {note_text}")
+            lines.append("")
+            lines.append("开始转存到 115 ...")
+            await msg.edit("\n".join(lines))
+            result = await _receive_115_share_link_auto_all(
                 client_115,
                 config,
                 reply_link,
                 target_cid=target_cid,
-                accept_all=('all' in text.lower()) or ('全部' in text),
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -2819,6 +3437,10 @@ async def main():
                         'link': reply_link,
                         'items': items,
                         'target_cid': target_cid,
+                        'source': 'telegram_bot_hdhive',
+                        'source_label': 'Telegram Bot 影巢转存',
+                        'source_detail': note_text,
+                        'fallback_content': hdhive_link,
                     }
                     await event.reply(
                         "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
@@ -2828,10 +3450,26 @@ async def main():
                     await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
                 return
 
+            _log_bot_share_transfer_result(
+                result,
+                reply_link,
+                target_cid=target_cid,
+                fallback_content=hdhive_link,
+                source="telegram_bot_hdhive",
+                source_label="Telegram Bot 影巢转存",
+                source_detail=note_text,
+                cloud="115",
+            )
             if result.get('success'):
-                await event.reply("✅ 转存完成")
+                lines = ["✅ 转存完成", f"真实链接: {reply_link}"]
+                if note_text:
+                    lines.append(f"解析说明: {note_text}")
+                await event.reply("\n".join(lines))
             else:
-                await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}")
+                lines = [f"❌ 转存失败: {result.get('message') or '未知错误'}", f"真实链接: {reply_link}"]
+                if note_text:
+                    lines.append(f"解析说明: {note_text}")
+                await event.reply("\n".join(lines))
             return
 
         if event.file:

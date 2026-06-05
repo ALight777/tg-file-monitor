@@ -1,0 +1,576 @@
+{% extends "base.html" %}
+
+{% block title %}文件同步全局{% endblock %}
+
+{% block extra_head %}
+<style>
+    .file-global-page {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+    }
+
+    .file-config-topbar {
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        border-radius: 0.85rem;
+        background:
+            radial-gradient(circle at top right, rgba(84, 208, 255, 0.14), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.84), rgba(236, 244, 252, 0.88));
+        box-shadow: 0 18px 36px rgba(37, 78, 122, 0.08);
+        color: #1d3650;
+    }
+
+    .file-config-kicker {
+        color: #475569;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .file-config-title {
+        margin: 0.2rem 0 0;
+        color: #1d3650;
+        font-size: 1.45rem;
+        font-weight: 800;
+    }
+
+    .file-config-desc {
+        max-width: 54ch;
+        margin: 0.35rem 0 0;
+        color: #617a93;
+        font-size: 0.82rem;
+        line-height: 1.45;
+    }
+
+    .file-config-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin-top: 0.75rem;
+    }
+
+    .file-config-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 0.2rem 0.5rem;
+        border-radius: 999px;
+        background: rgba(236, 243, 250, 0.9);
+        color: #617a93;
+        font-size: 0.72rem;
+        font-weight: 700;
+    }
+
+    .file-config-chip::before {
+        content: "";
+        width: 0.42rem;
+        height: 0.42rem;
+        border-radius: 999px;
+        background: currentColor;
+        opacity: 0.32;
+        flex-shrink: 0;
+    }
+
+    .file-config-chip.is-on {
+        background: rgba(16, 185, 129, 0.14);
+        color: #0f9f78;
+    }
+
+    .file-config-metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.8rem;
+        margin-top: 1rem;
+    }
+
+    .file-config-metric {
+        padding: 1rem 1.05rem;
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        border-radius: 0.8rem;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(241, 247, 252, 0.84));
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+    }
+
+    .file-config-metric-label {
+        margin-bottom: 0.35rem;
+        color: #69829a;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .file-config-metric-value {
+        color: #17314c;
+        font-size: 1.55rem;
+        line-height: 1;
+        font-weight: 800;
+    }
+
+    .file-config-metric-note {
+        margin-top: 0.38rem;
+        color: #617a93;
+        font-size: 0.8rem;
+        line-height: 1.45;
+    }
+
+    .file-config-nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .file-config-nav .btn {
+        min-width: 118px;
+        border-width: 1.5px;
+        border-radius: 0.8rem;
+        font-weight: 800;
+        box-shadow: 0 12px 22px rgba(37, 78, 122, 0.12);
+    }
+
+    .file-global-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.25rem 0 0.35rem;
+    }
+
+    .file-global-kicker {
+        color: #64748b;
+        font-size: 0.76rem;
+        font-weight: 800;
+    }
+
+    .file-global-title {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        margin: 0.2rem 0 0;
+        color: #0f172a;
+        font-size: 1.45rem;
+        font-weight: 800;
+    }
+
+    .file-global-title i {
+        color: #475569;
+    }
+
+    .file-global-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.4fr) minmax(280px, 0.8fr);
+        gap: 0.9rem;
+        align-items: start;
+    }
+
+    .file-global-card {
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.5rem;
+        background: rgba(255, 255, 255, 0.74);
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+        overflow: hidden;
+    }
+
+    .file-global-card-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 1rem 1rem 0.75rem;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+
+    .file-global-card-title {
+        margin: 0;
+        color: #0f172a;
+        font-size: 1rem;
+        font-weight: 800;
+    }
+
+    .file-global-card-desc {
+        margin: 0.25rem 0 0;
+        color: #64748b;
+        font-size: 0.78rem;
+        line-height: 1.45;
+    }
+
+    .file-global-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2.3rem;
+        height: 2.3rem;
+        border-radius: 0.5rem;
+        background: rgba(71, 85, 105, 0.1);
+        color: #475569;
+        font-size: 1.05rem;
+        flex-shrink: 0;
+    }
+
+    .file-global-card-body {
+        padding: 1rem;
+    }
+
+    .file-global-info {
+        display: grid;
+        gap: 0.65rem;
+    }
+
+    .file-global-info-row {
+        padding: 0.75rem;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.5rem;
+        background: rgba(248, 250, 252, 0.82);
+    }
+
+    .file-global-info-label {
+        color: #64748b;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .file-global-info-value {
+        margin-top: 0.25rem;
+        color: #0f172a;
+        font-size: 0.86rem;
+        font-weight: 800;
+        overflow-wrap: anywhere;
+    }
+
+    .file-global-subcard {
+        padding: 0.85rem;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.5rem;
+        background: rgba(248, 250, 252, 0.82);
+    }
+
+    @media (max-width: 991.98px) {
+        .file-config-metrics,
+        .file-global-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    @media (max-width: 575.98px) {
+        .file-global-head {
+            flex-direction: column;
+        }
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+{% set tasks = config.get('file_monitoring_tasks', []) %}
+{% set risk = config.get('download_risk_control', {}) %}
+{% set queue_alert = config.get('download_queue_alert', {}) %}
+{% set stats = namespace(second_transfer_count=0, move_like_count=0) %}
+{% for task in tasks %}
+    {% if task.get('enable_second_transfer', True) %}
+        {% set stats.second_transfer_count = stats.second_transfer_count + 1 %}
+    {% endif %}
+    {% if task.get('action') in ['move', 'copy_and_delete'] %}
+        {% set stats.move_like_count = stats.move_like_count + 1 %}
+    {% endif %}
+{% endfor %}
+
+<div class="file-global-page">
+    <div class="file-config-topbar">
+        <div class="p-3">
+            <div class="file-config-kicker">文件同步</div>
+            <h3 class="file-config-title"><i class="bi bi-folder-fill me-2"></i>文件同步配置中心</h3>
+            <p class="file-config-desc">把任务列表、全局设置和日志拆成独立入口，但保留同一组文件同步管理导航。</p>
+            <div class="file-config-chip-row">
+                <span class="file-config-chip {% if risk.get('enabled', True) %}is-on{% endif %}">风控</span>
+                <span class="file-config-chip {% if queue_alert.get('enabled', False) %}is-on{% endif %}">队列告警</span>
+                <span class="file-config-chip {% if config.get('115_cookie') or config.get('web_115_cookie') %}is-on{% endif %}">115 凭证</span>
+                <span class="file-config-chip {% if config.get('debug_mode', False) %}is-on{% endif %}">DEBUG</span>
+            </div>
+            <div class="file-config-metrics">
+                <div class="file-config-metric">
+                    <div class="file-config-metric-label">任务总数</div>
+                    <div class="file-config-metric-value">{{ tasks | length }}</div>
+                    <div class="file-config-metric-note">当前已经启用和维护中的目录同步任务数量。</div>
+                </div>
+                <div class="file-config-metric">
+                    <div class="file-config-metric-label">秒传任务</div>
+                    <div class="file-config-metric-value">{{ stats.second_transfer_count }}</div>
+                    <div class="file-config-metric-note">启用了秒传能力的任务数。</div>
+                </div>
+                <div class="file-config-metric">
+                    <div class="file-config-metric-label">移动类任务</div>
+                    <div class="file-config-metric-value">{{ stats.move_like_count }}</div>
+                    <div class="file-config-metric-note">包含移动和复制后删源的任务。</div>
+                </div>
+                <div class="file-config-metric">
+                    <div class="file-config-metric-label">累计拦截</div>
+                    <div class="file-config-metric-value">{{ (download_risk_stats or {}).get('blocked_total', 0) }}</div>
+                    <div class="file-config-metric-note">下载风控最近累计拦截次数。</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="file-config-nav">
+        <a href="{{ url_for('manage_file_config') }}#section-editor" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle me-1"></i>新增任务</a>
+        <a href="{{ url_for('file_global_config') }}" class="btn btn-primary btn-sm"><i class="bi bi-sliders me-1"></i>全局</a>
+        <a href="{{ url_for('file_monitor_log') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-text me-1"></i>日志</a>
+    </div>
+
+    <div class="file-global-head">
+        <div>
+            <div class="file-global-kicker">运行设置</div>
+            <h2 class="file-global-title"><i class="bi bi-sliders"></i>浏览与追踪</h2>
+        </div>
+    </div>
+
+    <div class="file-global-grid">
+        <div class="file-global-card">
+            <div class="file-global-card-head">
+                <div>
+                    <h3 class="file-global-card-title">浏览与追踪设置</h3>
+                    <p class="file-global-card-desc">维护文件浏览范围、媒体追踪日志和同步并行数。</p>
+                </div>
+                <span class="file-global-icon"><i class="bi bi-shield-lock"></i></span>
+            </div>
+            <div class="file-global-card-body">
+                <form action="{{ url_for('file_global_config') }}" method="post" class="row g-3">
+                    <input type="hidden" name="action" value="update_global">
+
+                    <div class="col-12">
+                        <label for="allowed_browse_path" class="form-label small">允许浏览的根目录</label>
+                        <div class="input-group input-group-sm">
+                            <input type="text" id="allowed_browse_path" name="allowed_browse_path"
+                                class="form-control" value="{{ config.allowed_browse_path }}" required>
+                            <button class="btn btn-outline-secondary" type="button"
+                                onclick="openDirBrowser('allowed_browse_path')"><i class="bi bi-folder-check"></i></button>
+                        </div>
+                    </div>
+
+                    <div class="col-12">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="trace_media_detection" name="trace_media_detection"
+                                {% if config.get('trace_media_detection', False) %}checked{% endif %}>
+                            <label class="form-check-label small" for="trace_media_detection">
+                                <i class="bi bi-broadcast me-1"></i>媒体精确追踪日志（TRACE_*）
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="col-12">
+                        <label for="file_monitor_max_workers" class="form-label small">文件同步并行任务数</label>
+                        <input type="number" id="file_monitor_max_workers" name="file_monitor_max_workers"
+                            class="form-control form-control-sm" min="1" max="16"
+                            value="{{ config.get('file_monitor_max_workers', 1) }}">
+                    </div>
+
+                    <div class="col-12">
+                        <div class="file-global-subcard">
+                            <div class="small fw-bold text-dark mb-1">已合并的全局运行偏好</div>
+                            <div class="small text-muted">DEBUG 模式和主页概览统计窗口已统一放到首页顶部快捷控制。</div>
+                            <a href="{{ url_for('index') }}" class="btn btn-outline-secondary btn-sm mt-2">
+                                <i class="bi bi-speedometer2 me-1"></i>前往首页快捷控制
+                            </a>
+                        </div>
+                    </div>
+
+                    <div class="col-12">
+                        <button type="submit" class="btn btn-dark btn-sm w-100">保存浏览与追踪设置</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <div class="file-global-card">
+            <div class="file-global-card-head">
+                <div>
+                    <h3 class="file-global-card-title">运行快照</h3>
+                    <p class="file-global-card-desc">当前文件同步全局状态。</p>
+                </div>
+                <span class="file-global-icon"><i class="bi bi-activity"></i></span>
+            </div>
+            <div class="file-global-card-body">
+                <div class="file-global-info">
+                    <div class="file-global-info-row">
+                        <div class="file-global-info-label">根目录</div>
+                        <div class="file-global-info-value">{{ config.allowed_browse_path }}</div>
+                    </div>
+                    <div class="file-global-info-row">
+                        <div class="file-global-info-label">媒体追踪</div>
+                        <div class="file-global-info-value">{% if config.get('trace_media_detection', False) %}开启{% else %}关闭{% endif %}</div>
+                    </div>
+                    <div class="file-global-info-row">
+                        <div class="file-global-info-label">并行任务数</div>
+                        <div class="file-global-info-value">{{ config.get('file_monitor_max_workers', 1) }}</div>
+                    </div>
+                    <div class="file-global-info-row">
+                        <div class="file-global-info-label">风控拦截</div>
+                        <div class="file-global-info-value">{{ (download_risk_stats or {}).get('blocked_total', 0) }}</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="dirBrowserModal" tabindex="-1" aria-labelledby="dirBrowserModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="dirBrowserModalLabel">选择目录</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="dirTree" class="list-group"></div>
+            </div>
+            <div class="modal-footer">
+                <span id="selectedDirDisplay" class="me-auto">当前选择: 无</span>
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                <button type="button" class="btn btn-primary" id="selectDirBtn">选择</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    let currentInputId = '';
+    let currentBrowsePath = '';
+    let selectedDirectory = '';
+    let dirBrowserModalInstance;
+
+    const dirTree = document.getElementById('dirTree');
+    const selectedDirDisplay = document.getElementById('selectedDirDisplay');
+    const selectDirBtn = document.getElementById('selectDirBtn');
+
+    function appendDirectoryItem(label, iconClass, onClick) {
+        const item = document.createElement('a');
+        item.href = '#';
+        item.classList.add('list-group-item', 'list-group-item-action');
+        const icon = document.createElement('i');
+        icon.className = `${iconClass} me-2`;
+        item.appendChild(icon);
+        item.appendChild(document.createTextNode(label));
+        item.addEventListener('click', onClick);
+        return item;
+    }
+
+    function openDirBrowser(inputId) {
+        currentInputId = inputId;
+        const inputEl = document.getElementById(inputId);
+        currentBrowsePath = (inputEl && inputEl.value) || {{ config.allowed_browse_path | tojson | safe }};
+        loadDirectory(currentBrowsePath);
+        if (dirBrowserModalInstance) {
+            dirBrowserModalInstance.show();
+        }
+    }
+
+    async function loadDirectory(path) {
+        currentBrowsePath = path;
+        selectedDirectory = path;
+
+        if (selectedDirDisplay) {
+            selectedDirDisplay.textContent = `当前选择: ${selectedDirectory}`;
+        }
+        if (dirTree) {
+            dirTree.innerHTML = '<div class="text-center p-3">加载中...</div>';
+        }
+
+        try {
+            const response = await fetch('/api/browse_dir', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ path: path })
+            });
+            const data = await response.json();
+
+            if (!dirTree) return;
+            if (!response.ok) {
+                dirTree.innerHTML = '';
+                const alert = document.createElement('div');
+                alert.className = 'alert alert-danger';
+                alert.textContent = data.error || '加载目录失败';
+                dirTree.appendChild(alert);
+                return;
+            }
+
+            dirTree.innerHTML = '';
+
+            const currentPathItem = appendDirectoryItem(`(当前目录) ${path}`, 'bi bi-folder-check', (event) => {
+                event.preventDefault();
+                selectedDirectory = path;
+                if (selectedDirDisplay) {
+                    selectedDirDisplay.textContent = `当前选择: ${selectedDirectory}`;
+                }
+                dirTree.querySelectorAll('.list-group-item').forEach(item => item.classList.remove('active'));
+                currentPathItem.classList.add('active');
+            });
+            currentPathItem.classList.add('active');
+            dirTree.appendChild(currentPathItem);
+
+            const separator = path.includes('/') ? '/' : '\\';
+            const lastSlashIndex = path.lastIndexOf(separator);
+            let parentPath = '';
+
+            if (lastSlashIndex === 0) {
+                parentPath = separator;
+            } else if (lastSlashIndex > 0) {
+                parentPath = path.substring(0, lastSlashIndex);
+            }
+
+            if (path !== separator && parentPath) {
+                const parentPathItem = appendDirectoryItem('.. (上级目录)', 'bi bi-folder-symlink', (event) => {
+                    event.preventDefault();
+                    loadDirectory(parentPath);
+                });
+                dirTree.appendChild(parentPathItem);
+            }
+
+            (data.items || []).forEach(item => {
+                if (item.type !== 'dir') return;
+                const listItem = appendDirectoryItem(item.name, 'bi bi-folder-fill', (event) => {
+                    event.preventDefault();
+                    loadDirectory(item.path);
+                });
+                listItem.addEventListener('dblclick', (event) => {
+                    event.preventDefault();
+                    selectedDirectory = item.path;
+                    if (selectDirBtn) {
+                        selectDirBtn.click();
+                    }
+                });
+                dirTree.appendChild(listItem);
+            });
+        } catch (error) {
+            if (dirTree) {
+                dirTree.innerHTML = '';
+                const alert = document.createElement('div');
+                alert.className = 'alert alert-danger';
+                alert.textContent = `请求错误: ${error.message}`;
+                dirTree.appendChild(alert);
+            }
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const dirBrowserModalEl = document.getElementById('dirBrowserModal');
+        if (dirBrowserModalEl) {
+            dirBrowserModalInstance = new bootstrap.Modal(dirBrowserModalEl);
+        }
+        if (selectDirBtn) {
+            selectDirBtn.addEventListener('click', () => {
+                if (!selectedDirectory) {
+                    alert('请选择一个目录。');
+                    return;
+                }
+                const targetInput = document.getElementById(currentInputId);
+                if (targetInput) {
+                    targetInput.value = selectedDirectory;
+                }
+                if (dirBrowserModalInstance) {
+                    dirBrowserModalInstance.hide();
+                }
+            });
+        }
+    });
+</script>
+{% endblock %}

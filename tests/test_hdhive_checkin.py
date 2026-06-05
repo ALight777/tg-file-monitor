@@ -1,6 +1,10 @@
+import base64
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import app.app as app_module
 from app.app import (
     _HDHIVE_CHECKIN_ENDPOINT_404_MESSAGE,
     _extract_hdhive_checkin_action_ids_from_js,
@@ -145,6 +149,32 @@ class HDHiveCheckinTestCase(unittest.TestCase):
         self.assertEqual(points, 66)
         self.assertEqual(call_paths, ["/", "/manager"])
 
+    def test_server_action_reports_slider_captcha_challenge(self):
+        challenge_payload = {
+            "error": {
+                "success": False,
+                "data": {
+                    "challenge_ticket": "ticket",
+                    "challenge_type": "slider_captcha",
+                    "challenge_action": "checkin",
+                    "challenge_reason": "当前操作需要完成验证码验证后继续",
+                },
+                "message": "当前环境需要完成验证码验证",
+                "description": "当前操作需要完成验证码验证后继续",
+                "code": "400401",
+            }
+        }
+        with patch("app.app._refresh_hdhive_checkin_action_id_if_needed", return_value="action"), \
+             patch("app.app._get_hdhive_home_router_state_tree_json", return_value="[]"), \
+             patch("app.app._hdhive_next_action_call_sync", return_value=(challenge_payload, 200, "1:{}")), \
+             patch("app.app._hdhive_fetch_points", return_value=335):
+            ok, msg, points = _hdhive_do_checkin_via_server_action("https://hdhive.com", "foo=bar", "normal")
+
+        self.assertFalse(ok)
+        self.assertIn("人机验证", msg)
+        self.assertIn("slider_captcha", msg)
+        self.assertIsNone(points)
+
     def test_legacy_checkin_404_returns_informative_message(self):
         with patch("app.app._hdhive_do_checkin_via_server_action", return_value=(False, "签到响应异常", None)), \
              patch("app.app._hdhive_request_json", side_effect=[(None, "404 Not Found", 404)] * 6), \
@@ -154,6 +184,57 @@ class HDHiveCheckinTestCase(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(msg, _HDHIVE_CHECKIN_ENDPOINT_404_MESSAGE)
         self.assertIsNone(points)
+
+    def test_checkin_rejects_expired_cookie_before_network(self):
+        payload = base64.urlsafe_b64encode(json.dumps({"exp": 100}).encode()).decode().rstrip("=")
+        expired_token = f"header.{payload}.sig"
+
+        with patch("app.app._hdhive_do_checkin_via_server_action") as server_action:
+            ok, msg, points = _hdhive_do_checkin("https://hdhive.com", f"token={expired_token}", "normal", {})
+
+        self.assertFalse(ok)
+        self.assertIn("token 已过期", msg)
+        self.assertIsNone(points)
+        server_action.assert_not_called()
+
+    def test_run_hdhive_checkin_uses_cookie_signin(self):
+        config = {
+            "hdhive_base_url": "https://hdhive.com",
+            "hdhive_cookie": "token=legacy",
+            "hdhive_open_api_key": "app-secret",
+            "hdhive_checkin": {
+                "enabled": True,
+                "mode": "normal",
+                "schedule_time": "09:00",
+                "run_on_start": True,
+                "notify_user_ids": "",
+            },
+        }
+        with patch("app.app._hdhive_do_checkin", return_value=(True, "签到成功", 335)) as cookie_checkin, \
+             patch("app.app._hdhive_open_api_request") as open_api_request, \
+             patch("app.app._append_hdhive_checkin_log"), \
+             patch("app.app._set_hdhive_checkin_state") as state_mock:
+            app_module._run_hdhive_checkin(config, reason="手动签到", force=True, notify=False)
+
+        cookie_checkin.assert_called_once_with(
+            "https://hdhive.com",
+            "token=legacy",
+            "normal",
+            config["hdhive_checkin"],
+        )
+        open_api_request.assert_not_called()
+        self.assertEqual(state_mock.call_args.kwargs["last_status"], "ok")
+        self.assertEqual(state_mock.call_args.kwargs["last_message"], "签到成功 (手动签到)")
+        self.assertEqual(state_mock.call_args.kwargs["last_points"], 335)
+
+    def test_extension_config_describes_cookie_checkin_without_legacy_path_fields(self):
+        template_path = Path(__file__).resolve().parents[1] / "app" / "templates" / "extension_config.html"
+        html = template_path.read_text(encoding="utf-8")
+
+        self.assertNotIn("hdhive_checkin_normal_path", html)
+        self.assertNotIn("hdhive_checkin_gamble_path", html)
+        self.assertNotIn("write scope", html)
+        self.assertIn("签到使用已保存的 HDHive Cookie", html)
 
     def test_cookie_test_classifies_network_failure_as_site_error(self):
         with patch("app.app._requests_get", side_effect=TimeoutError("boom")), \
@@ -187,6 +268,18 @@ class HDHiveCheckinTestCase(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result["status"], "invalid")
         self.assertIn("已失效", result["message"])
+
+    def test_cookie_test_rejects_expired_jwt_before_page_points(self):
+        payload = base64.urlsafe_b64encode(json.dumps({"exp": 100}).encode()).decode().rstrip("=")
+        expired_token = f"header.{payload}.sig"
+
+        with patch("app.app._requests_get") as request_mock:
+            result = _test_hdhive_cookie("https://hdhive.com", f"token={expired_token}")
+
+        self.assertFalse(result["success"])
+        self.assertEqual(result["status"], "invalid")
+        self.assertIn("token 已过期", result["message"])
+        request_mock.assert_not_called()
 
     def test_cookie_test_returns_refreshed_cookie_only_after_valid_response(self):
         response = self._FakeResp(

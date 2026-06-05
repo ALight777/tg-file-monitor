@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.48-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.6-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.48`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.11`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.48
+y1nf0x/tg-file-monitor:0.7.11
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -109,7 +109,7 @@ xxxx-yyyy cid=123456
 ```
 
 说明：
-- 若链接包含多个项目，Bot 会列出清单，回复序号或发送 `all/全部`
+- 若链接包含多个项目，Bot 会自动全部转存
 - 支持隐藏链接/文字链接、网页预览链接、带图片的消息
 - 仅私聊生效（群里不处理）
 
@@ -133,7 +133,7 @@ https://www.guangyapan.com/s/xxxx gypath=影视/电视剧/国产剧
 ```
 
 说明：
-- 交互逻辑与 115 转存一致：多项目分享会提示回复序号或发送 `all/全部`
+- 交互逻辑与 115 转存一致：多项目分享会自动全部转存
 - `cid=目录ID` 与 `gy=目录ID` 都可临时覆盖默认目标目录
 - 找不到目录 ID 时可用 `gypath=目录/子目录`，Bot 会逐级解析到真实目录 ID
 - 仅私聊生效（群里不处理）
@@ -448,7 +448,89 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.48 (2026-05-06) - 当前版本
+### v0.7.11 (2026-06-05) - Current Version
+- ✅ 115 share transfers now run with process-level isolation and hard API timeouts, preventing stuck p115client calls from requiring a container restart
+- ✅ Timed-out or failed 115 transfers now discard the cached client so the next request starts with a clean login/session state
+
+### v0.7.10 (2026-06-05)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.10` and updated `latest`
+- ✅ Manual self-service imports now resolve HDHive resource pages through the same Cookie resolver used by Telegram subscription conversion before importing 115 links
+- ✅ This self-service resolver path isolates HDHive OpenAPI/Relay/Symedia bridge settings so it does not loop back into the broken relay path before resolving
+
+### v0.7.6 (2026-06-04)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.6` and updated `latest`
+- ✅ Fixed manual import for Symedia HDHive resource pages when `share/resolve` is unavailable: it no longer falls back to Cookie parsing or misreports missing official OpenAPI, and continues through Symedia relay resolve
+- ✅ Symedia relay resolve now falls back to server-side HDHive OpenAPI relay/OAuth unlock when the legacy share resolver is unavailable
+- ✅ Resources without a separate slug now derive it from the HDHive resource URL before resolving and importing
+
+### v0.6.90 (2026-05-30)
+- ✅ Fixed file sync overwrite mode on CloudNAS/network mounts where stale target reads could falsely report size mismatches; overwrite now uses temp-file replacement plus short delete-before-verify retries
+- ✅ When mid-copy 115 checks are enabled, duplicate strategy `skip` now correctly keeps the source file and avoids overwriting the target
+
+### v0.6.89 (2026-05-30)
+- ✅ Added a transfer log table with movie title, transfer link, source, target CID, status, search, filters, pagination, and export
+
+### v0.6.83 (2026-05-26)
+- ✅ File sync adds recursive incremental mode for `Douyin Live/streamer/recording files`, reuses existing streamer folders in the target, and only moves/deletes synced files
+
+### v0.6.82 (2026-05-25)
+- ✅ File sync tasks now support extension allowlists, recording auto-archive by timestamp prefix, and configurable parallel sync workers
+
+### v0.6.81 (2026-05-23)
+- ✅ Bot share transfers now automatically save every item from multi-item 115/Guangya shares instead of asking for an index or `all/全部`
+
+### v0.6.80 (2026-05-22)
+- ✅ Added an HDHive Open API relay: this instance can run OAuth authorization, store user tokens, and proxy resource queries/unlocks through a Bearer relay token
+- ✅ Self-service Open API mode can use an external relay, so every instance no longer needs to store the HDHive app secret and user OAuth tokens locally
+
+### v0.6.79 (2026-05-22)
+- ✅ Emby role localization now records final AI request failures in a retryable failure list with title, item ID, error, and failure count
+- ✅ The role localization page can retry or clear the failure list, and successful retries remove resolved items automatically
+
+### v0.6.78 (2026-05-21)
+- ✅ Fixed Docker/Gunicorn startup so the Emby role-localization auto scheduler is started with the worker and new library items are checked on schedule
+- ✅ Worker shutdown now also stops the Emby gap-fill and role-localization schedulers, completing background task lifecycle cleanup
+
+### v0.6.77 (2026-05-21)
+- ✅ Bot now converts incoming Telegram GIF animations into real downloadable `.gif` files instead of falling through to the Cookies-file prompt
+- ✅ Supports Telegram's common `video/mp4 + Animated` GIF carrier and reuses FFmpeg to generate downloadable GIF output
+
+### v0.6.76 (2026-05-21)
+- ✅ Fixed an Emby delete logging field collision that raised `_emby_manage_log_line()` TypeError before the delete request could reach Emby
+- ✅ Added regression coverage for the delete action logging path so the `action` field cannot collide again
+
+### v0.6.75 (2026-05-21)
+- ✅ Emby multi-version delete exceptions now return JSON errors and are written to the management log, so the UI no longer only shows `HTTP 500 @ /emby`
+- ✅ Delete request handling now preserves a readable backend error snippet even when the response is not JSON
+
+### v0.6.74 (2026-05-21)
+- ✅ Aligned HDHive OpenAPI auth/error handling with the docs: missing OAuth token, expired token, and insufficient scope now produce clear diagnostics
+- ✅ Recognize official 429 cooldown codes and back off using `retry_after_seconds` / `Retry-After`; config text now clarifies that new business APIs require OAuth tokens
+
+### v0.6.73 (2026-05-21)
+- ✅ Compatible with the updated HDHive OpenAPI SDK: optional OAuth Access/Refresh Token config is supported, and `OPENAPI_REFRESH_REQUIRED` now refreshes once before retrying
+- ✅ Telegram monitor and self-service now share the updated OpenAPI token handling path; refreshed tokens are persisted back to config
+
+### v0.6.72 (2026-05-20)
+- ✅ In self-service `HDHive + PanSou` mode with Open API disabled, advanced interaction now returns HDHive Cookie-search candidates first and uses PanSou only as fallback
+- ✅ The PanSou enabled switch now uses strict boolean parsing too, so string `false` no longer routes requests into the wrong provider branch
+
+### v0.6.71 (2026-05-20)
+- ✅ Fixed Telegram monitor startup failure caused by a stray bare Chinese character in `log_message` (`NameError: name '我' is not defined`)
+
+### v0.6.70 (2026-05-20)
+- ✅ If self-service is still configured for PanSou while PanSou is disabled, it now falls back to HDHive so disabling Open API does not block HDHive search
+
+### v0.6.69 (2026-05-20)
+- ✅ Self-service advanced mode continues using HDHive Cookie search after Open API is disabled
+- ✅ HDHive Cookie-search candidates can be manually transferred through Cookie resolution without bypassing the Open API switch
+
+### v0.6.68 (2026-05-20)
+- ✅ Self-service Open API switch now strictly takes effect: string config values such as `false` are no longer treated as enabled
+- ✅ Advanced manual transfer now respects the self-service Open API switch and no longer calls HDHive Open API when disabled
+- ✅ PanSou-only resource mode no longer displays an Open API service label, avoiding misleading status text
+
+### v0.6.48 (2026-05-06)
 - ✅ Guangya 401/403 responses now show a clear token-expired message instead of being reported as folder-path parsing failures
 - ✅ When a Refresh Token is configured, Guangya Access Token is refreshed automatically and persisted back to config
 

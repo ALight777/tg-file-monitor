@@ -1,5 +1,6 @@
 import unittest
 import asyncio
+import os
 import requests
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -36,6 +37,96 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
     def test_guangya_url_is_classified_before_generic_downloader(self):
         self.assertTrue(bot_monitor._is_guangya_url("https://www.guangyapan.com/s/1898927247726780509_aeWVVxu726g3waa-"))
         self.assertFalse(bot_monitor._is_guangya_url("https://example.com/s/1898927247726780509_aeWVVxu726g3waa-"))
+
+    def test_guangya_share_link_is_detected_from_inline_button(self):
+        share_url = "https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM"
+        msg = SimpleNamespace(
+            message="牧神记 (2024)\n点击底部按钮获取资源",
+            entities=[],
+            media=None,
+            reply_markup=SimpleNamespace(rows=[
+                SimpleNamespace(buttons=[
+                    SimpleNamespace(text="点击获取光鸭云盘资源", url=share_url)
+                ])
+            ]),
+        )
+
+        self.assertEqual(bot_monitor._extract_guangya_share_link_from_message(msg), share_url)
+
+    def test_telegram_gif_document_detection(self):
+        animated_attr = type("DocumentAttributeAnimated", (), {})()
+
+        self.assertTrue(bot_monitor._is_telegram_gif_document(
+            SimpleNamespace(mime_type="video/mp4", attributes=[animated_attr])
+        ))
+        self.assertTrue(bot_monitor._is_telegram_gif_document(
+            SimpleNamespace(mime_type="image/gif", attributes=[])
+        ))
+        self.assertTrue(bot_monitor._is_telegram_gif_document(
+            SimpleNamespace(mime_type="application/octet-stream", attributes=[SimpleNamespace(file_name="clip.gif")])
+        ))
+        self.assertFalse(bot_monitor._is_telegram_gif_document(
+            SimpleNamespace(mime_type="video/mp4", attributes=[])
+        ))
+
+    def test_telegram_gif_handler_sends_downloadable_gif_document(self):
+        animated_attr = type("DocumentAttributeAnimated", (), {})()
+        document = SimpleNamespace(mime_type="video/mp4", attributes=[animated_attr])
+        media = SimpleNamespace(document=document)
+
+        class FakeStatus:
+            def __init__(self):
+                self.edits = []
+
+            async def edit(self, text):
+                self.edits.append(text)
+
+        class FakeEvent:
+            sender_id = 42
+            chat_id = 99
+
+            def __init__(self):
+                self.status = FakeStatus()
+                self.message = SimpleNamespace(media=media, gif=True)
+
+            async def reply(self, text):
+                self.reply_text = text
+                return self.status
+
+        class FakeClient:
+            def __init__(self):
+                self.sent = []
+
+            async def download_media(self, media_obj, file):
+                with open(file, "wb") as f:
+                    f.write(b"fake mp4")
+                return file
+
+            async def send_file(self, chat_id, path, caption=None, force_document=False):
+                self.sent.append({
+                    "chat_id": chat_id,
+                    "path": path,
+                    "exists": os.path.exists(path),
+                    "caption": caption,
+                    "force_document": force_document,
+                })
+
+        def fake_convert(input_path, output_path):
+            with open(output_path, "wb") as f:
+                f.write(b"GIF89a")
+
+        event = FakeEvent()
+        client = FakeClient()
+        with patch.object(bot_monitor, "_convert_telegram_emoji_to_gif", side_effect=fake_convert):
+            handled = asyncio.run(bot_monitor._handle_telegram_gif_to_gif_file_request(client, event))
+
+        self.assertTrue(handled)
+        self.assertEqual(len(client.sent), 1)
+        self.assertTrue(client.sent[0]["exists"])
+        self.assertTrue(client.sent[0]["force_document"])
+        self.assertEqual(client.sent[0]["caption"], "telegram_gif.gif")
+        self.assertTrue(event.status.edits)
+        self.assertIn("已生成 GIF 动图文件", event.status.edits[-1])
 
     def test_guangya_target_cid_accepts_dedicated_or_cid_alias(self):
         config = {"guangya_target_cid": "default"}
@@ -207,6 +298,92 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
             "/userres/v1/restore_share",
             {"accessToken": "access", "fileIds": ["file-2"], "parentId": "target"},
         )
+
+    def test_115_share_auto_all_retries_all_items_when_selection_is_returned(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def receive_share_link(self, link, **kwargs):
+                self.calls.append({"link": link, "kwargs": dict(kwargs)})
+                if len(self.calls) == 1:
+                    return {
+                        "success": False,
+                        "need_select": True,
+                        "items": [
+                            {"id": "file-1", "name": "A.mkv"},
+                            {"id": "file-2", "name": "B.mkv"},
+                        ],
+                    }
+                return {"success": True, "file_ids": kwargs.get("file_ids")}
+
+        client = FakeClient()
+        result = asyncio.run(bot_monitor._receive_115_share_link_auto_all(
+            client,
+            {"115_transfer_timeout_seconds": 20},
+            "https://115.com/s/share?password=abcd",
+            target_cid="target",
+        ))
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(len(client.calls), 2)
+        self.assertTrue(client.calls[0]["kwargs"].get("accept_all"))
+        self.assertEqual(client.calls[0]["kwargs"].get("api_timeout_seconds"), 10)
+        self.assertEqual(client.calls[1]["kwargs"].get("file_ids"), ["file-1", "file-2"])
+        self.assertFalse(client.calls[1]["kwargs"].get("accept_all"))
+        self.assertEqual(client.calls[1]["kwargs"].get("api_timeout_seconds"), 10)
+
+    def test_115_transfer_timeout_keeps_short_default_and_clamps_config(self):
+        self.assertEqual(bot_monitor._get_115_transfer_timeout({}), 90)
+        self.assertEqual(bot_monitor._get_115_transfer_timeout({"115_transfer_timeout_seconds": 1200}), 300)
+        self.assertEqual(bot_monitor._get_115_share_api_timeout({}, 90), 30)
+
+    def test_115_timeout_result_resets_cached_client(self):
+        class FakeClient:
+            def receive_share_link(self, link, **kwargs):
+                return {
+                    "success": False,
+                    "message": "转存接口超时（10秒）",
+                    "error": "SHARE_RECEIVE_TIMEOUT",
+                }
+
+        client = FakeClient()
+        previous_client = bot_monitor.CLIENT_115
+        previous_cookie = bot_monitor.CLIENT_115_COOKIE
+        bot_monitor.CLIENT_115 = client
+        bot_monitor.CLIENT_115_COOKIE = "cookie"
+        try:
+            result = asyncio.run(bot_monitor._receive_115_share_link_with_timeout(
+                client,
+                {"115_transfer_timeout_seconds": 20, "115_transfer_process_isolation": "0"},
+                "https://115.com/s/share?password=abcd",
+                target_cid="target",
+            ))
+        finally:
+            cached_after = bot_monitor.CLIENT_115
+            cookie_after = bot_monitor.CLIENT_115_COOKIE
+            bot_monitor.CLIENT_115 = previous_client
+            bot_monitor.CLIENT_115_COOKIE = previous_cookie
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "SHARE_RECEIVE_TIMEOUT")
+        self.assertIsNone(cached_after)
+        self.assertIsNone(cookie_after)
+
+    def test_115_real_client_uses_process_isolation_when_fork_is_available(self):
+        if not bot_monitor.Client115:
+            self.skipTest("Client115 unavailable")
+
+        client = bot_monitor.Client115(cookie="UID=1")
+        with patch.object(bot_monitor.multiprocessing, "get_all_start_methods", return_value=["fork"]):
+            self.assertTrue(bot_monitor._should_process_isolate_115_share(
+                client,
+                {"115_cookie": "UID=1"},
+            ))
+            self.assertFalse(bot_monitor._should_process_isolate_115_share(
+                client,
+                {"115_cookie": "UID=1", "115_transfer_process_isolation": "0"},
+            ))
 
     def test_bare_115_share_code_is_still_supported(self):
         text = "115分享码 abcdefgh-ijkl"

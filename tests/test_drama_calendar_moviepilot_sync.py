@@ -1,6 +1,10 @@
+import json
+import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from scripts import update_drama_calendar_env as drama_env
 from scripts.update_drama_calendar_env import (
     _collect_added_titles,
     _guard_moviepilot_tv_subscription_states,
@@ -281,6 +285,63 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         second_put = mock_put.call_args_list[1]
         self.assertEqual(first_put.kwargs.get("params"), {"token": "abc123", "state": "P"})
         self.assertEqual(second_put.kwargs.get("params"), {"token": "abc123", "state": "R"})
+
+    def test_tv_filters_append_prunes_existing_finished_before_moviepilot_sync(self):
+        with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as tmp:
+            json.dump(
+                {
+                    "global": {"whitelist": [], "blacklist": []},
+                    "drama": {"whitelist": ["^(?=.*钟馗).*$"]},
+                    "channels": {},
+                },
+                tmp,
+                ensure_ascii=False,
+            )
+            tmp.flush()
+
+            def fake_prune(titles, **_kwargs):
+                kept = [title for title in titles if title != "钟馗"]
+                removed = [(title, 5056) for title in titles if title == "钟馗"]
+                return kept, removed, False
+
+            argv = [
+                "update_drama_calendar_env.py",
+                "--source",
+                "douban",
+                "--tv-filters-file",
+                tmp.name,
+                "--append",
+                "--remove-finished-after-days",
+                "0",
+                "--tmdb-api-key",
+                "tmdb-key",
+                "--moviepilot-sync",
+                "--moviepilot-url",
+                "http://moviepilot",
+                "--moviepilot-token",
+                "token",
+            ]
+
+            with patch.object(sys, "argv", argv), \
+                 patch.object(drama_env, "fetch_douban_collection_titles", return_value=["新剧"]), \
+                 patch.object(drama_env, "_remove_finished_titles_by_tmdb", side_effect=fake_prune), \
+                 patch.object(drama_env, "_sync_moviepilot_subscriptions", return_value={"skipped": True, "message": "ok"}) as sync_mock, \
+                 patch.object(drama_env, "_remove_moviepilot_subscriptions_by_titles", return_value={"skipped": True, "message": "ok"}) as remove_mock, \
+                 patch.object(drama_env, "_guard_moviepilot_tv_subscription_states", return_value={"skipped": True, "message": "ok"}) as guard_mock:
+                exit_code = drama_env.main()
+
+            self.assertEqual(exit_code, 0)
+            tmp.seek(0)
+            data = json.load(tmp)
+            whitelist = data.get("drama", {}).get("whitelist", [])
+            self.assertEqual(whitelist, ["^(?=.*新剧).*$"])
+
+            sync_titles = list(sync_mock.call_args.args[0])
+            remove_titles = list(remove_mock.call_args.args[0])
+            guard_titles = list(guard_mock.call_args.args[0])
+            self.assertEqual(sync_titles, ["新剧"])
+            self.assertEqual(remove_titles, ["钟馗"])
+            self.assertEqual(guard_titles, ["新剧"])
 
 
 if __name__ == "__main__":

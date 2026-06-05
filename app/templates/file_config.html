@@ -142,6 +142,10 @@
         box-shadow: 0 12px 22px rgba(0, 0, 0, 0.22);
     }
 
+    .file-task-actions-row {
+        margin-bottom: 0.65rem;
+    }
+
     .file-chip-row {
         display: flex;
         flex-wrap: wrap;
@@ -722,13 +726,7 @@
                     <div class="file-topbar-copy">
                         <div class="file-kicker">文件同步</div>
                         <h2><i class="bi bi-folder-fill me-2"></i>文件同步配置中心</h2>
-                        <p>把任务列表留在当前页直接查看，运行偏好、115 和风控改成弹窗维护，让页面本身更适合日常巡视。</p>
-                    </div>
-                    <div class="file-quick-actions">
-                        <a href="#section-editor" class="btn btn-primary btn-sm" data-file-jump><i class="bi bi-plus-circle me-1"></i>新增任务</a>
-                        <a href="#section-global" class="btn btn-outline-secondary btn-sm" data-file-jump><i class="bi bi-sliders me-1"></i>全局</a>
-                        <a href="#section-storage" class="btn btn-outline-secondary btn-sm" data-file-jump><i class="bi bi-cloud me-1"></i>115</a>
-                        <a href="#section-risk" class="btn btn-outline-secondary btn-sm" data-file-jump><i class="bi bi-shield-check me-1"></i>风控</a>
+                        <p>把任务列表留在当前页直接查看，115 凭证与下载风控统一放到扩展配置里维护。</p>
                     </div>
                 </div>
 
@@ -783,15 +781,15 @@
                                 <span><i class="bi bi-pencil-square"></i>新增与编辑</span>
                                 <span class="badge bg-light text-dark">表单</span>
                             </a>
-                            <a href="#section-global" class="file-nav-link" data-file-nav>
+                            <a href="{{ url_for('file_global_config') }}" class="file-nav-link">
                                 <span><i class="bi bi-sliders"></i>浏览与追踪</span>
                                 <span class="badge bg-light text-dark">文件</span>
                             </a>
-                            <a href="#section-storage" class="file-nav-link" data-file-nav>
+                            <a href="{{ url_for('extension_config') }}#section-storage" class="file-nav-link">
                                 <span><i class="bi bi-cloud"></i>115 凭证</span>
                                 <span class="badge bg-light text-dark">{% if config.get('115_cookie') or config.get('web_115_cookie') %}已配{% else %}待配{% endif %}</span>
                             </a>
-                            <a href="#section-risk" class="file-nav-link" data-file-nav>
+                            <a href="{{ url_for('extension_config') }}#section-risk" class="file-nav-link">
                                 <span><i class="bi bi-shield-check"></i>下载风控</span>
                                 <span class="badge bg-light text-dark">{{ (download_risk_stats or {}).get('blocked_total', 0) }}</span>
                             </a>
@@ -802,6 +800,11 @@
 
             <div class="col-12">
                 <section class="file-section" id="section-tasks">
+                    <div class="file-quick-actions file-task-actions-row">
+                        <a href="#section-editor" class="btn btn-primary btn-sm" data-file-jump><i class="bi bi-plus-circle me-1"></i>新增任务</a>
+                        <a href="{{ url_for('file_global_config') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-sliders me-1"></i>全局</a>
+                        <a href="{{ url_for('file_monitor_log') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-text me-1"></i>日志</a>
+                    </div>
                     <div class="file-section-header compact">
                         <div>
                             <div class="file-section-label">目录任务</div>
@@ -826,23 +829,39 @@
                                                 <span class="file-task-destination"><i class="bi bi-arrow-right-short"></i>{{ task.destination_dir }}</span>
                                             </div>
 
-                                            <div class="file-task-source">
-                                                <i class="bi bi-box-arrow-in-right"></i>
-                                                <code>{{ task.source_dir }}</code>
-                                            </div>
+	                                            <div class="file-task-source">
+	                                                <i class="bi bi-box-arrow-in-right"></i>
+	                                                <code>{{ task.source_dir }}</code>
+	                                            </div>
 
-                                            <div class="file-task-meta">
-                                                <span><i class="bi bi-file-earmark-text me-1"></i>文件稳定 {{ task.stable_time }}s</span>
-                                                <span><i class="bi bi-folder2-open me-1"></i>目录稳定 {{ task.get('dir_stable_time', 30) }}s</span>
-                                                <span><i class="bi bi-files me-1"></i>重复处理 {{ task.get('handle_duplicate', 'skip') }}</span>
-                                                {% if task.get('target_cid') %}
-                                                <span><i class="bi bi-cloud me-1"></i>115 CID {{ task.get('target_cid') }}</span>
-                                                {% endif %}
-                                            </div>
+	                                            {% set extension_whitelist_value = task.get('extension_whitelist') or task.get('allowed_extensions') %}
+	                                            {% set extension_whitelist_label = '' %}
+	                                            {% if extension_whitelist_value is string %}
+	                                                {% set extension_whitelist_label = extension_whitelist_value %}
+	                                            {% elif extension_whitelist_value %}
+	                                                {% set extension_whitelist_label = extension_whitelist_value | join(', ') %}
+	                                            {% endif %}
+	                                            <div class="file-task-meta">
+	                                                <span><i class="bi bi-file-earmark-text me-1"></i>文件稳定 {{ task.stable_time }}s</span>
+	                                                <span><i class="bi bi-folder2-open me-1"></i>目录稳定 {{ task.get('dir_stable_time', 30) }}s</span>
+	                                                <span><i class="bi bi-files me-1"></i>重复处理 {{ task.get('handle_duplicate', 'skip') }}</span>
+	                                                {% if extension_whitelist_label %}
+	                                                <span><i class="bi bi-funnel me-1"></i>后缀 {{ extension_whitelist_label }}</span>
+	                                                {% endif %}
+	                                                {% if task.get('group_recordings_by_prefix', False) %}
+	                                                <span><i class="bi bi-collection-play me-1"></i>录播归档</span>
+	                                                {% endif %}
+	                                                {% if task.get('recursive_file_sync', False) or task.get('incremental_directory_sync', False) %}
+	                                                <span><i class="bi bi-folder-symlink me-1"></i>递归增量</span>
+	                                                {% endif %}
+	                                                {% if task.get('target_cid') %}
+	                                                <span><i class="bi bi-cloud me-1"></i>115 CID {{ task.get('target_cid') }}</span>
+	                                                {% endif %}
+	                                            </div>
 
-                                            <div class="file-task-tags">
-                                                <span class="file-task-tag">{% if task.get('enable_second_transfer', True) %}秒传已开{% else %}秒传已关{% endif %}</span>
-                                                <span class="file-task-tag">{% if task.get('enable_mid_copy_check', True) %}复制中复检{% else %}复制中不复检{% endif %}</span>
+	                                            <div class="file-task-tags">
+	                                                <span class="file-task-tag">{% if task.get('recursive_file_sync', False) or task.get('incremental_directory_sync', False) %}递归模式跳过秒传{% elif task.get('enable_second_transfer', True) %}秒传已开{% else %}秒传已关{% endif %}</span>
+	                                                <span class="file-task-tag">{% if task.get('enable_mid_copy_check', True) %}复制中复检{% else %}复制中不复检{% endif %}</span>
                                                 {% if task.get('delete_source_after_transfer', False) %}
                                                 <span class="file-task-tag"><i class="bi bi-exclamation-triangle"></i>秒传后删源</span>
                                                 {% endif %}
@@ -923,19 +942,48 @@
                                                 </select>
                                             </div>
 
-                                            <div class="col-md-6 mb-2">
-                                                <label for="handle_duplicate" class="form-label small">重复文件处理</label>
-                                                <select id="handle_duplicate" name="handle_duplicate" class="form-select form-select-sm">
-                                                    <option value="rename" selected>重命名 (filename (1).ext)</option>
-                                                    <option value="overwrite">覆盖</option>
-                                                    <option value="skip">跳过</option>
-                                                </select>
-                                            </div>
+	                                            <div class="col-md-6 mb-2">
+	                                                <label for="handle_duplicate" class="form-label small">重复文件处理</label>
+	                                                <select id="handle_duplicate" name="handle_duplicate" class="form-select form-select-sm">
+	                                                    <option value="rename" selected>重命名 (filename (1).ext)</option>
+	                                                    <option value="overwrite">覆盖</option>
+	                                                    <option value="skip">跳过</option>
+	                                                </select>
+	                                            </div>
 
-                                            <div class="col-md-6 mb-2">
-                                                <label for="stable_time" class="form-label small">文件稳定时间(秒)</label>
-                                                <input type="number" id="stable_time" name="stable_time"
-                                                    class="form-control form-control-sm" value="10" min="1">
+	                                            <div class="col-12 mb-2">
+	                                                <label for="extension_whitelist" class="form-label small">后缀名白名单</label>
+	                                                <input type="text" id="extension_whitelist" name="extension_whitelist"
+	                                                    class="form-control form-control-sm" placeholder="mkv, mp4, srt">
+	                                                <div class="form-text small">留空表示同步全部；支持逗号、空格或中文顿号分隔。</div>
+	                                            </div>
+
+		                                            <div class="col-12 mb-2">
+		                                                <div class="form-check form-switch">
+		                                                    <input class="form-check-input" type="checkbox" id="group_recordings_by_prefix"
+		                                                        name="group_recordings_by_prefix">
+	                                                    <label class="form-check-label small" for="group_recordings_by_prefix">
+	                                                        <i class="bi bi-collection-play me-1"></i>录播按前缀自动归档
+	                                                    </label>
+	                                                </div>
+		                                                <div class="form-text small">如 `七月演绎2026-05-25T16_05_03.mp4` 会同步到 `七月演绎/`。</div>
+		                                            </div>
+
+		                                            <div class="col-12 mb-2">
+		                                                <div class="form-check form-switch">
+		                                                    <input class="form-check-input" type="checkbox" id="recursive_file_sync"
+		                                                        name="recursive_file_sync">
+		                                                    <label class="form-check-label small" for="recursive_file_sync">
+		                                                        <i class="bi bi-folder-symlink me-1"></i>递归增量同步
+		                                                    </label>
+		                                                </div>
+		                                                <div class="form-text small">适合 `抖音直播/主播名/录播文件`，目标同名主播目录会被复用，只同步稳定后的文件。</div>
+		                                            </div>
+
+		                                            <div class="col-md-6 mb-2">
+		                                                <label for="stable_time" class="form-label small">文件稳定时间(秒)</label>
+	                                                <input type="number" id="stable_time" name="stable_time"
+	                                                    class="form-control form-control-sm" value="10" min="1">
                                             </div>
 
                                             <div class="col-md-6 mb-2">
@@ -1048,6 +1096,14 @@
                                         </div>
 
                                         <div class="col-12 mb-2">
+                                            <label for="file_monitor_max_workers" class="form-label small">文件同步并行任务数</label>
+                                            <input type="number" id="file_monitor_max_workers" name="file_monitor_max_workers"
+                                                class="form-control form-control-sm" min="1" max="16"
+                                                value="{{ config.get('file_monitor_max_workers', 1) }}">
+                                            <div class="form-text small">设为 2 或更高后，多个稳定文件或多个任务可同时同步。</div>
+                                        </div>
+
+                                        <div class="col-12 mb-2">
                                             <div class="file-subcard">
                                                 <div class="small fw-bold text-dark mb-1">已合并的全局运行偏好</div>
                                                 <div class="small text-muted">`DEBUG 模式` 和 `主页概览统计窗口` 已统一放到首页顶部快捷控制，避免和这里重复维护。</div>
@@ -1088,6 +1144,50 @@
                                                 placeholder="例如 0 或 123456789"
                                                 value="{{ config.get('115_target_cid', '') }}">
                                             <div class="form-text small">Bot 转存 115 分享链接时默认落到这个目录。</div>
+                                        </div>
+
+                                        <div class="col-12 mb-2">
+                                            <div class="file-subcard">
+                                                <div class="small fw-bold mb-2 text-dark">115 定时清理</div>
+
+                                                <div class="form-check form-switch">
+                                                    <input class="form-check-input" type="checkbox" id="auto_cleanup_115_enabled"
+                                                        name="auto_cleanup_115_enabled"
+                                                        {% if config.get('115_auto_cleanup_enabled', False) %}checked{% endif %}>
+                                                    <label class="form-check-label small" for="auto_cleanup_115_enabled">
+                                                        <i class="bi bi-clock-history me-1"></i>启用定时删除 115 目录文件
+                                                    </label>
+                                                </div>
+
+                                                <div class="row g-2 mt-2">
+                                                    <div class="col-md-7">
+                                                        <label for="auto_cleanup_115_cid" class="form-label small">清理目录 CID</label>
+                                                        <input type="text" id="auto_cleanup_115_cid" name="auto_cleanup_115_cid"
+                                                            class="form-control form-control-sm"
+                                                            placeholder="留空则使用上面的默认目标 CID"
+                                                            value="{{ config.get('115_auto_cleanup_cid', '') }}">
+                                                    </div>
+                                                    <div class="col-md-5">
+                                                        <label for="auto_cleanup_115_interval_minutes" class="form-label small">清理间隔(分钟)</label>
+                                                        <input type="number" id="auto_cleanup_115_interval_minutes" name="auto_cleanup_115_interval_minutes"
+                                                            class="form-control form-control-sm" min="1" max="43200"
+                                                            value="{{ config.get('115_auto_cleanup_interval_minutes', 1440) }}">
+                                                    </div>
+                                                </div>
+
+                                                <div class="form-check mt-2">
+                                                    <input class="form-check-input" type="checkbox" id="auto_cleanup_115_include_dirs"
+                                                        name="auto_cleanup_115_include_dirs"
+                                                        {% if config.get('115_auto_cleanup_include_dirs', False) %}checked{% endif %}>
+                                                    <label class="form-check-label small" for="auto_cleanup_115_include_dirs">
+                                                        同时删除子目录（默认仅删除文件）
+                                                    </label>
+                                                </div>
+
+                                                <div class="file-warning-note">
+                                                    <i class="bi bi-exclamation-triangle me-1"></i>高风险操作，建议先在空目录测试，避免误删。
+                                                </div>
+                                            </div>
                                         </div>
 
                                         <div class="col-12 mb-2">
@@ -1449,10 +1549,13 @@
         safeSetValue('dir_stable_time', '30');
         safeSetValue('target_cid', '');
         safeSetValue('handle_duplicate', 'rename');
+        safeSetValue('extension_whitelist', '');
         safeSetValue('mid_copy_check_interval', '30');
         safeSetValue('mid_copy_chunk_size_mb', '8');
         safeSetChecked('enable_second_transfer', true);
         safeSetChecked('enable_mid_copy_check', true);
+        safeSetChecked('group_recordings_by_prefix', false);
+        safeSetChecked('recursive_file_sync', false);
         safeSetChecked('delete_source_after_transfer', false);
 
         const btn = document.getElementById('add_file_task_btn');
@@ -1544,6 +1647,10 @@
         setValue('dir_stable_time', data.dir_stable_time || 30);
         setValue('target_cid', data.target_cid || '');
         setValue('handle_duplicate', data.handle_duplicate || 'rename');
+        const extensionWhitelist = Array.isArray(data.extension_whitelist)
+            ? data.extension_whitelist.join(', ')
+            : (data.extension_whitelist || data.allowed_extensions || '');
+        setValue('extension_whitelist', extensionWhitelist);
         setValue('mid_copy_check_interval', data.mid_copy_check_interval || 30);
         if (data.mid_copy_chunk_size) {
             setValue('mid_copy_chunk_size_mb', Math.max(1, Math.floor(data.mid_copy_chunk_size / (1024 * 1024))));
@@ -1552,6 +1659,8 @@
         }
         setChecked('enable_second_transfer', data.enable_second_transfer !== false);
         setChecked('enable_mid_copy_check', data.enable_mid_copy_check !== false);
+        setChecked('group_recordings_by_prefix', data.group_recordings_by_prefix === true);
+        setChecked('recursive_file_sync', data.recursive_file_sync === true || data.incremental_directory_sync === true);
         setChecked('delete_source_after_transfer', data.delete_source_after_transfer === true);
 
         const btn = document.getElementById('add_file_task_btn');
@@ -1700,6 +1809,10 @@
                 jumpToFileSection(link.getAttribute('href'));
             });
         });
+
+        if (window.location.hash && isFileEditorTarget(window.location.hash)) {
+            window.setTimeout(() => jumpToFileSection(window.location.hash), 80);
+        }
 
         if (fileNavLinks.length > 0) {
             const sections = fileNavLinks

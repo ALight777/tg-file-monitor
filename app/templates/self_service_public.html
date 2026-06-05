@@ -365,7 +365,7 @@
 
 {% block content %}
 {% set provider_label = 'PanSou' if resource_provider == 'pansou' else ('影巢 + PanSou' if resource_provider == 'all' else '影巢') %}
-{% set service_mode_label = provider_label ~ ' / ' ~ ('Open API' if use_open_api else 'Cookie 解析') %}
+{% set service_mode_label = provider_label if resource_provider == 'pansou' else (provider_label ~ ' / ' ~ ('Open API' if use_open_api else 'Cookie 解析')) %}
 {% set hdhive_ready = (use_open_api and has_open_api_key) or ((not use_open_api) and has_cookie) %}
 {% set service_ready = (pansou_ready if resource_provider == 'pansou' else (hdhive_ready and (pansou_ready if resource_provider == 'all' else true))) %}
 <div class="ssp-page">
@@ -423,7 +423,7 @@
                     {% if resource_provider in ['hdhive', 'all'] and use_open_api %}
                         {% if not has_open_api_key %}
                         <div class="alert alert-danger">
-                            <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive Open API Key，无法使用 API。
+                            <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive Open API Token、中转站或 Symedia 桥接，无法使用 API。
                         </div>
                         {% endif %}
                     {% elif resource_provider in ['hdhive', 'all'] %}

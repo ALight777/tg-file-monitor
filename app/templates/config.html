@@ -518,6 +518,10 @@
         box-shadow: 0 12px 22px rgba(0, 0, 0, 0.2);
     }
 
+    .settings-channel-actions {
+        margin-bottom: 0.65rem;
+    }
+
     .settings-chip-row {
         display: flex;
         flex-wrap: wrap;
@@ -1147,7 +1151,7 @@
     {% set summary.tv_filter_count = summary.tv_filter_count + 1 %}
     {% endif %}
     {% endfor %}
-    {% set hdhive_enabled = config.get('hdhive_cookie') or config.get('hdhive_open_api_key') %}
+    {% set hdhive_enabled = config.get('hdhive_cookie') or config.get('hdhive_open_api_key') or config.get('hdhive_open_api_relay_token') or config.get('hdhive_symedia_bridge_enabled') %}
     {% set bot_token_ready = config.get('bot', {}).get('token') %}
     <div class="settings-shell">
         <div class="card shadow-sm settings-topbar" id="section-overview">
@@ -1156,15 +1160,7 @@
                     <div class="settings-topbar-copy">
                         <div class="settings-kicker">集中管理</div>
                         <h3><i class="bi bi-gear-fill me-2"></i>Telegram 配置中心</h3>
-                        <p>把频道任务留在当前页直接管理，规则、扩展服务和凭证能力改成弹窗维护，避免在长页面里来回寻找。</p>
-                    </div>
-                    <div class="settings-quick-actions">
-                        <a href="#section-editor" class="btn btn-primary btn-sm" data-settings-jump><i class="bi bi-plus-circle me-1"></i>新增频道</a>
-                        <a href="#section-rules" class="btn btn-outline-secondary btn-sm" data-settings-jump><i class="bi bi-sliders me-1"></i>规则</a>
-                        <a href="#section-services" class="btn btn-outline-secondary btn-sm" data-settings-jump><i class="bi bi-grid me-1"></i>服务</a>
-                        <a href="{{ url_for('proxy_config') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-diagram-3 me-1"></i>代理设置</a>
-                        <a href="{{ url_for('drama_calendar_settings') }}#section-moviepilot" class="btn btn-outline-secondary btn-sm"><i class="bi bi-link-45deg me-1"></i>MoviePilot</a>
-                        <a href="#section-bot" class="btn btn-outline-secondary btn-sm" data-settings-jump><i class="bi bi-robot me-1"></i>Bot</a>
+                        <p>把频道任务留在当前页直接管理，扩展服务、Bot、代理和网盘风控统一放到扩展配置里维护。</p>
                     </div>
                 </div>
                 <div class="settings-summary-strip">
@@ -1194,6 +1190,11 @@
         <div class="row g-3 settings-layout">
             <div class="col-12">
                 <section class="settings-section" id="section-channels">
+                    <div class="settings-quick-actions settings-channel-actions">
+                        <a href="#section-editor" class="btn btn-primary btn-sm" data-settings-jump><i class="bi bi-plus-circle me-1"></i>新增频道</a>
+                        <a href="/config/rules" class="btn btn-outline-secondary btn-sm"><i class="bi bi-sliders me-1"></i>规则</a>
+                        <a href="{{ url_for('monitor_log') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-text me-1"></i>日志</a>
+                    </div>
                     <div class="settings-section-header compact">
                         <div>
                             <div class="settings-section-label">频道任务</div>
@@ -1561,72 +1562,6 @@
             </div>
 
             <div class="col-lg-5 d-none">
-                <details class="settings-fold settings-section d-none" id="section-rules">
-                    <summary class="settings-fold-summary">
-                    <div class="settings-section-header">
-                        <div>
-                            <div class="settings-section-label">规则中心</div>
-                            <h4>全局过滤与清理规则</h4>
-                        </div>
-                    </div>
-                    </summary>
-                <div class="card mb-3 shadow-sm">
-                    <div class="card-body p-2">
-                        <div class="accordion compact-accordion" id="tgRulesAccordion">
-                            <div class="accordion-item">
-                                <h2 class="accordion-header" id="filenameRulesHeading">
-                                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                        data-bs-target="#filenameRulesCollapse" aria-expanded="false"
-                                        aria-controls="filenameRulesCollapse">
-                                        <i class="bi bi-filter-square me-2"></i>🧹 文件名清理规则 (全局)
-                                    </button>
-                                </h2>
-                                <div id="filenameRulesCollapse" class="accordion-collapse collapse"
-                                    aria-labelledby="filenameRulesHeading" data-bs-parent="#tgRulesAccordion">
-                                    <div class="accordion-body p-2">
-                                        <form action="{{ url_for('manage_config') }}" method="POST">
-                                            <input type="hidden" name="action" value="update_filename_blacklist">
-                                            <div class="mb-2">
-                                                <textarea class="form-control form-control-sm" id="filename_blacklist_keywords"
-                                                    name="filename_blacklist_keywords" rows="3"
-                                                    placeholder="剔除词汇 (逗号分隔)">{{ config.get('filename_blacklist', []) | join(', ') }}</textarea>
-                                            </div>
-                                            <button type="submit" class="btn btn-secondary btn-sm w-100">保存规则</button>
-                                        </form>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="accordion-item">
-                                <h2 class="accordion-header" id="globalBlacklistHeading">
-                                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                        data-bs-target="#globalBlacklistCollapse" aria-expanded="false"
-                                        aria-controls="globalBlacklistCollapse">
-                                        <i class="bi bi-ban me-2"></i>⛔ 全局黑名单关键词
-                                    </button>
-                                </h2>
-                                <div id="globalBlacklistCollapse" class="accordion-collapse collapse"
-                                    aria-labelledby="globalBlacklistHeading" data-bs-parent="#tgRulesAccordion">
-                                    <div class="accordion-body p-2">
-                                        <form action="{{ url_for('manage_config') }}" method="POST">
-                                            <input type="hidden" name="action" value="update_global_blacklist">
-                                            <div class="mb-2">
-                                                <label class="form-label small">黑名单关键词 <span class="badge bg-light text-dark fw-normal border" style="font-size: 0.65rem;">支持正则</span>:</label>
-                                                <textarea class="form-control form-control-sm" id="global_blacklist_keywords"
-                                                    name="global_blacklist_keywords" rows="3"
-                                                    placeholder="广告,赌场,^垃圾内容.* (逗号分隔)">{{ config.get('global_blacklist_keywords', []) | join(', ') }}</textarea>
-                                                <div class="form-text">匹配到的消息将被全局过滤，不会下载或转发</div>
-                                            </div>
-                                            <button type="submit" class="btn btn-danger btn-sm w-100">保存黑名单</button>
-                                        </form>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                </details>
-
                 <details class="settings-fold settings-section d-none" id="section-services">
                     <summary class="settings-fold-summary">
                     <div class="settings-section-header">
@@ -1669,7 +1604,7 @@
                                     <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
                                         data-bs-target="#hdhiveSettingsCollapse" aria-expanded="false"
                                         aria-controls="hdhiveSettingsCollapse">
-                                        <i class="bi bi-cookie me-2"></i>🍪 HDHive Open API / Cookies (影巢链接转换)
+                                        <i class="bi bi-diagram-3 me-2"></i>HDHive / Symedia 桥接
                                     </button>
                                 </h2>
                                 <div id="hdhiveSettingsCollapse" class="accordion-collapse collapse"
@@ -1682,18 +1617,55 @@
                                             {% set hdhive_checkin = config.get('hdhive_checkin', {}) %}
                                             {% set monitor_state = hdhive_cookie_monitor_state or {} %}
                                             {% set checkin_state = hdhive_checkin_state or {} %}
+                                            {% set relay_stats = hdhive_open_api_relay_stats or {} %}
                                             {% set on_invalid = hdhive_monitor.get('on_invalid', 'notify') %}
                                             {% set checkin_mode = hdhive_checkin.get('mode', 'normal') %}
                                             <div class="row g-2 mb-2">
                                                 <div class="col-lg-5">
                                                     <div class="hdhive-pane">
-                                                        <div class="hdhive-pane-title">凭证与转换</div>
+                                                        <div class="hdhive-pane-title">桥接配置</div>
+                                                        <details class="mb-2">
+                                                            <summary class="small fw-semibold text-muted">影巢官方 API / Cookie 备用配置</summary>
+                                                            <div class="form-text mb-2">暂未拿到影巢分发的应用 API，或不需要站点 Cookie 兜底时无需配置。</div>
                                                         <div class="mb-2">
-                                                            <label for="hdhive_open_api_key" class="form-label small">Open API Key:</label>
+                                                            <label for="hdhive_open_api_key" class="form-label small">Open API 应用 Secret:</label>
                                                             <input type="password" class="form-control form-control-sm" id="hdhive_open_api_key"
                                                                 name="hdhive_open_api_key" value="{{ config.get('hdhive_open_api_key', '') }}"
-                                                                placeholder="X-API-Key">
-                                                            <div class="form-text">用于 /api/open 访问，可用于影巢链接转换与自助观影申请。</div>
+                                                                placeholder="app-secret / X-API-Key">
+                                                            <div class="form-text">新版 OpenAPI 应用 Secret，通过 X-API-Key 访问 /api/open。</div>
+                                                        </div>
+                                                        <div class="mb-2">
+                                                            <label for="hdhive_open_api_client_id" class="form-label small">Open API Client ID:</label>
+                                                            <input type="text" class="form-control form-control-sm" id="hdhive_open_api_client_id"
+                                                                name="hdhive_open_api_client_id" value="{{ config.get('hdhive_open_api_client_id', '') }}"
+                                                                placeholder="app_xxx">
+                                                            <div class="form-text">用于中转站 OAuth 授权入口；应用 Secret 仍填写在上面的应用 Secret。</div>
+                                                        </div>
+                                                        <div class="row g-2 mb-2">
+                                                            <div class="col-sm-6">
+                                                                <label for="hdhive_open_api_access_token" class="form-label small">OAuth Access Token:</label>
+                                                                <input type="password" class="form-control form-control-sm" id="hdhive_open_api_access_token"
+                                                                    name="hdhive_open_api_access_token"
+                                                                    placeholder="Bearer token（留空保持不变）">
+                                                                <div class="form-text">
+                                                                    当前状态：{% if config.get('hdhive_open_api_access_token') %}<span class="text-success">已设置</span>{% else %}<span class="text-muted">未设置</span>{% endif %}
+                                                                </div>
+                                                            </div>
+                                                            <div class="col-sm-6">
+                                                                <label for="hdhive_open_api_refresh_token" class="form-label small">OAuth Refresh Token:</label>
+                                                                <input type="password" class="form-control form-control-sm" id="hdhive_open_api_refresh_token"
+                                                                    name="hdhive_open_api_refresh_token"
+                                                                    placeholder="Refresh token（留空保持不变）">
+                                                                <div class="form-text">
+                                                                    当前状态：{% if config.get('hdhive_open_api_refresh_token') %}<span class="text-success">已设置</span>{% else %}<span class="text-muted">未设置</span>{% endif %}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div class="form-check form-switch mb-2">
+                                                            <input class="form-check-input" type="checkbox" id="hdhive_open_api_tokens_clear"
+                                                                name="hdhive_open_api_tokens_clear">
+                                                            <label class="form-check-label small" for="hdhive_open_api_tokens_clear">清除 OAuth Token</label>
+                                                            <div class="form-text">query/unlock 业务接口必须使用用户 OAuth Token；没有 Token 会提示重新授权。</div>
                                                         </div>
                                                         <div class="mb-2">
                                                             <label for="hdhive_cookie" class="form-label small">Cookie:</label>
@@ -1728,6 +1700,224 @@
                                                             <label class="form-check-label small" for="hdhive_open_api_direct_unlock">允许 Open API 直链解锁</label>
                                                             <div class="form-text">开启后会优先查询积分再决定是否解锁；若无法获取积分信息，将跳过解锁。</div>
                                                         </div>
+                                                        <div class="border-top pt-2 mt-2">
+                                                            <div class="hdhive-pane-title">Open API 中转站</div>
+                                                            <div class="form-check form-switch mb-2">
+                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_server_enabled"
+                                                                    name="hdhive_open_api_relay_server_enabled" {% if config.get('hdhive_open_api_relay_server_enabled', False) %}checked{% endif %}>
+                                                                <label class="form-check-label small" for="hdhive_open_api_relay_server_enabled">启用本机作为中转站</label>
+                                                                <div class="form-text">启用后其他实例可通过本机 OAuth 授权入口获得中转 Token。</div>
+                                                            </div>
+                                                            <div class="row g-2 mb-2">
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_open_api_relay_public_base_url" class="form-label small">公开访问地址</label>
+                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_open_api_relay_public_base_url"
+                                                                        name="hdhive_open_api_relay_public_base_url"
+                                                                        value="{{ config.get('hdhive_open_api_relay_public_base_url', '') }}"
+                                                                        placeholder="https://your-domain.example">
+                                                                </div>
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_open_api_relay_invite_key" class="form-label small">授权入口口令</label>
+                                                                    <input type="password" class="form-control form-control-sm" id="hdhive_open_api_relay_invite_key"
+                                                                        name="hdhive_open_api_relay_invite_key"
+                                                                        placeholder="{% if config.get('hdhive_open_api_relay_invite_key') %}已设置，留空不变{% else %}可选{% endif %}">
+                                                                </div>
+                                                            </div>
+                                                            <div class="mb-2">
+                                                                <label for="hdhive_open_api_relay_status_interval_minutes" class="form-label small">中转探活间隔（分钟）</label>
+                                                                <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_status_interval_minutes"
+                                                                    name="hdhive_open_api_relay_status_interval_minutes" min="1" step="1"
+                                                                    value="{{ config.get('hdhive_open_api_relay_status_interval_minutes', 60) }}">
+                                                            </div>
+                                                            <div class="form-check form-switch mb-2">
+                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_invite_key_clear"
+                                                                    name="hdhive_open_api_relay_invite_key_clear">
+                                                                <label class="form-check-label small" for="hdhive_open_api_relay_invite_key_clear">清除授权入口口令</label>
+                                                            </div>
+                                                            <div class="form-text mb-2">
+                                                                授权入口：<code>/api/hdhive/relay/oauth/start</code>；当前有效客户端 {{ relay_stats.get('client_count', 0) }} 个，待授权 {{ relay_stats.get('pending_count', 0) }} 个。
+                                                            </div>
+                                                            <div class="form-check form-switch mb-2">
+                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_enabled"
+                                                                    name="hdhive_open_api_relay_enabled" {% if config.get('hdhive_open_api_relay_enabled', False) %}checked{% endif %}>
+                                                                <label class="form-check-label small" for="hdhive_open_api_relay_enabled">使用外部 Open API 中转站</label>
+                                                            </div>
+                                                            <div class="row g-2 mb-2">
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_open_api_relay_base_url" class="form-label small">中转站地址</label>
+                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_open_api_relay_base_url"
+                                                                        name="hdhive_open_api_relay_base_url"
+                                                                        value="{{ config.get('hdhive_open_api_relay_base_url', '') }}"
+                                                                        placeholder="https://your-domain.example 或 /api/hdhive/relay">
+                                                                </div>
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_open_api_relay_token" class="form-label small">中转 Token</label>
+                                                                    <input type="password" class="form-control form-control-sm" id="hdhive_open_api_relay_token"
+                                                                        name="hdhive_open_api_relay_token"
+                                                                        placeholder="{% if config.get('hdhive_open_api_relay_token') %}已设置，留空不变{% else %}htr_xxx{% endif %}">
+                                                                </div>
+                                                            </div>
+                                                            <div class="form-check form-switch mb-2">
+                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_token_clear"
+                                                                    name="hdhive_open_api_relay_token_clear">
+                                                                <label class="form-check-label small" for="hdhive_open_api_relay_token_clear">清除中转 Token</label>
+                                                            </div>
+                                                        </div>
+                                                        </details>
+                                                        <div class="border-top pt-2 mt-2">
+                                                            <div class="hdhive-pane-title">Symedia 桥接</div>
+                                                            <div class="form-check form-switch mb-2">
+                                                                <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_enabled"
+                                                                    name="hdhive_symedia_bridge_enabled" {% if config.get('hdhive_symedia_bridge_enabled', False) %}checked{% endif %}>
+                                                                <label class="form-check-label small" for="hdhive_symedia_bridge_enabled">使用 Symedia 已授权 HDHive 插件</label>
+                                                                <div class="form-text">用于借用已授权的 Symedia 插件搜索影巢资源；可选择本项目 115 或 Symedia 115 执行转存。</div>
+                                                            </div>
+                                                            <div class="row g-2 mb-2">
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_symedia_bridge_base_url" class="form-label small">Symedia 地址</label>
+                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_base_url"
+                                                                        name="hdhive_symedia_bridge_base_url"
+                                                                        value="{{ config.get('hdhive_symedia_bridge_base_url', '') }}"
+                                                                        placeholder="http://symedia:8095">
+                                                                </div>
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_symedia_bridge_cloud_type" class="form-label small">转存网盘</label>
+                                                                    {% set symedia_cloud_type = config.get('hdhive_symedia_bridge_cloud_type', 'channel_115') %}
+                                                                    <select class="form-select form-select-sm" id="hdhive_symedia_bridge_cloud_type" name="hdhive_symedia_bridge_cloud_type">
+                                                                        <option value="channel_115" {% if symedia_cloud_type == 'channel_115' %}selected{% endif %}>115</option>
+                                                                    </select>
+                                                                </div>
+                                                            </div>
+                                                            <div class="row g-2 mb-2">
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_symedia_bridge_transfer_mode" class="form-label small">转存方式</label>
+                                                                    {% set symedia_transfer_mode = config.get('hdhive_symedia_bridge_transfer_mode', 'local_115') %}
+                                                                    <select class="form-select form-select-sm" id="hdhive_symedia_bridge_transfer_mode" name="hdhive_symedia_bridge_transfer_mode">
+                                                                        <option value="local_115" {% if symedia_transfer_mode == 'local_115' %}selected{% endif %}>本项目 115</option>
+                                                                        <option value="symedia" {% if symedia_transfer_mode == 'symedia' %}selected{% endif %}>Symedia 115</option>
+                                                                    </select>
+                                                                    <div class="form-text">不想填 Symedia 目录 ID 时选本项目 115。</div>
+                                                                </div>
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_symedia_bridge_share_resolve_path" class="form-label small">115 分享解析接口</label>
+                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_share_resolve_path"
+                                                                        name="hdhive_symedia_bridge_share_resolve_path"
+                                                                        value="{{ config.get('hdhive_symedia_bridge_share_resolve_path', '') }}"
+                                                                        placeholder="/discover/hdhive/share/resolve">
+                                                                </div>
+                                                            </div>
+                                                            <div class="row g-2 mb-2">
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_symedia_bridge_username" class="form-label small">Symedia 账号</label>
+                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_username"
+                                                                        name="hdhive_symedia_bridge_username"
+                                                                        value="{{ config.get('hdhive_symedia_bridge_username', '') }}"
+                                                                        autocomplete="username" placeholder="admin">
+                                                                </div>
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_symedia_bridge_password" class="form-label small">Symedia 密码</label>
+                                                                    <input type="password" class="form-control form-control-sm" id="hdhive_symedia_bridge_password"
+                                                                        name="hdhive_symedia_bridge_password"
+                                                                        autocomplete="new-password"
+                                                                        placeholder="{% if config.get('hdhive_symedia_bridge_password') %}已设置，留空不变{% else %}密码{% endif %}">
+                                                                </div>
+                                                            </div>
+                                                            <div class="row g-2 mb-2">
+                                                                <div class="col-sm-7">
+                                                                    <label for="hdhive_symedia_bridge_115_parent_id" class="form-label small">Symedia 115 目标目录 ID</label>
+                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_115_parent_id"
+                                                                        name="hdhive_symedia_bridge_115_parent_id"
+                                                                        value="{{ config.get('hdhive_symedia_bridge_115_parent_id', '') }}"
+                                                                        placeholder="目标目录 ID">
+                                                                    <div class="form-text">仅 Symedia 115 转存方式需要。</div>
+                                                                </div>
+                                                                <div class="col-sm-5">
+                                                                    <label for="hdhive_symedia_bridge_115_parent_name" class="form-label small">目录备注</label>
+                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_115_parent_name"
+                                                                        name="hdhive_symedia_bridge_115_parent_name"
+                                                                        value="{{ config.get('hdhive_symedia_bridge_115_parent_name', '') }}"
+                                                                        placeholder="我的接收/待归档">
+                                                                </div>
+                                                            </div>
+                                                            <div class="form-check form-switch mb-2">
+                                                                <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_password_clear"
+                                                                    name="hdhive_symedia_bridge_password_clear">
+                                                                <label class="form-check-label small" for="hdhive_symedia_bridge_password_clear">清除 Symedia 密码</label>
+                                                            </div>
+                                                            <div class="border-top pt-2 mt-2">
+                                                                <div class="hdhive-pane-title">Symedia 授权网关</div>
+                                                                <div class="form-check form-switch mb-2">
+                                                                    <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_server_enabled"
+                                                                        name="hdhive_symedia_bridge_relay_server_enabled" {% if config.get('hdhive_symedia_bridge_relay_server_enabled', False) %}checked{% endif %}>
+                                                                    <label class="form-check-label small" for="hdhive_symedia_bridge_relay_server_enabled">启用本机作为授权网关</label>
+                                                                    <div class="form-text">其他实例可用你分配的 Token 调用本机 Symedia 桥接，不暴露 Symedia 账号密码。</div>
+                                                                </div>
+                                                                <div class="row g-2 mb-2">
+                                                                    <div class="col-sm-6">
+                                                                        <label for="hdhive_symedia_bridge_relay_public_base_url" class="form-label small">公开网关地址</label>
+                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_public_base_url"
+                                                                            name="hdhive_symedia_bridge_relay_public_base_url"
+                                                                            value="{{ config.get('hdhive_symedia_bridge_relay_public_base_url', '') }}"
+                                                                            placeholder="https://your-domain.example">
+                                                                    </div>
+                                                                    <div class="col-sm-6">
+                                                                        <label class="form-label small">授权客户端</label>
+                                                                        <div class="form-control form-control-sm bg-light">
+                                                                            有效 {{ symedia_relay_stats.get('client_count', 0) }} 个，已撤销 {{ symedia_relay_stats.get('revoked_count', 0) }} 个
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                                <div class="row g-2 mb-2">
+                                                                    <div class="col-sm-5">
+                                                                        <label for="hdhive_symedia_bridge_relay_token_label" class="form-label small">新客户端备注</label>
+                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_token_label"
+                                                                            placeholder="朋友 / 实例名">
+                                                                    </div>
+                                                                    <div class="col-sm-4">
+                                                                        <label for="hdhive_symedia_bridge_relay_token_scope" class="form-label small">授权范围</label>
+                                                                        <select class="form-select form-select-sm" id="hdhive_symedia_bridge_relay_token_scope">
+                                                                            <option value="query resolve">搜索 + 解析</option>
+                                                                            <option value="query resolve transfer">搜索 + 解析 + Symedia 转存</option>
+                                                                        </select>
+                                                                    </div>
+                                                                    <div class="col-sm-3 d-flex align-items-end">
+                                                                        <button type="button" class="btn btn-outline-primary btn-sm w-100" id="hdhiveSymediaRelayCreateTokenBtn">生成 Token</button>
+                                                                    </div>
+                                                                </div>
+                                                                <div class="input-group input-group-sm mb-2">
+                                                                    <input type="text" class="form-control" id="hdhiveSymediaRelayTokenOutput" readonly
+                                                                        placeholder="生成后的 Token 只显示一次">
+                                                                    <button type="button" class="btn btn-outline-secondary" id="hdhiveSymediaRelayTokenCopyBtn">复制</button>
+                                                                </div>
+                                                                <div class="form-text mb-2" id="hdhiveSymediaRelayTokenResult"></div>
+                                                                <div class="form-check form-switch mb-2">
+                                                                    <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_enabled"
+                                                                        name="hdhive_symedia_bridge_relay_enabled" {% if config.get('hdhive_symedia_bridge_relay_enabled', False) %}checked{% endif %}>
+                                                                    <label class="form-check-label small" for="hdhive_symedia_bridge_relay_enabled">使用外部 Symedia 授权网关</label>
+                                                                </div>
+                                                                <div class="row g-2 mb-2">
+                                                                    <div class="col-sm-6">
+                                                                        <label for="hdhive_symedia_bridge_relay_base_url" class="form-label small">外部网关地址</label>
+                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_base_url"
+                                                                            name="hdhive_symedia_bridge_relay_base_url"
+                                                                            value="{{ config.get('hdhive_symedia_bridge_relay_base_url', '') }}"
+                                                                            placeholder="https://owner.example/api/hdhive/symedia-relay">
+                                                                    </div>
+                                                                    <div class="col-sm-6">
+                                                                        <label for="hdhive_symedia_bridge_relay_token" class="form-label small">授权 Token</label>
+                                                                        <input type="password" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_token"
+                                                                            name="hdhive_symedia_bridge_relay_token"
+                                                                            autocomplete="new-password"
+                                                                            placeholder="{% if config.get('hdhive_symedia_bridge_relay_token') %}已设置，留空不变{% else %}hsr_xxx{% endif %}">
+                                                                    </div>
+                                                                </div>
+                                                                <div class="form-check form-switch mb-2">
+                                                                    <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_token_clear"
+                                                                        name="hdhive_symedia_bridge_relay_token_clear">
+                                                                    <label class="form-check-label small" for="hdhive_symedia_bridge_relay_token_clear">清除授权网关 Token</label>
+                                                                </div>
+                                                            </div>
+                                                        </div>
                                                         <div class="form-check form-switch mb-2">
                                                             <input class="form-check-input" type="checkbox" id="hdhive_cookie_clear"
                                                                 name="hdhive_cookie_clear">
@@ -1759,16 +1949,18 @@
                                                         </div>
                                                         <div class="hdhive-inline-actions mt-2">
                                                             <button type="submit" class="btn btn-primary btn-sm flex-grow-1">保存 HDHive 设置</button>
-                                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestBtn">测试(API优先)</button>
-                                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestCookieBtn">测试 Cookie</button>
-                                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveLoginRefreshBtn">登录刷新</button>
+                                                            <button type="button" class="btn btn-outline-secondary btn-sm d-none" id="hdhiveTestBtn">测试(API优先)</button>
+                                                            <button type="button" class="btn btn-outline-secondary btn-sm d-none" id="hdhiveTestCookieBtn">测试 Cookie</button>
+                                                            <button type="button" class="btn btn-outline-secondary btn-sm d-none" id="hdhiveLoginRefreshBtn">登录刷新</button>
                                                         </div>
-                                                        <div class="form-text mt-2">如已配置 Open API Key，“测试(API优先)”会优先验证 API Key；“测试 Cookie”强制验证 Cookie。</div>
+                                                        <div class="form-text mt-2 d-none">如已配置 Open API 应用 Secret，“测试(API优先)”会优先验证应用 Secret；“测试 Cookie”强制验证 Cookie。</div>
                                                         <div class="form-text mt-2" id="hdhiveTestResult"></div>
                                                     </div>
                                                 </div>
                                                 <div class="col-lg-7">
-                                                    <div class="row g-2">
+                                                    <details>
+                                                        <summary class="small fw-semibold text-muted">Cookie 监测、Cookie 签到与积分工具</summary>
+                                                    <div class="row g-2 mt-2">
                                                         <div class="col-12">
                                                             <div class="hdhive-pane">
                                                                 <div class="hdhive-pane-title">Cookie 监测</div>
@@ -1818,7 +2010,7 @@
                                                                             placeholder="123, @admin">
                                                                     </div>
                                                                 </div>
-                                                                <div class="form-text mb-0">开启：监测只测 Cookie（含积分解析）；关闭：若配置了 Open API Key，则优先检测 Open API。</div>
+                                                                <div class="form-text mb-0">开启：监测只测 Cookie（含积分解析）；关闭：若配置了 Open API 应用 Secret，则优先检测 Open API。</div>
                                                                 <div class="form-text mb-0">自动写回仅合并站点下发且已验证有效的新 Cookie；需要重新登录的真实过期不会覆盖配置。</div>
                                                                 <div class="form-text mb-0">状态：<span class="{% if monitor_state.get('last_status') == 'ok' %}text-success{% elif monitor_state.get('last_status') %}text-danger{% else %}text-muted{% endif %}">
                                                                     {{ monitor_state.get('last_message') or '未检测' }}
@@ -1861,19 +2053,8 @@
                                                                             <label class="form-check-label small" for="hdhive_checkin_run_on_start">重启后立即补签到</label>
                                                                         </div>
                                                                     </div>
-                                                                    <div class="col-md-4">
-                                                                        <label for="hdhive_checkin_normal_path" class="form-label small">普通签到接口(可选)</label>
-                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_checkin_normal_path"
-                                                                            name="hdhive_checkin_normal_path"
-                                                                            value="{{ hdhive_checkin.get('normal_path', '') }}"
-                                                                            placeholder="/go-api/customer/sign">
-                                                                    </div>
-                                                                    <div class="col-md-4">
-                                                                        <label for="hdhive_checkin_gamble_path" class="form-label small">赌狗签到接口(可选)</label>
-                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_checkin_gamble_path"
-                                                                            name="hdhive_checkin_gamble_path"
-                                                                            value="{{ hdhive_checkin.get('gamble_path', '') }}"
-                                                                            placeholder="/go-api/customer/sign">
+                                                                    <div class="col-md-8">
+                                                                        <div class="form-text pt-1">签到使用已保存的 HDHive Cookie；Open API / 中转站仅用于资源查询、解锁等功能。</div>
                                                                     </div>
                                                                 </div>
                                                                 <div class="mb-2">
@@ -1910,6 +2091,7 @@
                                                             </div>
                                                         </div>
                                                     </div>
+                                                    </details>
                                                 </div>
                                             </div>
                                             <div class="form-text mb-0">提示：阈值为 0 时仅自动解锁 0 积分资源，建议先测试通过再开启自动流程。</div>
@@ -2128,7 +2310,7 @@
                                                 </div>
                                             </div>
 
-                                            <div class="form-text mb-2">提示：影巢负责解锁类资源；PanSou 返回直链候选，自动入库目前只支持 115 链接。</div>
+                                            <div class="form-text mb-2">提示：影巢可通过官方 Open API、中转站或 Symedia 桥接提供候选；PanSou 返回直链候选，自动入库目前只支持 115 链接。</div>
                                             <button type="submit" class="btn btn-info btn-sm w-100">保存自助观影配置</button>
                                         </form>
                                     </div>
@@ -2274,7 +2456,6 @@
     let settingsSectionModalInstance;
     let currentSettingsSectionState = null;
     const settingsSectionModalTitles = {
-        '#section-rules': '全局过滤与清理规则',
         '#section-services': '扩展服务',
         '#section-bot': 'Bot Token'
     };
@@ -2583,6 +2764,15 @@
         settingsSectionModalInstance.show();
     }
 
+    function openServiceSettingsItem(collapseSelector) {
+        openSettingsSectionModal('#section-services');
+        window.setTimeout(() => {
+            const collapseEl = document.querySelector(collapseSelector);
+            if (!collapseEl || !window.bootstrap) return;
+            window.bootstrap.Collapse.getOrCreateInstance(collapseEl, { toggle: false }).show();
+        }, 120);
+    }
+
 	    function cancelEdit(keepOpen = false) {
         // 安全的重置函数
         const safeReset = (id) => {
@@ -2888,7 +3078,7 @@
         const settingsJumpLinks = Array.from(document.querySelectorAll('[data-settings-jump]'));
         let settingsJumpTimer = null;
         const isSettingsEditorTarget = (selector) => selector === '#section-editor';
-        const isSettingsModalTarget = (selector) => ['#section-rules', '#section-services', '#section-bot'].includes(selector);
+        const isSettingsModalTarget = (selector) => ['#section-services', '#section-bot'].includes(selector);
 
         const jumpToSettingsSection = (targetSelector) => {
             if (isSettingsEditorTarget(targetSelector)) {
@@ -2924,6 +3114,15 @@
                 jumpToSettingsSection(link.getAttribute('href'));
             });
         });
+
+        const serviceItemHashes = ['#startupScanCollapse', '#hdhiveSettingsCollapse', '#selfServiceSettingsCollapse'];
+        if (window.location.hash && isSettingsEditorTarget(window.location.hash)) {
+            window.setTimeout(() => jumpToSettingsSection(window.location.hash), 80);
+        } else if (window.location.hash && isSettingsModalTarget(window.location.hash)) {
+            window.setTimeout(() => jumpToSettingsSection(window.location.hash), 80);
+        } else if (serviceItemHashes.includes(window.location.hash)) {
+            window.setTimeout(() => openServiceSettingsItem(window.location.hash), 80);
+        }
 
         if (settingsNavLinks.length > 0) {
             const sections = settingsNavLinks
@@ -2974,6 +3173,12 @@
         const hdhivePointsBtn = document.getElementById('hdhivePointsBtn');
         const hdhiveCurrentPointsValue = document.getElementById('hdhiveCurrentPointsValue');
         const hdhiveCurrentPointsAt = document.getElementById('hdhiveCurrentPointsAt');
+        const hdhiveSymediaRelayCreateTokenBtn = document.getElementById('hdhiveSymediaRelayCreateTokenBtn');
+        const hdhiveSymediaRelayTokenCopyBtn = document.getElementById('hdhiveSymediaRelayTokenCopyBtn');
+        const hdhiveSymediaRelayTokenOutput = document.getElementById('hdhiveSymediaRelayTokenOutput');
+        const hdhiveSymediaRelayTokenResult = document.getElementById('hdhiveSymediaRelayTokenResult');
+        const hdhiveSymediaRelayTokenLabel = document.getElementById('hdhive_symedia_bridge_relay_token_label');
+        const hdhiveSymediaRelayTokenScope = document.getElementById('hdhive_symedia_bridge_relay_token_scope');
 
         const setHdhiveTestButtons = (disabled) => {
             if (hdhiveTestBtn) hdhiveTestBtn.disabled = disabled;
@@ -2987,6 +3192,10 @@
 
         const setHdhivePointsButton = (disabled) => {
             if (hdhivePointsBtn) hdhivePointsBtn.disabled = disabled;
+        };
+
+        const setHdhiveSymediaRelayTokenButton = (disabled) => {
+            if (hdhiveSymediaRelayCreateTokenBtn) hdhiveSymediaRelayCreateTokenBtn.disabled = disabled;
         };
 
         const runHdhiveTest = async (mode) => {
@@ -3062,11 +3271,14 @@
                 hdhiveCheckinResult.textContent = '正在签到...';
                 hdhiveCheckinResult.className = 'form-text text-muted';
                 setHdhiveCheckinButton(true);
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 30000);
                 try {
                     const response = await fetch("{{ url_for('api_hdhive_checkin') }}", {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({})
+                        body: JSON.stringify({}),
+                        signal: controller.signal
                     });
                     const data = await response.json();
                     if (data && data.success) {
@@ -3084,9 +3296,12 @@
                         hdhiveCheckinResult.className = 'form-text text-danger';
                     }
                 } catch (err) {
-                    hdhiveCheckinResult.textContent = '签到失败: ' + err.message;
+                    hdhiveCheckinResult.textContent = err && err.name === 'AbortError'
+                        ? '签到请求超时，请先在 HDHive 网页完成人机验证后再重试'
+                        : '签到失败: ' + err.message;
                     hdhiveCheckinResult.className = 'form-text text-danger';
                 } finally {
+                    clearTimeout(timeoutId);
                     setHdhiveCheckinButton(false);
                 }
             });
@@ -3122,6 +3337,61 @@
                     hdhiveCheckinResult.className = 'form-text text-danger';
                 } finally {
                     setHdhivePointsButton(false);
+                }
+            });
+        }
+
+        if (hdhiveSymediaRelayCreateTokenBtn && hdhiveSymediaRelayTokenOutput && hdhiveSymediaRelayTokenResult) {
+            hdhiveSymediaRelayCreateTokenBtn.addEventListener('click', async function () {
+                setHdhiveSymediaRelayTokenButton(true);
+                hdhiveSymediaRelayTokenResult.textContent = '正在生成 Token...';
+                hdhiveSymediaRelayTokenResult.className = 'form-text text-muted';
+                hdhiveSymediaRelayTokenOutput.value = '';
+                try {
+                    const response = await fetch("{{ url_for('api_hdhive_symedia_bridge_relay_create_token') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            label: hdhiveSymediaRelayTokenLabel ? hdhiveSymediaRelayTokenLabel.value : '',
+                            scope: hdhiveSymediaRelayTokenScope ? hdhiveSymediaRelayTokenScope.value : 'query resolve'
+                        })
+                    });
+                    const data = await response.json();
+                    if (data && data.success && data.token) {
+                        hdhiveSymediaRelayTokenOutput.value = data.token;
+                        const base = data.relay_base_url ? `网关地址: ${data.relay_base_url}` : '';
+                        hdhiveSymediaRelayTokenResult.textContent = base || (data.message || 'Token 已生成');
+                        hdhiveSymediaRelayTokenResult.className = 'form-text text-success';
+                    } else {
+                        hdhiveSymediaRelayTokenResult.textContent = (data && data.message) ? data.message : '生成 Token 失败';
+                        hdhiveSymediaRelayTokenResult.className = 'form-text text-danger';
+                    }
+                } catch (err) {
+                    hdhiveSymediaRelayTokenResult.textContent = '生成 Token 失败: ' + err.message;
+                    hdhiveSymediaRelayTokenResult.className = 'form-text text-danger';
+                } finally {
+                    setHdhiveSymediaRelayTokenButton(false);
+                }
+            });
+        }
+
+        if (hdhiveSymediaRelayTokenCopyBtn && hdhiveSymediaRelayTokenOutput && hdhiveSymediaRelayTokenResult) {
+            hdhiveSymediaRelayTokenCopyBtn.addEventListener('click', async function () {
+                const token = hdhiveSymediaRelayTokenOutput.value || '';
+                if (!token) {
+                    hdhiveSymediaRelayTokenResult.textContent = '当前没有可复制的 Token';
+                    hdhiveSymediaRelayTokenResult.className = 'form-text text-warning';
+                    return;
+                }
+                try {
+                    await navigator.clipboard.writeText(token);
+                    hdhiveSymediaRelayTokenResult.textContent = 'Token 已复制';
+                    hdhiveSymediaRelayTokenResult.className = 'form-text text-success';
+                } catch (err) {
+                    hdhiveSymediaRelayTokenOutput.focus();
+                    hdhiveSymediaRelayTokenOutput.select();
+                    hdhiveSymediaRelayTokenResult.textContent = '复制失败，请手动选择 Token';
+                    hdhiveSymediaRelayTokenResult.className = 'form-text text-warning';
                 }
             });
         }

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.6.48-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.6-orange.svg)](.)
 
 </div>
 
@@ -28,6 +28,7 @@
 - ☁️ **自动上传** - 新文件自动上传到 Telegram
 - 🔁 **文件同步** - 支持复制/移动模式
 - ✅ **智能验证** - 中途检查保证传输完整性
+- 🧹 **115 定时清理** - 按间隔自动删除指定 115 目录下文件（可选包含子目录）
 
 ### 🌐 Web 管理界面
 - 💎 **现代化 UI** - 渐变配色，响应式设计
@@ -78,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.6.48`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.11`
 
 升级示例：
 
@@ -90,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.6.48
+y1nf0x/tg-file-monitor:0.7.11
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -109,7 +110,7 @@ xxxx-yyyy cid=123456
 ```
 
 说明：
-- 若链接包含多个项目，Bot 会列出清单，回复序号或发送 `all/全部`
+- 若链接包含多个项目，Bot 会自动全部转存
 - 支持隐藏链接/文字链接、网页预览链接、带图片的消息
 - 仅私聊生效（群里不处理）
 
@@ -133,7 +134,7 @@ https://www.guangyapan.com/s/xxxx gypath=影视/电视剧/国产剧
 ```
 
 说明：
-- 交互逻辑与 115 转存一致：多项目分享会提示回复序号或发送 `all/全部`
+- 交互逻辑与 115 转存一致：多项目分享会自动全部转存
 - `cid=目录ID` 与 `gy=目录ID` 都可临时覆盖默认目标目录
 - 找不到目录 ID 时可用 `gypath=目录/子目录`，Bot 会逐级解析到真实目录 ID
 - 仅私聊生效（群里不处理）
@@ -448,7 +449,89 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.6.48 (2026-05-06) - 当前版本
+### v0.7.11 (2026-06-05) - 当前版本
+- ✅ 115 分享转存增加进程级隔离与接口硬超时保护，避免 p115client 底层调用卡死后只能靠重启容器恢复
+- ✅ 115 转存超时/异常后会主动丢弃旧客户端缓存，下次请求自动重建干净登录态
+
+### v0.7.10 (2026-06-05)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.10`，并同步更新 `latest`
+- ✅ 自助观影手动入库拿到 HDHive 资源页时，优先走项目内 Telegram 订阅同款 Cookie 解析链路获取 115 链接
+- ✅ 该自助解析链路会隔离 HDHive OpenAPI/Relay/Symedia 桥接，避免解析成功前绕回失效中转
+
+### v0.7.6 (2026-06-04)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.6`，并同步更新 `latest`
+- ✅ 修复 Symedia 返回影巢资源页且 `share/resolve` 不可用时，手动入库不再误走 Cookie，也不会误判为缺少官方 OpenAPI；会继续调用 Symedia 授权网关 resolve
+- ✅ Symedia 授权网关 resolve 在旧分享解析接口不可用时，会继续尝试服务端配置的 HDHive OpenAPI 中转/OAuth 解锁
+- ✅ 候选缺少 slug 但已有影巢资源链接时，也会从链接补出 slug 后继续解析入库
+
+### v0.6.90 (2026-05-30)
+- ✅ 修复文件同步覆盖模式在 CloudNAS/网盘挂载下可能读到旧目标文件并误报大小不一致的问题，覆盖改为临时文件替换并增加删除前短重试校验
+- ✅ 中途秒传检测开启时，重复文件策略为“跳过”会正确保留源文件并跳过目标覆盖
+
+### v0.6.89 (2026-05-30)
+- ✅ 新增转存日志表格页，记录影片名、转存链接、来源、目标 CID 与结果，支持搜索、筛选、分页和导出
+
+### v0.6.83 (2026-05-26)
+- ✅ 文件同步新增递归增量模式，适配 `抖音直播/主播名/录播文件`，复用目标同名主播目录并只移动/删除已同步文件
+
+### v0.6.82 (2026-05-25)
+- ✅ 文件同步任务支持后缀名白名单、录播按时间戳前缀自动归档，并可配置多个同步任务并行执行
+
+### v0.6.81 (2026-05-23)
+- ✅ Bot 收到 115/光鸭多项目分享链接时会自动全部转存，不再要求回复序号或 `all/全部`
+
+### v0.6.80 (2026-05-22)
+- ✅ 新增 HDHive Open API 中转站：本机可发起 OAuth 授权、保存用户 Token，并通过 Bearer relay token 代理查询资源与解锁
+- ✅ 自助观影 Open API 模式支持使用外部中转站，无需在每个实例保存影巢应用 Secret 与用户 OAuth Token
+
+### v0.6.79 (2026-05-22)
+- ✅ 角色中文化会把 AI 请求最终失败的媒体整理到失败列表，记录标题、条目 ID、错误和失败次数
+- ✅ 角色中文化页面支持重试失败列表与清空失败列表，成功处理后会自动移除对应失败条目
+
+### v0.6.78 (2026-05-21)
+- ✅ 修复 Docker/Gunicorn 启动时未拉起 Emby 角色中文化自动调度，确保新片入库后会按间隔检测并提交中文化任务
+- ✅ Worker 退出时会同步停止 Emby 补缺与角色中文化自动调度，补齐后台任务生命周期清理
+
+### v0.6.77 (2026-05-21)
+- ✅ Bot 收到 Telegram GIF 动图时会转换为真正的 `.gif` 文件并以文件方式发回，避免误走 Cookies 文件提示
+- ✅ 兼容 Telegram 常见的 `video/mp4 + Animated` GIF 载体，复用 FFmpeg 生成可下载 GIF
+
+### v0.6.76 (2026-05-21)
+- ✅ 修复 Emby 删除动作日志字段与内部参数同名导致的 `_emby_manage_log_line()` TypeError，删除请求可继续真正发送到 Emby
+- ✅ 增加删除动作日志路径回归测试，避免 `action` 字段再次撞参
+
+### v0.6.75 (2026-05-21)
+- ✅ Emby 多版本删除异常会返回 JSON 错误并写入管理日志，避免前端只显示 `HTTP 500 @ /emby`
+- ✅ 前端删除请求会兼容非 JSON 失败响应，提示中保留可读的后端错误片段
+
+### v0.6.74 (2026-05-21)
+- ✅ 按影巢 OpenAPI 文档补齐新版认证/授权错误提示：缺 OAuth Token、Token 失效、scope 不足会给出明确原因
+- ✅ 识别官方 429 冷却错误码并按 `retry_after_seconds` / `Retry-After` 退避，配置页同步说明新版业务接口需要 OAuth Token
+
+### v0.6.73 (2026-05-21)
+- ✅ 兼容影巢新版 OpenAPI SDK：支持配置 OAuth Access/Refresh Token，并在返回 `OPENAPI_REFRESH_REQUIRED` 时自动刷新一次后重试
+- ✅ Telegram 监控与自助观影共用新版 OpenAPI token 处理逻辑，刷新后的 token 会写回配置
+
+### v0.6.72 (2026-05-20)
+- ✅ 自助观影在“影巢 + PanSou”组合模式且关闭 Open API 时，高级交互会优先返回影巢 Cookie 搜索候选，PanSou 仅作为兜底
+- ✅ PanSou 启用开关也按严格布尔解析，避免字符串 `false` 被误判为启用导致资源库分支走错
+
+### v0.6.71 (2026-05-20)
+- ✅ 修复 Telegram 监控日志函数中误留裸字导致启动时报 `NameError: name '我' is not defined`
+
+### v0.6.70 (2026-05-20)
+- ✅ 自助资源库误停在 PanSou 但 PanSou 未启用时，会自动回落到影巢，避免关闭 Open API 后影巢搜索被拦截
+
+### v0.6.69 (2026-05-20)
+- ✅ 自助观影关闭 Open API 后，高级交互仍会继续使用影巢 Cookie 搜索候选资源
+- ✅ 影巢 Cookie 搜索候选支持一键入库时通过 Cookie 解析，不会绕过开关调用 Open API
+
+### v0.6.68 (2026-05-20)
+- ✅ 自助观影 Open API 开关改为严格生效：关闭后不会被字符串配置误判为开启
+- ✅ 高级交互手动转存遵守自助 Open API 开关，关闭时不再绕过开关调用 HDHive Open API
+- ✅ PanSou 单独作为资源库时页面不再显示 Open API 模式，避免状态误导
+
+### v0.6.48 (2026-05-06)
 - ✅ 光鸭接口返回 401/403 时现在明确提示 Token 失效，不再误报为目录路径解析失败
 - ✅ 已配置 Refresh Token 时会自动刷新光鸭 Access Token，并把刷新后的 Token 写回配置
 

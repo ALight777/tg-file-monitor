@@ -2863,6 +2863,7 @@ def main() -> int:
     if not env_keys:
         print("[ERROR] env-key 不能为空", file=sys.stderr)
         return 2
+    remove_finished_after_days = int(args.remove_finished_after_days if args.remove_finished_after_days is not None else -1)
 
     try:
         source_url = ""
@@ -2934,7 +2935,7 @@ def main() -> int:
                 finish_exclude_keywords,
             )
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0:
                 today = datetime.date.today()
                 kept_titles: List[str] = []
@@ -3034,7 +3035,7 @@ def main() -> int:
                 web_heat_url = (args.maoyan_web_heat_url or MAOYAN_WEB_HEAT_URL).strip()
                 web_heat_titles, web_heat_url = fetch_maoyan_web_heat_titles(web_heat_url, top_n=int(args.maoyan_web_heat_top_n or 0))
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0 and web_heat_titles:
                 web_heat_titles, removed_from_web_heat, maoyan_tv_cache_dirty = _remove_finished_titles_by_tmdb(
                     web_heat_titles,
@@ -3129,7 +3130,7 @@ def main() -> int:
 
             web_movie_titles = [name for name, _ in web_movie_entries]
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0 and web_movie_titles:
                 web_movie_titles, removed_from_web_movie, maoyan_web_movie_cache_dirty = _remove_finished_titles_by_tmdb(
                     web_movie_titles,
@@ -3175,7 +3176,7 @@ def main() -> int:
             titles = fetch_douban_collection_titles(douban_url, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(args.douban_top_n or 0))
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0:
                 douban_titles, removed_from_douban, douban_cache_dirty = _remove_finished_titles_by_tmdb(
                     titles,
@@ -3224,7 +3225,7 @@ def main() -> int:
             titles = merge_unique(korean_titles, japanese_titles)
             titles = apply_top_n(titles, int(top_n_asia or 0))
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0:
                 douban_asia_titles, removed_from_douban_asia, douban_asia_cache_dirty = _remove_finished_titles_by_tmdb(
                     titles,
@@ -3271,7 +3272,7 @@ def main() -> int:
             titles = fetch_douban_collection_titles(DOUBAN_DOMESTIC_TV_URL, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(top_n_domestic or 0))
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0:
                 douban_domestic_titles, removed_from_douban_domestic, douban_domestic_cache_dirty = _remove_finished_titles_by_tmdb(
                     titles,
@@ -3318,7 +3319,7 @@ def main() -> int:
             titles = fetch_douban_collection_titles(DOUBAN_VARIETY_SHOW_URL, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(top_n_variety or 0))
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0:
                 douban_variety_titles, removed_from_douban_variety, douban_variety_cache_dirty = _remove_finished_titles_by_tmdb(
                     titles,
@@ -3365,7 +3366,7 @@ def main() -> int:
             titles = fetch_douban_collection_titles(DOUBAN_ANIMATION_URL, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(top_n_animation or 0))
 
-            remove_days = int(args.remove_finished_after_days or -1)
+            remove_days = remove_finished_after_days
             if remove_days >= 0:
                 douban_animation_titles, removed_from_douban_animation, douban_animation_cache_dirty = _remove_finished_titles_by_tmdb(
                     titles,
@@ -3475,7 +3476,58 @@ def main() -> int:
                     if norm and norm in existing_monitored_norm:
                         skipped_existing_titles.append(title)
 
-        regex = build_regex_from_titles(titles)
+        before_tv_titles_for_write: List[str] = []
+        if tv_filters_file:
+            before_tv_titles_for_write = _collect_existing_tv_filter_titles_list(tv_filters_file)
+
+        write_titles = list(titles)
+        write_append_mode = bool(args.append)
+        if tv_filters_file and bool(args.append):
+            write_titles = dedupe_titles_normalized(list(before_tv_titles_for_write) + list(titles))
+            write_append_mode = False
+
+        final_remove_days = remove_finished_after_days
+        if tv_filters_file and write_titles and final_remove_days >= 0 and tmdb_enabled:
+            pruned_write_titles, removed_from_final_whitelist, final_prune_cache_dirty = _remove_finished_titles_by_tmdb(
+                write_titles,
+                remove_days=final_remove_days,
+                tmdb_enabled=tmdb_enabled,
+                finish_detect_mode=finish_detect_mode,
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                tmdb_region=tmdb_region,
+                tmdb_timeout=tmdb_timeout,
+                tmdb_cache=tmdb_cache,
+                tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
+                tmdb_year_tolerance=tmdb_year_tolerance,
+                tmdb_min_score=tmdb_min_score,
+                tmdb_marked_finished_titles=tmdb_marked_finished_titles,
+                tmdb_max_workers=tmdb_max_workers,
+            )
+            if final_prune_cache_dirty:
+                tmdb_cache_dirty = True
+            if removed_from_final_whitelist:
+                existing_removed_norms = {
+                    _normalize_title_for_match(name)
+                    for name, _days in removed_finished_titles
+                    if _normalize_title_for_match(name)
+                }
+                for name, days in removed_from_final_whitelist:
+                    norm = _normalize_title_for_match(name)
+                    if norm and norm in existing_removed_norms:
+                        continue
+                    removed_finished_titles.append((name, days))
+                    if norm:
+                        existing_removed_norms.add(norm)
+            write_titles = pruned_write_titles
+
+        if tmdb_cache_dirty:
+            try:
+                _save_tmdb_cache(args.tmdb_cache_file, tmdb_cache)
+            except Exception as e:
+                print(f"[WARN] TMDB 缓存写入失败: {e}")
+
+        regex = build_regex_from_titles(write_titles)
 
         if not args.dry_run:
             if tv_filters_file:
@@ -3503,7 +3555,7 @@ def main() -> int:
             print(f"[INFO] 完结判定词: {','.join(finish_keywords)}")
             print(f"[INFO] 完结排除词: {','.join(finish_exclude_keywords)}")
             print(f"[INFO] 完结判定模式: {finish_detect_mode}")
-            print(f"[INFO] 完结移除天数: {int(args.remove_finished_after_days or -1)}")
+            print(f"[INFO] 完结移除天数: {remove_finished_after_days}")
             if tmdb_enabled:
                 print(f"[INFO] TMDB 语言/地区: {tmdb_language}/{tmdb_region}")
                 print(f"[INFO] TMDB 年份容差/最低分: {tmdb_year_tolerance}/{tmdb_min_score}")
@@ -3538,6 +3590,8 @@ def main() -> int:
             print(f"[INFO] 豆瓣动漫链接: {DOUBAN_ANIMATION_URL}")
             print(f"[INFO] 豆瓣动漫前N: {int(top_n_animation or 0) if int(top_n_animation or 0) > 0 else '不限制'}")
         print(f"[INFO] 提取剧名数: {len(titles)}")
+        if len(write_titles) != len(titles):
+            print(f"[INFO] 最终写入剧名数: {len(write_titles)}")
         if skipped_existing_titles:
             print(f"[INFO] 已跳过历史已监控剧名: {len(skipped_existing_titles)}")
             for item in skipped_existing_titles[:20]:
@@ -3582,19 +3636,19 @@ def main() -> int:
                 print("[WARN] 未提取到任何剧名，不更新 .env", file=sys.stderr)
             return 1
 
-        for t in titles:
+        for t in write_titles:
             print(f"  - {t}")
 
         print(f"[INFO] 生成正则: {regex}")
         before_tv_titles_for_mp: List[str] = []
         if tv_filters_file and bool(args.moviepilot_sync) and (not args.dry_run):
-            before_tv_titles_for_mp = _collect_existing_tv_filter_titles_list(tv_filters_file)
+            before_tv_titles_for_mp = list(before_tv_titles_for_write)
 
         if tv_filters_file:
             _update_tv_filters_drama_whitelist(
                 tv_filters_file,
-                titles,
-                append_mode=bool(args.append),
+                write_titles,
+                append_mode=write_append_mode,
                 dry_run=bool(args.dry_run),
             )
             if args.dry_run:
@@ -3625,12 +3679,20 @@ def main() -> int:
             added_titles_for_mp = _collect_added_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
             removed_titles_for_mp = _collect_removed_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
             guard_titles_for_mp = list(after_tv_titles_for_mp)
+            if added_titles_for_mp:
+                print(f"[INFO] MoviePilot 待新增/确认订阅: {len(added_titles_for_mp)}")
+                for item in added_titles_for_mp[:20]:
+                    print(f"  - {item}")
+            if removed_titles_for_mp:
+                print(f"[INFO] MoviePilot 待删除订阅: {len(removed_titles_for_mp)}")
+                for item in removed_titles_for_mp[:20]:
+                    print(f"  - {item}")
 
         if bool(args.moviepilot_sync):
             if args.dry_run:
-                preview_add_count = len(titles)
+                preview_add_count = len(write_titles)
                 if tv_filters_file:
-                    preview_add_count = len(added_titles_for_mp) if added_titles_for_mp else len(titles)
+                    preview_add_count = len(_collect_added_titles(before_tv_titles_for_write, write_titles))
                 print(f"[DRY-RUN] 将同步 MoviePilot 新增订阅: {preview_add_count}")
             else:
                 add_targets = added_titles_for_mp if tv_filters_file else list(titles)

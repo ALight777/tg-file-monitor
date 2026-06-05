@@ -6,6 +6,9 @@ import shutil
 import traceback
 import sys
 import hashlib
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 
 # 直接使用项目本地的 115 API 客户端（不要回退到其他项目路径）
@@ -38,12 +41,20 @@ _DEFAULT_CONFIG = {
     "debug_mode": False,
     "file_monitor_scan_interval": 5,
     "file_monitor_dir_state_check_interval": 0,
+    "file_monitor_max_workers": 1,
+    "115_auto_cleanup_enabled": False,
+    "115_auto_cleanup_cid": "",
+    "115_auto_cleanup_interval_minutes": 1440,
+    "115_auto_cleanup_include_dirs": False,
 }
 
 _CONFIG_CACHE = None
 _CONFIG_MTIME = None
 _CONFIG_LAST_CHECK = 0.0
 _CONFIG_CHECK_INTERVAL = 2.0
+_RECORDING_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}[_:-]\d{2}[_:-]\d{2}")
+_POST_COPY_VERIFY_ATTEMPTS = 4
+_POST_COPY_VERIFY_RETRY_DELAY_SECONDS = 0.25
 
 
 def _load_config_from_disk():
@@ -126,6 +137,40 @@ def debug_log(message):
     log_message(message, level="DEBUG")
 
 
+class _LockedClientProxy:
+    def __init__(self, client, lock):
+        self._client = client
+        self._lock = lock
+        self.cookie = getattr(client, "cookie", None)
+
+    def __getattr__(self, name):
+        attr = getattr(self._client, name)
+        if not callable(attr):
+            return attr
+
+        def locked_call(*args, **kwargs):
+            with self._lock:
+                return attr(*args, **kwargs)
+
+        return locked_call
+
+
+def _resolve_file_monitor_max_workers(config):
+    default_workers = int(_DEFAULT_CONFIG.get("file_monitor_max_workers", 1) or 1)
+    try:
+        workers = int((config or {}).get("file_monitor_max_workers", default_workers) or default_workers)
+    except Exception:
+        workers = default_workers
+    return max(1, min(workers, 16))
+
+
+def _is_recursive_file_sync_task(task):
+    return bool(
+        (task or {}).get("recursive_file_sync")
+        or (task or {}).get("incremental_directory_sync")
+    )
+
+
 def compute_sha1(file_path, chunk_size=8 * 1024 * 1024):
     """按块计算文件的 SHA1 哈希值，默认 8MB 块大小。"""
     h = hashlib.sha1()
@@ -140,8 +185,7 @@ def compute_sha1(file_path, chunk_size=8 * 1024 * 1024):
     except Exception:
         return None
 
-def verify_file_integrity(source_path, target_path):
-    """校验文件完整性：先比大小，再比 SHA1。"""
+def _verify_file_integrity_once(source_path, target_path):
     if not os.path.exists(target_path):
         return False, f"目标文件不存在: {target_path}"
 
@@ -167,9 +211,95 @@ def verify_file_integrity(source_path, target_path):
 
     return True, f"校验通过，大小: {source_size}，SHA1: {source_sha1}"
 
-def resolve_destination_path(destination_dir, filename, handle_duplicate="rename"):
-    base, ext = os.path.splitext(filename)
-    candidate = os.path.join(destination_dir, filename)
+
+def verify_file_integrity(source_path, target_path, attempts=1, retry_delay=0.25):
+    """校验文件完整性：先比大小，再比 SHA1；网盘挂载允许短暂重试。"""
+    try:
+        attempts = max(1, int(attempts or 1))
+    except Exception:
+        attempts = 1
+    try:
+        retry_delay = max(0.0, float(retry_delay or 0.0))
+    except Exception:
+        retry_delay = 0.0
+
+    last_result = (False, "校验未执行")
+    for index in range(attempts):
+        last_result = _verify_file_integrity_once(source_path, target_path)
+        if last_result[0]:
+            return last_result
+        if index < attempts - 1:
+            time.sleep(retry_delay)
+    return last_result
+
+def _recording_folder_name_from_filename(filename):
+    stem = os.path.splitext(str(filename or ""))[0]
+    match = _RECORDING_TIMESTAMP_RE.search(stem)
+    if not match:
+        return ""
+    folder_name = stem[:match.start()].strip(" ._-")
+    if not folder_name:
+        return ""
+    folder_name = re.sub(r"[\\/]+", "_", folder_name)
+    folder_name = folder_name.replace("\x00", "").strip(" ._-")
+    return folder_name
+
+
+def _normalize_destination_relative_path(filename):
+    rel_path = os.path.normpath(str(filename or "").replace("\\", os.sep))
+    if rel_path in ("", ".") or os.path.isabs(rel_path):
+        return os.path.basename(rel_path)
+    if rel_path == ".." or rel_path.startswith(f"..{os.sep}"):
+        return os.path.basename(rel_path)
+    return rel_path
+
+
+def _ensure_parent_dir(path):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+
+def _temporary_target_path(target_path):
+    target_dir = os.path.dirname(target_path) or "."
+    base_name = os.path.basename(target_path) or "file"
+    stamp = f"{os.getpid()}-{threading.get_ident()}-{int(time.time() * 1000)}"
+    return os.path.join(target_dir, f".{base_name}.part-{stamp}")
+
+
+def _copy_file_for_sync(source_path, target_path, overwrite=False):
+    _ensure_parent_dir(target_path)
+    if not overwrite:
+        shutil.copy2(source_path, target_path)
+        return
+
+    temp_path = _temporary_target_path(target_path)
+    try:
+        shutil.copy2(source_path, temp_path)
+        os.replace(temp_path, target_path)
+    finally:
+        try:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        except Exception:
+            pass
+
+
+def _has_hidden_path_part(rel_path):
+    return any(part.startswith(".") for part in re.split(r"[\\/]+", str(rel_path or "")) if part)
+
+
+def resolve_destination_path(destination_dir, filename, handle_duplicate="rename", group_recordings_by_prefix=False):
+    target_dir = destination_dir
+    if group_recordings_by_prefix:
+        recording_folder = _recording_folder_name_from_filename(filename)
+        if recording_folder:
+            target_dir = os.path.join(destination_dir, recording_folder)
+            os.makedirs(target_dir, exist_ok=True)
+
+    rel_filename = _normalize_destination_relative_path(filename)
+    base, ext = os.path.splitext(rel_filename)
+    candidate = os.path.join(target_dir, rel_filename)
     if not os.path.exists(candidate):
         return candidate
     if handle_duplicate != "rename":
@@ -177,7 +307,7 @@ def resolve_destination_path(destination_dir, filename, handle_duplicate="rename
     index = 1
     while True:
         new_name = f"{base} ({index}){ext}"
-        candidate = os.path.join(destination_dir, new_name)
+        candidate = os.path.join(target_dir, new_name)
         if not os.path.exists(candidate):
             return candidate
         index += 1
@@ -191,6 +321,124 @@ def _extract_target_cid(target):
         parts = raw.split('_')
         return parts[-1] if parts else ''
     return raw
+
+
+def _normalize_extension_whitelist(raw):
+    if raw is None:
+        return []
+
+    if isinstance(raw, (list, tuple, set)):
+        parts = []
+        for item in raw:
+            parts.extend(re.split(r"[\s,;，；、]+", str(item or "")))
+    else:
+        parts = re.split(r"[\s,;，；、]+", str(raw or ""))
+
+    normalized = []
+    seen = set()
+    allow_all = False
+    for part in parts:
+        ext = str(part or "").strip().lower()
+        if not ext:
+            continue
+        if ext in ("*", "*.*"):
+            allow_all = True
+            break
+        ext = ext.lstrip("*.").strip(".")
+        if not ext or "/" in ext or "\\" in ext:
+            continue
+        if ext not in seen:
+            normalized.append(ext)
+            seen.add(ext)
+
+    return [] if allow_all else normalized
+
+
+def _iter_recursive_sync_files(source_dir, extension_whitelist):
+    normalized = _normalize_extension_whitelist(extension_whitelist)
+    for root, dirs, files in os.walk(source_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for file in sorted(files):
+            if file.startswith("."):
+                continue
+            if normalized and not _filename_matches_extension_whitelist(file, normalized):
+                continue
+            file_path = os.path.join(root, file)
+            if not os.path.isfile(file_path):
+                continue
+            rel_path = os.path.relpath(file_path, source_dir)
+            if _has_hidden_path_part(rel_path):
+                continue
+            yield file_path, rel_path
+
+
+def _format_extension_whitelist(extension_whitelist):
+    normalized = _normalize_extension_whitelist(extension_whitelist)
+    return ", ".join(f".{ext}" for ext in normalized)
+
+
+def _filename_matches_extension_whitelist(filename, extension_whitelist):
+    normalized = _normalize_extension_whitelist(extension_whitelist)
+    if not normalized:
+        return True
+    lower_name = str(filename or "").lower()
+    return any(lower_name.endswith(f".{ext}") for ext in normalized)
+
+
+def _iter_allowed_directory_files(directory_path, extension_whitelist):
+    normalized = _normalize_extension_whitelist(extension_whitelist)
+    if not normalized:
+        return
+
+    for root, _dirs, files in os.walk(directory_path):
+        for file in files:
+            if not _filename_matches_extension_whitelist(file, normalized):
+                continue
+            file_path = os.path.join(root, file)
+            rel_path = os.path.relpath(file_path, directory_path)
+            yield file_path, rel_path
+
+
+def _copy_directory_with_extension_whitelist(source_dir, target_dir, extension_whitelist):
+    copied_items = []
+    if os.path.exists(target_dir):
+        raise FileExistsError(f"目标目录已存在: {target_dir}")
+
+    os.makedirs(target_dir, exist_ok=False)
+    try:
+        for source_file, rel_path in _iter_allowed_directory_files(source_dir, extension_whitelist):
+            target_file = os.path.join(target_dir, rel_path)
+            os.makedirs(os.path.dirname(target_file), exist_ok=True)
+            shutil.copy2(source_file, target_file)
+            copied_items.append((source_file, target_file, rel_path))
+
+        if not copied_items:
+            raise Exception("目录中没有匹配后缀白名单的文件")
+        return copied_items
+    except Exception:
+        try:
+            if os.path.isdir(target_dir):
+                shutil.rmtree(target_dir)
+        except Exception:
+            pass
+        raise
+
+
+def _delete_copied_directory_sources(source_dir, copied_items):
+    for source_file, target_file, rel_path in copied_items:
+        verified, detail = verify_file_integrity(source_file, target_file)
+        if not verified:
+            raise Exception(f"删除源文件前校验失败，已取消删除: {rel_path} | {detail}")
+
+    for source_file, _target_file, _rel_path in copied_items:
+        if os.path.exists(source_file):
+            os.remove(source_file)
+
+    for root, _dirs, _files in os.walk(source_dir, topdown=False):
+        try:
+            os.rmdir(root)
+        except OSError:
+            pass
 
 
 def _delete_source_after_second_transfer(filepath, filename, action_type, delete_source_after_transfer):
@@ -239,12 +487,22 @@ def _complete_second_transfer_hit(check, filepath, filename, action_type, delete
     return False
 
 
-def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, client_115, file_sha1, file_size, target, check_interval, chunk_size):
-    target_path = resolve_destination_path(destination_dir, filename, handle_duplicate)
-    temp_path = f"{target_path}.part"
+def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, client_115, file_sha1, file_size, target, check_interval, chunk_size, group_recordings_by_prefix=False):
+    target_path = resolve_destination_path(
+        destination_dir,
+        filename,
+        handle_duplicate,
+        group_recordings_by_prefix=group_recordings_by_prefix,
+    )
+    if os.path.exists(target_path) and handle_duplicate == "skip":
+        log_message(f"⏭️  目标已存在，按重复策略跳过: {filename} -> {target_path}")
+        return {"stopped": False, "target_path": target_path, "skipped": True}
+
+    temp_path = _temporary_target_path(target_path)
     last_check = time.monotonic()
 
     try:
+        _ensure_parent_dir(target_path)
         with open(filepath, 'rb') as src, open(temp_path, 'wb') as dst:
             while True:
                 data = src.read(chunk_size)
@@ -285,7 +543,7 @@ def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, c
             pass
         raise e
 
-def perform_local_action(filepath, filename, destination_dir, action_type, handle_duplicate, enable_mid_copy_check=False, client_115=None, file_sha1=None, file_size=None, target=None, check_interval=30, chunk_size=8 * 1024 * 1024, delete_source_after_transfer=False):
+def perform_local_action(filepath, filename, destination_dir, action_type, handle_duplicate, enable_mid_copy_check=False, client_115=None, file_sha1=None, file_size=None, target=None, check_interval=30, chunk_size=8 * 1024 * 1024, delete_source_after_transfer=False, extension_whitelist=None, group_recordings_by_prefix=False):
     if not destination_dir:
         log_message(f"⚠️  未配置本地目标目录，跳过 {action_type} 操作: {filename}")
         return False
@@ -297,6 +555,12 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
         )
         return False
     try:
+        extension_whitelist = _normalize_extension_whitelist(extension_whitelist)
+        copied_directory_items = []
+        group_this_file = bool(group_recordings_by_prefix and os.path.isfile(filepath))
+        if os.path.isfile(filepath) and extension_whitelist and not _filename_matches_extension_whitelist(filename, extension_whitelist):
+            debug_log(f"跳过非白名单后缀文件: {filename} (白名单: {_format_extension_whitelist(extension_whitelist)})")
+            return False
         use_mid_check = (
             enable_mid_copy_check
             and client_115
@@ -317,7 +581,8 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                 file_size,
                 target,
                 check_interval,
-                chunk_size
+                chunk_size,
+                group_recordings_by_prefix=group_this_file
             )
             if result.get("stopped"):
                 log_message(f"✅ 已停止本地复制（检测到可秒传）: {filename}")
@@ -345,22 +610,47 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                     target=target,
                     check_interval=check_interval,
                     chunk_size=chunk_size,
-                    delete_source_after_transfer=delete_source_after_transfer
+                    delete_source_after_transfer=delete_source_after_transfer,
+                    extension_whitelist=extension_whitelist,
+                    group_recordings_by_prefix=group_recordings_by_prefix
                 )
+            if result.get("skipped"):
+                return True
             target_path = result.get("target_path")
         else:
-            target_path = resolve_destination_path(destination_dir, filename, handle_duplicate)
+            target_path = resolve_destination_path(
+                destination_dir,
+                filename,
+                handle_duplicate,
+                group_recordings_by_prefix=group_this_file,
+            )
+            if os.path.exists(target_path) and handle_duplicate == "skip":
+                log_message(f"⏭️  目标已存在，按重复策略跳过: {filename} -> {target_path}")
+                return True
             
             if action_type == "move":
                 if os.path.isdir(filepath):
-                    shutil.move(filepath, target_path)
-                    if not os.path.exists(target_path):
-                        raise Exception(f"移动完成但目标目录不存在: {target_path}")
-                    if os.path.exists(filepath):
-                        raise Exception(f"源目录仍然存在，移动可能未完成: {filepath}")
+                    if extension_whitelist:
+                        copied_directory_items = _copy_directory_with_extension_whitelist(
+                            filepath,
+                            target_path,
+                            extension_whitelist,
+                        )
+                        _delete_copied_directory_sources(filepath, copied_directory_items)
+                    else:
+                        shutil.move(filepath, target_path)
+                        if not os.path.exists(target_path):
+                            raise Exception(f"移动完成但目标目录不存在: {target_path}")
+                        if os.path.exists(filepath):
+                            raise Exception(f"源目录仍然存在，移动可能未完成: {filepath}")
                 else:
-                    shutil.copy2(filepath, target_path)
-                    verified, detail = verify_file_integrity(filepath, target_path)
+                    _copy_file_for_sync(filepath, target_path, overwrite=(handle_duplicate == "overwrite"))
+                    verified, detail = verify_file_integrity(
+                        filepath,
+                        target_path,
+                        attempts=_POST_COPY_VERIFY_ATTEMPTS,
+                        retry_delay=_POST_COPY_VERIFY_RETRY_DELAY_SECONDS,
+                    )
                     if not verified:
                         raise Exception(f"移动前校验失败，已取消删除源文件: {detail}")
                     log_message(f"✅ 移动前校验通过（大小+SHA1）: {filename} | {detail}")
@@ -369,9 +659,16 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                         raise Exception(f"源文件删除失败: {filepath}")
             else:
                 if os.path.isdir(filepath):
-                    shutil.copytree(filepath, target_path)
+                    if extension_whitelist:
+                        copied_directory_items = _copy_directory_with_extension_whitelist(
+                            filepath,
+                            target_path,
+                            extension_whitelist,
+                        )
+                    else:
+                        shutil.copytree(filepath, target_path)
                 else:
-                    shutil.copy2(filepath, target_path)
+                    _copy_file_for_sync(filepath, target_path, overwrite=(handle_duplicate == "overwrite"))
                 # 验证复制是否成功
                 if not os.path.exists(target_path):
                     raise Exception(f"复制完成但目标文件不存在: {target_path}")
@@ -379,17 +676,28 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
         # 核心逻辑：如果是 'copy_and_delete' 或者是 'copy' 且配置了“删除源文件”，则执行删除
         should_delete = (action_type == "copy_and_delete") or (action_type == "copy" and delete_source_after_transfer)
         if should_delete and os.path.exists(filepath):
-            if os.path.isfile(filepath):
-                verified, detail = verify_file_integrity(filepath, target_path)
+            if os.path.isdir(filepath) and extension_whitelist and copied_directory_items:
+                _delete_copied_directory_sources(filepath, copied_directory_items)
+                log_message(f"🗑️  已根据后缀白名单删除源目录中 {len(copied_directory_items)} 个文件: {filename}")
+            elif os.path.isfile(filepath):
+                verified, detail = verify_file_integrity(
+                    filepath,
+                    target_path,
+                    attempts=_POST_COPY_VERIFY_ATTEMPTS,
+                    retry_delay=_POST_COPY_VERIFY_RETRY_DELAY_SECONDS,
+                )
                 if not verified:
                     raise Exception(f"删除源文件前校验失败，已取消删除: {detail}")
                 log_message(f"✅ 删除前校验通过（大小+SHA1）: {filename} | {detail}")
-            is_dir_now = os.path.isdir(filepath)
-            if is_dir_now:
-                shutil.rmtree(filepath)
-            else:
                 os.remove(filepath)
-            log_message(f"🗑️  已根据策略 ( {action_type} ) 成功删除源{'目录' if is_dir_now else '文件'}: {filename}")
+                log_message(f"🗑️  已根据策略 ( {action_type} ) 成功删除源文件: {filename}")
+            else:
+                is_dir_now = os.path.isdir(filepath)
+                if is_dir_now:
+                    shutil.rmtree(filepath)
+                else:
+                    os.remove(filepath)
+                log_message(f"🗑️  已根据策略 ( {action_type} ) 成功删除源{'目录' if is_dir_now else '文件'}: {filename}")
 
         log_message(f"✅ 本地{('移动' if action_type == 'move' else '复制')}成功: {filename} -> {target_path}")
         return True
@@ -397,15 +705,149 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
         log_message(f"❌ 本地{action_type}失败: {filename}\n原因: {e}\n源路径: {filepath}\n目标路径: {target_path if 'target_path' in locals() else '未定义'}", level="ERROR")
         return False
 
-def get_directory_state(directory_path):
+
+def process_stable_item(filepath, filename, destination_dir, action_type, handle_duplicate, task, is_file, is_dir, current_state, client_115, last_check):
+    enable_mid_copy_check = task.get("enable_mid_copy_check", False)
+    mid_copy_check_interval = task.get("mid_copy_check_interval", 30)
+    mid_copy_chunk_size = task.get("mid_copy_chunk_size", 8 * 1024 * 1024)
+    extension_whitelist = _normalize_extension_whitelist(
+        task.get("extension_whitelist", task.get("allowed_extensions", []))
+    )
+    group_recordings_by_prefix = bool(task.get("group_recordings_by_prefix", False))
+    recursive_file_sync = _is_recursive_file_sync_task(task)
+    if recursive_file_sync:
+        group_recordings_by_prefix = False
+
+    enable_second_transfer = task.get('enable_second_transfer', True)
+    if recursive_file_sync:
+        enable_second_transfer = False
+    target_cid = (task.get('target_cid') or '').strip()
+    target = f"U_1_{target_cid}" if target_cid else task.get('target', 'U_1_0')
+
+    if is_dir or not client_115 or not enable_second_transfer:
+        if recursive_file_sync:
+            reason = "递归增量同步保持目录层级，跳过秒传"
+        else:
+            reason = "目录跳过秒传" if is_dir else "秒传被禁用 or 未配置"
+        log_message(f"{reason}，执行本地 {action_type} 操作: {filename}")
+        success = perform_local_action(
+            filepath,
+            filename,
+            destination_dir,
+            action_type,
+            handle_duplicate,
+            enable_mid_copy_check=enable_mid_copy_check if not is_dir else False,
+            client_115=client_115,
+            file_sha1=None,
+            file_size=current_state['size'] if is_file else 0,
+            target=None,
+            check_interval=mid_copy_check_interval,
+            chunk_size=mid_copy_chunk_size,
+            delete_source_after_transfer=task.get('delete_source_after_transfer', False),
+            extension_whitelist=extension_whitelist,
+            group_recordings_by_prefix=group_recordings_by_prefix,
+        )
+        return {"success": success}
+
+    try:
+        cooldown = task.get('second_transfer_cooldown', 300)
+        now_check = time.monotonic()
+
+        if now_check - float(last_check or 0.0) < cooldown:
+            remaining = int(cooldown - (now_check - float(last_check or 0.0)))
+            debug_log(f"⏰ 秒传冷却中（剩余{remaining}秒），等待: {filename}")
+            return {"success": False, "cooldown": True}
+
+        debug_log(f"🔍 检查秒传: {filename}")
+        debug_log(f"计算 SHA1: {filename}")
+        sha1 = compute_sha1(filepath)
+        file_size = current_state.get('size', 0) if is_file else 0
+        debug_log(f"SHA1: {sha1}, 文件大小: {file_size} bytes, 目标: {target}")
+        check = client_115.check_file_exists(
+            sha1,
+            file_size,
+            filename,
+            target=target,
+            file_path=filepath,
+        )
+        debug_log(f"秒传检查结果: {check}")
+
+        if check.get('success') and check.get('can_transfer') and check.get('already_exists'):
+            delete_source_after_transfer = task.get('delete_source_after_transfer', False)
+            if _complete_second_transfer_hit(
+                check,
+                filepath,
+                filename,
+                action_type,
+                delete_source_after_transfer,
+                client_115,
+                target,
+            ):
+                return {"success": True, "last_check": now_check}
+
+            log_message(f"⚠️  秒传命中但未能完成 115 目标目录同步，改为执行本地 {action_type}: {filename}")
+            success = perform_local_action(
+                filepath,
+                filename,
+                destination_dir,
+                action_type,
+                handle_duplicate,
+                enable_mid_copy_check=False,
+                client_115=client_115,
+                file_sha1=sha1,
+                file_size=file_size,
+                target=target,
+                check_interval=mid_copy_check_interval,
+                chunk_size=mid_copy_chunk_size,
+                delete_source_after_transfer=delete_source_after_transfer,
+                extension_whitelist=extension_whitelist,
+                group_recordings_by_prefix=group_recordings_by_prefix,
+            )
+            return {"success": success, "last_check": now_check}
+
+        check_error = check.get('error') or check.get('message') or ''
+        if check.get('need_upload'):
+            log_message(f"⚠️  秒传未命中，执行本地 {action_type} 操作: {filename}")
+        elif check_error:
+            log_message(f"⚠️  秒传检查失败，执行本地 {action_type} 操作: {filename}\n原因: {check_error}")
+        else:
+            log_message(f"⚠️  秒传未完成，执行本地 {action_type} 操作: {filename}")
+
+        success = perform_local_action(
+            filepath,
+            filename,
+            destination_dir,
+            action_type,
+            handle_duplicate,
+            enable_mid_copy_check=enable_mid_copy_check,
+            client_115=client_115,
+            file_sha1=sha1,
+            file_size=file_size,
+            target=target,
+            check_interval=mid_copy_check_interval,
+            chunk_size=mid_copy_chunk_size,
+            delete_source_after_transfer=task.get('delete_source_after_transfer', False),
+            extension_whitelist=extension_whitelist,
+            group_recordings_by_prefix=group_recordings_by_prefix,
+        )
+        return {"success": success, "last_check": now_check}
+    except Exception as e:
+        log_message(f"秒传检查异常，保留源文件: {e}")
+        return {"success": False}
+
+
+def get_directory_state(directory_path, extension_whitelist=None):
     """递归获取目录状态（最近修改时间、文件数、总大小）用于稳定性判断。"""
     try:
+        extension_whitelist = _normalize_extension_whitelist(extension_whitelist)
         latest_mtime = os.path.getmtime(directory_path)
         file_count = 0
         total_size = 0
 
         for root, dirs, files in os.walk(directory_path):
             for file in files:
+                if extension_whitelist and not _filename_matches_extension_whitelist(file, extension_whitelist):
+                    continue
                 file_path = os.path.join(root, file)
                 try:
                     stat = os.stat(file_path)
@@ -433,12 +875,56 @@ def monitor_files():
     log_message(f"DEBUG 模式: {'[开启]' if DEBUG_MODE else '[关闭]'}")
     monitored_file_states = {}
     last_reported_task_count = None
+    last_115_cleanup_run_mono = 0.0
+    last_115_cleanup_signature = None
+    last_115_cleanup_skip_key = None
     
     # 115 客户端（如果配置中提供 cookie 会初始化）
     client_115 = None
+    client_115_lock = threading.Lock()
+    transfer_executor = None
+    transfer_executor_workers = 0
+    pending_transfers = {}
 
     while True:
         config = load_config()
+        max_workers = _resolve_file_monitor_max_workers(config)
+        if transfer_executor is None or (max_workers != transfer_executor_workers and not pending_transfers):
+            if transfer_executor is not None:
+                transfer_executor.shutdown(wait=False)
+            transfer_executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="file-sync")
+            transfer_executor_workers = max_workers
+            debug_log(f"文件同步并行任务数: {transfer_executor_workers}")
+
+        for future, info in list(pending_transfers.items()):
+            if not future.done():
+                continue
+            pending_transfers.pop(future, None)
+            filepath = info.get("filepath")
+            try:
+                result = future.result() or {}
+            except Exception as e:
+                log_message(f"❌ 文件同步任务异常: {info.get('filename') or filepath}\n原因: {e}", level="ERROR")
+                result = {"success": False}
+
+            state = monitored_file_states.get(filepath)
+            if result.get("success"):
+                monitored_file_states[filepath] = {
+                    "completed": True,
+                    "state": dict(info.get("current_state") or {}),
+                    "time": time.monotonic(),
+                    "is_dir": bool(info.get("is_dir")),
+                    "last_check": result.get("last_check") or (state or {}).get("last_check", 0.0),
+                    "last_success": time.monotonic(),
+                    "dir_state_last_check": time.monotonic() if info.get("is_dir") else 0.0,
+                }
+                continue
+
+            if state is not None:
+                state["in_progress"] = False
+                if result.get("last_check"):
+                    state["last_check"] = result.get("last_check")
+
         tasks = config.get("file_monitoring_tasks", [])
         scan_seen = set()
         scan_interval = _DEFAULT_CONFIG.get("file_monitor_scan_interval", 5)
@@ -467,6 +953,80 @@ def monitor_files():
             if not client_115 or client_115.cookie != cookie_115:
                 client_115 = Client115(cookie=cookie_115)
                 debug_log("115 客户端已初始化")
+
+        cleanup_enabled = bool(config.get("115_auto_cleanup_enabled", _DEFAULT_CONFIG.get("115_auto_cleanup_enabled", False)))
+        cleanup_cid_raw = str(
+            config.get("115_auto_cleanup_cid")
+            or config.get("115_target_cid")
+            or _DEFAULT_CONFIG.get("115_auto_cleanup_cid", "")
+        ).strip()
+        cleanup_cid = _extract_target_cid(cleanup_cid_raw)
+        try:
+            cleanup_interval_minutes = int(
+                config.get(
+                    "115_auto_cleanup_interval_minutes",
+                    _DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440),
+                ) or _DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440)
+            )
+        except Exception:
+            cleanup_interval_minutes = int(_DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440))
+        cleanup_interval_minutes = max(1, cleanup_interval_minutes)
+        cleanup_interval_seconds = cleanup_interval_minutes * 60
+        cleanup_include_dirs = bool(
+            config.get("115_auto_cleanup_include_dirs", _DEFAULT_CONFIG.get("115_auto_cleanup_include_dirs", False))
+        )
+
+        cleanup_signature = (
+            cleanup_enabled,
+            cleanup_cid,
+            cleanup_interval_minutes,
+            cleanup_include_dirs,
+        )
+        if cleanup_signature != last_115_cleanup_signature:
+            last_115_cleanup_signature = cleanup_signature
+            last_115_cleanup_run_mono = 0.0
+            last_115_cleanup_skip_key = None
+            if cleanup_enabled:
+                mode_text = "文件+目录" if cleanup_include_dirs else "仅文件"
+                log_message(
+                    f"🧹 115 定时清理已启用: CID={cleanup_cid or '未设置'} | 间隔={cleanup_interval_minutes}分钟 | 模式={mode_text}"
+                )
+
+        if cleanup_enabled:
+            if not cleanup_cid:
+                skip_key = "cleanup_missing_cid"
+                if last_115_cleanup_skip_key != skip_key:
+                    log_message("⚠️ 115 定时清理已启用，但未配置目录 CID，已跳过本轮。", level="ERROR")
+                    last_115_cleanup_skip_key = skip_key
+            elif not client_115:
+                skip_key = "cleanup_client_unavailable"
+                if last_115_cleanup_skip_key != skip_key:
+                    log_message("⚠️ 115 定时清理已启用，但 115 客户端不可用（请检查 Cookie/依赖）。", level="ERROR")
+                    last_115_cleanup_skip_key = skip_key
+            else:
+                now_cleanup = time.monotonic()
+                if (now_cleanup - last_115_cleanup_run_mono) >= cleanup_interval_seconds:
+                    last_115_cleanup_run_mono = now_cleanup
+                    last_115_cleanup_skip_key = None
+                    mode_text = "文件+目录" if cleanup_include_dirs else "仅文件"
+                    log_message(f"🧹 开始执行 115 定时清理: CID={cleanup_cid} | 模式={mode_text}")
+                    try:
+                        with client_115_lock:
+                            cleanup_result = client_115.cleanup_folder(
+                                target_cid=cleanup_cid,
+                                include_dirs=cleanup_include_dirs,
+                            )
+                        if cleanup_result.get("success"):
+                            deleted_count = int(cleanup_result.get("deleted_count") or 0)
+                            listed_total = int(cleanup_result.get("listed_total") or 0)
+                            log_message(f"✅ 115 定时清理完成: 已删除 {deleted_count} 项（扫描 {listed_total} 项）")
+                        else:
+                            log_message(
+                                f"❌ 115 定时清理失败: {cleanup_result.get('message') or '未知错误'}",
+                                level="ERROR",
+                            )
+                    except Exception as e:
+                        log_message(f"❌ 115 定时清理异常: {e}", level="ERROR")
         
         if not tasks:
             time.sleep(max(3, scan_interval))
@@ -481,6 +1041,11 @@ def monitor_files():
             mid_copy_check_interval = task.get("mid_copy_check_interval", 30)
             mid_copy_chunk_size = task.get("mid_copy_chunk_size", 8 * 1024 * 1024)
             dir_state_check_interval = task.get("dir_state_check_interval", 0)
+            group_recordings_by_prefix = bool(task.get("group_recordings_by_prefix", False))
+            recursive_file_sync = _is_recursive_file_sync_task(task)
+            extension_whitelist = _normalize_extension_whitelist(
+                task.get("extension_whitelist", task.get("allowed_extensions", []))
+            )
             try:
                 dir_state_check_interval = float(dir_state_check_interval or 0)
             except Exception:
@@ -493,6 +1058,97 @@ def monitor_files():
             if not source_dir or not os.path.isdir(source_dir):
                 continue
 
+            if recursive_file_sync:
+                try:
+                    for filepath, filename in _iter_recursive_sync_files(source_dir, extension_whitelist):
+                        now_mono = time.monotonic()
+                        prev = monitored_file_states.get(filepath)
+                        try:
+                            stat = os.stat(filepath)
+                        except FileNotFoundError:
+                            continue
+
+                        current_state = {"size": stat.st_size, "mtime": stat.st_mtime}
+                        scan_seen.add(filepath)
+
+                        if prev is None:
+                            monitored_file_states[filepath] = {
+                                "state": current_state,
+                                "time": now_mono,
+                                "is_dir": False,
+                                "last_check": 0.0,
+                                "last_success": 0.0,
+                                "dir_state_last_check": 0.0,
+                            }
+                            debug_log(f"新递归文件进入监控: {filename} (state: {current_state})")
+                            continue
+
+                        state_unchanged = current_state == prev.get("state")
+                        if prev.get("completed"):
+                            if state_unchanged:
+                                continue
+                            monitored_file_states[filepath] = {
+                                "state": current_state,
+                                "time": now_mono,
+                                "is_dir": False,
+                                "last_check": prev.get("last_check", 0.0),
+                                "last_success": prev.get("last_success", 0.0),
+                                "dir_state_last_check": 0.0,
+                            }
+                            debug_log(f"已完成文件发生变化，重新进入稳定监控: {filename}")
+                            continue
+
+                        file_stable_time = task.get('stable_time', 10)
+                        time_stable = (now_mono - prev['time']) >= file_stable_time
+
+                        if state_unchanged and time_stable:
+                            debug_log(f"检测到稳定递归文件: {filename}")
+                            debug_log(
+                                f"信息: state={current_state}, stable_time={now_mono - prev['time']:.1f}s"
+                                f" / 阈值={file_stable_time}s"
+                            )
+
+                            state = monitored_file_states.get(filepath, {})
+                            if state.get("in_progress"):
+                                continue
+
+                            state["in_progress"] = True
+                            client_for_task = _LockedClientProxy(client_115, client_115_lock) if client_115 else None
+                            future = transfer_executor.submit(
+                                process_stable_item,
+                                filepath,
+                                filename,
+                                destination_dir,
+                                action_type,
+                                handle_duplicate,
+                                dict(task),
+                                True,
+                                False,
+                                dict(current_state),
+                                client_for_task,
+                                state.get('last_check', 0.0),
+                            )
+                            pending_transfers[future] = {
+                                "filepath": filepath,
+                                "filename": filename,
+                                "current_state": dict(current_state),
+                                "is_dir": False,
+                            }
+                            debug_log(f"已提交递归文件同步任务: {filename}")
+                        else:
+                            monitored_file_states[filepath] = {
+                                "state": current_state,
+                                "time": prev['time'] if state_unchanged else now_mono,
+                                "is_dir": False,
+                                "last_check": prev.get('last_check', 0.0),
+                                "last_success": prev.get('last_success', 0.0),
+                                "dir_state_last_check": 0.0,
+                            }
+                except Exception as e:
+                    debug_log(f"无法递归扫描目录: {source_dir}, 原因: {e}")
+                    continue
+                continue
+
             try:
                 with os.scandir(source_dir) as entries:
                     for entry in entries:
@@ -500,7 +1156,6 @@ def monitor_files():
                             continue
                         filename = entry.name
                         filepath = entry.path
-                        scan_seen.add(filepath)
 
                         # 检查是文件还是文件夹
                         try:
@@ -510,6 +1165,14 @@ def monitor_files():
                             continue
                         if not is_file and not is_dir:
                             continue  # 跳过管道等特殊文件
+
+                        if is_file and extension_whitelist and not _filename_matches_extension_whitelist(filename, extension_whitelist):
+                            monitored_file_states.pop(filepath, None)
+                            debug_log(
+                                f"跳过非白名单后缀文件: {filename} "
+                                f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
+                            )
+                            continue
 
                         now_mono = time.monotonic()
                         prev = monitored_file_states.get(filepath)
@@ -528,7 +1191,16 @@ def monitor_files():
                             current_state = {"size": stat.st_size, "mtime": stat.st_mtime}
                         else:
                             # 对于目录，综合最近修改时间 + 文件数 + 总大小判断是否稳定
-                            current_state = get_directory_state(filepath)
+                            current_state = get_directory_state(filepath, extension_whitelist)
+                            if extension_whitelist and int(current_state.get("file_count") or 0) <= 0:
+                                monitored_file_states.pop(filepath, None)
+                                debug_log(
+                                    f"跳过未包含白名单后缀文件的目录: {filename} "
+                                    f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
+                                )
+                                continue
+
+                        scan_seen.add(filepath)
 
                         if is_dir and prev is not None:
                             prev['dir_state_last_check'] = now_mono
@@ -544,11 +1216,22 @@ def monitor_files():
                             }
                             debug_log(f"新{'目录' if is_dir else '文件'}进入监控: {filename} (state: {current_state})")
                             continue
-                        # 跳过已完成的文件
+                        state_unchanged = current_state == prev['state']
+                        # 已完成的对象如果又发生变化，重新进入稳定检测。
                         if monitored_file_states[filepath].get("completed"):
+                            if state_unchanged:
+                                continue
+                            monitored_file_states[filepath] = {
+                                "state": current_state,
+                                "time": now_mono,
+                                "is_dir": is_dir,
+                                "last_check": prev.get('last_check', 0.0),
+                                "last_success": prev.get('last_success', 0.0),
+                                "dir_state_last_check": now_mono if is_dir else prev.get('dir_state_last_check', 0.0),
+                            }
+                            debug_log(f"已完成{'目录' if is_dir else '文件'}发生变化，重新进入稳定监控: {filename}")
                             continue
 
-                        state_unchanged = current_state == prev['state']
                         file_stable_time = task.get('stable_time', 10)
                         dir_stable_time = task.get('dir_stable_time', max(file_stable_time, 30))
                         effective_stable_time = dir_stable_time if is_dir else file_stable_time
@@ -561,117 +1244,33 @@ def monitor_files():
                                 f" / 阈值={effective_stable_time}s"
                             )
 
-                            enable_second_transfer = task.get('enable_second_transfer', True)
-                            target_cid = (task.get('target_cid') or '').strip()
-                            target = f"U_1_{target_cid}" if target_cid else task.get('target', 'U_1_0')
-                            
-                            # 文件夹无法秒传，跳过 115 秒传逻辑直接本地同步
-                            if is_dir or not client_115 or not enable_second_transfer:
-                                log_message(f"{'目录跳过秒传' if is_dir else '秒传被禁用 or 未配置'}，执行本地 {action_type} 操作: {filename}")
-                                if perform_local_action(
-                                    filepath,
-                                    filename,
-                                    destination_dir,
-                                    action_type,
-                                    handle_duplicate,
-                                    enable_mid_copy_check=enable_mid_copy_check if not is_dir else False,
-                                    client_115=client_115,
-                                    file_sha1=None,
-                                    file_size=current_state['size'] if is_file else 0,
-                                    target=None,
-                                    check_interval=mid_copy_check_interval,
-                                    chunk_size=mid_copy_chunk_size,
-                                    delete_source_after_transfer=task.get('delete_source_after_transfer', False)
-                                ):
-                                    monitored_file_states[filepath] = {"completed": True}
+                            state = monitored_file_states.get(filepath, {})
+                            if state.get("in_progress"):
                                 continue
-                            
-                            try:
-                                cooldown = task.get('second_transfer_cooldown', 300)
-                                now_check = time.monotonic()
-                                state = monitored_file_states.get(filepath, {})
-                                
-                                if now_check - state.get('last_check', 0.0) < cooldown:
-                                    remaining = int(cooldown - (now_check - state.get('last_check', 0.0)))
-                                    debug_log(f"⏰ 秒传冷却中（剩余{remaining}秒），等待: {filename}")
-                                    continue
-                                
-                                # 执行秒传检查（只有文件能进这里，is_dir已经在上方过滤了）
-                                debug_log(f"🔍 检查秒传: {filename}")
-                                debug_log(f"计算 SHA1: {filename}")
-                                sha1 = compute_sha1(filepath)
-                                file_size = current_state.get('size', 0) if is_file else 0
-                                debug_log(f"SHA1: {sha1}, 文件大小: {file_size} bytes, 目标: {target}")
-                                check = client_115.check_file_exists(
-                                    sha1, 
-                                    file_size, 
-                                    filename, 
-                                    target=target,
-                                    file_path=filepath  # 传入文件路径用于秒传上传
-                                )
-                                monitored_file_states[filepath]['last_check'] = now_check
-                                debug_log(f"秒传检查结果: {check}")
-                                # ...
-                                
-                                # 秒传成功（文件已在115服务器）
-                                if check.get('success') and check.get('can_transfer') and check.get('already_exists'):
-                                    delete_source_after_transfer = task.get('delete_source_after_transfer', False)
-                                    if _complete_second_transfer_hit(
-                                        check,
-                                        filepath,
-                                        filename,
-                                        action_type,
-                                        delete_source_after_transfer,
-                                        client_115,
-                                        target,
-                                    ):
-                                        monitored_file_states[filepath] = {"completed": True}
-                                    else:
-                                        log_message(f"⚠️  秒传命中但未能完成 115 目标目录同步，改为执行本地 {action_type}: {filename}")
-                                        if perform_local_action(
-                                            filepath,
-                                            filename,
-                                            destination_dir,
-                                            action_type,
-                                            handle_duplicate,
-                                            enable_mid_copy_check=False,
-                                            client_115=client_115,
-                                            file_sha1=sha1,
-                                            file_size=file_size,
-                                            target=target,
-                                            check_interval=mid_copy_check_interval,
-                                            chunk_size=mid_copy_chunk_size,
-                                            delete_source_after_transfer=delete_source_after_transfer
-                                        ):
-                                            monitored_file_states[filepath] = {"completed": True}
-                                        
-                                else:
-                                    # 秒传未命中或检查失败，执行本地同步（例如 CD2 挂载目录硬传）
-                                    check_error = check.get('error') or check.get('message') or ''
-                                    if check.get('need_upload'):
-                                        log_message(f"⚠️  秒传未命中，执行本地 {action_type} 操作: {filename}")
-                                    elif check_error:
-                                        log_message(f"⚠️  秒传检查失败，执行本地 {action_type} 操作: {filename}\n原因: {check_error}")
-                                    else:
-                                        log_message(f"⚠️  秒传未完成，执行本地 {action_type} 操作: {filename}")
-                                    if perform_local_action(
-                                        filepath,
-                                        filename,
-                                        destination_dir,
-                                        action_type,
-                                        handle_duplicate,
-                                        enable_mid_copy_check=enable_mid_copy_check,
-                                        client_115=client_115,
-                                        file_sha1=sha1,
-                                        file_size=file_size,
-                                        target=target,
-                                        check_interval=mid_copy_check_interval,
-                                        chunk_size=mid_copy_chunk_size,
-                                        delete_source_after_transfer=task.get('delete_source_after_transfer', False)
-                                    ):
-                                        monitored_file_states[filepath] = {"completed": True}
-                            except Exception as e:
-                                log_message(f"秒传检查异常，保留源文件: {e}")
+
+                            state["in_progress"] = True
+                            client_for_task = _LockedClientProxy(client_115, client_115_lock) if client_115 else None
+                            future = transfer_executor.submit(
+                                process_stable_item,
+                                filepath,
+                                filename,
+                                destination_dir,
+                                action_type,
+                                handle_duplicate,
+                                dict(task),
+                                is_file,
+                                is_dir,
+                                dict(current_state),
+                                client_for_task,
+                                state.get('last_check', 0.0),
+                            )
+                            pending_transfers[future] = {
+                                "filepath": filepath,
+                                "filename": filename,
+                                "current_state": dict(current_state),
+                                "is_dir": is_dir,
+                            }
+                            debug_log(f"已提交文件同步任务: {filename}")
                         else:
                             # 更新状态，如果状态没变则保持 initial time
                             monitored_file_states[filepath] = {

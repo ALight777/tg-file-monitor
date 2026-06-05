@@ -2,6 +2,7 @@ import unittest
 import time
 from unittest.mock import patch
 
+import app.app as app_module
 from app.app import app
 
 
@@ -247,10 +248,14 @@ class UISmokeTestCase(unittest.TestCase):
         checks = [
             ("/", "控制台"),
             ("/config", "Telegram 配置中心"),
-            ("/proxy_config", "代理设置"),
+            ("/config/rules", "Telegram 规则"),
+            ("/extension_config", "扩展配置"),
             ("/file_config", "文件同步配置中心"),
+            ("/file_config/global", "文件同步全局"),
             ("/drama_calendar", "追剧配置中心"),
+            ("/logs", "Emby 管理日志"),
             ("/monitor_log", "Telegram 日志中心"),
+            ("/emby_manage_log", "Emby 管理日志"),
             ("/file_monitor_log", "文件同步日志中心"),
             ("/drama_calendar_log", "追剧日志中心"),
             ("/downloader", "万能下载工具"),
@@ -269,6 +274,7 @@ class UISmokeTestCase(unittest.TestCase):
 
         get_checks = [
             "/monitor_log_data",
+            "/emby_manage_log_data",
             "/file_monitor_log_data",
             "/drama_calendar_log_data",
             "/downloader/log_data",
@@ -286,6 +292,82 @@ class UISmokeTestCase(unittest.TestCase):
         payload = response.get_json()
         self.assertIsInstance(payload, dict)
         self.assertIn("items", payload)
+
+    def test_emby_delete_item_exception_returns_json(self):
+        self._login()
+        cfg = {
+            "drama_calendar": {
+                "emby_gap_fill": {
+                    "base_url": "http://emby",
+                    "api_key": "key",
+                }
+            }
+        }
+        with patch("app.app.load_config", return_value=cfg), \
+             patch("app.app._delete_emby_version_via_emby", side_effect=RuntimeError("boom")):
+            response = self.client.post(
+                "/emby",
+                data={"action": "delete_emby_item", "item_id": "item-1", "item_name": "示例片名"},
+                headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(response.is_json)
+        payload = response.get_json()
+        self.assertFalse(payload.get("success"))
+        self.assertIn("删除请求异常", payload.get("message", ""))
+        self.assertIn("boom", payload.get("message", ""))
+        self.assertEqual(payload.get("item_id"), "item-1")
+
+    def test_emby_bulk_delete_exception_returns_json(self):
+        self._login()
+        cfg = {
+            "drama_calendar": {
+                "emby_gap_fill": {
+                    "base_url": "http://emby",
+                    "api_key": "key",
+                }
+            }
+        }
+        selected = '{"action":"item","item_id":"item-1","label":"示例片名"}'
+        with patch("app.app.load_config", return_value=cfg), \
+             patch("app.app._emby_delete_selected_versions", side_effect=RuntimeError("bulk boom")):
+            response = self.client.post(
+                "/emby",
+                data={"action": "bulk_delete_emby_versions", "selected_version": selected},
+                headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+            )
+
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(response.is_json)
+        payload = response.get_json()
+        self.assertFalse(payload.get("success"))
+        self.assertIn("bulk boom", payload.get("message", ""))
+
+    def test_emby_delete_version_logging_does_not_conflict_with_action_field(self):
+        cfg = {
+            "drama_calendar": {
+                "emby_gap_fill": {
+                    "base_url": "http://emby",
+                    "api_key": "key",
+                    "user_id": "user-1",
+                }
+            }
+        }
+        with patch.object(app_module, "_append_emby_gap_fill_log"), \
+             patch.object(app_module, "_append_emby_manage_log") as manage_log_mock, \
+             patch.object(app_module, "_emby_delete_item", return_value=(True, "")) as delete_mock:
+            ok, err = app_module._delete_emby_version_via_emby(
+                cfg,
+                action="item",
+                item_id="item-1",
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(err, "")
+        delete_mock.assert_called_once()
+        manage_log_mock.assert_called_once()
+        self.assertIn("delete_action=item", manage_log_mock.call_args.args[0][0])
 
 
 if __name__ == "__main__":

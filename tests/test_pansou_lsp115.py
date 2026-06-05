@@ -200,6 +200,7 @@ class PanSouLsp115TestCase(unittest.TestCase):
             "use_open_api": True,
             "resource_provider": "all",
             "hdhive_open_api_key": "api-key",
+            "hdhive_open_api_access_token": "access-token",
             "open_api_no_site_fallback": True,
             "advanced_mode": True,
             "storage_mode": "115",
@@ -263,6 +264,7 @@ class PanSouLsp115TestCase(unittest.TestCase):
             "use_open_api": True,
             "resource_provider": "all",
             "hdhive_open_api_key": "api-key",
+            "hdhive_open_api_access_token": "access-token",
             "open_api_no_site_fallback": True,
             "advanced_mode": True,
             "storage_mode": "115",
@@ -320,6 +322,7 @@ class PanSouLsp115TestCase(unittest.TestCase):
             "use_open_api": True,
             "resource_provider": "all",
             "hdhive_open_api_key": "api-key",
+            "hdhive_open_api_access_token": "access-token",
             "open_api_no_site_fallback": True,
             "advanced_mode": True,
             "storage_mode": "115",
@@ -338,7 +341,7 @@ class PanSouLsp115TestCase(unittest.TestCase):
 
         self.assertEqual(captured.get("keyword"), "佳偶天成")
 
-    def test_all_provider_advanced_cookie_mode_uses_pansou_candidates(self):
+    def test_all_provider_advanced_cookie_mode_uses_pansou_candidates_when_hdhive_is_empty(self):
         captured = {}
         pansou_item = {
             "title": "洛神 (2002)",
@@ -373,13 +376,13 @@ class PanSouLsp115TestCase(unittest.TestCase):
             captured["extras"] = extras or {}
 
         with patch("app.app._pansou_search_resources", return_value=([pansou_item], "")), \
-             patch("app.app._search_hdhive_resource_urls") as hdhive_search, \
+             patch("app.app._search_hdhive_resource_urls", return_value=([], [], [], [])) as hdhive_search, \
              patch("app.app._set_self_service_result", side_effect=fake_set_result), \
              patch("app.app._self_service_notify_interactive_ready"), \
              patch("app.app._append_self_service_log"):
             app_module._run_self_service_request(payload)
 
-        self.assertFalse(hdhive_search.called)
+        self.assertTrue(hdhive_search.called)
         self.assertEqual(captured.get("status"), "interactive")
         resources = captured.get("extras", {}).get("resources") or []
         self.assertEqual(len(resources), 1)

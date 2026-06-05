@@ -1,0 +1,1988 @@
+{% extends "base.html" %}
+
+{% block title %}扩展配置{% endblock %}
+
+{% block extra_head %}
+<style>
+    .extension-workbench {
+        --ext-card: rgba(255, 255, 255, 0.46);
+        --ext-card-hover: rgba(255, 255, 255, 0.66);
+        --ext-border: rgba(125, 160, 190, 0.22);
+        --ext-text: #17314c;
+        --ext-muted: #5c7086;
+        --ext-accent: #2563eb;
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+    }
+
+    .extension-top {
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        border-radius: 0.85rem;
+        background: rgba(255, 255, 255, 0.46);
+        color: var(--ext-text);
+        box-shadow: 0 16px 36px rgba(37, 78, 122, 0.08);
+    }
+
+    .extension-kicker {
+        color: var(--ext-accent);
+        font-size: 0.72rem;
+        font-weight: 850;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+
+    .extension-title {
+        margin: 0.08rem 0 0;
+        color: #17314c;
+        font-size: 1.38rem;
+        font-weight: 850;
+    }
+
+    .extension-desc {
+        margin: 0.42rem 0 0;
+        max-width: 52rem;
+        color: var(--ext-muted);
+        font-size: 0.86rem;
+        line-height: 1.55;
+    }
+
+    .extension-filter-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-top: 1rem;
+    }
+
+    .extension-filter {
+        border: 1px solid rgba(125, 160, 190, 0.18);
+        border-radius: 999px;
+        padding: 0.3rem 0.72rem;
+        background: rgba(255, 255, 255, 0.42);
+        color: #4a6178;
+        font-size: 0.78rem;
+        font-weight: 750;
+    }
+
+    .extension-filter.active {
+        border-color: rgba(37, 99, 235, 0.18);
+        background: rgba(37, 99, 235, 0.1);
+        color: #2563eb;
+    }
+
+    .extension-hub {
+        border-radius: 0.85rem;
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        background: rgba(255, 255, 255, 0.32);
+        padding: 1rem;
+    }
+
+    .extension-hub.is-hidden {
+        display: none;
+    }
+
+    .extension-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.9rem;
+    }
+
+    .plugin-card {
+        min-height: 8.4rem;
+        display: flex;
+        align-items: center;
+        gap: 1rem;
+        padding: 1.05rem;
+        color: #17314c;
+        text-decoration: none;
+        border: 1px solid var(--ext-border);
+        border-radius: 0.55rem;
+        background: var(--ext-card);
+        box-shadow: 0 10px 24px rgba(37, 78, 122, 0.06);
+        transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+        cursor: pointer;
+    }
+
+    .plugin-card:hover,
+    .plugin-card:focus {
+        color: #17314c;
+        background: var(--ext-card-hover);
+        border-color: rgba(37, 99, 235, 0.22);
+        box-shadow: 0 14px 30px rgba(37, 78, 122, 0.09);
+        transform: translateY(-1px);
+    }
+
+    .plugin-card.is-hidden {
+        display: none;
+    }
+
+    .plugin-icon {
+        width: 3rem;
+        height: 3rem;
+        flex: 0 0 3rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: #2563eb;
+        border-radius: 0.6rem;
+        font-size: 1.45rem;
+        background: rgba(37, 99, 235, 0.1);
+        box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.08);
+    }
+
+    .plugin-icon.green,
+    .plugin-icon.orange,
+    .plugin-icon.purple,
+    .plugin-icon.cyan,
+    .plugin-icon.gray {
+        color: #2563eb;
+        background: rgba(37, 99, 235, 0.1);
+    }
+
+    .plugin-copy {
+        min-width: 0;
+    }
+
+    .plugin-title {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        margin-bottom: 0.25rem;
+        color: #17314c;
+        font-size: 0.96rem;
+        font-weight: 850;
+    }
+
+    .plugin-desc {
+        color: #5c7086;
+        font-size: 0.82rem;
+        line-height: 1.5;
+    }
+
+    .plugin-status {
+        display: inline-flex;
+        align-items: center;
+        margin-top: 0.55rem;
+        padding: 0.18rem 0.5rem;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.14);
+        color: #526579;
+        font-size: 0.68rem;
+        font-weight: 800;
+    }
+
+    .plugin-status.is-on {
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+    }
+
+    .extension-panel {
+        border-radius: 0.85rem;
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        background: rgba(255, 255, 255, 0.5);
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+    }
+
+    .extension-panel[hidden] {
+        display: none !important;
+    }
+
+    .extension-panel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 1rem;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+        background: rgba(248, 250, 252, 0.64);
+    }
+
+    .extension-panel-title {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        color: #0f172a;
+        font-size: 1.05rem;
+        font-weight: 850;
+    }
+
+    .extension-panel-title i {
+        color: #2563eb;
+    }
+
+    .extension-panel-body {
+        padding: 1rem;
+    }
+
+    .extension-form-card {
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 0.7rem;
+        background: rgba(255, 255, 255, 0.62);
+        padding: 0.95rem;
+    }
+
+    .extension-form-card .form-label {
+        color: #1e293b;
+        font-size: 0.78rem;
+        font-weight: 750;
+        margin-bottom: 0.28rem;
+    }
+
+    .extension-form-card .form-control,
+    .extension-form-card .form-select {
+        border-radius: 0.55rem;
+    }
+
+    .extension-form-card .form-text {
+        color: #64748b;
+        font-size: 0.74rem;
+        line-height: 1.45;
+    }
+
+    .extension-form-card .hdhive-pane {
+        height: 100%;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.62rem;
+        background: rgba(255, 255, 255, 0.56);
+        padding: 0.65rem;
+    }
+
+    .extension-form-card .hdhive-pane-title {
+        color: #35506a;
+        font-size: 0.76rem;
+        font-weight: 850;
+        margin-bottom: 0.45rem;
+    }
+
+    .extension-form-card .hdhive-inline-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    .extension-form-card .hdhive-inline-actions .btn {
+        min-width: 7rem;
+    }
+
+    .extension-muted-box {
+        border: 1px dashed rgba(148, 163, 184, 0.36);
+        border-radius: 0.65rem;
+        background: rgba(248, 250, 252, 0.68);
+        color: #475569;
+        padding: 0.75rem;
+        font-size: 0.78rem;
+        line-height: 1.5;
+    }
+
+    .extension-fold {
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 0.58rem;
+        background: rgba(255, 255, 255, 0.5);
+        padding: 0.62rem 0.72rem;
+    }
+
+    .extension-fold + .extension-fold {
+        margin-top: 0.6rem;
+    }
+
+    .extension-fold summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        color: #17314c;
+        cursor: pointer;
+        font-size: 0.8rem;
+        font-weight: 850;
+        list-style: none;
+    }
+
+    .extension-fold summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .extension-fold summary::after {
+        content: "⌄";
+        color: #64748b;
+        font-size: 0.9rem;
+        transition: transform 0.18s ease;
+    }
+
+    .extension-fold[open] summary::after {
+        transform: rotate(180deg);
+    }
+
+    .extension-danger-note {
+        border: 1px solid rgba(239, 68, 68, 0.22);
+        border-radius: 0.52rem;
+        background: rgba(254, 226, 226, 0.54);
+        color: #b91c1c;
+        font-size: 0.76rem;
+        font-weight: 800;
+        line-height: 1.45;
+        padding: 0.48rem 0.58rem;
+    }
+
+    .extension-token-list {
+        display: grid;
+        gap: 0.5rem;
+        max-height: 18rem;
+        overflow: auto;
+    }
+
+    .extension-token-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1.2fr) 0.85fr 1fr 1fr auto;
+        gap: 0.55rem;
+        align-items: center;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.55rem;
+        background: rgba(255, 255, 255, 0.55);
+        padding: 0.58rem;
+    }
+
+    .extension-token-row.is-revoked {
+        opacity: 0.62;
+    }
+
+    .extension-token-label {
+        color: #17314c;
+        font-size: 0.78rem;
+        font-weight: 850;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .extension-token-meta {
+        color: #64748b;
+        font-size: 0.72rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .extension-warning {
+        margin-top: 0.6rem;
+        padding: 0.62rem 0.72rem;
+        border-radius: 0.62rem;
+        border: 1px solid rgba(245, 158, 11, 0.24);
+        background: rgba(254, 243, 199, 0.54);
+        color: #92400e;
+        font-size: 0.76rem;
+        line-height: 1.45;
+    }
+
+    .extension-stat-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.65rem;
+    }
+
+    .extension-stat {
+        border-radius: 0.62rem;
+        background: rgba(248, 250, 252, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        padding: 0.65rem;
+    }
+
+    .extension-stat-value {
+        color: #0f172a;
+        font-size: 1rem;
+        font-weight: 850;
+        word-break: break-word;
+    }
+
+    .extension-stat-label {
+        color: #64748b;
+        font-size: 0.72rem;
+        font-weight: 750;
+    }
+
+    @media (max-width: 1199.98px) {
+        .extension-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    @media (max-width: 767.98px) {
+        .extension-grid,
+        .extension-stat-grid {
+            grid-template-columns: 1fr;
+        }
+
+        .plugin-card {
+            min-height: auto;
+        }
+
+        .extension-panel-header {
+            align-items: flex-start;
+            flex-direction: column;
+        }
+
+        .extension-token-row {
+            grid-template-columns: 1fr;
+        }
+    }
+</style>
+{% endblock %}
+
+{% macro plugin_card(target, title, desc, icon, tone, status, is_on=false, category='all', href='') -%}
+<a class="plugin-card" href="{{ href or ('#' ~ target) }}" data-category="{{ category }}"{% if not href %} data-open-extension="{{ target }}"{% endif %}>
+    <span class="plugin-icon {{ tone }}"><i class="bi {{ icon }}"></i></span>
+    <span class="plugin-copy">
+        <span class="plugin-title">{{ title }}</span>
+        <span class="plugin-desc">{{ desc }}</span>
+        <span class="plugin-status {% if is_on %}is-on{% endif %}">{{ status }}</span>
+    </span>
+</a>
+{%- endmacro %}
+
+{% macro panel_header(panel_id, title, icon) -%}
+<div class="extension-panel-header">
+    <div class="extension-panel-title"><i class="bi {{ icon }}"></i>{{ title }}</div>
+    <button type="button" class="btn btn-outline-secondary btn-sm" data-extension-back>
+        <i class="bi bi-arrow-left me-1"></i>返回扩展服务
+    </button>
+</div>
+{%- endmacro %}
+
+{% macro proxy_form(scope, title, cfg, ready, save_text, clear_text, hint) -%}
+<div class="extension-form-card">
+    <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+        <div class="fw-bold small text-dark">{{ title }}</div>
+        <span class="badge bg-light text-dark">{% if ready %}已配置{% else %}未配置{% endif %}</span>
+    </div>
+    <form action="{{ url_for('extension_config') }}" method="post" autocomplete="off">
+        <input type="hidden" name="action" value="update_proxy">
+        <input type="hidden" name="proxy_scope" value="{{ scope }}">
+        <input type="text" name="fake_username" autocomplete="username" class="d-none" tabindex="-1" aria-hidden="true">
+        <input type="password" name="fake_password" autocomplete="current-password" class="d-none" tabindex="-1" aria-hidden="true">
+        <div class="row g-2">
+            <div class="col-md-6">
+                <label class="form-label" for="{{ scope }}_proxy_addr">代理地址</label>
+                <input class="form-control form-control-sm" id="{{ scope }}_proxy_addr" type="text" name="proxy_addr"
+                    value="{{ cfg.get('addr', '') }}" placeholder="127.0.0.1 或 proxy.example.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="{{ scope }}_proxy_port">代理端口</label>
+                <input class="form-control form-control-sm" id="{{ scope }}_proxy_port" type="text" name="proxy_port"
+                    value="{{ cfg.get('port', '') }}" placeholder="7890" autocomplete="off" inputmode="numeric">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="{{ scope }}_proxy_username">用户名</label>
+                <input class="form-control form-control-sm" id="{{ scope }}_proxy_username" type="text" name="proxy_username"
+                    value="{{ cfg.get('username', '') }}" placeholder="可选" autocomplete="new-password" autocapitalize="off" spellcheck="false">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label" for="{{ scope }}_proxy_password">密码</label>
+                <input class="form-control form-control-sm" id="{{ scope }}_proxy_password" type="password" name="proxy_password"
+                    value="{{ cfg.get('password', '') }}" placeholder="可选" autocomplete="new-password">
+            </div>
+        </div>
+        <div class="d-flex gap-2 mt-2">
+            <button type="submit" class="btn btn-outline-primary btn-sm flex-grow-1">{{ save_text }}</button>
+        </div>
+    </form>
+    <form action="{{ url_for('extension_config') }}" method="post" class="mt-2">
+        <input type="hidden" name="action" value="clear_proxy">
+        <input type="hidden" name="proxy_scope" value="{{ scope }}">
+        <button type="submit" class="btn btn-outline-secondary btn-sm w-100">{{ clear_text }}</button>
+    </form>
+    <div class="form-text mt-2">{{ hint }}</div>
+</div>
+{%- endmacro %}
+
+{% block content %}
+{% set raw_proxy_cfg = config.get('proxy', {}) %}
+{% set telegram_proxy_cfg = raw_proxy_cfg.get('telegram', {}) %}
+{% set service_proxy_cfg = raw_proxy_cfg.get('service', {}) %}
+{% set downloader_proxy_cfg = raw_proxy_cfg.get('downloader', {}) %}
+{% set telegram_proxy_ready = telegram_proxy_cfg.get('addr') and telegram_proxy_cfg.get('port') %}
+{% set service_proxy_ready = service_proxy_cfg.get('addr') and service_proxy_cfg.get('port') %}
+{% set downloader_proxy_ready = downloader_proxy_cfg.get('addr') and downloader_proxy_cfg.get('port') %}
+{% set bot_token_ready = config.get('bot', {}).get('token') %}
+{% set risk = config.get('download_risk_control', {}) %}
+{% set queue_alert = config.get('download_queue_alert', {}) %}
+{% set queue_throttle = config.get('download_queue_throttle', {}) %}
+{% set hdhive_ready = config.get('hdhive_symedia_bridge_enabled') or config.get('hdhive_symedia_bridge_relay_enabled') or config.get('hdhive_open_api_relay_enabled') or config.get('hdhive_cookie') or config.get('hdhive_open_api_key') or config.get('hdhive_auth', {}).get('username') %}
+{% set self_service_ready = config.get('self_service_enabled', False) %}
+{% set storage_ready = config.get('115_cookie') or config.get('web_115_cookie') %}
+{% set proxy_ready = telegram_proxy_ready or service_proxy_ready or downloader_proxy_ready %}
+{% set hdhive_monitor = config.get('hdhive_cookie_monitor', {}) %}
+{% set hdhive_auth = config.get('hdhive_auth', {}) %}
+{% set hdhive_checkin = config.get('hdhive_checkin', {}) %}
+{% set monitor_state = hdhive_cookie_monitor_state or {} %}
+{% set checkin_state = hdhive_checkin_state or {} %}
+{% set on_invalid = hdhive_monitor.get('on_invalid', 'notify') %}
+{% set checkin_mode = hdhive_checkin.get('mode', 'normal') %}
+{% set drama_cfg = config.get('drama_calendar', {}) %}
+{% set moviepilot_cfg = drama_cfg.get('moviepilot_sync', {}) %}
+{% set moviepilot_enabled = moviepilot_cfg.get('enabled', False) %}
+{% set moviepilot_ready = moviepilot_enabled or moviepilot_cfg.get('base_url') or moviepilot_cfg.get('api_token') %}
+{% set finish_mode_value = drama_cfg.get('finish_detect_mode', 'hybrid') %}
+{% set tmdb_api_key_value = (drama_cfg.get('tmdb_api_key', '') or '').strip() %}
+{% set tmdb_language_value = drama_cfg.get('tmdb_language', 'zh-CN') %}
+{% set tmdb_region_value = drama_cfg.get('tmdb_region', 'CN') %}
+{% set tmdb_year_tolerance_value = drama_cfg.get('tmdb_year_tolerance', 2) %}
+{% set tmdb_min_score_value = drama_cfg.get('tmdb_min_score', 70) %}
+{% set tmdb_advanced_open = tmdb_language_value != 'zh-CN' or tmdb_region_value != 'CN' or tmdb_year_tolerance_value != 2 or tmdb_min_score_value != 70 %}
+{% set remove_finished_days = drama_cfg.get('remove_finished_after_days', -1) | int %}
+{% set drama_link_ready = moviepilot_ready or tmdb_api_key_value or finish_mode_value != 'hybrid' or tmdb_advanced_open or remove_finished_days >= 0 %}
+
+<div class="extension-workbench">
+    <div class="extension-top">
+        <div class="p-3 p-lg-4">
+            <div class="extension-kicker">插件式入口</div>
+            <h3 class="extension-title"><i class="bi bi-puzzle me-2"></i>扩展配置</h3>
+            <p class="extension-desc">扩展服务、Bot、代理和网盘风控按服务拆成卡片，进入卡片后再维护对应配置。</p>
+            <div class="extension-filter-row">
+                <button type="button" class="extension-filter active" data-extension-filter="all">全部</button>
+                <button type="button" class="extension-filter" data-extension-filter="service">扩展服务</button>
+                <button type="button" class="extension-filter" data-extension-filter="bot">Bot</button>
+                <button type="button" class="extension-filter" data-extension-filter="network">代理</button>
+                <button type="button" class="extension-filter" data-extension-filter="storage">网盘与风控</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="extension-hub" id="extensionHub">
+        <div class="extension-grid">
+            {{ plugin_card('section-startup', '启动回溯', '重启监控后回看 TV 白名单频道的最近消息', 'bi-clock-history', 'gray', config.get('startup_tv_whitelist_scan_limit', 20) ~ ' 条', config.get('startup_tv_whitelist_scan_limit', 20) | int > 0, 'service') }}
+            {{ plugin_card('section-hdhive', 'HDHive / Symedia 桥接', '授权网关、Symedia 桥接、Cookie 监测和签到', 'bi-diagram-3', 'gray', '已配置' if hdhive_ready else '待配置', hdhive_ready, 'service') }}
+            {{ plugin_card('section-self-service', '自助观影申请', '一页提交片单申请，管理候选源和公共入口', 'bi-ticket-perforated', 'purple', '已启用' if self_service_ready else '未启用', self_service_ready, 'service') }}
+            {{ plugin_card('section-drama-linkage', 'MP 联动 / TMDB 判定', 'MoviePilot 订阅同步、完结清理和 TMDB 判定', 'bi-stars', 'green', '已配置' if drama_link_ready else '未配置', drama_link_ready, 'service') }}
+            {{ plugin_card('section-bot', 'Bot Token', '机器人凭证和 Bot 监控通知能力', 'bi-robot', 'cyan', '已配置' if bot_token_ready else '未配置', bot_token_ready, 'bot') }}
+            {{ plugin_card('section-proxy', '代理设置', 'Telegram、HDHive/TMDB 和下载器分流代理', 'bi-diagram-3', 'cyan', '已配置' if proxy_ready else '直连', proxy_ready, 'network') }}
+            {{ plugin_card('section-storage', '115 网盘', '115 Cookie、默认目录和定时清理', 'bi-cloud', 'orange', '已配置' if storage_ready else '未配置', storage_ready, 'storage') }}
+            {{ plugin_card('section-guangya', '光鸭云盘转存', '光鸭 Access Token、默认目录和路径', 'bi-cloud-arrow-down', 'green', '已配置' if config.get('guangya_access_token') else '未配置', config.get('guangya_access_token'), 'storage') }}
+            {{ plugin_card('section-risk', '下载风控', '下载频率、队列告警和自动降速', 'bi-shield-check', 'green', '开启' if risk.get('enabled', True) else '关闭', risk.get('enabled', True), 'storage') }}
+        </div>
+    </div>
+
+    <section class="extension-panel" id="section-startup" hidden>
+        {{ panel_header('section-startup', '启动回溯（TV 白名单）', 'bi-clock-history') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post">
+                    <input type="hidden" name="action" value="update_monitor_settings">
+                    <div class="mb-2">
+                        <label for="startup_tv_whitelist_scan_limit" class="form-label">回溯条数</label>
+                        <input type="number" class="form-control form-control-sm" id="startup_tv_whitelist_scan_limit"
+                            name="startup_tv_whitelist_scan_limit" min="0" max="200" step="1"
+                            value="{{ config.get('startup_tv_whitelist_scan_limit', 20) }}">
+                        <div class="form-text">0 表示关闭。</div>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm w-100">保存监控设置</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-hdhive" hidden>
+        {{ panel_header('section-hdhive', 'HDHive / Symedia 桥接', 'bi-diagram-3') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post">
+                    <input type="hidden" name="action" value="update_hdhive_symedia_bridge">
+                    <div class="extension-muted-box">
+                        <details class="extension-fold" open>
+                            <summary>外部授权网关</summary>
+                            <div class="row g-2 mt-2">
+                                <div class="col-12">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_enabled"
+                                            name="hdhive_symedia_bridge_relay_enabled" {% if config.get('hdhive_symedia_bridge_relay_enabled', False) %}checked{% endif %}>
+                                        <label class="form-check-label small fw-semibold" for="hdhive_symedia_bridge_relay_enabled">使用外部 Symedia 授权网关</label>
+                                    </div>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="hdhive_symedia_bridge_relay_base_url" class="form-label">外部网关地址</label>
+                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_base_url"
+                                        name="hdhive_symedia_bridge_relay_base_url"
+                                        value="{{ config.get('hdhive_symedia_bridge_relay_base_url', '') }}"
+                                        placeholder="https://owner.example/api/hdhive/symedia-relay">
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="hdhive_symedia_bridge_relay_token" class="form-label">授权 Token</label>
+                                    <input type="password" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_token"
+                                        name="hdhive_symedia_bridge_relay_token"
+                                        autocomplete="new-password"
+                                        placeholder="{% if config.get('hdhive_symedia_bridge_relay_token') %}已设置，留空不变{% else %}hsr_xxx{% endif %}">
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_token_clear"
+                                            name="hdhive_symedia_bridge_relay_token_clear">
+                                        <label class="form-check-label small" for="hdhive_symedia_bridge_relay_token_clear">清除授权网关 Token</label>
+                                    </div>
+                                </div>
+                            </div>
+                        </details>
+                    </div>
+
+                    <div class="extension-muted-box mt-3">
+                        <details class="extension-fold" open>
+                            <summary>影巢 Cookie / 登录 / 签到备用</summary>
+                            <div class="row g-2 mt-2">
+                                <div class="col-lg-5">
+                                    <div class="hdhive-pane">
+                                        <div class="hdhive-pane-title">Cookie 与账号登录</div>
+                                        <div class="mb-2">
+                                            <label for="hdhive_cookie" class="form-label">HDHive Cookie</label>
+                                            <textarea class="form-control form-control-sm" id="hdhive_cookie" name="hdhive_cookie"
+                                                rows="4" placeholder="粘贴 Cookie（key=value; key2=value2）。留空保持不变"></textarea>
+                                            <div class="form-text">
+                                                当前状态：{% if config.get('hdhive_cookie') %}<span class="text-success">已设置</span>{% else %}<span class="text-muted">未设置</span>{% endif %}
+                                            </div>
+                                        </div>
+                                        <div class="row g-2 mb-2">
+                                            <div class="col-md-7">
+                                                <label for="hdhive_base_url" class="form-label">HDHive 地址</label>
+                                                <input type="text" class="form-control form-control-sm" id="hdhive_base_url"
+                                                    name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://hdhive.com') }}"
+                                                    placeholder="https://hdhive.com">
+                                            </div>
+                                            <div class="col-md-5">
+                                                <label for="hdhive_auto_unlock_points_threshold" class="form-label">自动解锁阈值</label>
+                                                <input type="number" class="form-control form-control-sm" id="hdhive_auto_unlock_points_threshold"
+                                                    name="hdhive_auto_unlock_points_threshold" min="0" step="1"
+                                                    value="{{ config.get('hdhive_auto_unlock_points_threshold', 0) }}">
+                                            </div>
+                                        </div>
+                                        <div class="form-check form-switch mb-2">
+                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_clear"
+                                                name="hdhive_cookie_clear">
+                                            <label class="form-check-label small" for="hdhive_cookie_clear">清除 HDHive Cookie</label>
+                                        </div>
+                                        <div class="border-top pt-2 mt-2">
+                                            <div class="form-check form-switch mb-2">
+                                                <input class="form-check-input" type="checkbox" id="hdhive_auth_auto_login"
+                                                    name="hdhive_auth_auto_login" {% if hdhive_auth.get('auto_login', False) %}checked{% endif %}>
+                                                <label class="form-check-label small" for="hdhive_auth_auto_login">Cookie 真失效时自动登录刷新</label>
+                                            </div>
+                                            <div class="row g-2 mb-2">
+                                                <div class="col-sm-6">
+                                                    <label for="hdhive_auth_username" class="form-label">影巢账号</label>
+                                                    <input type="text" class="form-control form-control-sm" id="hdhive_auth_username"
+                                                        name="hdhive_auth_username" value="{{ hdhive_auth.get('username', '') }}"
+                                                        autocomplete="username" placeholder="用户名">
+                                                </div>
+                                                <div class="col-sm-6">
+                                                    <label for="hdhive_auth_password" class="form-label">影巢密码</label>
+                                                    <input type="password" class="form-control form-control-sm" id="hdhive_auth_password"
+                                                        name="hdhive_auth_password" autocomplete="new-password"
+                                                        placeholder="{% if hdhive_auth.get('password') %}已设置，留空不变{% else %}密码{% endif %}">
+                                                </div>
+                                            </div>
+                                            <div class="form-text">也可以用环境变量 HDHIVE_USERNAME / HDHIVE_PASSWORD 提供凭据。</div>
+                                        </div>
+                                        <div class="hdhive-inline-actions mt-2">
+                                            <button type="submit" class="btn btn-primary btn-sm">保存 HDHive 设置</button>
+                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestBtn">测试 API/桥接</button>
+                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestCookieBtn">测试 Cookie</button>
+                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveLoginRefreshBtn">登录刷新</button>
+                                        </div>
+                                        <div class="form-text mt-2" id="hdhiveTestResult"></div>
+                                    </div>
+                                </div>
+                                <div class="col-lg-7">
+                                    <div class="row g-2">
+                                        <div class="col-12">
+                                            <div class="hdhive-pane">
+                                                <div class="hdhive-pane-title">Cookie 监测</div>
+                                                <div class="row g-2 mb-2">
+                                                    <div class="col-md-4">
+                                                        <div class="form-check form-switch">
+                                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_monitor_enabled"
+                                                                name="hdhive_cookie_monitor_enabled" {% if hdhive_monitor.get('enabled', False) %}checked{% endif %}>
+                                                            <label class="form-check-label small" for="hdhive_cookie_monitor_enabled">启用失效监测</label>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col-md-4">
+                                                        <div class="form-check form-switch">
+                                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_monitor_force_cookie_test"
+                                                                name="hdhive_cookie_monitor_force_cookie_test" {% if hdhive_monitor.get('force_cookie_test', True) %}checked{% endif %}>
+                                                            <label class="form-check-label small" for="hdhive_cookie_monitor_force_cookie_test">强制 Cookie 测试</label>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col-md-4">
+                                                        <div class="form-check form-switch">
+                                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_monitor_auto_refresh"
+                                                                name="hdhive_cookie_monitor_auto_refresh" {% if hdhive_monitor.get('auto_refresh', True) %}checked{% endif %}>
+                                                            <label class="form-check-label small" for="hdhive_cookie_monitor_auto_refresh">自动写回新 Cookie</label>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                                <div class="row g-2 mb-2">
+                                                    <div class="col-md-3">
+                                                        <label for="hdhive_cookie_monitor_interval_minutes" class="form-label">本机检测间隔（分钟）</label>
+                                                        <input type="number" class="form-control form-control-sm" id="hdhive_cookie_monitor_interval_minutes"
+                                                            name="hdhive_cookie_monitor_interval_minutes" min="1" step="1"
+                                                            value="{{ hdhive_monitor.get('interval_minutes', 60) }}">
+                                                    </div>
+                                                    <div class="col-md-3">
+                                                        <label for="hdhive_open_api_relay_status_interval_minutes" class="form-label">中转探活间隔（分钟）</label>
+                                                        <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_status_interval_minutes"
+                                                            name="hdhive_open_api_relay_status_interval_minutes" min="1" step="1"
+                                                            value="{{ config.get('hdhive_open_api_relay_status_interval_minutes', 60) }}">
+                                                    </div>
+                                                    <div class="col-md-3">
+                                                        <label for="hdhive_cookie_monitor_on_invalid" class="form-label">失效后动作</label>
+                                                        <select class="form-select form-select-sm" id="hdhive_cookie_monitor_on_invalid" name="hdhive_cookie_monitor_on_invalid">
+                                                            <option value="notify" {% if on_invalid == 'notify' %}selected{% endif %}>仅通知</option>
+                                                            <option value="switch_open_api" {% if on_invalid == 'switch_open_api' %}selected{% endif %}>切换到 Open API</option>
+                                                            <option value="clear_cookie" {% if on_invalid == 'clear_cookie' %}selected{% endif %}>清空 Cookie</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="col-md-3">
+                                                        <label for="hdhive_cookie_monitor_notify_user_ids" class="form-label">通知用户 ID</label>
+                                                        <input type="text" class="form-control form-control-sm" id="hdhive_cookie_monitor_notify_user_ids"
+                                                            name="hdhive_cookie_monitor_notify_user_ids"
+                                                            value="{{ hdhive_monitor.get('notify_user_ids', '') }}"
+                                                            placeholder="123, @admin">
+                                                    </div>
+                                                </div>
+                                                <div class="form-text mb-0">
+                                                    状态：<span class="{% if monitor_state.get('last_status') == 'ok' %}text-success{% elif monitor_state.get('last_status') %}text-danger{% else %}text-muted{% endif %}">
+                                                        {{ monitor_state.get('last_message') or '未检测' }}
+                                                    </span>
+                                                    {% if monitor_state.get('last_check_at') %}（{{ monitor_state.get('last_check_at') }}）{% endif %}
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="col-12">
+                                            <div class="hdhive-pane">
+                                                <div class="hdhive-pane-title">自动签到与积分</div>
+                                                <div class="row g-2 mb-2">
+                                                    <div class="col-md-4">
+                                                        <div class="form-check form-switch">
+                                                            <input class="form-check-input" type="checkbox" id="hdhive_checkin_enabled"
+                                                                name="hdhive_checkin_enabled" {% if hdhive_checkin.get('enabled', False) %}checked{% endif %}>
+                                                            <label class="form-check-label small" for="hdhive_checkin_enabled">启用自动签到</label>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col-md-4">
+                                                        <label for="hdhive_checkin_mode" class="form-label">签到模式</label>
+                                                        <select class="form-select form-select-sm" id="hdhive_checkin_mode" name="hdhive_checkin_mode">
+                                                            <option value="normal" {% if checkin_mode == 'normal' %}selected{% endif %}>普通签到</option>
+                                                            <option value="gamble" {% if checkin_mode == 'gamble' %}selected{% endif %}>赌狗签到</option>
+                                                        </select>
+                                                    </div>
+                                                    <div class="col-md-4">
+                                                        <label for="hdhive_checkin_time" class="form-label">签到时间</label>
+                                                        <input type="time" class="form-control form-control-sm" id="hdhive_checkin_time"
+                                                            name="hdhive_checkin_time" value="{{ hdhive_checkin.get('schedule_time', '09:00') }}">
+                                                    </div>
+                                                </div>
+                                                <div class="row g-2 mb-2">
+                                                    <div class="col-md-4">
+                                                        <div class="form-check form-switch pt-1">
+                                                            <input class="form-check-input" type="checkbox" id="hdhive_checkin_run_on_start"
+                                                                name="hdhive_checkin_run_on_start" {% if hdhive_checkin.get('run_on_start', True) %}checked{% endif %}>
+                                                            <label class="form-check-label small" for="hdhive_checkin_run_on_start">重启后立即补签到</label>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col-md-8">
+                                                        <div class="form-text pt-1">签到使用已保存的 HDHive Cookie；Open API / 中转站仅用于资源查询、解锁等功能。</div>
+                                                    </div>
+                                                </div>
+                                                <div class="mb-2">
+                                                    <label for="hdhive_checkin_notify_user_ids" class="form-label">通知用户 ID</label>
+                                                    <input type="text" class="form-control form-control-sm" id="hdhive_checkin_notify_user_ids"
+                                                        name="hdhive_checkin_notify_user_ids"
+                                                        value="{{ hdhive_checkin.get('notify_user_ids', '') }}"
+                                                        placeholder="123, @admin">
+                                                </div>
+                                                <div class="form-text mb-0">
+                                                    状态：<span class="{% if checkin_state.get('last_status') == 'ok' %}text-success{% elif checkin_state.get('last_status') and checkin_state.get('last_status') != 'disabled' %}text-danger{% else %}text-muted{% endif %}">
+                                                        {{ checkin_state.get('last_message') or '未执行' }}
+                                                    </span>
+                                                    {% if checkin_state.get('last_checkin_at') %}（{{ checkin_state.get('last_checkin_at') }}）{% endif %}
+                                                </div>
+                                                <div class="form-text">
+                                                    当前积分：<span class="fw-bold" id="hdhiveCurrentPointsValue">{{ checkin_state.get('last_points', '-') or '-' }}</span>
+                                                    ，更新时间：<span id="hdhiveCurrentPointsAt">{{ checkin_state.get('last_points_at') or '未刷新' }}</span>
+                                                    {% if checkin_state.get('next_run_at') %}，下次执行：{{ checkin_state.get('next_run_at') }}{% endif %}
+                                                </div>
+                                                <div class="hdhive-inline-actions mt-2">
+                                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveCheckinBtn">立即签到</button>
+                                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhivePointsBtn">刷新积分</button>
+                                                </div>
+                                                <div class="form-text mt-1" id="hdhiveCheckinResult"></div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </details>
+                    </div>
+
+                    <div class="extension-muted-box mt-3">
+                        <div class="extension-danger-note mb-2">此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
+                        <details class="extension-fold">
+                            <summary>Symedia 直连桥接</summary>
+                            <div class="row g-2 mt-2">
+                        <div class="col-12">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_enabled"
+                                    name="hdhive_symedia_bridge_enabled" {% if config.get('hdhive_symedia_bridge_enabled', False) %}checked{% endif %}>
+                                <label class="form-check-label small fw-semibold" for="hdhive_symedia_bridge_enabled">使用 Symedia 已授权 HDHive 插件</label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="hdhive_symedia_bridge_base_url" class="form-label">Symedia 地址</label>
+                            <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_base_url"
+                                name="hdhive_symedia_bridge_base_url"
+                                value="{{ config.get('hdhive_symedia_bridge_base_url', '') }}"
+                                placeholder="http://symedia:8095">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="hdhive_symedia_bridge_cloud_type" class="form-label">转存网盘</label>
+                            {% set symedia_cloud_type = config.get('hdhive_symedia_bridge_cloud_type', 'channel_115') %}
+                            <select class="form-select form-select-sm" id="hdhive_symedia_bridge_cloud_type" name="hdhive_symedia_bridge_cloud_type">
+                                <option value="channel_115" {% if symedia_cloud_type == 'channel_115' %}selected{% endif %}>115</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="hdhive_symedia_bridge_transfer_mode" class="form-label">转存方式</label>
+                            {% set symedia_transfer_mode = config.get('hdhive_symedia_bridge_transfer_mode', 'local_115') %}
+                            <select class="form-select form-select-sm" id="hdhive_symedia_bridge_transfer_mode" name="hdhive_symedia_bridge_transfer_mode">
+                                <option value="local_115" {% if symedia_transfer_mode == 'local_115' %}selected{% endif %}>本项目 115</option>
+                                <option value="symedia" {% if symedia_transfer_mode == 'symedia' %}selected{% endif %}>Symedia 115</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="hdhive_symedia_bridge_share_resolve_path" class="form-label">115 分享解析接口</label>
+                            <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_share_resolve_path"
+                                name="hdhive_symedia_bridge_share_resolve_path"
+                                value="{{ config.get('hdhive_symedia_bridge_share_resolve_path', '') }}"
+                                placeholder="/discover/hdhive/share/resolve">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="hdhive_symedia_bridge_username" class="form-label">Symedia 账号</label>
+                            <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_username"
+                                name="hdhive_symedia_bridge_username"
+                                value="{{ config.get('hdhive_symedia_bridge_username', '') }}"
+                                autocomplete="username" placeholder="admin">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="hdhive_symedia_bridge_password" class="form-label">Symedia 密码</label>
+                            <input type="password" class="form-control form-control-sm" id="hdhive_symedia_bridge_password"
+                                name="hdhive_symedia_bridge_password"
+                                autocomplete="new-password"
+                                placeholder="{% if config.get('hdhive_symedia_bridge_password') %}已设置，留空不变{% else %}密码{% endif %}">
+                        </div>
+                        <div class="col-md-7">
+                            <label for="hdhive_symedia_bridge_115_parent_id" class="form-label">Symedia 115 目标目录 ID</label>
+                            <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_115_parent_id"
+                                name="hdhive_symedia_bridge_115_parent_id"
+                                value="{{ config.get('hdhive_symedia_bridge_115_parent_id', '') }}"
+                                placeholder="仅 Symedia 115 转存方式需要">
+                        </div>
+                        <div class="col-md-5">
+                            <label for="hdhive_symedia_bridge_115_parent_name" class="form-label">目录备注</label>
+                            <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_115_parent_name"
+                                name="hdhive_symedia_bridge_115_parent_name"
+                                value="{{ config.get('hdhive_symedia_bridge_115_parent_name', '') }}"
+                                placeholder="我的接收/待归档">
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_password_clear"
+                                    name="hdhive_symedia_bridge_password_clear">
+                                <label class="form-check-label small" for="hdhive_symedia_bridge_password_clear">清除 Symedia 密码</label>
+                            </div>
+                        </div>
+                            </div>
+                        </details>
+                    </div>
+
+                    <div class="extension-muted-box mt-3">
+                        <div class="extension-danger-note mb-2">此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
+                        <details class="extension-fold">
+                            <summary>本机授权网关</summary>
+                            <div class="row g-2 mt-2">
+                                <div class="col-12">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_server_enabled"
+                                            name="hdhive_symedia_bridge_relay_server_enabled" {% if config.get('hdhive_symedia_bridge_relay_server_enabled', False) %}checked{% endif %}>
+                                        <label class="form-check-label small fw-semibold" for="hdhive_symedia_bridge_relay_server_enabled">启用本机作为授权网关</label>
+                                    </div>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="hdhive_symedia_bridge_relay_public_base_url" class="form-label">公开网关地址</label>
+                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_public_base_url"
+                                        name="hdhive_symedia_bridge_relay_public_base_url"
+                                        value="{{ config.get('hdhive_symedia_bridge_relay_public_base_url', '') }}"
+                                        placeholder="https://your-domain.example">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label">授权客户端</label>
+                                    <div class="form-control form-control-sm bg-light">
+                                        有效 {{ (symedia_relay_stats or {}).get('client_count', 0) }} 个，已撤销 {{ (symedia_relay_stats or {}).get('revoked_count', 0) }} 个
+                                    </div>
+                                </div>
+                                <div class="col-md-5">
+                                    <label for="hdhive_symedia_bridge_relay_token_label" class="form-label">新客户端备注</label>
+                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_token_label"
+                                        placeholder="朋友 / 实例名">
+                                </div>
+                                <div class="col-md-4">
+                                    <label for="hdhive_symedia_bridge_relay_token_scope" class="form-label">授权范围</label>
+                                    <select class="form-select form-select-sm" id="hdhive_symedia_bridge_relay_token_scope">
+                                        <option value="query resolve">搜索 + 解析</option>
+                                        <option value="query resolve transfer">搜索 + 解析 + Symedia 转存</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-3 d-flex align-items-end">
+                                    <button type="button" class="btn btn-outline-primary btn-sm w-100" id="hdhiveSymediaRelayCreateTokenBtn">生成 Token</button>
+                                </div>
+                                <div class="col-12">
+                                    <div class="input-group input-group-sm">
+                                        <input type="text" class="form-control" id="hdhiveSymediaRelayTokenOutput" readonly
+                                            placeholder="生成后的 Token 只显示一次">
+                                        <button type="button" class="btn btn-outline-secondary" id="hdhiveSymediaRelayTokenCopyBtn">复制</button>
+                                    </div>
+                                    <div class="form-text mt-1" id="hdhiveSymediaRelayTokenResult"></div>
+                                </div>
+                                <div class="col-12 mt-2">
+                                    {% set symedia_relay_clients = (symedia_relay_stats or {}).get('clients') or [] %}
+                                    <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+                                        <div class="fw-bold small text-dark">已发放 Token</div>
+                                        <span class="badge bg-light text-dark">有效 {{ (symedia_relay_stats or {}).get('client_count', 0) }} 个 / 已撤销 {{ (symedia_relay_stats or {}).get('revoked_count', 0) }} 个</span>
+                                    </div>
+                                    {% if symedia_relay_clients %}
+                                        <div class="extension-token-list" id="hdhiveSymediaRelayTokenList">
+                                            {% for relay_client in symedia_relay_clients %}
+                                                {% set relay_client_revoked = relay_client.get('revoked') %}
+                                                <div class="extension-token-row {% if relay_client_revoked %}is-revoked{% endif %}" data-hdhive-symedia-relay-token-row>
+                                                    <div class="extension-token-label" title="{{ relay_client.get('label') or '未命名客户端' }}">{{ relay_client.get('label') or '未命名客户端' }}</div>
+                                                    <div class="extension-token-meta">{{ relay_client.get('scope') or 'query resolve' }}</div>
+                                                    <div class="extension-token-meta">创建 {{ relay_client.get('created_at') or '-' }}</div>
+                                                    <div class="extension-token-meta">最近 {{ relay_client.get('last_used_at') or '未使用' }}</div>
+                                                    <div class="d-flex align-items-center justify-content-end gap-2">
+                                                        <span class="badge {% if relay_client_revoked %}bg-secondary{% else %}bg-success{% endif %}">{{ '已撤销' if relay_client_revoked else '有效' }}</span>
+                                                        <button type="button" class="btn btn-outline-danger btn-sm"
+                                                            data-hdhive-symedia-relay-revoke="{{ relay_client.get('token_hash') }}"
+                                                            {% if relay_client_revoked %}disabled{% endif %}>撤销</button>
+                                                    </div>
+                                                </div>
+                                            {% endfor %}
+                                        </div>
+                                    {% else %}
+                                        <div class="form-text">暂无已发放 Token。</div>
+                                    {% endif %}
+                                    <div class="form-text mt-1" id="hdhiveSymediaRelayManageResult"></div>
+                                </div>
+                            </div>
+                        </details>
+                    </div>
+
+                    <button type="submit" class="btn btn-primary btn-sm w-100 mt-3">保存 HDHive / Symedia 桥接</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-self-service" hidden>
+        {{ panel_header('section-self-service', '自助观影申请', 'bi-ticket-perforated') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post" class="self-service-compact-form">
+                    <input type="hidden" name="action" value="update_self_service">
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-4">
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="self_service_enabled"
+                                    name="self_service_enabled" {% if config.get('self_service_enabled', False) %}checked{% endif %}>
+                                <label class="form-check-label small" for="self_service_enabled">启用自助观影申请</label>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="self_service_public_enabled"
+                                    name="self_service_public_enabled" {% if config.get('self_service_public_enabled', False) %}checked{% endif %}>
+                                <label class="form-check-label small" for="self_service_public_enabled">启用公共提交页面</label>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="self_service_public_rate_limit_enabled"
+                                    name="self_service_public_rate_limit_enabled"
+                                    {% if config.get('self_service_public_rate_limit', {}).get('enabled', True) %}checked{% endif %}>
+                                <label class="form-check-label small" for="self_service_public_rate_limit_enabled">启用公共入口防刷</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-text mb-2">公共入口：<code>/self_service_public</code></div>
+
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-6">
+                            <label for="self_service_target_user_ids" class="form-label">接收用户 ID</label>
+                            <input type="text" class="form-control form-control-sm" id="self_service_target_user_ids"
+                                name="self_service_target_user_ids"
+                                value="{{ config.get('self_service_target_user_ids', '') }}"
+                                placeholder="123, @user">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="self_service_notify_user_ids" class="form-label">通知用户 ID</label>
+                            <input type="text" class="form-control form-control-sm" id="self_service_notify_user_ids"
+                                name="self_service_notify_user_ids"
+                                value="{{ config.get('self_service_notify_user_ids', '') }}"
+                                placeholder="123, @admin">
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-6">
+                            <label for="self_service_notify_sender" class="form-label">通知发送方式</label>
+                            {% set notify_sender = config.get('self_service_notify_sender', 'telegram_monitor') %}
+                            <select class="form-select form-select-sm" id="self_service_notify_sender" name="self_service_notify_sender">
+                                <option value="telegram_monitor" {% if notify_sender in ['telegram_monitor', 'userbot'] %}selected{% endif %}>Telegram Monitor（用户态）</option>
+                                <option value="bot_monitor" {% if notify_sender in ['bot_monitor', 'bot'] %}selected{% endif %}>Bot Monitor（机器人）</option>
+                            </select>
+                        </div>
+                        <div class="col-md-6" id="selfServicePublicOptions">
+                            <label for="self_service_public_access_key" class="form-label">公共访问口令</label>
+                            <input type="password" class="form-control form-control-sm" id="self_service_public_access_key"
+                                name="self_service_public_access_key"
+                                value="{{ config.get('self_service_public_access_key', '') }}"
+                                placeholder="留空则不需要口令" autocomplete="new-password">
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-3">
+                            <label for="self_service_storage_mode" class="form-label">网盘筛选</label>
+                            <select class="form-select form-select-sm" id="self_service_storage_mode" name="self_service_storage_mode">
+                                {% set storage_mode = config.get('self_service_storage_mode', 'any') %}
+                                <option value="any" {% if storage_mode == 'any' %}selected{% endif %}>不限</option>
+                                <option value="115" {% if storage_mode == '115' %}selected{% endif %}>仅 115</option>
+                                <option value="123" {% if storage_mode == '123' %}selected{% endif %}>仅 123</option>
+                                <option value="115_123" {% if storage_mode == '115_123' %}selected{% endif %}>115/123</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label for="self_service_resource_provider" class="form-label">资源库</label>
+                            {% set resource_provider = config.get('self_service_resource_provider', 'hdhive') %}
+                            <select class="form-select form-select-sm" id="self_service_resource_provider" name="self_service_resource_provider">
+                                <option value="hdhive" {% if resource_provider == 'hdhive' %}selected{% endif %}>影巢</option>
+                                <option value="pansou" {% if resource_provider == 'pansou' %}selected{% endif %}>PanSou</option>
+                                <option value="all" {% if resource_provider == 'all' %}selected{% endif %}>影巢 + PanSou</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label for="self_service_search_max_results" class="form-label">搜索候选数</label>
+                            <input type="number" class="form-control form-control-sm" id="self_service_search_max_results"
+                                name="self_service_search_max_results" min="1" max="20" step="1"
+                                value="{{ config.get('self_service_search_max_results', 5) }}">
+                        </div>
+                        <div class="col-md-3">
+                            <label for="self_service_use_open_api" class="form-label">Open API</label>
+                            <select class="form-select form-select-sm" id="self_service_use_open_api" name="self_service_use_open_api">
+                                <option value="off" {% if not config.get('self_service_use_open_api', False) %}selected{% endif %}>关闭</option>
+                                <option value="on" {% if config.get('self_service_use_open_api', False) %}selected{% endif %}>开启</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-3">
+                            <label for="self_service_cookie_check_mode" class="form-label">Cookie 校验</label>
+                            <select class="form-select form-select-sm" id="self_service_cookie_check_mode" name="self_service_cookie_check_mode">
+                                <option value="warn" {% if config.get('self_service_cookie_check_mode', 'warn') == 'warn' %}selected{% endif %}>提示</option>
+                                <option value="strict" {% if config.get('self_service_cookie_check_mode', 'warn') == 'strict' %}selected{% endif %}>严格</option>
+                                <option value="off" {% if config.get('self_service_cookie_check_mode', 'warn') == 'off' %}selected{% endif %}>不检测</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-check form-switch mt-4">
+                                <input class="form-check-input" type="checkbox" id="pansou_enabled"
+                                    name="pansou_enabled" {% if config.get('pansou_enabled', False) %}checked{% endif %}>
+                                <label class="form-check-label small" for="pansou_enabled">启用 PanSou</label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="pansou_base_url" class="form-label">PanSou API 地址</label>
+                            <input type="text" class="form-control form-control-sm" id="pansou_base_url"
+                                name="pansou_base_url"
+                                value="{{ config.get('pansou_base_url', 'http://127.0.0.1:8888') }}"
+                                placeholder="http://127.0.0.1:8888">
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-6">
+                            <label for="self_service_open_api_rate_limit_per_minute" class="form-label">Open API 本地限速(次/分钟)</label>
+                            <input type="number" class="form-control form-control-sm" id="self_service_open_api_rate_limit_per_minute"
+                                name="self_service_open_api_rate_limit_per_minute" min="1" max="3" step="1"
+                                value="{{ config.get('self_service_open_api_rate_limit_per_minute', 3) }}">
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-check form-switch mt-4">
+                                <input class="form-check-input" type="checkbox" id="self_service_open_api_no_site_fallback"
+                                    name="self_service_open_api_no_site_fallback" {% if config.get('self_service_open_api_no_site_fallback', True) %}checked{% endif %}>
+                                <label class="form-check-label small" for="self_service_open_api_no_site_fallback">仅走 Open API（禁用站点回退）</label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="selfServicePublicRateLimitFields" class="row g-2 mb-2">
+                        <div class="col-md-6">
+                            <label for="self_service_public_rate_limit_window_seconds" class="form-label">防刷窗口(秒)</label>
+                            <input type="number" class="form-control form-control-sm" id="self_service_public_rate_limit_window_seconds"
+                                name="self_service_public_rate_limit_window_seconds" min="10" step="1"
+                                value="{{ config.get('self_service_public_rate_limit', {}).get('window_seconds', 300) }}">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="self_service_public_rate_limit_max_requests" class="form-label">窗口内最大请求数</label>
+                            <input type="number" class="form-control form-control-sm" id="self_service_public_rate_limit_max_requests"
+                                name="self_service_public_rate_limit_max_requests" min="1" step="1"
+                                value="{{ config.get('self_service_public_rate_limit', {}).get('max_requests', 3) }}">
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-2">
+                        <div class="col-md-3">
+                            <label for="pansou_cloud_types" class="form-label">PanSou 网盘类型</label>
+                            <input type="text" class="form-control form-control-sm" id="pansou_cloud_types"
+                                name="pansou_cloud_types"
+                                value="{{ config.get('pansou_cloud_types', '115') }}"
+                                placeholder="115,123,quark">
+                        </div>
+                        <div class="col-md-3">
+                            <label for="pansou_source_type" class="form-label">PanSou 来源</label>
+                            {% set pansou_source_type = config.get('pansou_source_type', 'all') %}
+                            <select class="form-select form-select-sm" id="pansou_source_type" name="pansou_source_type">
+                                <option value="all" {% if pansou_source_type == 'all' %}selected{% endif %}>全部</option>
+                                <option value="tg" {% if pansou_source_type == 'tg' %}selected{% endif %}>仅 TG</option>
+                                <option value="plugin" {% if pansou_source_type == 'plugin' %}selected{% endif %}>仅插件</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3">
+                            <label for="pansou_plugins" class="form-label">PanSou 插件</label>
+                            <input type="text" class="form-control form-control-sm" id="pansou_plugins"
+                                name="pansou_plugins"
+                                value="{{ config.get('pansou_plugins', '') }}"
+                                placeholder="jikepan,labi">
+                        </div>
+                        <div class="col-md-3">
+                            <label for="pansou_channels" class="form-label">PanSou 频道</label>
+                            <input type="text" class="form-control form-control-sm" id="pansou_channels"
+                                name="pansou_channels"
+                                value="{{ config.get('pansou_channels') or 'Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie' }}"
+                                placeholder="Lsp115,oneonefivewpfx">
+                        </div>
+                        <div class="col-md-12">
+                            <label for="pansou_auth_token" class="form-label">PanSou Token</label>
+                            <input type="password" class="form-control form-control-sm" id="pansou_auth_token"
+                                name="pansou_auth_token"
+                                value="{{ config.get('pansou_auth_token', '') }}"
+                                placeholder="PanSou 开启 AUTH_ENABLED 时填写 JWT Token" autocomplete="new-password">
+                        </div>
+                    </div>
+
+                    <button type="submit" class="btn btn-info btn-sm w-100">保存自助观影配置</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-drama-linkage" hidden>
+        {{ panel_header('section-drama-linkage', 'MP 联动 / TMDB 判定', 'bi-stars') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post">
+                    <input type="hidden" name="action" value="update_drama_linkage">
+                    <div class="row g-3">
+                        <div class="col-lg-5">
+                            <div class="extension-muted-box h-100">
+                                <div class="fw-bold text-dark mb-2">MoviePilot 联动</div>
+                                <div class="form-check form-switch mb-3">
+                                    <input class="form-check-input" type="checkbox" id="drama_moviepilot_sync_enabled"
+                                        name="drama_moviepilot_sync_enabled" {% if moviepilot_enabled %}checked{% endif %}>
+                                    <label class="form-check-label small fw-semibold" for="drama_moviepilot_sync_enabled">开启白名单到 MoviePilot 订阅同步</label>
+                                </div>
+                                <div class="mb-2">
+                                    <label class="form-label" for="drama_moviepilot_base_url">MoviePilot 地址</label>
+                                    <input type="text" class="form-control form-control-sm" id="drama_moviepilot_base_url"
+                                        name="drama_moviepilot_base_url"
+                                        value="{{ moviepilot_cfg.get('base_url', '') }}"
+                                        placeholder="http://127.0.0.1:3000">
+                                </div>
+                                <div class="mb-2">
+                                    <label class="form-label" for="drama_moviepilot_api_token">MoviePilot API Token</label>
+                                    <input type="password" class="form-control form-control-sm" id="drama_moviepilot_api_token"
+                                        name="drama_moviepilot_api_token"
+                                        value="{{ moviepilot_cfg.get('api_token', '') }}"
+                                        placeholder="对应 MoviePilot 的 API_TOKEN" autocomplete="new-password">
+                                </div>
+                                <div>
+                                    <label class="form-label" for="drama_moviepilot_timeout_seconds">请求超时（秒）</label>
+                                    <input type="number" min="3" max="120" step="1" class="form-control form-control-sm"
+                                        id="drama_moviepilot_timeout_seconds" name="drama_moviepilot_timeout_seconds"
+                                        value="{{ moviepilot_cfg.get('timeout_seconds', 15) }}" placeholder="15">
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="col-lg-7">
+                            <div class="extension-muted-box h-100">
+                                <div class="fw-bold text-dark mb-2">TMDB 与完结判定</div>
+                                <div class="row g-2">
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="drama_finish_detect_mode">完结判定方式</label>
+                                        <select class="form-select form-select-sm" id="drama_finish_detect_mode" name="drama_finish_detect_mode">
+                                            <option value="keyword" {% if finish_mode_value == 'keyword' %}selected{% endif %}>仅关键词（本地）</option>
+                                            <option value="tmdb" {% if finish_mode_value == 'tmdb' %}selected{% endif %}>仅 TMDB（联网）</option>
+                                            <option value="hybrid" {% if finish_mode_value == 'hybrid' %}selected{% endif %}>混合（关键词 + TMDB）</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="drama_remove_finished_after_days">完结后清理（天）</label>
+                                        <input type="number" step="1" class="form-control form-control-sm"
+                                            id="drama_remove_finished_after_days" name="drama_remove_finished_after_days"
+                                            value="{{ remove_finished_days }}" placeholder="-1">
+                                        <div class="form-text">-1 表示保留。</div>
+                                    </div>
+                                    <div class="col-12">
+                                        <label class="form-label" for="drama_tmdb_api_key">TMDB API Key</label>
+                                        <input type="password" class="form-control form-control-sm" id="drama_tmdb_api_key"
+                                            name="drama_tmdb_api_key"
+                                            value="{{ tmdb_api_key_value }}"
+                                            placeholder="留空则尝试读取环境变量 TMDB_API_KEY" autocomplete="new-password">
+                                    </div>
+                                </div>
+
+                                <details class="extension-fold mt-3" {% if tmdb_advanced_open %}open{% endif %}>
+                                    <summary>TMDB 高级设置</summary>
+                                    <div class="row g-2 mt-2">
+                                        <div class="col-md-6">
+                                            <label class="form-label" for="drama_tmdb_language">TMDB 语言</label>
+                                            <input type="text" class="form-control form-control-sm" id="drama_tmdb_language"
+                                                name="drama_tmdb_language" value="{{ tmdb_language_value }}" placeholder="zh-CN">
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label" for="drama_tmdb_region">TMDB 地区</label>
+                                            <input type="text" class="form-control form-control-sm" id="drama_tmdb_region"
+                                                name="drama_tmdb_region" value="{{ tmdb_region_value }}" placeholder="CN">
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label" for="drama_tmdb_year_tolerance">TMDB 年份容差</label>
+                                            <input type="number" min="0" step="1" class="form-control form-control-sm"
+                                                id="drama_tmdb_year_tolerance" name="drama_tmdb_year_tolerance"
+                                                value="{{ tmdb_year_tolerance_value }}" placeholder="2">
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label" for="drama_tmdb_min_score">TMDB 最低置信分</label>
+                                            <input type="number" min="1" step="1" class="form-control form-control-sm"
+                                                id="drama_tmdb_min_score" name="drama_tmdb_min_score"
+                                                value="{{ tmdb_min_score_value }}" placeholder="70">
+                                        </div>
+                                    </div>
+                                </details>
+                            </div>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-success btn-sm w-100 mt-3">保存 MP / TMDB 配置</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-bot" hidden>
+        {{ panel_header('section-bot', 'Bot Token', 'bi-robot') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post">
+                    <input type="hidden" name="action" value="update_bot">
+                    <div class="mb-2">
+                        <label for="bot_token" class="form-label">Token</label>
+                        <input type="password" class="form-control form-control-sm" id="bot_token"
+                            name="bot_token" value="{{ config.get('bot', {}).get('token', '') }}"
+                            placeholder="Bot Token" autocomplete="new-password">
+                    </div>
+                    <button type="submit" class="btn btn-dark btn-sm w-100">保存 Token</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-guangya" hidden>
+        {{ panel_header('section-guangya', '光鸭云盘转存', 'bi-cloud-arrow-down') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post">
+                    <input type="hidden" name="action" value="update_guangya">
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label for="guangya_access_token" class="form-label">Access Token</label>
+                            <input type="password" class="form-control form-control-sm" id="guangya_access_token"
+                                name="guangya_access_token" value="{{ config.get('guangya_access_token', '') }}"
+                                placeholder="Bearer Token 内容，不需要带 Bearer 前缀" autocomplete="new-password">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="guangya_refresh_token" class="form-label">Refresh Token</label>
+                            <input type="password" class="form-control form-control-sm" id="guangya_refresh_token"
+                                name="guangya_refresh_token" value="{{ config.get('guangya_refresh_token', '') }}"
+                                placeholder="可选" autocomplete="new-password">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="guangya_target_cid" class="form-label">默认目标目录 ID</label>
+                            <input type="text" class="form-control form-control-sm" id="guangya_target_cid"
+                                name="guangya_target_cid" value="{{ config.get('guangya_target_cid', '') }}"
+                                placeholder="Bot 消息未带 cid/gy 时使用">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="guangya_target_path" class="form-label">默认目标目录路径</label>
+                            <input type="text" class="form-control form-control-sm" id="guangya_target_path"
+                                name="guangya_target_path" value="{{ config.get('guangya_target_path', '') }}"
+                                placeholder="例如：影视/电视剧/国产剧">
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-proxy" hidden>
+        {{ panel_header('section-proxy', '代理设置', 'bi-diagram-3') }}
+        <div class="extension-panel-body">
+            <div class="row g-3">
+                <div class="col-lg-4">
+                    {{ proxy_form('telegram', 'Telegram 代理', telegram_proxy_cfg, telegram_proxy_ready, '保存 Telegram 代理', '清空 Telegram 代理', '用于 Telegram 登录、监控、Bot 和 TG 原生媒体流量。') }}
+                </div>
+                <div class="col-lg-4">
+                    {{ proxy_form('service', 'HDHive / TMDB 代理', service_proxy_cfg, service_proxy_ready, '保存 HDHive / TMDB 代理', '清空 HDHive / TMDB 代理', '用于 HDHive、自助观影和 TMDB 查询。') }}
+                </div>
+                <div class="col-lg-4">
+                    {{ proxy_form('downloader', '下载器代理', downloader_proxy_cfg, downloader_proxy_ready, '保存下载器代理', '清空下载器代理', '仅用于 YouTube、Instagram、Threads 等外站下载。115 转存始终直连。') }}
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-storage" hidden>
+        {{ panel_header('section-storage', '115 网盘', 'bi-cloud') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post" class="row g-2">
+                    <input type="hidden" name="action" value="update_115">
+                    <div class="col-lg-6">
+                        <label for="target_115_cid" class="form-label">115 默认目标目录 CID</label>
+                        <input type="text" id="target_115_cid" name="target_115_cid"
+                            class="form-control form-control-sm"
+                            placeholder="例如 0 或 123456789"
+                            value="{{ config.get('115_target_cid', '') }}">
+                    </div>
+                    <div class="col-lg-6">
+                        <label for="cookie_115" class="form-label">115 Cookie</label>
+                        <textarea id="cookie_115" name="cookie_115" rows="3"
+                            class="form-control form-control-sm"
+                            placeholder="粘贴 115 Cookie">{{ config.get('115_cookie') or config.get('web_115_cookie', '') }}</textarea>
+                    </div>
+                    <div class="col-12">
+                        <div class="extension-muted-box">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="auto_cleanup_115_enabled"
+                                    name="auto_cleanup_115_enabled"
+                                    {% if config.get('115_auto_cleanup_enabled', False) %}checked{% endif %}>
+                                <label class="form-check-label small fw-semibold" for="auto_cleanup_115_enabled">
+                                    启用定时删除 115 目录文件
+                                </label>
+                            </div>
+                            <div class="row g-2 mt-2">
+                                <div class="col-md-7">
+                                    <label for="auto_cleanup_115_cid" class="form-label">清理目录 CID</label>
+                                    <input type="text" id="auto_cleanup_115_cid" name="auto_cleanup_115_cid"
+                                        class="form-control form-control-sm"
+                                        placeholder="留空则使用上面的默认目标 CID"
+                                        value="{{ config.get('115_auto_cleanup_cid', '') }}">
+                                </div>
+                                <div class="col-md-5">
+                                    <label for="auto_cleanup_115_interval_minutes" class="form-label">清理间隔(分钟)</label>
+                                    <input type="number" id="auto_cleanup_115_interval_minutes" name="auto_cleanup_115_interval_minutes"
+                                        class="form-control form-control-sm" min="1" max="43200"
+                                        value="{{ config.get('115_auto_cleanup_interval_minutes', 1440) }}">
+                                </div>
+                            </div>
+                            <div class="form-check mt-2">
+                                <input class="form-check-input" type="checkbox" id="auto_cleanup_115_include_dirs"
+                                    name="auto_cleanup_115_include_dirs"
+                                    {% if config.get('115_auto_cleanup_include_dirs', False) %}checked{% endif %}>
+                                <label class="form-check-label small" for="auto_cleanup_115_include_dirs">
+                                    同时删除子目录（默认仅删除文件）
+                                </label>
+                            </div>
+                            <div class="extension-warning">
+                                <i class="bi bi-exclamation-triangle me-1"></i>高风险操作，建议先在空目录测试。
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <div class="d-flex flex-wrap gap-2">
+                            <button type="submit" class="btn btn-secondary btn-sm flex-grow-1">保存 115 设置</button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="test115UploadChainBtn">测试上传链路</button>
+                        </div>
+                        <div class="form-text mt-2" id="test115UploadChainResult"></div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <section class="extension-panel" id="section-risk" hidden>
+        {{ panel_header('section-risk', '下载风控', 'bi-shield-check') }}
+        <div class="extension-panel-body">
+            <div class="extension-form-card">
+                <form action="{{ url_for('extension_config') }}" method="post" class="row g-2">
+                    <input type="hidden" name="action" value="update_download_risk_control">
+                    <div class="col-12 mb-2">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="risk_enabled" name="risk_enabled"
+                                {% if risk.get('enabled', True) %}checked{% endif %}>
+                            <label class="form-check-label small fw-semibold" for="risk_enabled">启用下载风控</label>
+                        </div>
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="per_channel_max_downloads_per_minute" class="form-label">每频道每分钟下载上限</label>
+                        <input type="number" id="per_channel_max_downloads_per_minute" name="per_channel_max_downloads_per_minute"
+                            class="form-control form-control-sm" min="0" value="{{ risk.get('per_channel_max_downloads_per_minute', 6) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="duplicate_cooldown_seconds" class="form-label">重复下载冷却(秒)</label>
+                        <input type="number" id="duplicate_cooldown_seconds" name="duplicate_cooldown_seconds"
+                            class="form-control form-control-sm" min="0" value="{{ risk.get('duplicate_cooldown_seconds', 300) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="max_single_file_size_mb" class="form-label">单文件大小上限(MB)</label>
+                        <input type="number" id="max_single_file_size_mb" name="max_single_file_size_mb"
+                            class="form-control form-control-sm" min="0" value="{{ risk.get('max_single_file_size_mb', 4096) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="min_free_space_gb" class="form-label">最小剩余空间(GB)</label>
+                        <input type="number" id="min_free_space_gb" name="min_free_space_gb"
+                            class="form-control form-control-sm" min="0" step="0.1" value="{{ risk.get('min_free_space_gb', 5) }}">
+                    </div>
+
+                    <div class="col-12 mt-2">
+                        <div class="border-top pt-2 small text-muted fw-semibold">下载队列设置</div>
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="download_queue_maxsize" class="form-label">下载队列上限</label>
+                        <input type="number" id="download_queue_maxsize" name="download_queue_maxsize"
+                            class="form-control form-control-sm" min="10" max="5000" value="{{ config.get('download_queue_maxsize', 200) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="download_queue_alert_threshold" class="form-label">队列告警阈值</label>
+                        <input type="number" id="download_queue_alert_threshold" name="download_queue_alert_threshold"
+                            class="form-control form-control-sm" min="1" value="{{ queue_alert.get('threshold', 100) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="download_queue_alert_cooldown_seconds" class="form-label">告警冷却(秒)</label>
+                        <input type="number" id="download_queue_alert_cooldown_seconds" name="download_queue_alert_cooldown_seconds"
+                            class="form-control form-control-sm" min="30" value="{{ queue_alert.get('cooldown_seconds', 600) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-3">
+                        <label for="download_queue_alert_notify_user_ids" class="form-label">告警通知用户ID</label>
+                        <input type="text" id="download_queue_alert_notify_user_ids" name="download_queue_alert_notify_user_ids"
+                            class="form-control form-control-sm" placeholder="123456, @user"
+                            value="{{ queue_alert.get('notify_user_ids', '') }}">
+                    </div>
+                    <div class="col-md-6 mb-2">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="download_queue_alert_enabled" name="download_queue_alert_enabled"
+                                {% if queue_alert.get('enabled', False) %}checked{% endif %}>
+                            <label class="form-check-label small fw-semibold" for="download_queue_alert_enabled">启用下载队列告警</label>
+                        </div>
+                    </div>
+
+                    <div class="col-12 mt-2">
+                        <div class="border-top pt-2 small text-muted fw-semibold">队列自动降速</div>
+                    </div>
+                    <div class="col-md-6 col-xl-4">
+                        <label for="download_queue_throttle_threshold" class="form-label">降速阈值</label>
+                        <input type="number" id="download_queue_throttle_threshold" name="download_queue_throttle_threshold"
+                            class="form-control form-control-sm" min="1" value="{{ queue_throttle.get('threshold', queue_alert.get('threshold', 100)) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-4">
+                        <label for="download_queue_throttle_recover_threshold" class="form-label">恢复阈值(0自动)</label>
+                        <input type="number" id="download_queue_throttle_recover_threshold" name="download_queue_throttle_recover_threshold"
+                            class="form-control form-control-sm" min="0" value="{{ queue_throttle.get('recover_threshold', 0) }}">
+                    </div>
+                    <div class="col-md-6 col-xl-4">
+                        <label for="download_queue_throttle_min_concurrency" class="form-label">最低并发</label>
+                        <input type="number" id="download_queue_throttle_min_concurrency" name="download_queue_throttle_min_concurrency"
+                            class="form-control form-control-sm" min="1" value="{{ queue_throttle.get('min_concurrency', 1) }}">
+                    </div>
+                    <div class="col-md-6 mb-2">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="download_queue_throttle_enabled" name="download_queue_throttle_enabled"
+                                {% if queue_throttle.get('enabled', True) %}checked{% endif %}>
+                            <label class="form-check-label small fw-semibold" for="download_queue_throttle_enabled">启用队列自动降速</label>
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <button type="submit" class="btn btn-warning btn-sm w-100">保存下载风控设置</button>
+                    </div>
+                </form>
+
+                <div class="extension-stat-grid mt-3">
+                    <div class="extension-stat">
+                        <div class="extension-stat-value">{{ (download_risk_stats or {}).get('blocked_total', 0) }}</div>
+                        <div class="extension-stat-label">累计拦截</div>
+                    </div>
+                    <div class="extension-stat">
+                        <div class="extension-stat-value">{{ (download_risk_stats or {}).get('last_blocked_reason') or '暂无' }}</div>
+                        <div class="extension-stat-label">最近拦截</div>
+                    </div>
+                    <div class="extension-stat">
+                        <div class="extension-stat-value">{{ (download_risk_stats or {}).get('last_blocked_at') or '-' }}</div>
+                        <div class="extension-stat-label">拦截时间</div>
+                    </div>
+                </div>
+
+                <form action="{{ url_for('extension_config') }}" method="post" class="mt-2">
+                    <input type="hidden" name="action" value="clear_download_risk_stats">
+                    <button type="submit" class="btn btn-outline-danger btn-sm w-100">清零风控计数</button>
+                </form>
+            </div>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const hub = document.getElementById('extensionHub');
+        const panels = Array.from(document.querySelectorAll('.extension-panel'));
+        const cards = Array.from(document.querySelectorAll('.plugin-card'));
+        const filterButtons = Array.from(document.querySelectorAll('[data-extension-filter]'));
+        let activeFilter = 'all';
+
+        const showHub = (replaceHash = true) => {
+            panels.forEach(panel => { panel.hidden = true; });
+            if (hub) hub.classList.remove('is-hidden');
+            if (replaceHash && window.history) {
+                window.history.pushState(null, '', window.location.pathname);
+            }
+        };
+
+        const showPanel = (panelId, replaceHash = true) => {
+            const panel = document.getElementById(panelId);
+            if (!panel) return false;
+            if (hub) hub.classList.add('is-hidden');
+            panels.forEach(item => { item.hidden = item.id !== panelId; });
+            if (replaceHash && window.history) {
+                window.history.pushState(null, '', `#${panelId}`);
+            }
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return true;
+        };
+
+        cards.forEach(card => {
+            const target = card.getAttribute('data-open-extension');
+            if (!target) return;
+            card.addEventListener('click', event => {
+                event.preventDefault();
+                showPanel(target);
+            });
+        });
+
+        document.querySelectorAll('[data-extension-back]').forEach(button => {
+            button.addEventListener('click', () => showHub());
+        });
+
+        const applyFilters = () => {
+            cards.forEach(card => {
+                const category = card.getAttribute('data-category') || 'all';
+                const matchCategory = activeFilter === 'all' || category === activeFilter;
+                card.classList.toggle('is-hidden', !matchCategory);
+            });
+        };
+
+        filterButtons.forEach(button => {
+            button.addEventListener('click', () => {
+                activeFilter = button.getAttribute('data-extension-filter') || 'all';
+                filterButtons.forEach(item => item.classList.toggle('active', item === button));
+                showHub();
+                applyFilters();
+            });
+        });
+
+        const toggleSelfServiceFields = () => {
+            const publicEnabledInput = document.getElementById('self_service_public_enabled');
+            const publicOptions = document.getElementById('selfServicePublicOptions');
+            const rateLimitEnabledInput = document.getElementById('self_service_public_rate_limit_enabled');
+            const rateLimitFields = document.getElementById('selfServicePublicRateLimitFields');
+            const publicEnabled = !!(publicEnabledInput && publicEnabledInput.checked);
+            const rateEnabled = !!(rateLimitEnabledInput && rateLimitEnabledInput.checked);
+            if (publicOptions) publicOptions.style.display = publicEnabled ? '' : 'none';
+            if (rateLimitFields) rateLimitFields.style.display = (publicEnabled && rateEnabled) ? '' : 'none';
+        };
+        ['self_service_public_enabled', 'self_service_public_rate_limit_enabled'].forEach(id => {
+            const item = document.getElementById(id);
+            if (item) item.addEventListener('change', toggleSelfServiceFields);
+        });
+        toggleSelfServiceFields();
+
+        const hdhiveTestBtn = document.getElementById('hdhiveTestBtn');
+        const hdhiveTestCookieBtn = document.getElementById('hdhiveTestCookieBtn');
+        const hdhiveLoginRefreshBtn = document.getElementById('hdhiveLoginRefreshBtn');
+        const hdhiveTestResult = document.getElementById('hdhiveTestResult');
+        const hdhiveCheckinBtn = document.getElementById('hdhiveCheckinBtn');
+        const hdhiveCheckinResult = document.getElementById('hdhiveCheckinResult');
+        const hdhivePointsBtn = document.getElementById('hdhivePointsBtn');
+        const hdhiveCurrentPointsValue = document.getElementById('hdhiveCurrentPointsValue');
+        const hdhiveCurrentPointsAt = document.getElementById('hdhiveCurrentPointsAt');
+        const hdhiveCookieInput = document.getElementById('hdhive_cookie');
+        const hdhiveBaseUrlInput = document.getElementById('hdhive_base_url');
+        const hdhiveAuthUsernameInput = document.getElementById('hdhive_auth_username');
+        const hdhiveAuthPasswordInput = document.getElementById('hdhive_auth_password');
+        const hdhiveSymediaRelayEnabledInput = document.getElementById('hdhive_symedia_bridge_relay_enabled');
+        const hdhiveSymediaRelayBaseUrlInput = document.getElementById('hdhive_symedia_bridge_relay_base_url');
+        const hdhiveSymediaRelayTokenInput = document.getElementById('hdhive_symedia_bridge_relay_token');
+        const hdhiveSymediaBridgeEnabledInput = document.getElementById('hdhive_symedia_bridge_enabled');
+        const hdhiveSymediaBridgeBaseUrlInput = document.getElementById('hdhive_symedia_bridge_base_url');
+        const hdhiveSymediaBridgeUsernameInput = document.getElementById('hdhive_symedia_bridge_username');
+        const hdhiveSymediaBridgePasswordInput = document.getElementById('hdhive_symedia_bridge_password');
+        const hdhiveSymediaBridgeCloudTypeInput = document.getElementById('hdhive_symedia_bridge_cloud_type');
+        const hdhiveSymediaBridgeTransferModeInput = document.getElementById('hdhive_symedia_bridge_transfer_mode');
+        const hdhiveSymediaBridgeShareResolvePathInput = document.getElementById('hdhive_symedia_bridge_share_resolve_path');
+        const hdhiveSymediaBridgeParentIdInput = document.getElementById('hdhive_symedia_bridge_115_parent_id');
+        const hdhiveSymediaBridgeParentNameInput = document.getElementById('hdhive_symedia_bridge_115_parent_name');
+        const setHdhiveTestButtons = (disabled) => {
+            if (hdhiveTestBtn) hdhiveTestBtn.disabled = disabled;
+            if (hdhiveTestCookieBtn) hdhiveTestCookieBtn.disabled = disabled;
+            if (hdhiveLoginRefreshBtn) hdhiveLoginRefreshBtn.disabled = disabled;
+        };
+        const setHdhiveCheckinButton = (disabled) => {
+            if (hdhiveCheckinBtn) hdhiveCheckinBtn.disabled = disabled;
+        };
+        const setHdhivePointsButton = (disabled) => {
+            if (hdhivePointsBtn) hdhivePointsBtn.disabled = disabled;
+        };
+        const runHdhiveTest = async (mode) => {
+            if (!hdhiveTestResult) return;
+            setHdhiveTestButtons(true);
+            hdhiveTestResult.textContent = '正在测试...';
+            hdhiveTestResult.className = 'form-text mt-2 text-muted';
+            const testPayload = {
+                mode,
+                hdhive_base_url: hdhiveBaseUrlInput ? hdhiveBaseUrlInput.value : '',
+                hdhive_cookie: hdhiveCookieInput ? hdhiveCookieInput.value : '',
+                hdhive_symedia_bridge_relay_enabled: hdhiveSymediaRelayEnabledInput ? hdhiveSymediaRelayEnabledInput.checked : false,
+                hdhive_symedia_bridge_relay_base_url: hdhiveSymediaRelayBaseUrlInput ? hdhiveSymediaRelayBaseUrlInput.value : '',
+                hdhive_symedia_bridge_relay_token: hdhiveSymediaRelayTokenInput ? hdhiveSymediaRelayTokenInput.value : '',
+                hdhive_symedia_bridge_enabled: hdhiveSymediaBridgeEnabledInput ? hdhiveSymediaBridgeEnabledInput.checked : false,
+                hdhive_symedia_bridge_base_url: hdhiveSymediaBridgeBaseUrlInput ? hdhiveSymediaBridgeBaseUrlInput.value : '',
+                hdhive_symedia_bridge_username: hdhiveSymediaBridgeUsernameInput ? hdhiveSymediaBridgeUsernameInput.value : '',
+                hdhive_symedia_bridge_password: hdhiveSymediaBridgePasswordInput ? hdhiveSymediaBridgePasswordInput.value : '',
+                hdhive_symedia_bridge_cloud_type: hdhiveSymediaBridgeCloudTypeInput ? hdhiveSymediaBridgeCloudTypeInput.value : '',
+                hdhive_symedia_bridge_transfer_mode: hdhiveSymediaBridgeTransferModeInput ? hdhiveSymediaBridgeTransferModeInput.value : '',
+                hdhive_symedia_bridge_share_resolve_path: hdhiveSymediaBridgeShareResolvePathInput ? hdhiveSymediaBridgeShareResolvePathInput.value : '',
+                hdhive_symedia_bridge_115_parent_id: hdhiveSymediaBridgeParentIdInput ? hdhiveSymediaBridgeParentIdInput.value : '',
+                hdhive_symedia_bridge_115_parent_name: hdhiveSymediaBridgeParentNameInput ? hdhiveSymediaBridgeParentNameInput.value : ''
+            };
+            try {
+                const response = await fetch("{{ url_for('api_hdhive_test_cookie') }}", {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(testPayload)
+                });
+                const data = await response.json();
+                if (data.success) {
+                    hdhiveTestResult.textContent = data.message || 'Cookie 可用';
+                    hdhiveTestResult.className = 'form-text mt-2 text-success';
+                } else {
+                    hdhiveTestResult.textContent = data.message || 'Cookie 无效';
+                    hdhiveTestResult.className = 'form-text mt-2 text-danger';
+                }
+                if (data.details && Array.isArray(data.details) && data.details.length > 0) {
+                    hdhiveTestResult.textContent += ' | ' + data.details.slice(0, 3).join(' ; ');
+                }
+            } catch (err) {
+                hdhiveTestResult.textContent = `测试失败: ${err.message}`;
+                hdhiveTestResult.className = 'form-text mt-2 text-danger';
+            } finally {
+                setHdhiveTestButtons(false);
+            }
+        };
+        if (hdhiveTestBtn && hdhiveTestResult) {
+            hdhiveTestBtn.addEventListener('click', async () => {
+                await runHdhiveTest('auto');
+            });
+        }
+        if (hdhiveTestCookieBtn && hdhiveTestResult) {
+            hdhiveTestCookieBtn.addEventListener('click', async () => {
+                await runHdhiveTest('cookie');
+            });
+        }
+        if (hdhiveLoginRefreshBtn && hdhiveTestResult) {
+            hdhiveLoginRefreshBtn.addEventListener('click', async () => {
+                setHdhiveTestButtons(true);
+                hdhiveTestResult.textContent = '正在登录刷新 Cookie...';
+                hdhiveTestResult.className = 'form-text mt-2 text-muted';
+                try {
+                    const response = await fetch("{{ url_for('api_hdhive_login_refresh') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            base_url: hdhiveBaseUrlInput ? hdhiveBaseUrlInput.value : '',
+                            username: hdhiveAuthUsernameInput ? hdhiveAuthUsernameInput.value : '',
+                            password: hdhiveAuthPasswordInput ? hdhiveAuthPasswordInput.value : ''
+                        })
+                    });
+                    const data = await response.json();
+                    if (data.success) {
+                        hdhiveTestResult.textContent = data.message || '登录刷新成功';
+                        hdhiveTestResult.className = 'form-text mt-2 text-success';
+                    } else {
+                        hdhiveTestResult.textContent = data.message || '登录刷新失败';
+                        hdhiveTestResult.className = 'form-text mt-2 text-danger';
+                    }
+                } catch (err) {
+                    hdhiveTestResult.textContent = `登录刷新失败: ${err.message}`;
+                    hdhiveTestResult.className = 'form-text mt-2 text-danger';
+                } finally {
+                    setHdhiveTestButtons(false);
+                }
+            });
+        }
+        if (hdhiveCheckinBtn && hdhiveCheckinResult) {
+            hdhiveCheckinBtn.addEventListener('click', async () => {
+                hdhiveCheckinResult.textContent = '正在签到...';
+                hdhiveCheckinResult.className = 'form-text mt-1 text-muted';
+                setHdhiveCheckinButton(true);
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 30000);
+                try {
+                    const response = await fetch("{{ url_for('api_hdhive_checkin') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({}),
+                        signal: controller.signal
+                    });
+                    const data = await response.json();
+                    if (data && data.success) {
+                        let msg = data.message || '签到成功';
+                        if (data.points !== undefined && data.points !== null && data.points !== '') {
+                            msg += ` | 当前积分: ${data.points}`;
+                            if (hdhiveCurrentPointsValue) hdhiveCurrentPointsValue.textContent = data.points;
+                        }
+                        if (data.last_checkin_at) {
+                            msg += ` | 时间: ${data.last_checkin_at}`;
+                            if (hdhiveCurrentPointsAt) hdhiveCurrentPointsAt.textContent = data.last_checkin_at;
+                        }
+                        hdhiveCheckinResult.textContent = msg;
+                        hdhiveCheckinResult.className = 'form-text mt-1 text-success';
+                    } else {
+                        hdhiveCheckinResult.textContent = (data && data.message) ? data.message : '签到失败';
+                        hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
+                    }
+                } catch (err) {
+                    hdhiveCheckinResult.textContent = err && err.name === 'AbortError'
+                        ? '签到请求超时，请先在 HDHive 网页完成人机验证后再重试'
+                        : `签到失败: ${err.message}`;
+                    hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
+                } finally {
+                    clearTimeout(timeoutId);
+                    setHdhiveCheckinButton(false);
+                }
+            });
+        }
+        if (hdhivePointsBtn && hdhiveCheckinResult) {
+            hdhivePointsBtn.addEventListener('click', async () => {
+                hdhiveCheckinResult.textContent = '正在刷新积分...';
+                hdhiveCheckinResult.className = 'form-text mt-1 text-muted';
+                setHdhivePointsButton(true);
+                try {
+                    const response = await fetch("{{ url_for('api_hdhive_points') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({})
+                    });
+                    const data = await response.json();
+                    if (data && data.success) {
+                        if (hdhiveCurrentPointsValue && data.points !== undefined && data.points !== null && data.points !== '') {
+                            hdhiveCurrentPointsValue.textContent = data.points;
+                        }
+                        if (hdhiveCurrentPointsAt && data.checked_at) {
+                            hdhiveCurrentPointsAt.textContent = data.checked_at;
+                        }
+                        hdhiveCheckinResult.textContent = data.message || '积分已刷新';
+                        hdhiveCheckinResult.className = 'form-text mt-1 text-success';
+                    } else {
+                        hdhiveCheckinResult.textContent = (data && data.message) ? data.message : '刷新积分失败';
+                        hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
+                    }
+                } catch (err) {
+                    hdhiveCheckinResult.textContent = `刷新积分失败: ${err.message}`;
+                    hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
+                } finally {
+                    setHdhivePointsButton(false);
+                }
+            });
+        }
+
+        const hdhiveSymediaRelayCreateTokenBtn = document.getElementById('hdhiveSymediaRelayCreateTokenBtn');
+        const hdhiveSymediaRelayTokenLabel = document.getElementById('hdhive_symedia_bridge_relay_token_label');
+        const hdhiveSymediaRelayTokenScope = document.getElementById('hdhive_symedia_bridge_relay_token_scope');
+        const hdhiveSymediaRelayTokenOutput = document.getElementById('hdhiveSymediaRelayTokenOutput');
+        const hdhiveSymediaRelayTokenCopyBtn = document.getElementById('hdhiveSymediaRelayTokenCopyBtn');
+        const hdhiveSymediaRelayTokenResult = document.getElementById('hdhiveSymediaRelayTokenResult');
+        const setHdhiveSymediaRelayTokenButton = (loading) => {
+            if (!hdhiveSymediaRelayCreateTokenBtn) return;
+            hdhiveSymediaRelayCreateTokenBtn.disabled = loading;
+            hdhiveSymediaRelayCreateTokenBtn.textContent = loading ? '生成中...' : '生成 Token';
+        };
+        if (hdhiveSymediaRelayCreateTokenBtn && hdhiveSymediaRelayTokenOutput && hdhiveSymediaRelayTokenResult) {
+            hdhiveSymediaRelayCreateTokenBtn.addEventListener('click', async () => {
+                setHdhiveSymediaRelayTokenButton(true);
+                hdhiveSymediaRelayTokenResult.textContent = '正在生成 Token...';
+                hdhiveSymediaRelayTokenResult.className = 'form-text mt-1 text-muted';
+                hdhiveSymediaRelayTokenOutput.value = '';
+                try {
+                    const response = await fetch("{{ url_for('api_hdhive_symedia_bridge_relay_create_token') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            label: hdhiveSymediaRelayTokenLabel ? hdhiveSymediaRelayTokenLabel.value : '',
+                            scope: hdhiveSymediaRelayTokenScope ? hdhiveSymediaRelayTokenScope.value : 'query resolve'
+                        })
+                    });
+                    const data = await response.json();
+                    if (data && data.success && data.token) {
+                        hdhiveSymediaRelayTokenOutput.value = data.token;
+                        hdhiveSymediaRelayTokenResult.textContent = data.relay_base_url ? `网关地址: ${data.relay_base_url}` : (data.message || 'Token 已生成');
+                        hdhiveSymediaRelayTokenResult.className = 'form-text mt-1 text-success';
+                    } else {
+                        hdhiveSymediaRelayTokenResult.textContent = (data && data.message) ? data.message : '生成 Token 失败';
+                        hdhiveSymediaRelayTokenResult.className = 'form-text mt-1 text-danger';
+                    }
+                } catch (err) {
+                    hdhiveSymediaRelayTokenResult.textContent = `生成 Token 失败: ${err.message}`;
+                    hdhiveSymediaRelayTokenResult.className = 'form-text mt-1 text-danger';
+                } finally {
+                    setHdhiveSymediaRelayTokenButton(false);
+                }
+            });
+        }
+        if (hdhiveSymediaRelayTokenCopyBtn && hdhiveSymediaRelayTokenOutput && hdhiveSymediaRelayTokenResult) {
+            hdhiveSymediaRelayTokenCopyBtn.addEventListener('click', async () => {
+                const token = hdhiveSymediaRelayTokenOutput.value || '';
+                if (!token) {
+                    hdhiveSymediaRelayTokenResult.textContent = '当前没有可复制的 Token';
+                    hdhiveSymediaRelayTokenResult.className = 'form-text mt-1 text-warning';
+                    return;
+                }
+                try {
+                    await navigator.clipboard.writeText(token);
+                    hdhiveSymediaRelayTokenResult.textContent = 'Token 已复制';
+                    hdhiveSymediaRelayTokenResult.className = 'form-text mt-1 text-success';
+                } catch (err) {
+                    hdhiveSymediaRelayTokenResult.textContent = `复制失败: ${err.message}`;
+                    hdhiveSymediaRelayTokenResult.className = 'form-text mt-1 text-danger';
+                }
+            });
+        }
+
+        const hdhiveSymediaRelayManageResult = document.getElementById('hdhiveSymediaRelayManageResult');
+        document.querySelectorAll('[data-hdhive-symedia-relay-revoke]').forEach(button => {
+            button.addEventListener('click', async () => {
+                const tokenHash = button.getAttribute('data-hdhive-symedia-relay-revoke') || '';
+                if (!tokenHash) return;
+                if (!window.confirm('确认撤销这个 Symedia 授权网关 Token？撤销后使用方会立刻失效。')) {
+                    return;
+                }
+                button.disabled = true;
+                const oldText = button.textContent;
+                button.textContent = '撤销中';
+                if (hdhiveSymediaRelayManageResult) {
+                    hdhiveSymediaRelayManageResult.textContent = '正在撤销 Token...';
+                    hdhiveSymediaRelayManageResult.className = 'form-text mt-1 text-muted';
+                }
+                try {
+                    const response = await fetch("{{ url_for('api_hdhive_symedia_bridge_relay_admin_revoke_token') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ token_hash: tokenHash })
+                    });
+                    const data = await response.json();
+                    if (data && data.success) {
+                        const row = button.closest('[data-hdhive-symedia-relay-token-row]');
+                        if (row) row.classList.add('is-revoked');
+                        const statusBadge = row ? row.querySelector('.badge') : null;
+                        if (statusBadge) {
+                            statusBadge.className = 'badge bg-secondary';
+                            statusBadge.textContent = '已撤销';
+                        }
+                        button.textContent = '已撤销';
+                        if (hdhiveSymediaRelayManageResult) {
+                            hdhiveSymediaRelayManageResult.textContent = data.message || 'Token 已撤销';
+                            hdhiveSymediaRelayManageResult.className = 'form-text mt-1 text-success';
+                        }
+                    } else {
+                        button.disabled = false;
+                        button.textContent = oldText;
+                        if (hdhiveSymediaRelayManageResult) {
+                            hdhiveSymediaRelayManageResult.textContent = (data && data.message) ? data.message : '撤销 Token 失败';
+                            hdhiveSymediaRelayManageResult.className = 'form-text mt-1 text-danger';
+                        }
+                    }
+                } catch (err) {
+                    button.disabled = false;
+                    button.textContent = oldText;
+                    if (hdhiveSymediaRelayManageResult) {
+                        hdhiveSymediaRelayManageResult.textContent = `撤销 Token 失败: ${err.message}`;
+                        hdhiveSymediaRelayManageResult.className = 'form-text mt-1 text-danger';
+                    }
+                }
+            });
+        });
+
+        const test115UploadChainBtn = document.getElementById('test115UploadChainBtn');
+        const test115UploadChainResult = document.getElementById('test115UploadChainResult');
+        const cookie115Input = document.getElementById('cookie_115');
+        const target115CidInput = document.getElementById('target_115_cid');
+        if (test115UploadChainBtn && test115UploadChainResult) {
+            test115UploadChainBtn.addEventListener('click', async () => {
+                const cookie115 = (cookie115Input && cookie115Input.value ? cookie115Input.value : '').trim();
+                const target115Cid = (target115CidInput && target115CidInput.value ? target115CidInput.value : '').trim();
+                test115UploadChainBtn.disabled = true;
+                test115UploadChainResult.className = 'form-text mt-2 text-muted';
+                test115UploadChainResult.textContent = '正在检测 115 上传链路...';
+                try {
+                    const response = await fetch("{{ url_for('api_test_115_upload_chain') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ cookie_115: cookie115, target_115_cid: target115Cid })
+                    });
+                    const data = await response.json();
+                    if (data.success) {
+                        test115UploadChainResult.className = 'form-text mt-2 text-success';
+                        const sourceText = data.credential_source ? `（凭证来源: ${data.credential_source}）` : '';
+                        test115UploadChainResult.textContent = `${data.message || '上传链路可用'}${sourceText}`;
+                    } else {
+                        test115UploadChainResult.className = 'form-text mt-2 text-danger';
+                        const detail = data.error ? ` [${data.error}]` : '';
+                        test115UploadChainResult.textContent = `${data.message || '上传链路检测失败'}${detail}`;
+                    }
+                } catch (err) {
+                    test115UploadChainResult.className = 'form-text mt-2 text-danger';
+                    test115UploadChainResult.textContent = `检测失败: ${err.message}`;
+                } finally {
+                    test115UploadChainBtn.disabled = false;
+                }
+            });
+        }
+
+        if (window.location.hash) {
+            showPanel(window.location.hash.slice(1), false);
+        }
+    });
+</script>
+{% endblock %}

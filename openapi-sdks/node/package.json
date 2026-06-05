@@ -1,0 +1,10 @@
+{
+  "name": "hdhive-openapi-node-sdk",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": {
+    "test": "node --test index.test.mjs",
+    "check": "node --check index.js"
+  }
+}

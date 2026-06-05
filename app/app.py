@@ -1,7 +1,9 @@
 # app/app.py
 import os
 import json
+import base64
 import hashlib
+import secrets
 import asyncio
 import subprocess
 import threading
@@ -18,8 +20,8 @@ import requests
 import copy
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from http.cookies import SimpleCookie
-from urllib.parse import quote_plus, quote, urlencode, unquote, urljoin
-from typing import Tuple, Optional, List
+from urllib.parse import quote_plus, quote, urlencode, unquote, urljoin, urlsplit, urlunsplit
+from typing import Tuple, Optional, List, Callable
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file
 from telethon.sync import TelegramClient # Using sync version for simpler Flask integration
 from telethon.errors import SessionPasswordNeededError, PhoneCodeExpiredError, PhoneCodeInvalidError
@@ -53,20 +55,61 @@ try:
 except Exception:
     Client115 = None
 
-app = Flask(__name__)
-# Stable secret key for v0.4.6
-app.secret_key = "tg-file-monitor-v0.4.6-rapid-upload-key"
-app.config["TEMPLATES_AUTO_RELOAD"] = True
-app.jinja_env.auto_reload = True
-
-VERSION = "0.6.48"
+VERSION = "0.7.11"
+VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
+VERSION_CHECK_TIMEOUT_SECONDS = 4
+VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
+VERSION_CHECK_DEFAULT_DOCKER_REPO = "y1nf0x/tg-file-monitor"
+HDHIVE_OPEN_API_RELAY_STATUS_INTERVAL_DEFAULT_MINUTES = 60
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
-DRAMA_CALENDAR_SCRIPT = os.path.join(ROOT_DIR, 'scripts', 'update_drama_calendar_env.py')
 
 # --- Configuration Management ---
-CONFIG_DIR = 'config' # Define the config directory
+CONFIG_DIR = os.environ.get("TG_CONFIG_DIR", "config")
+SECRET_KEY_FILE = os.path.join(CONFIG_DIR, ".flask_secret_key")
+DRAMA_CALENDAR_SCRIPT = os.path.join(ROOT_DIR, 'scripts', 'update_drama_calendar_env.py')
+
+
+def _load_flask_secret_key() -> str:
+    """Use a deployment secret instead of a public hard-coded Flask signing key."""
+    env_key = (
+        os.environ.get("FLASK_SECRET_KEY")
+        or os.environ.get("TG_FILE_MONITOR_SECRET_KEY")
+        or ""
+    ).strip()
+    if env_key:
+        return env_key
+
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        if os.path.exists(SECRET_KEY_FILE):
+            with open(SECRET_KEY_FILE, "r", encoding="utf-8") as f:
+                stored_key = f.read().strip()
+            if stored_key:
+                return stored_key
+
+        generated_key = secrets.token_urlsafe(48)
+        fd = os.open(SECRET_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(generated_key)
+        return generated_key
+    except Exception:
+        # Last-resort fallback keeps the app bootable, but sessions will rotate on restart.
+        return secrets.token_urlsafe(48)
+
+
+app = Flask(__name__)
+app.secret_key = _load_flask_secret_key()
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = os.environ.get("SESSION_COOKIE_SAMESITE", "Lax")
+app.config["SESSION_COOKIE_SECURE"] = (
+    os.environ.get("SESSION_COOKIE_SECURE", "0").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+app.config["TEMPLATES_AUTO_RELOAD"] = True
+app.jinja_env.auto_reload = True
+
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'config.json')
 LOG_DIR = os.path.join(CONFIG_DIR, 'logs')
 DOWNLOAD_RISK_STATS_FILE = os.path.join(CONFIG_DIR, 'download_risk_stats.json')
@@ -74,8 +117,15 @@ DOWNLOAD_QUEUE_STATS_FILE = os.path.join(CONFIG_DIR, 'download_queue_stats.json'
 DRAMA_CALENDAR_LOG_FILE = os.path.join(LOG_DIR, 'drama_calendar.log')
 DRAMA_CALENDAR_STATE_FILE = os.path.join(CONFIG_DIR, 'drama_calendar_state.json')
 EMBY_GAP_FILL_LOG_FILE = os.path.join(LOG_DIR, 'emby_gap_fill.log')
+EMBY_MANAGE_LOG_FILE = os.path.join(LOG_DIR, 'emby_manage.log')
+HDHIVE_RELAY_BRIDGE_LOG_FILE = os.path.join(LOG_DIR, 'hdhive_relay_bridge.log')
+TRANSFER_LOG_FILE = os.path.join(LOG_DIR, 'transfer_records.jsonl')
 EMBY_GAP_FILL_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_gap_fill_state.json')
 EMBY_DUPLICATE_SCAN_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_duplicate_scan_state.json')
+EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_auto_state.json')
+EMBY_ROLE_LOCALIZATION_FAILURES_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_failures.json')
+HDHIVE_OPEN_API_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_openapi_relay_state.json')
+HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_symedia_relay_state.json')
 TV_CHANNEL_FILTERS_FILE = os.path.join(CONFIG_DIR, 'tvchannel_filters.json')
 TV_FILTERS_STATE_KEY = 'tvchannel_filters.json'
 DRAMA_RUN_BUSY_MESSAGE = '当前已有追剧任务在运行（可能是自动调度），请稍后重试。'
@@ -91,6 +141,9 @@ LOG_FILE_MAX_BYTES = 50 * 1024 * 1024
 LOG_FILE_TRIM_BYTES = 5 * 1024 * 1024
 LOG_FILE_SIZE_CHECK_INTERVAL = 15
 LOG_REFRESH_INTERVAL_DEFAULT = 10
+TRANSFER_LOG_QUERY_MAX_LINES = 10000
+TRANSFER_LOG_QUERY_MAX_BYTES = 8 * 1024 * 1024
+TRANSFER_LOG_PAGE_SIZE_DEFAULT = 20
 SELF_SERVICE_RESULT_TTL_SECONDS = None
 SELF_SERVICE_RESULT_MAX_ITEMS = 200
 SELF_SERVICE_RECENT_DISPLAY_LIMIT = 8
@@ -117,6 +170,32 @@ _SELF_SERVICE_OPEN_API_SEARCH_CACHE_LOCK = threading.Lock()
 _PUBLIC_RATE_LIMIT_LOCK = threading.Lock()
 _EMBY_DUPLICATE_SCAN_LOCK = threading.Lock()
 _EMBY_DUPLICATE_SCAN_THREAD = None
+_EMBY_DUPLICATE_SCAN_STOP_EVENT = threading.Event()
+_EMBY_ROLE_LOCALIZATION_LOCK = threading.Lock()
+_EMBY_ROLE_LOCALIZATION_THREAD = None
+_EMBY_ROLE_LOCALIZATION_STOP_EVENT = threading.Event()
+_EMBY_ROLE_LOCALIZATION_FAILURES_LOCK = threading.Lock()
+_EMBY_ROLE_LOCALIZATION_STATE = {
+    "running": False,
+    "last_status": "idle",
+    "last_message": "",
+    "last_run_at": "",
+    "updated_at": 0,
+    "summary": {},
+}
+_EMBY_SUBTITLE_CHECK_LOCK = threading.Lock()
+_EMBY_SUBTITLE_CHECK_THREAD = None
+_EMBY_SUBTITLE_CHECK_STOP_EVENT = threading.Event()
+_EMBY_SUBTITLE_CHECK_STATE = {
+    "running": False,
+    "last_status": "idle",
+    "last_message": "",
+    "last_run_at": "",
+    "updated_at": 0,
+    "summary": {},
+    "series_reports": [],
+    "episode_reports": [],
+}
 _PUBLIC_RATE_LIMIT_CACHE = {}
 _TMDB_SEARCH_CACHE = {}
 _TMDB_TV_DETAIL_CACHE = {}
@@ -127,10 +206,42 @@ _HDHIVE_OPEN_API_RATE_LIMIT_LOCK = threading.Lock()
 _HDHIVE_OPEN_API_RATE_LIMIT_CACHE = {}
 _HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS = 60
 _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS = 3
+_HDHIVE_OPEN_API_RATE_LIMIT_CODES = frozenset({
+    "GLOBAL_RATE_LIMIT_EXCEEDED",
+    "OPENAPI_COOLDOWN",
+    "APP_RATE_LIMIT_EXCEEDED",
+    "USER_RATE_LIMIT_EXCEEDED",
+    "IP_COUNT_EXCEEDED",
+    "RATE_LIMIT_EXCEEDED",
+    "ENDPOINT_QUOTA_EXCEEDED",
+    "QUOTA_EXCEEDED",
+})
 _HDHIVE_OPEN_API_BACKOFF_LOCK = threading.Lock()
 _HDHIVE_OPEN_API_BACKOFF_CACHE = {}
 _HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS = 10 * 60
+_HDHIVE_OPEN_API_TOKEN_LOCK = threading.Lock()
+_HDHIVE_OPEN_API_RELAY_LOCK = threading.Lock()
+_HDHIVE_SYMEDIA_BRIDGE_RELAY_LOCK = threading.Lock()
+_HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK = threading.Lock()
+_HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE = {}
+_HDHIVE_SYMEDIA_BRIDGE_TOKEN_TTL_SECONDS = 20 * 60
+_HDHIVE_OPEN_API_RELAY_PENDING_TTL_SECONDS = 10 * 60
+_HDHIVE_OPEN_API_RELAY_MAX_PENDING = 200
+_HDHIVE_OPEN_API_RELAY_MAX_CLIENTS = 1000
+_HDHIVE_SYMEDIA_BRIDGE_RELAY_MAX_CLIENTS = 1000
 _HDHIVE_UNLOCK_SHARED_CACHE_RECENT_REUSE_SECONDS = 7 * 24 * 60 * 60
+_DANMU_AUTO_DOWNLOAD_CACHE_LOCK = threading.Lock()
+_DANMU_AUTO_DOWNLOAD_SUCCESS_CACHE = {}
+_DANMU_AUTO_DOWNLOAD_CACHE_MAX_ITEMS = 4096
+_VERSION_CHECK_LOCK = threading.Lock()
+_VERSION_CHECK_CACHE = {"expires_at": 0.0, "payload": None}
+_VERSION_PATTERN = re.compile(r'v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)', re.IGNORECASE)
+_HDHIVE_OPEN_API_RELAY_STATUS_CACHE_LOCK = threading.Lock()
+_HDHIVE_OPEN_API_RELAY_STATUS_CACHE = {}
+
+
+class EmbyTaskCancelled(Exception):
+    pass
 
 # Load environment variables from config/.env
 try:
@@ -158,6 +269,28 @@ def _normalize_self_service_open_api_rate_limit_per_minute(raw, default: int = _
     except Exception:
         value = int(default)
     return max(1, min(value, _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS))
+
+
+def _normalize_hdhive_open_api_relay_status_interval_minutes(raw, default: int = HDHIVE_OPEN_API_RELAY_STATUS_INTERVAL_DEFAULT_MINUTES) -> int:
+    try:
+        value = int(raw if raw not in (None, "") else default)
+    except Exception:
+        value = int(default)
+    return max(1, min(value, 7 * 24 * 60))
+
+
+def _parse_config_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return bool(default)
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in ("1", "true", "yes", "on"):
+            return True
+        if token in ("0", "false", "no", "off", ""):
+            return False
+    return bool(value)
 
 
 def _normalize_self_service_resource_provider(raw) -> str:
@@ -193,6 +326,34 @@ def _parse_csv_tokens(raw) -> list:
         seen.add(token)
         result.append(token)
     return result
+
+
+def _sanitize_danmu_api_base_url(raw_url: str) -> str:
+    token = str(raw_url or "").strip()
+    if not token:
+        return ""
+
+    try:
+        parsed = urlsplit(token)
+    except Exception:
+        return token.rstrip("/")
+
+    if not parsed.scheme or not parsed.netloc:
+        return token.rstrip("/")
+
+    path = re.sub(r"/{2,}", "/", str(parsed.path or "").strip())
+    for pattern in (
+        r"/api/control/import/auto/?$",
+        r"/api/control/?$",
+        r"/api/docs/?$",
+        r"/api/webhook/[^/?#]+/?$",
+        r"/api/webhook/?$",
+        r"/api/danmu_webhook/[^/?#]+/?$",
+        r"/api/danmu_webhook/?$",
+    ):
+        path = re.sub(pattern, "", path, flags=re.IGNORECASE)
+    path = path.rstrip("/")
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", "")).rstrip("/")
 
 
 def _self_service_request_type_to_media_type(request_type: str) -> str:
@@ -273,6 +434,56 @@ def _default_emby_gap_fill_config() -> dict:
     }
 
 
+def _default_danmu_auto_download_config() -> dict:
+    return {
+        "danmu_api_enabled": False,
+        "danmu_api_base_url": "",
+        "danmu_api_key": "",
+        "danmu_api_timeout_seconds": 20,
+        "danmu_webhook_api_key": "",
+        "danmu_webhook_cooldown_minutes": 360,
+        "danmu_trigger_detail_events": "item.viewed,itemviewed,iteminfoviewed,detail.opened",
+        "danmu_trigger_play_events": "playback.start,playbackstart,playbackstarted,PlaybackStart",
+        "danmu_trigger_progress_events": "playback.progress,playbackprogress,progress",
+        "danmu_tv_download_scope": "all_seasons",
+        "danmu_next_episode_enabled": False,
+        "danmu_next_episode_progress_percent": 85,
+    }
+
+
+def _default_emby_role_localization_config() -> dict:
+    return {
+        "ai_base_url": "",
+        "ai_api_key": "",
+        "ai_model": "gpt-4o-mini",
+        "ai_timeout_seconds": 30,
+        "ai_retry_times": 3,
+        "max_items": 0,
+        "item_delay_ms": 200,
+        "mode": "incremental",
+        "english_role_strategy": "keep",
+        "role_prefix_mode": "with_prefix",
+        "auto_enabled": False,
+        "auto_interval_minutes": 5,
+        "auto_recent_limit": 30,
+        "auto_excluded_library_ids": "",
+    }
+
+
+def _default_emby_subtitle_check_config() -> dict:
+    return {
+        "enabled": False,
+        "auto_download": True,
+        "library_ids": "",
+        "max_series": 0,
+        "max_episodes_per_series": 0,
+        "max_episodes_total": 3000,
+        "request_timeout_seconds": 20,
+        "search_languages": "chi,zho,zh-CN,zh-TW,zh",
+        "prefer_perfect_match": True,
+    }
+
+
 def _default_moviepilot_sync_config() -> dict:
     return {
         "enabled": False,
@@ -298,6 +509,7 @@ def load_config():
         "file_monitoring_tasks": [],
         "file_monitor_scan_interval": 5,
         "file_monitor_dir_state_check_interval": 0,
+        "file_monitor_max_workers": 1,
         "download_concurrency": 2,
         "download_queue_maxsize": 200,
         "startup_tv_whitelist_scan_limit": 20,
@@ -333,7 +545,31 @@ def load_config():
         },
         "hdhive_base_url": "https://hdhive.com",
         "hdhive_open_api_key": "",
+        "hdhive_open_api_client_id": "",
+        "hdhive_open_api_access_token": "",
+        "hdhive_open_api_refresh_token": "",
         "hdhive_open_api_direct_unlock": False,
+        "hdhive_open_api_relay_server_enabled": False,
+        "hdhive_open_api_relay_public_base_url": "",
+        "hdhive_open_api_relay_invite_key": "",
+        "hdhive_open_api_relay_enabled": False,
+        "hdhive_open_api_relay_base_url": "",
+        "hdhive_open_api_relay_token": "",
+        "hdhive_open_api_relay_status_interval_minutes": HDHIVE_OPEN_API_RELAY_STATUS_INTERVAL_DEFAULT_MINUTES,
+        "hdhive_symedia_bridge_enabled": False,
+        "hdhive_symedia_bridge_base_url": "",
+        "hdhive_symedia_bridge_username": "",
+        "hdhive_symedia_bridge_password": "",
+        "hdhive_symedia_bridge_cloud_type": "channel_115",
+        "hdhive_symedia_bridge_transfer_mode": "local_115",
+        "hdhive_symedia_bridge_share_resolve_path": "",
+        "hdhive_symedia_bridge_115_parent_id": "",
+        "hdhive_symedia_bridge_115_parent_name": "",
+        "hdhive_symedia_bridge_relay_server_enabled": False,
+        "hdhive_symedia_bridge_relay_public_base_url": "",
+        "hdhive_symedia_bridge_relay_enabled": False,
+        "hdhive_symedia_bridge_relay_base_url": "",
+        "hdhive_symedia_bridge_relay_token": "",
         "hdhive_cookie_monitor": {
             "enabled": False,
             "interval_minutes": 60,
@@ -353,8 +589,6 @@ def load_config():
             "schedule_time": "09:00",
             "run_on_start": True,
             "notify_user_ids": "",
-            "normal_path": "",
-            "gamble_path": "",
         },
         "allowed_browse_path": os.getcwd(),
         "restricted_channels": [],
@@ -365,6 +599,10 @@ def load_config():
         },
         "115_cookie": "",
         "115_target_cid": "",
+        "115_auto_cleanup_enabled": False,
+        "115_auto_cleanup_cid": "",
+        "115_auto_cleanup_interval_minutes": 1440,
+        "115_auto_cleanup_include_dirs": False,
         "guangya_access_token": "",
         "guangya_refresh_token": "",
         "guangya_target_cid": "",
@@ -447,8 +685,13 @@ def load_config():
             "tmdb_api_key": "",
             "tmdb_language": "zh-CN",
             "tmdb_region": "CN",
+            "tmdb_year_tolerance": 2,
+            "tmdb_min_score": 70,
             "moviepilot_sync": _default_moviepilot_sync_config(),
             "emby_gap_fill": _default_emby_gap_fill_config(),
+            "danmu_auto_download": _default_danmu_auto_download_config(),
+            "emby_role_localization": _default_emby_role_localization_config(),
+            "emby_subtitle_check": _default_emby_subtitle_check_config(),
         }
     }
     if not os.path.exists(CONFIG_FILE):
@@ -487,6 +730,16 @@ def load_config():
                     config["file_monitor_scan_interval"] = default_config["file_monitor_scan_interval"]
                 if "file_monitor_dir_state_check_interval" not in config:
                     config["file_monitor_dir_state_check_interval"] = default_config["file_monitor_dir_state_check_interval"]
+                if "file_monitor_max_workers" not in config:
+                    config["file_monitor_max_workers"] = default_config["file_monitor_max_workers"]
+                if "115_auto_cleanup_enabled" not in config:
+                    config["115_auto_cleanup_enabled"] = default_config["115_auto_cleanup_enabled"]
+                if "115_auto_cleanup_cid" not in config:
+                    config["115_auto_cleanup_cid"] = default_config["115_auto_cleanup_cid"]
+                if "115_auto_cleanup_interval_minutes" not in config:
+                    config["115_auto_cleanup_interval_minutes"] = default_config["115_auto_cleanup_interval_minutes"]
+                if "115_auto_cleanup_include_dirs" not in config:
+                    config["115_auto_cleanup_include_dirs"] = default_config["115_auto_cleanup_include_dirs"]
                 if "download_concurrency" not in config:
                     config["download_concurrency"] = default_config["download_concurrency"]
                 if "startup_tv_whitelist_scan_limit" not in config:
@@ -515,6 +768,11 @@ def load_config():
                     config["self_service_cookie_check_mode"] = default_config["self_service_cookie_check_mode"]
                 if "self_service_use_open_api" not in config:
                     config["self_service_use_open_api"] = default_config["self_service_use_open_api"]
+                else:
+                    config["self_service_use_open_api"] = _parse_config_bool(
+                        config.get("self_service_use_open_api"),
+                        default=default_config["self_service_use_open_api"],
+                    )
                 if "self_service_resource_provider" not in config:
                     config["self_service_resource_provider"] = default_config["self_service_resource_provider"]
                 else:
@@ -530,6 +788,11 @@ def load_config():
                         config["self_service_open_api_rate_limit_per_minute"] = default_config["self_service_open_api_rate_limit_per_minute"]
                 if "self_service_open_api_no_site_fallback" not in config:
                     config["self_service_open_api_no_site_fallback"] = default_config["self_service_open_api_no_site_fallback"]
+                else:
+                    config["self_service_open_api_no_site_fallback"] = _parse_config_bool(
+                        config.get("self_service_open_api_no_site_fallback"),
+                        default=default_config["self_service_open_api_no_site_fallback"],
+                    )
                 if "self_service_storage_mode" not in config:
                     legacy_only_115 = bool(config.get("self_service_only_115", False))
                     config["self_service_storage_mode"] = "115" if legacy_only_115 else default_config["self_service_storage_mode"]
@@ -548,7 +811,7 @@ def load_config():
                 ):
                     if key not in config:
                         config[key] = default_config[key]
-                config["pansou_enabled"] = bool(config.get("pansou_enabled", False))
+                config["pansou_enabled"] = _parse_config_bool(config.get("pansou_enabled"), default=False)
                 config["pansou_base_url"] = str(config.get("pansou_base_url") or default_config["pansou_base_url"]).strip().rstrip("/")
                 config["pansou_source_type"] = str(config.get("pansou_source_type") or "all").strip().lower()
                 if config["pansou_source_type"] not in ("all", "tg", "plugin"):
@@ -567,8 +830,71 @@ def load_config():
                     config["hdhive_base_url"] = default_config["hdhive_base_url"]
                 if "hdhive_open_api_key" not in config:
                     config["hdhive_open_api_key"] = default_config["hdhive_open_api_key"]
+                if "hdhive_open_api_client_id" not in config:
+                    config["hdhive_open_api_client_id"] = default_config["hdhive_open_api_client_id"]
+                else:
+                    config["hdhive_open_api_client_id"] = str(config.get("hdhive_open_api_client_id") or "").strip()
+                if "hdhive_open_api_access_token" not in config:
+                    config["hdhive_open_api_access_token"] = default_config["hdhive_open_api_access_token"]
+                if "hdhive_open_api_refresh_token" not in config:
+                    config["hdhive_open_api_refresh_token"] = default_config["hdhive_open_api_refresh_token"]
                 if "hdhive_open_api_direct_unlock" not in config:
                     config["hdhive_open_api_direct_unlock"] = default_config["hdhive_open_api_direct_unlock"]
+                else:
+                    config["hdhive_open_api_direct_unlock"] = _parse_config_bool(
+                        config.get("hdhive_open_api_direct_unlock"),
+                        default=default_config["hdhive_open_api_direct_unlock"],
+                    )
+                config["hdhive_open_api_relay_status_interval_minutes"] = _normalize_hdhive_open_api_relay_status_interval_minutes(
+                    config.get("hdhive_open_api_relay_status_interval_minutes"),
+                    default=default_config["hdhive_open_api_relay_status_interval_minutes"],
+                )
+                for key in (
+                    "hdhive_open_api_relay_public_base_url",
+                    "hdhive_open_api_relay_invite_key",
+                    "hdhive_open_api_relay_base_url",
+                    "hdhive_open_api_relay_token",
+                    "hdhive_symedia_bridge_base_url",
+                    "hdhive_symedia_bridge_username",
+                    "hdhive_symedia_bridge_password",
+                    "hdhive_symedia_bridge_share_resolve_path",
+                    "hdhive_symedia_bridge_115_parent_id",
+                    "hdhive_symedia_bridge_115_parent_name",
+                    "hdhive_symedia_bridge_relay_public_base_url",
+                    "hdhive_symedia_bridge_relay_base_url",
+                    "hdhive_symedia_bridge_relay_token",
+                ):
+                    if key not in config:
+                        config[key] = default_config[key]
+                    else:
+                        config[key] = str(config.get(key) or "").strip()
+                if "hdhive_symedia_bridge_cloud_type" not in config:
+                    config["hdhive_symedia_bridge_cloud_type"] = default_config["hdhive_symedia_bridge_cloud_type"]
+                else:
+                    config["hdhive_symedia_bridge_cloud_type"] = _normalize_symedia_bridge_cloud_type(
+                        config.get("hdhive_symedia_bridge_cloud_type")
+                    )
+                if "hdhive_symedia_bridge_transfer_mode" not in config:
+                    config["hdhive_symedia_bridge_transfer_mode"] = _normalize_symedia_bridge_transfer_mode(
+                        "",
+                        parent_id=config.get("hdhive_symedia_bridge_115_parent_id"),
+                    )
+                else:
+                    config["hdhive_symedia_bridge_transfer_mode"] = _normalize_symedia_bridge_transfer_mode(
+                        config.get("hdhive_symedia_bridge_transfer_mode"),
+                        parent_id=config.get("hdhive_symedia_bridge_115_parent_id"),
+                    )
+                for key in (
+                    "hdhive_open_api_relay_server_enabled",
+                    "hdhive_open_api_relay_enabled",
+                    "hdhive_symedia_bridge_enabled",
+                    "hdhive_symedia_bridge_relay_server_enabled",
+                    "hdhive_symedia_bridge_relay_enabled",
+                ):
+                    if key not in config:
+                        config[key] = default_config[key]
+                    else:
+                        config[key] = _parse_config_bool(config.get(key), default=default_config[key])
                 if "hdhive_cookie_monitor" not in config or not isinstance(config.get("hdhive_cookie_monitor"), dict):
                     config["hdhive_cookie_monitor"] = default_config["hdhive_cookie_monitor"].copy()
                 else:
@@ -656,6 +982,44 @@ def load_config():
                         merged_drama["emby_gap_fill"] = merged_emby_gap_cfg
                     else:
                         merged_drama["emby_gap_fill"] = default_emby_gap_cfg
+                    default_danmu_cfg = _default_danmu_auto_download_config()
+                    raw_danmu_cfg = raw_drama.get("danmu_auto_download")
+                    if isinstance(raw_danmu_cfg, dict):
+                        merged_danmu_cfg = default_danmu_cfg.copy()
+                        merged_danmu_cfg.update(raw_danmu_cfg)
+                    else:
+                        merged_danmu_cfg = default_danmu_cfg.copy()
+                        if isinstance(raw_emby_gap_cfg, dict):
+                            for legacy_key in default_danmu_cfg.keys():
+                                if legacy_key in raw_emby_gap_cfg:
+                                    merged_danmu_cfg[legacy_key] = raw_emby_gap_cfg.get(legacy_key)
+                    merged_drama["danmu_auto_download"] = merged_danmu_cfg
+                    default_role_localization_cfg = _default_emby_role_localization_config()
+                    raw_role_localization_cfg = raw_drama.get("emby_role_localization")
+                    if isinstance(raw_role_localization_cfg, dict):
+                        merged_role_localization_cfg = default_role_localization_cfg.copy()
+                        merged_role_localization_cfg.update(raw_role_localization_cfg)
+                    else:
+                        merged_role_localization_cfg = default_role_localization_cfg.copy()
+                        if isinstance(raw_emby_gap_cfg, dict):
+                            legacy_map = {
+                                "role_localization_ai_base_url": "ai_base_url",
+                                "role_localization_ai_api_key": "ai_api_key",
+                                "role_localization_ai_model": "ai_model",
+                                "role_localization_max_items": "max_items",
+                            }
+                            for old_key, new_key in legacy_map.items():
+                                if old_key in raw_emby_gap_cfg:
+                                    merged_role_localization_cfg[new_key] = raw_emby_gap_cfg.get(old_key)
+                    merged_drama["emby_role_localization"] = merged_role_localization_cfg
+                    default_subtitle_check_cfg = _default_emby_subtitle_check_config()
+                    raw_subtitle_check_cfg = raw_drama.get("emby_subtitle_check")
+                    if isinstance(raw_subtitle_check_cfg, dict):
+                        merged_subtitle_check_cfg = default_subtitle_check_cfg.copy()
+                        merged_subtitle_check_cfg.update(raw_subtitle_check_cfg)
+                    else:
+                        merged_subtitle_check_cfg = default_subtitle_check_cfg.copy()
+                    merged_drama["emby_subtitle_check"] = merged_subtitle_check_cfg
                     default_moviepilot_sync_cfg = _default_moviepilot_sync_config()
                     raw_moviepilot_sync_cfg = raw_drama.get("moviepilot_sync")
                     if isinstance(raw_moviepilot_sync_cfg, dict):
@@ -680,7 +1044,7 @@ def load_config():
         except json.JSONDecodeError:
             flash(f"错误: 无法解析 {CONFIG_FILE}。请检查文件格式。", "error")
             config = default_config
-    
+
     # ==================== 环境变量覆盖（敏感信息） ====================
     # Telegram API 凭证
     if os.environ.get('TELEGRAM_API_ID'):
@@ -688,10 +1052,10 @@ def load_config():
             config['telegram']['api_id'] = int(os.environ.get('TELEGRAM_API_ID'))
         except ValueError:
             pass
-    
+
     if os.environ.get('TELEGRAM_API_HASH'):
         config['telegram']['api_hash'] = os.environ.get('TELEGRAM_API_HASH')
-    
+
     # Telegram Bot Token: prefer config value so Web updates can take effect directly.
     # Env var remains a fallback when config token is missing.
     env_bot_token = os.environ.get('TELEGRAM_BOT_TOKEN')
@@ -701,7 +1065,7 @@ def load_config():
         current_bot_token = (config.get('bot', {}).get('token') or '').strip()
         if not current_bot_token:
             config['bot']['token'] = env_bot_token
-    
+
     # 115 Cookie
     if os.environ.get('COOKIE_115'):
         _set_115_cookie(config, os.environ.get('COOKIE_115'))
@@ -726,7 +1090,94 @@ def load_config():
     env_pansou_auth_token = (os.environ.get('PANSOU_AUTH_TOKEN') or '').strip()
     if env_pansou_auth_token:
         config['pansou_auth_token'] = env_pansou_auth_token
-    
+
+    env_hdhive_open_api_key = (os.environ.get('HDHIVE_OPEN_API_KEY') or '').strip()
+    if env_hdhive_open_api_key:
+        config['hdhive_open_api_key'] = env_hdhive_open_api_key
+    env_hdhive_open_api_client_id = (os.environ.get('HDHIVE_OPEN_API_CLIENT_ID') or '').strip()
+    if env_hdhive_open_api_client_id:
+        config['hdhive_open_api_client_id'] = env_hdhive_open_api_client_id
+    env_hdhive_open_api_access_token = (os.environ.get('HDHIVE_OPEN_API_ACCESS_TOKEN') or '').strip()
+    if env_hdhive_open_api_access_token:
+        config['hdhive_open_api_access_token'] = env_hdhive_open_api_access_token
+    env_hdhive_open_api_refresh_token = (os.environ.get('HDHIVE_OPEN_API_REFRESH_TOKEN') or '').strip()
+    if env_hdhive_open_api_refresh_token:
+        config['hdhive_open_api_refresh_token'] = env_hdhive_open_api_refresh_token
+    env_hdhive_relay_server_enabled = (os.environ.get('HDHIVE_OPEN_API_RELAY_SERVER_ENABLED') or '').strip().lower()
+    if env_hdhive_relay_server_enabled in ('1', 'true', 'yes', 'on'):
+        config['hdhive_open_api_relay_server_enabled'] = True
+    elif env_hdhive_relay_server_enabled in ('0', 'false', 'no', 'off'):
+        config['hdhive_open_api_relay_server_enabled'] = False
+    env_hdhive_relay_public_base_url = (os.environ.get('HDHIVE_OPEN_API_RELAY_PUBLIC_BASE_URL') or '').strip()
+    if env_hdhive_relay_public_base_url:
+        config['hdhive_open_api_relay_public_base_url'] = env_hdhive_relay_public_base_url
+    env_hdhive_relay_invite_key = (os.environ.get('HDHIVE_OPEN_API_RELAY_INVITE_KEY') or '').strip()
+    if env_hdhive_relay_invite_key:
+        config['hdhive_open_api_relay_invite_key'] = env_hdhive_relay_invite_key
+    env_hdhive_relay_enabled = (os.environ.get('HDHIVE_OPEN_API_RELAY_ENABLED') or '').strip().lower()
+    if env_hdhive_relay_enabled in ('1', 'true', 'yes', 'on'):
+        config['hdhive_open_api_relay_enabled'] = True
+    elif env_hdhive_relay_enabled in ('0', 'false', 'no', 'off'):
+        config['hdhive_open_api_relay_enabled'] = False
+    env_hdhive_relay_base_url = (os.environ.get('HDHIVE_OPEN_API_RELAY_BASE_URL') or '').strip()
+    if env_hdhive_relay_base_url:
+        config['hdhive_open_api_relay_base_url'] = env_hdhive_relay_base_url
+    env_hdhive_relay_token = (os.environ.get('HDHIVE_OPEN_API_RELAY_TOKEN') or '').strip()
+    if env_hdhive_relay_token:
+        config['hdhive_open_api_relay_token'] = env_hdhive_relay_token
+
+    env_hdhive_symedia_enabled = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_ENABLED') or '').strip().lower()
+    if env_hdhive_symedia_enabled in ('1', 'true', 'yes', 'on'):
+        config['hdhive_symedia_bridge_enabled'] = True
+    elif env_hdhive_symedia_enabled in ('0', 'false', 'no', 'off'):
+        config['hdhive_symedia_bridge_enabled'] = False
+    env_hdhive_symedia_base_url = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_BASE_URL') or '').strip()
+    if env_hdhive_symedia_base_url:
+        config['hdhive_symedia_bridge_base_url'] = env_hdhive_symedia_base_url
+    env_hdhive_symedia_username = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_USERNAME') or '').strip()
+    if env_hdhive_symedia_username:
+        config['hdhive_symedia_bridge_username'] = env_hdhive_symedia_username
+    env_hdhive_symedia_password = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_PASSWORD') or '').strip()
+    if env_hdhive_symedia_password:
+        config['hdhive_symedia_bridge_password'] = env_hdhive_symedia_password
+    env_hdhive_symedia_cloud_type = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_CLOUD_TYPE') or '').strip()
+    if env_hdhive_symedia_cloud_type:
+        config['hdhive_symedia_bridge_cloud_type'] = _normalize_symedia_bridge_cloud_type(env_hdhive_symedia_cloud_type)
+    env_hdhive_symedia_transfer_mode = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_TRANSFER_MODE') or '').strip()
+    if env_hdhive_symedia_transfer_mode:
+        config['hdhive_symedia_bridge_transfer_mode'] = _normalize_symedia_bridge_transfer_mode(
+            env_hdhive_symedia_transfer_mode,
+            parent_id=config.get('hdhive_symedia_bridge_115_parent_id'),
+        )
+    env_hdhive_symedia_share_resolve_path = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_SHARE_RESOLVE_PATH') or '').strip()
+    if env_hdhive_symedia_share_resolve_path:
+        config['hdhive_symedia_bridge_share_resolve_path'] = env_hdhive_symedia_share_resolve_path
+    env_hdhive_symedia_parent_id = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_115_PARENT_ID') or '').strip()
+    if env_hdhive_symedia_parent_id:
+        config['hdhive_symedia_bridge_115_parent_id'] = env_hdhive_symedia_parent_id
+    env_hdhive_symedia_parent_name = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_115_PARENT_NAME') or '').strip()
+    if env_hdhive_symedia_parent_name:
+        config['hdhive_symedia_bridge_115_parent_name'] = env_hdhive_symedia_parent_name
+    env_hdhive_symedia_relay_server_enabled = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_RELAY_SERVER_ENABLED') or '').strip().lower()
+    if env_hdhive_symedia_relay_server_enabled in ('1', 'true', 'yes', 'on'):
+        config['hdhive_symedia_bridge_relay_server_enabled'] = True
+    elif env_hdhive_symedia_relay_server_enabled in ('0', 'false', 'no', 'off'):
+        config['hdhive_symedia_bridge_relay_server_enabled'] = False
+    env_hdhive_symedia_relay_public_base_url = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_RELAY_PUBLIC_BASE_URL') or '').strip()
+    if env_hdhive_symedia_relay_public_base_url:
+        config['hdhive_symedia_bridge_relay_public_base_url'] = env_hdhive_symedia_relay_public_base_url
+    env_hdhive_symedia_relay_enabled = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_RELAY_ENABLED') or '').strip().lower()
+    if env_hdhive_symedia_relay_enabled in ('1', 'true', 'yes', 'on'):
+        config['hdhive_symedia_bridge_relay_enabled'] = True
+    elif env_hdhive_symedia_relay_enabled in ('0', 'false', 'no', 'off'):
+        config['hdhive_symedia_bridge_relay_enabled'] = False
+    env_hdhive_symedia_relay_base_url = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_RELAY_BASE_URL') or '').strip()
+    if env_hdhive_symedia_relay_base_url:
+        config['hdhive_symedia_bridge_relay_base_url'] = env_hdhive_symedia_relay_base_url
+    env_hdhive_symedia_relay_token = (os.environ.get('HDHIVE_SYMEDIA_BRIDGE_RELAY_TOKEN') or '').strip()
+    if env_hdhive_symedia_relay_token:
+        config['hdhive_symedia_bridge_relay_token'] = env_hdhive_symedia_relay_token
+
     # 移除 HDHive 配置
 
     return config
@@ -855,6 +1306,268 @@ def _requests_post(url: str, *, config: Optional[dict] = None, proxy_scope: Opti
     return _requests_request("POST", url, config=config, proxy_scope=proxy_scope, **kwargs)
 
 
+def _extract_version_candidate(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        for key in ("latest_version", "version", "tag_name", "name"):
+            candidate = _extract_version_candidate(value.get(key))
+            if candidate:
+                return candidate
+        return ""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    match = _VERSION_PATTERN.search(text)
+    if match:
+        return match.group(1).strip()
+    return text[1:].strip() if text.lower().startswith("v") else text
+
+
+def _version_key(version: str) -> tuple:
+    candidate = _extract_version_candidate(version)
+    if not candidate:
+        return ()
+    main = re.split(r'[-+]', candidate, maxsplit=1)[0]
+    parts = main.split(".")
+    if len(parts) < 3:
+        return ()
+    numbers = []
+    for part in parts[:4]:
+        match = re.match(r'\d+', part)
+        if not match:
+            return ()
+        numbers.append(int(match.group(0)))
+    while len(numbers) < 4:
+        numbers.append(0)
+    return tuple(numbers)
+
+
+def _compare_versions(left: str, right: str) -> int:
+    left_key = _version_key(left)
+    right_key = _version_key(right)
+    if not left_key or not right_key:
+        return 0
+    if left_key == right_key:
+        return 0
+    return 1 if left_key > right_key else -1
+
+
+def _version_check_disabled() -> bool:
+    raw = os.environ.get("TG_VERSION_CHECK_DISABLED") or os.environ.get("VERSION_CHECK_DISABLED") or ""
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _version_check_sources() -> list:
+    sources = ["github_release", "docker", "github_raw"]
+    raw = (os.environ.get("TG_VERSION_CHECK_SOURCES") or "").strip()
+    if raw:
+        sources = [item.strip().lower() for item in re.split(r'[\s,]+', raw) if item.strip()]
+    if (os.environ.get("TG_VERSION_CHECK_URL") or "").strip() and "custom" not in sources:
+        sources.insert(0, "custom")
+    return sources
+
+
+def _fetch_version_url(url: str, config: Optional[dict] = None, timeout: Optional[int] = None):
+    headers = {
+        "Accept": "application/json,text/plain,*/*",
+        "User-Agent": f"tg-file-monitor/{VERSION}",
+    }
+    resp = _requests_get(
+        url,
+        config=config,
+        proxy_scope="service",
+        timeout=timeout or VERSION_CHECK_TIMEOUT_SECONDS,
+        headers=headers,
+    )
+    if getattr(resp, "status_code", 0) >= 400:
+        return None, f"HTTP {resp.status_code}"
+    try:
+        return resp.json(), ""
+    except Exception:
+        return getattr(resp, "text", "") or "", ""
+
+
+def _read_version_from_custom_url(config: Optional[dict] = None) -> tuple:
+    url = (os.environ.get("TG_VERSION_CHECK_URL") or "").strip()
+    if not url:
+        return None, "未配置自定义版本地址"
+    data, err = _fetch_version_url(url, config=config)
+    if err:
+        return None, err
+    version = _extract_version_candidate(data)
+    if not version:
+        return None, "自定义版本地址未返回版本号"
+    return {
+        "latest_version": version,
+        "source": "custom",
+        "detail_url": url,
+    }, ""
+
+
+def _read_version_from_github_release(config: Optional[dict] = None) -> tuple:
+    repo = (os.environ.get("TG_VERSION_CHECK_GITHUB_REPO") or VERSION_CHECK_DEFAULT_GITHUB_REPO).strip()
+    if not repo or "/" not in repo:
+        return None, "GitHub 仓库配置无效"
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    data, err = _fetch_version_url(url, config=config)
+    if err:
+        return None, err
+    version = _extract_version_candidate(data)
+    if not version:
+        return None, "GitHub Release 未返回版本号"
+    detail_url = data.get("html_url") if isinstance(data, dict) else ""
+    return {
+        "latest_version": version,
+        "source": "github_release",
+        "detail_url": detail_url or f"https://github.com/{repo}/releases",
+    }, ""
+
+
+def _read_version_from_docker_tags(config: Optional[dict] = None) -> tuple:
+    repo = (os.environ.get("TG_VERSION_CHECK_DOCKER_REPO") or VERSION_CHECK_DEFAULT_DOCKER_REPO).strip()
+    if not repo or "/" not in repo:
+        return None, "Docker 仓库配置无效"
+    url = f"https://hub.docker.com/v2/repositories/{repo}/tags?page_size=100"
+    data, err = _fetch_version_url(url, config=config)
+    if err:
+        return None, err
+    results = data.get("results") if isinstance(data, dict) else []
+    candidates = []
+    for item in results or []:
+        tag_name = item.get("name") if isinstance(item, dict) else item
+        version = _extract_version_candidate(tag_name)
+        if version and _version_key(version):
+            candidates.append(version)
+    if not candidates:
+        return None, "Docker Tags 未找到版本号"
+    latest = max(candidates, key=_version_key)
+    return {
+        "latest_version": latest,
+        "source": "docker",
+        "detail_url": f"https://hub.docker.com/r/{repo}/tags",
+    }, ""
+
+
+def _read_version_from_github_raw(config: Optional[dict] = None) -> tuple:
+    repo = (os.environ.get("TG_VERSION_CHECK_GITHUB_REPO") or VERSION_CHECK_DEFAULT_GITHUB_REPO).strip()
+    if not repo or "/" not in repo:
+        return None, "GitHub 仓库配置无效"
+    raw_branch = (os.environ.get("TG_VERSION_CHECK_GITHUB_BRANCH") or "").strip()
+    branches = [raw_branch] if raw_branch else ["main", "master"]
+    last_err = ""
+    for branch in branches:
+        url = f"https://raw.githubusercontent.com/{repo}/{branch}/app/app.py"
+        data, err = _fetch_version_url(url, config=config)
+        if err:
+            last_err = err
+            continue
+        text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+        match = re.search(r'^VERSION\s*=\s*[\'"]([^\'"]+)[\'"]', text, flags=re.MULTILINE)
+        version = _extract_version_candidate(match.group(1) if match else text)
+        if version and _version_key(version):
+            return {
+                "latest_version": version,
+                "source": "github_raw",
+                "detail_url": f"https://github.com/{repo}",
+            }, ""
+        last_err = "源码版本文件未找到 VERSION"
+    return None, last_err or "GitHub 源码版本读取失败"
+
+
+def _fetch_latest_version_info(config: Optional[dict] = None) -> dict:
+    readers = {
+        "custom": _read_version_from_custom_url,
+        "github_release": _read_version_from_github_release,
+        "docker": _read_version_from_docker_tags,
+        "github_raw": _read_version_from_github_raw,
+    }
+    candidates = []
+    errors = []
+    for source in _version_check_sources():
+        reader = readers.get(source)
+        if not reader:
+            continue
+        try:
+            info, err = reader(config=config)
+        except requests.RequestException as exc:
+            info, err = None, str(exc)
+        except Exception as exc:
+            info, err = None, str(exc)
+        if info and _version_key(info.get("latest_version")):
+            candidates.append(info)
+        elif err:
+            errors.append(f"{source}: {err}")
+    if not candidates:
+        return {
+            "latest_version": "",
+            "source": "",
+            "detail_url": "",
+            "error": "；".join(errors[:3]) or "未找到可用的版本检查源",
+        }
+    latest = max(candidates, key=lambda item: _version_key(item.get("latest_version")))
+    latest["candidates"] = [
+        {"source": item.get("source", ""), "version": item.get("latest_version", "")}
+        for item in candidates
+    ]
+    return latest
+
+
+def _build_version_check_payload(latest_info: Optional[dict] = None, *, current_version: Optional[str] = None) -> dict:
+    current = _extract_version_candidate(current_version or VERSION) or (current_version or VERSION)
+    info = latest_info if isinstance(latest_info, dict) else {}
+    latest = _extract_version_candidate(info.get("latest_version")) if info else ""
+    update_available = bool(latest and _compare_versions(current, latest) < 0)
+    success = bool(latest)
+    if update_available:
+        message = f"发现新版本 v{latest}，当前版本 v{current}，建议更新。"
+    elif success:
+        message = f"当前版本 v{current} 已是最新或高于已发布版本。"
+    else:
+        message = info.get("error") or "暂时无法检查最新版本。"
+    return {
+        "success": success,
+        "current_version": current,
+        "latest_version": latest,
+        "update_available": update_available,
+        "source": info.get("source") or "",
+        "detail_url": info.get("detail_url") or "",
+        "message": message,
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "error": "" if success else (info.get("error") or message),
+    }
+
+
+def _get_version_check_result(force: bool = False) -> dict:
+    now = time.time()
+    with _VERSION_CHECK_LOCK:
+        cached = _VERSION_CHECK_CACHE.get("payload")
+        expires_at = float(_VERSION_CHECK_CACHE.get("expires_at") or 0)
+        if not force and cached and expires_at > now:
+            return copy.deepcopy(cached)
+
+    if _version_check_disabled():
+        payload = {
+            "success": False,
+            "current_version": _extract_version_candidate(VERSION) or VERSION,
+            "latest_version": "",
+            "update_available": False,
+            "source": "",
+            "detail_url": "",
+            "message": "版本检查已关闭。",
+            "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "error": "disabled",
+        }
+    else:
+        config = load_config()
+        payload = _build_version_check_payload(_fetch_latest_version_info(config=config))
+
+    with _VERSION_CHECK_LOCK:
+        _VERSION_CHECK_CACHE["payload"] = copy.deepcopy(payload)
+        _VERSION_CHECK_CACHE["expires_at"] = now + VERSION_CHECK_TTL_SECONDS
+    return payload
+
+
 def _build_tmdb_proxy_env(config: Optional[dict] = None) -> dict:
     env = os.environ.copy()
     proxy_url = _build_proxy_url_from_config(config, "service")
@@ -946,6 +1659,90 @@ def _normalize_drama_sources(raw_sources):
 
 def _drama_sources_csv(raw_sources) -> str:
     return ','.join(_normalize_drama_sources(raw_sources))
+
+
+def _parse_drama_form_int(form, field_name: str, current_value, default_value: int, min_value=None, max_value=None) -> int:
+    raw_value = form.get(field_name) if field_name in form else current_value
+    if raw_value is None or str(raw_value).strip() == "":
+        raw_value = default_value
+    try:
+        value = int(str(raw_value).strip())
+    except Exception:
+        value = int(default_value)
+    if min_value is not None:
+        value = max(min_value, value)
+    if max_value is not None:
+        value = min(max_value, value)
+    return value
+
+
+def _drama_linkage_cfg_from_form(base: dict, form) -> dict:
+    drama = dict(base or {})
+
+    finish_mode = str(
+        form.get("drama_finish_detect_mode")
+        if "drama_finish_detect_mode" in form
+        else drama.get("finish_detect_mode", "hybrid")
+    ).strip().lower()
+    if finish_mode not in ("keyword", "tmdb", "hybrid"):
+        finish_mode = "hybrid"
+    drama["finish_detect_mode"] = finish_mode
+
+    if "drama_tmdb_api_key" in form:
+        drama["tmdb_api_key"] = (form.get("drama_tmdb_api_key") or "").strip()
+    if "drama_tmdb_language" in form:
+        drama["tmdb_language"] = (form.get("drama_tmdb_language") or "").strip() or "zh-CN"
+    if "drama_tmdb_region" in form:
+        drama["tmdb_region"] = (form.get("drama_tmdb_region") or "").strip() or "CN"
+
+    drama["tmdb_year_tolerance"] = _parse_drama_form_int(
+        form,
+        "drama_tmdb_year_tolerance",
+        drama.get("tmdb_year_tolerance", 2),
+        2,
+        min_value=0,
+    )
+    drama["tmdb_min_score"] = _parse_drama_form_int(
+        form,
+        "drama_tmdb_min_score",
+        drama.get("tmdb_min_score", 70),
+        70,
+        min_value=1,
+    )
+    drama["remove_finished_after_days"] = _parse_drama_form_int(
+        form,
+        "drama_remove_finished_after_days",
+        drama.get("remove_finished_after_days", -1),
+        -1,
+    )
+
+    moviepilot_sync = dict(drama.get("moviepilot_sync") or {})
+    default_moviepilot_sync = _default_moviepilot_sync_config()
+    moviepilot_fields_present = any(
+        field_name in form
+        for field_name in (
+            "drama_moviepilot_sync_enabled",
+            "drama_moviepilot_base_url",
+            "drama_moviepilot_api_token",
+            "drama_moviepilot_timeout_seconds",
+        )
+    )
+    if moviepilot_fields_present:
+        moviepilot_sync["enabled"] = form.get("drama_moviepilot_sync_enabled") == "on"
+        if "drama_moviepilot_base_url" in form:
+            moviepilot_sync["base_url"] = (form.get("drama_moviepilot_base_url") or "").strip()
+        if "drama_moviepilot_api_token" in form:
+            moviepilot_sync["api_token"] = (form.get("drama_moviepilot_api_token") or "").strip()
+        moviepilot_sync["timeout_seconds"] = _parse_drama_form_int(
+            form,
+            "drama_moviepilot_timeout_seconds",
+            moviepilot_sync.get("timeout_seconds", default_moviepilot_sync["timeout_seconds"]),
+            default_moviepilot_sync["timeout_seconds"],
+            min_value=3,
+            max_value=120,
+        )
+    drama["moviepilot_sync"] = moviepilot_sync
+    return drama
 
 
 def _normalize_douban_collection_url(raw_url: str, fallback_url: str = 'https://m.douban.com/subject_collection/tv_american') -> str:
@@ -2992,6 +3789,736 @@ def _drama_calendar_log_cache_key(max_lines: int = LOG_TAIL_LINES, max_bytes: in
         return f"missing:{max_lines}:{max_bytes}"
 
 
+def _append_emby_manage_log(lines) -> None:
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(EMBY_MANAGE_LOG_FILE, 'a', encoding='utf-8') as f:
+            for line in (lines or []):
+                f.write(str(line).rstrip('\n') + '\n')
+    except Exception:
+        pass
+
+
+def _emby_manage_log_line(level: str, action: str, message: str, **fields) -> str:
+    def _clean(value) -> str:
+        return re.sub(r"\s+", " ", str("" if value is None else value)).strip()
+
+    ts = _format_scheduler_ts(time.time())
+    parts = [f"[{ts}]", f"[{str(level or 'INFO').upper()}]", "[EMBY-MANAGE]", _clean(action) or "-"]
+    text = _clean(message)
+    if text:
+        parts.append(text)
+    for key, value in fields.items():
+        if value in (None, ""):
+            continue
+        parts.append(f"{key}={_clean(value)}")
+    return " ".join(parts)
+
+
+def _read_emby_manage_log_lines(max_lines: int = 2000, max_bytes: int = LOG_TAIL_MAX_BYTES):
+    try:
+        if not os.path.exists(EMBY_MANAGE_LOG_FILE):
+            return []
+        return _tail_file_lines(EMBY_MANAGE_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    except Exception:
+        return []
+
+
+def _emby_manage_log_cache_key(max_lines: int = LOG_TAIL_LINES, max_bytes: int = LOG_TAIL_MAX_BYTES) -> str:
+    try:
+        st = os.stat(EMBY_MANAGE_LOG_FILE)
+        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
+    except Exception:
+        return f"missing:{max_lines}:{max_bytes}"
+
+
+def _format_emby_manage_log_line_for_view(line: str) -> str:
+    raw = str(line or "").rstrip("\n")
+    if "[EMBY-MANAGE]" not in raw:
+        return raw
+    match = re.match(
+        r"^\[(?P<ts>[^\]]+)\]\s+\[(?P<level>[A-Z]+)\]\s+\[EMBY-MANAGE\]\s+(?P<body>.*)$",
+        raw,
+    )
+    if not match:
+        return raw
+    ts_raw = str(match.group("ts") or "").strip()
+    level = str(match.group("level") or "INFO").strip().upper()
+    body = str(match.group("body") or "").strip()
+    if not body:
+        ts_display = ts_raw.split(" ", 1)[1] if " " in ts_raw else ts_raw
+        return f"[{ts_display}] [{level}] ➜"
+
+    field_pattern = re.compile(r"(^|\s)([A-Za-z_][A-Za-z0-9_]*)=")
+    matches = list(field_pattern.finditer(body))
+    message_part = body
+    fields = []
+    if matches:
+        first_field_pos = matches[0].start(1)
+        message_part = body[:first_field_pos].rstrip()
+        for idx, m in enumerate(matches):
+            key = str(m.group(2) or "").strip()
+            value_start = m.end(2) + 1  # skip '='
+            value_end = matches[idx + 1].start(1) if idx + 1 < len(matches) else len(body)
+            value = body[value_start:value_end].strip()
+            if key and value:
+                fields.append((key, value))
+
+    action = ""
+    message = message_part
+    if message_part:
+        parts = message_part.split(None, 1)
+        action = parts[0]
+        message = parts[1].strip() if len(parts) > 1 else ""
+
+    action_label_map = {
+        "settings": "Emby 配置",
+        "scan": "媒体扫描",
+        "gap_fill": "查漏补缺",
+        "gap_item": "单项补缺",
+        "role_localization": "角色中文化",
+        "role_localization_auto": "自动中文化",
+        "bulk_delete": "批量删除",
+        "delete_item": "条目删除",
+        "delete_alternate": "拆分版本删除",
+        "delete_auth": "删除认证",
+        "delete_request": "删除请求",
+        "danmu_auto": "弹幕自动下载",
+    }
+    label_map = {
+        "trigger": "触发方式",
+        "mode": "执行模式",
+        "title": "标题",
+        "subject": "豆瓣ID",
+        "item_id": "条目ID",
+        "source_id": "源ID",
+        "series_id": "剧集ID",
+        "season": "季",
+        "missing": "缺失数",
+        "max_items": "扫描上限",
+        "libraries": "媒体库",
+        "library": "媒体库",
+        "model": "模型",
+        "ai_timeout_seconds": "AI超时秒",
+        "ai_retry_times": "AI重试次数",
+        "timeout_seconds": "超时秒",
+        "attempt": "尝试",
+        "wait_seconds": "等待秒",
+        "english_strategy": "英文策略",
+        "prefix_mode": "前缀策略",
+        "item_delay_ms": "条目间隔ms",
+        "fetched": "已拉取",
+        "total": "总数",
+        "progress": "进度",
+        "updated": "已更新",
+        "roles": "角色数",
+        "skipped": "跳过数",
+        "no_roles": "无角色数",
+        "matches": "命中数",
+        "candidates": "候选数",
+        "overview_candidates": "简介候选数",
+        "ai_failed": "AI失败数",
+        "write_failed": "写回失败数",
+        "douban_roles": "豆瓣命中角色",
+        "count": "数量",
+        "success": "成功数",
+        "errors": "错误",
+        "err": "异常",
+        "note": "说明",
+        "username": "用户名",
+        "user_id": "用户ID",
+        "token_type": "认证方式",
+        "tab": "标签页",
+        "name": "名称",
+        "event": "事件",
+        "source": "来源",
+        "type": "类型",
+        "action": "动作",
+        "samples": "样例",
+        "items": "条目数",
+        "pending": "待处理",
+        "scanned": "扫描数",
+        "last_item_titles": "最近条目",
+    }
+    field_order = [
+        "trigger", "mode", "title", "progress", "scanned", "updated", "roles",
+        "matches", "candidates", "overview_candidates", "ai_failed", "write_failed",
+        "items", "count", "success", "pending", "max_items", "libraries", "library",
+        "model", "ai_timeout_seconds", "ai_retry_times", "attempt", "timeout_seconds", "wait_seconds",
+        "english_strategy", "prefix_mode", "item_delay_ms",
+        "subject", "series_id", "season", "missing", "item_id", "source_id",
+        "username", "user_id", "token_type", "tab", "name", "event", "source", "type",
+        "samples", "errors", "err", "note", "last_item_titles", "action",
+    ]
+    order_map = {key: idx for idx, key in enumerate(field_order)}
+
+    def _split_field_value(key: str, value: str) -> list:
+        text = str(value or "").strip()
+        if not text:
+            return []
+        if key in ("libraries", "library") and "," in text:
+            return [part.strip() for part in text.split(",") if part.strip()]
+        if key in ("samples", "titles", "last_item_titles", "errors", "err", "note"):
+            if " | " in text:
+                return [part.strip() for part in text.split(" | ") if part.strip()]
+            if "|" in text:
+                return [part.strip() for part in text.split("|") if part.strip()]
+        if "；" in text and key in ("errors", "err"):
+            return [part.strip() for part in text.split("；") if part.strip()]
+        return [text]
+
+    sorted_fields = [
+        entry for _, entry in sorted(
+            enumerate(fields),
+            key=lambda iv: (order_map.get(iv[1][0], 999), iv[0]),
+        )
+    ]
+
+    ts_display = ts_raw.split(" ", 1)[1] if " " in ts_raw else ts_raw
+    action_label = action_label_map.get(action, action)
+    headline = message or action_label or action or body
+    out_lines = [f"[{ts_display}] [{level}] ➜ {headline}"]
+    if action and message:
+        if action_label and action_label != action:
+            out_lines.append(f"    ↳ 模块: {action_label} ({action})")
+        else:
+            out_lines.append(f"    ↳ 模块: {action}")
+    for key, value in sorted_fields:
+        label = label_map.get(key, key)
+        chunks = _split_field_value(key, value)
+        if not chunks:
+            continue
+        if len(chunks) == 1:
+            out_lines.append(f"    ↳ {label}: {chunks[0]}")
+            continue
+        out_lines.append(f"    ↳ {label}:")
+        display_chunks = chunks[:12]
+        for item in display_chunks:
+            out_lines.append(f"      · {item}")
+        if len(chunks) > len(display_chunks):
+            out_lines.append(f"      · ... 其余 {len(chunks) - len(display_chunks)} 项")
+    return "\n".join(out_lines)
+
+
+def _render_emby_manage_log_output(lines: list, empty_text: str = "暂无 Emby 管理日志。") -> str:
+    rendered = [_format_emby_manage_log_line_for_view(line) for line in (lines or [])]
+    colored = [colorize_log_line(line) for line in rendered]
+    return "\n".join(reversed(colored)) if colored else empty_text
+
+
+def _append_relay_bridge_log(lines) -> None:
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(HDHIVE_RELAY_BRIDGE_LOG_FILE, 'a', encoding='utf-8') as f:
+            for line in (lines or []):
+                f.write(str(line).rstrip('\n') + '\n')
+    except Exception:
+        pass
+
+
+def _relay_bridge_clean_log_value(value) -> str:
+    text = re.sub(r"\s+", " ", str("" if value is None else value)).strip()
+    return text[:240]
+
+
+def _relay_bridge_client_ip() -> str:
+    for header in ("X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP"):
+        raw = str(request.headers.get(header) or "").strip()
+        if raw:
+            return raw.split(",", 1)[0].strip()
+    return str(request.remote_addr or "").strip()
+
+
+def _relay_bridge_log_line(level: str, relay: str, action: str, message: str, **fields) -> str:
+    ts = _format_scheduler_ts(time.time())
+    parts = [
+        f"[{ts}]",
+        f"[{str(level or 'INFO').upper()}]",
+        "[RELAY-BRIDGE]",
+        _relay_bridge_clean_log_value(relay) or "-",
+        _relay_bridge_clean_log_value(action) or "-",
+    ]
+    text = _relay_bridge_clean_log_value(message)
+    if text:
+        parts.append(text)
+    for key, value in fields.items():
+        if value in (None, ""):
+            continue
+        parts.append(f"{key}={_relay_bridge_clean_log_value(value)}")
+    return " ".join(parts)
+
+
+def _relay_bridge_status_from_result(result, default_status: int = 200) -> int:
+    try:
+        if isinstance(result, tuple) and len(result) >= 2:
+            return int(result[1])
+        status = getattr(result, "status_code", None)
+        if status is not None:
+            return int(status)
+    except Exception:
+        pass
+    return int(default_status)
+
+
+def _relay_bridge_payload_success(payload) -> bool:
+    return isinstance(payload, dict) and payload.get("success") is True
+
+
+def _log_relay_bridge_call(
+    relay: str,
+    action: str,
+    start_ts: float,
+    status_code: int,
+    *,
+    success: Optional[bool] = None,
+    token_hash: str = "",
+    client: Optional[dict] = None,
+    message: str = "",
+    **fields,
+) -> None:
+    try:
+        duration_ms = int(max(0, (time.time() - float(start_ts or time.time())) * 1000))
+    except Exception:
+        duration_ms = 0
+    level = "INFO" if 200 <= int(status_code or 0) < 400 and success is not False else ("WARN" if int(status_code or 0) < 500 else "ERROR")
+    client = client if isinstance(client, dict) else {}
+    log_fields = {
+        "method": request.method,
+        "path": request.path,
+        "status": status_code,
+        "ok": "1" if success else "0" if success is False else "",
+        "duration_ms": duration_ms,
+        "ip": _relay_bridge_client_ip(),
+        "client": client.get("label") or "",
+        "scope": client.get("scope") or "",
+        "token": str(token_hash or "")[:12],
+        "ua": str(request.headers.get("User-Agent") or "")[:160],
+    }
+    log_fields.update(fields)
+    _append_relay_bridge_log([
+        _relay_bridge_log_line(level, relay, action, message or "客户机调用", **log_fields)
+    ])
+
+
+def _read_relay_bridge_log_lines(max_lines: int = 2000, max_bytes: int = LOG_TAIL_MAX_BYTES):
+    try:
+        if not os.path.exists(HDHIVE_RELAY_BRIDGE_LOG_FILE):
+            return []
+        return _tail_file_lines(HDHIVE_RELAY_BRIDGE_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    except Exception:
+        return []
+
+
+def _relay_bridge_log_cache_key(max_lines: int = LOG_TAIL_LINES, max_bytes: int = LOG_TAIL_MAX_BYTES) -> str:
+    try:
+        st = os.stat(HDHIVE_RELAY_BRIDGE_LOG_FILE)
+        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
+    except Exception:
+        return f"missing:{max_lines}:{max_bytes}"
+
+
+def _render_relay_bridge_log_output(lines: list, empty_text: str = "暂无中转桥接日志。") -> str:
+    colored = [colorize_log_line(str(line or "").rstrip("\n")) for line in (lines or [])]
+    return "\n".join(reversed(colored)) if colored else empty_text
+
+
+_TRANSFER_LOG_STATUS_LABELS = {
+    "success": "成功",
+    "failed": "失败",
+    "partial": "部分成功",
+    "pending": "待选择",
+    "skipped": "跳过",
+}
+
+
+def _transfer_log_clean_text(value, limit: int = 1200) -> str:
+    text = re.sub(r"\s+", " ", str("" if value is None else value)).strip()
+    if limit and len(text) > limit:
+        return text[: max(0, limit - 1)] + "…"
+    return text
+
+
+def _transfer_log_items_summary(items, fallback: str = "", limit: int = 6) -> str:
+    names = []
+    if isinstance(items, (list, tuple)):
+        for item in items:
+            if isinstance(item, dict):
+                name = (
+                    item.get("name")
+                    or item.get("title")
+                    or item.get("n")
+                    or item.get("file_name")
+                    or item.get("filename")
+                    or item.get("display_name")
+                    or item.get("id")
+                    or item.get("file_id")
+                )
+            else:
+                name = item
+            name = _transfer_log_clean_text(name, 180)
+            if name and name not in names:
+                names.append(name)
+            if len(names) >= limit:
+                break
+    if names:
+        suffix = ""
+        if isinstance(items, (list, tuple)) and len(items) > len(names):
+            suffix = f" 等 {len(items)} 项"
+        return "、".join(names) + suffix
+    return _transfer_log_clean_text(fallback, 300)
+
+
+def _transfer_log_is_probable_link(value) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    return bool(re.match(r"^[a-z][a-z0-9+.-]*://", text, flags=re.IGNORECASE)) or text.startswith("www.")
+
+
+def _transfer_log_pick_title(*values) -> str:
+    for value in values:
+        text = _transfer_log_clean_text(value, 260)
+        if not text:
+            continue
+        if _transfer_log_is_probable_link(text):
+            continue
+        if text.lower() in {"transfer_ok", "transfer_failed", "not_115_url", "missing_115_config"}:
+            continue
+        return text
+    return ""
+
+
+def _transfer_log_status_label(status: str) -> str:
+    return _TRANSFER_LOG_STATUS_LABELS.get(str(status or "").strip().lower(), status or "未知")
+
+
+def _transfer_log_status_class(status: str) -> str:
+    status = str(status or "").strip().lower()
+    if status == "success":
+        return "success"
+    if status in ("partial", "pending", "skipped"):
+        return "warning"
+    return "danger"
+
+
+def _append_transfer_log_record(record: Optional[dict] = None, **fields) -> dict:
+    data = dict(record) if isinstance(record, dict) else {}
+    data.update(fields)
+    now_ts = data.get("created_at_ts") or time.time()
+    try:
+        now_ts = float(now_ts)
+    except Exception:
+        now_ts = time.time()
+
+    status = str(data.get("status") or "").strip().lower()
+    if status not in _TRANSFER_LOG_STATUS_LABELS:
+        status = "success" if data.get("success") is True else "failed" if data.get("success") is False else "partial"
+
+    extra = data.get("extra") if isinstance(data.get("extra"), dict) else {}
+    content = data.get("content")
+    if not content:
+        content = _transfer_log_items_summary(data.get("items"), data.get("title") or data.get("name") or "")
+    title = _transfer_log_pick_title(
+        data.get("movie_title"),
+        data.get("media_title"),
+        data.get("title"),
+        data.get("name"),
+        content,
+        extra.get("title"),
+        extra.get("request_title"),
+        extra.get("media_title"),
+        extra.get("query"),
+        extra.get("primary"),
+    )
+    if _transfer_log_is_probable_link(content):
+        content = title
+    source = _transfer_log_clean_text(data.get("source") or "unknown", 80) or "unknown"
+    source_label = _transfer_log_clean_text(data.get("source_label") or data.get("source_name") or source, 120)
+    link = _transfer_log_clean_text(
+        data.get("link")
+        or data.get("share_url")
+        or data.get("resource_url")
+        or data.get("url")
+        or data.get("full_url")
+        or "",
+        700,
+    )
+    record_out = {
+        "id": _transfer_log_clean_text(data.get("id") or uuid.uuid4().hex, 64),
+        "created_at_ts": now_ts,
+        "created_at": _transfer_log_clean_text(data.get("created_at") or _format_scheduler_ts(now_ts), 32),
+        "status": status,
+        "status_label": _transfer_log_status_label(status),
+        "title": title,
+        "content": _transfer_log_clean_text(content or title, 500),
+        "link": link,
+        "source": source,
+        "source_label": source_label,
+        "source_detail": _transfer_log_clean_text(data.get("source_detail") or "", 220),
+        "cloud": _transfer_log_clean_text(data.get("cloud") or "115", 40),
+        "target_cid": _transfer_log_clean_text(data.get("target_cid") or data.get("parent_id") or "", 80),
+        "request_id": _transfer_log_clean_text(data.get("request_id") or "", 80),
+        "message": _transfer_log_clean_text(data.get("message") or data.get("note") or "", 400),
+        "duration_ms": data.get("duration_ms") if data.get("duration_ms") not in (None, "") else "",
+        "extra": extra,
+    }
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(TRANSFER_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record_out, ensure_ascii=False, default=str) + "\n")
+    except Exception:
+        pass
+    return record_out
+
+
+def _normalize_transfer_log_record(raw: dict) -> dict:
+    data = dict(raw) if isinstance(raw, dict) else {}
+    try:
+        ts = float(data.get("created_at_ts") or 0)
+    except Exception:
+        ts = 0.0
+    if ts <= 0:
+        ts = time.time()
+    status = str(data.get("status") or "").strip().lower() or "partial"
+    if status not in _TRANSFER_LOG_STATUS_LABELS:
+        status = "partial"
+    link = _transfer_log_clean_text(
+        data.get("link")
+        or data.get("share_url")
+        or data.get("resource_url")
+        or data.get("url")
+        or data.get("full_url")
+        or "",
+        700,
+    )
+    source = _transfer_log_clean_text(data.get("source") or "unknown", 80) or "unknown"
+    source_label = _transfer_log_clean_text(data.get("source_label") or data.get("source_name") or source, 120)
+    extra = data.get("extra") if isinstance(data.get("extra"), dict) else {}
+    content = _transfer_log_clean_text(data.get("content") or "", 500)
+    title = _transfer_log_pick_title(
+        data.get("movie_title"),
+        data.get("media_title"),
+        data.get("title"),
+        data.get("name"),
+        content,
+        extra.get("title"),
+        extra.get("request_title"),
+        extra.get("media_title"),
+        extra.get("query"),
+        extra.get("primary"),
+    )
+    if _transfer_log_is_probable_link(content):
+        content = title
+    if not title:
+        title = "未记录影片名"
+    normalized = {
+        "id": _transfer_log_clean_text(data.get("id") or uuid.uuid4().hex, 64),
+        "created_at_ts": ts,
+        "created_at": _transfer_log_clean_text(data.get("created_at") or _format_scheduler_ts(ts), 32),
+        "status": status,
+        "status_label": _transfer_log_status_label(status),
+        "status_class": _transfer_log_status_class(status),
+        "title": title,
+        "content": content or title,
+        "link": link,
+        "link_is_url": link.startswith(("http://", "https://")),
+        "source": source,
+        "source_label": source_label,
+        "source_detail": _transfer_log_clean_text(data.get("source_detail") or "", 220),
+        "cloud": _transfer_log_clean_text(data.get("cloud") or "115", 40),
+        "target_cid": _transfer_log_clean_text(data.get("target_cid") or data.get("parent_id") or "", 80),
+        "request_id": _transfer_log_clean_text(data.get("request_id") or "", 80),
+        "message": _transfer_log_clean_text(data.get("message") or data.get("note") or "", 400),
+        "duration_ms": data.get("duration_ms") if data.get("duration_ms") not in (None, "") else "",
+        "extra": extra,
+    }
+    return normalized
+
+
+def _read_transfer_log_records(
+    max_lines: int = TRANSFER_LOG_QUERY_MAX_LINES,
+    max_bytes: int = TRANSFER_LOG_QUERY_MAX_BYTES,
+) -> list:
+    try:
+        if not os.path.exists(TRANSFER_LOG_FILE):
+            return []
+        records = []
+        for line in _tail_file_lines(TRANSFER_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes):
+            text = str(line or "").strip()
+            if not text:
+                continue
+            try:
+                records.append(_normalize_transfer_log_record(json.loads(text)))
+            except Exception:
+                continue
+        records.sort(key=lambda item: item.get("created_at_ts") or 0, reverse=True)
+        return records
+    except Exception:
+        return []
+
+
+def _parse_transfer_log_date(value: str, *, end_of_day: bool = False) -> Optional[float]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S"):
+        try:
+            dt = datetime.datetime.strptime(text, fmt)
+            if end_of_day and fmt == "%Y-%m-%d":
+                dt = dt.replace(hour=23, minute=59, second=59)
+            return dt.timestamp()
+        except Exception:
+            continue
+    return None
+
+
+def _transfer_log_distinct_options(records: list, key: str, label_key: str = "") -> list:
+    seen = {}
+    for record in records or []:
+        value = _transfer_log_clean_text(record.get(key) or "", 120)
+        if not value:
+            continue
+        label = _transfer_log_clean_text(record.get(label_key) or value, 120) if label_key else value
+        seen.setdefault(value, label)
+    return [{"value": value, "label": label} for value, label in sorted(seen.items(), key=lambda item: item[1])]
+
+
+def _query_transfer_log_records(args) -> dict:
+    all_records = _read_transfer_log_records()
+    query = str(args.get("query") or args.get("q") or "").strip()
+    source = str(args.get("source") or "").strip()
+    status = str(args.get("status") or "").strip().lower()
+    cloud = str(args.get("cloud") or "").strip()
+    start_date = str(args.get("start_date") or "").strip()
+    end_date = str(args.get("end_date") or "").strip()
+    start_ts = _parse_transfer_log_date(start_date)
+    end_ts = _parse_transfer_log_date(end_date, end_of_day=True)
+    try:
+        per_page = int(args.get("per_page") or TRANSFER_LOG_PAGE_SIZE_DEFAULT)
+    except Exception:
+        per_page = TRANSFER_LOG_PAGE_SIZE_DEFAULT
+    per_page = min(100, max(10, per_page))
+    try:
+        page = int(args.get("page") or 1)
+    except Exception:
+        page = 1
+    page = max(1, page)
+
+    filtered = []
+    query_lower = query.lower()
+    for record in all_records:
+        if status and record.get("status") != status:
+            continue
+        if source and record.get("source") != source and record.get("source_label") != source:
+            continue
+        if cloud and record.get("cloud") != cloud:
+            continue
+        ts = record.get("created_at_ts") or 0
+        if start_ts is not None and ts < start_ts:
+            continue
+        if end_ts is not None and ts > end_ts:
+            continue
+        if query_lower:
+            haystack = " ".join(
+                str(record.get(key) or "")
+                for key in (
+                    "created_at", "title", "content", "link", "source", "source_label",
+                    "source_detail", "cloud", "target_cid", "request_id", "message",
+                )
+            ).lower()
+            if query_lower not in haystack:
+                continue
+        filtered.append(record)
+
+    total = len(filtered)
+    pages = max(1, (total + per_page - 1) // per_page)
+    page = min(page, pages)
+    start_idx = (page - 1) * per_page
+    page_records = filtered[start_idx:start_idx + per_page]
+    window_start = max(1, page - 2)
+    window_end = min(pages, page + 2)
+    page_numbers = list(range(window_start, window_end + 1))
+    if 1 not in page_numbers:
+        page_numbers = [1, None] + page_numbers
+    if pages not in page_numbers:
+        page_numbers = page_numbers + [None, pages]
+
+    return {
+        "records": page_records,
+        "total": total,
+        "all_total": len(all_records),
+        "page": page,
+        "pages": pages,
+        "per_page": per_page,
+        "page_numbers": page_numbers,
+        "showing_start": start_idx + 1 if total else 0,
+        "showing_end": min(start_idx + per_page, total),
+        "source_options": _transfer_log_distinct_options(all_records, "source", "source_label"),
+        "cloud_options": _transfer_log_distinct_options(all_records, "cloud"),
+        "status_options": [
+            {"value": key, "label": label}
+            for key, label in _TRANSFER_LOG_STATUS_LABELS.items()
+        ],
+        "filters": {
+            "query": query,
+            "source": source,
+            "status": status,
+            "cloud": cloud,
+            "start_date": start_date,
+            "end_date": end_date,
+            "per_page": per_page,
+        },
+    }
+
+
+def _record_115_transfer_attempt(
+    real_url: str,
+    payload: dict,
+    success: bool,
+    note: str,
+    *,
+    started_at: Optional[float] = None,
+    log_context: Optional[dict] = None,
+    transfer_link: str = "",
+) -> None:
+    context = log_context if isinstance(log_context, dict) else {}
+    try:
+        duration_ms = int(max(0, (time.time() - float(started_at or time.time())) * 1000))
+    except Exception:
+        duration_ms = ""
+    target_cid = (
+        context.get("target_cid")
+        or _get_115_target_cid(payload if isinstance(payload, dict) else {})
+        or context.get("parent_id")
+        or ""
+    )
+    link = transfer_link or real_url or context.get("link") or ""
+    _append_transfer_log_record(
+        status="success" if success else "failed",
+        title=(
+            context.get("title")
+            or (payload or {}).get("title")
+            or (payload or {}).get("request_title")
+            or (payload or {}).get("query")
+            or ""
+        ),
+        content=context.get("content") or context.get("title") or (payload or {}).get("title") or (payload or {}).get("query") or "",
+        link=link,
+        source=context.get("source") or "self_service",
+        source_label=context.get("source_label") or "自助观影",
+        source_detail=context.get("source_detail") or "",
+        cloud=context.get("cloud") or "115",
+        target_cid=target_cid,
+        request_id=context.get("request_id") or (payload or {}).get("request_id") or "",
+        message=note or ("transfer_ok" if success else "transfer_failed"),
+        duration_ms=duration_ms,
+        extra={
+            "original_url": _transfer_log_clean_text(real_url, 700),
+            **(context.get("extra") if isinstance(context.get("extra"), dict) else {}),
+        },
+    )
+
+
 def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: str = 'manual'):
     if not os.path.exists(DRAMA_CALENDAR_SCRIPT):
         return False, "", f"脚本不存在: {DRAMA_CALENDAR_SCRIPT}"
@@ -3291,6 +4818,10 @@ _EMBY_GAP_FILL_SCHEDULER_THREAD = None
 _EMBY_GAP_FILL_SCHEDULER_LOCK = threading.Lock()
 _EMBY_GAP_FILL_RUN_LOCK = threading.Lock()
 _EMBY_GAP_FILL_STATE_LOCK = threading.Lock()
+_EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT = threading.Event()
+_EMBY_ROLE_LOCALIZATION_AUTO_THREAD = None
+_EMBY_ROLE_LOCALIZATION_AUTO_LOCK = threading.Lock()
+_EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK = threading.Lock()
 _HDHIVE_COOKIE_MONITOR_STOP_EVENT = threading.Event()
 _HDHIVE_COOKIE_MONITOR_THREAD = None
 _HDHIVE_COOKIE_MONITOR_LOCK = threading.Lock()
@@ -3302,7 +4833,8 @@ _HDHIVE_COOKIE_MONITOR_STATE = {
     "last_notified_at": "",
 }
 _HDHIVE_CHECKIN_ENDPOINT_404_MESSAGE = "签到接口返回 404，站点接口可能已改版"
-_HDHIVE_CHECKIN_ACTION_ID_DEFAULT = "409539c7faa0ad25d3e3e8c21465c10661896ca5a2"
+_HDHIVE_CHECKIN_ACTION_NOT_FOUND_MESSAGE = "未能定位签到动作，可能需要在 HDHive 网页完成人机验证或站点已改版"
+_HDHIVE_CHECKIN_ACTION_ID_DEFAULT = ""
 _HDHIVE_CHECKIN_ACTION_ID = _HDHIVE_CHECKIN_ACTION_ID_DEFAULT
 _HDHIVE_CHECKIN_ACTION_LAST_REFRESH_TS = 0.0
 _HDHIVE_CHECKIN_ACTION_REFRESH_TTL_SECONDS = 6 * 60 * 60
@@ -3361,6 +4893,17 @@ _EMBY_GAP_FILL_SCHEDULER_STATE = {
     'last_missing_items': [],
     'schedule_mode': 'interval',
 }
+_EMBY_ROLE_LOCALIZATION_AUTO_STATE = {
+    'enabled': False,
+    'running': False,
+    'next_check_at': '未启用',
+    'last_check_at': '',
+    'last_run_at': '',
+    'last_status': '',
+    'last_message': '',
+    'last_detected_count': 0,
+    'last_item_titles': [],
+}
 
 
 def _format_scheduler_ts(ts: float) -> str:
@@ -3389,6 +4932,17 @@ def get_emby_gap_fill_scheduler_state() -> dict:
     _ensure_emby_gap_fill_scheduler_started()
     with _EMBY_GAP_FILL_SCHEDULER_LOCK:
         return dict(_EMBY_GAP_FILL_SCHEDULER_STATE)
+
+
+def _set_emby_role_localization_auto_state(**kwargs):
+    with _EMBY_ROLE_LOCALIZATION_AUTO_LOCK:
+        _EMBY_ROLE_LOCALIZATION_AUTO_STATE.update(kwargs)
+
+
+def get_emby_role_localization_auto_state() -> dict:
+    _ensure_emby_role_localization_auto_scheduler_started()
+    with _EMBY_ROLE_LOCALIZATION_AUTO_LOCK:
+        return copy.deepcopy(_EMBY_ROLE_LOCALIZATION_AUTO_STATE)
 
 
 def _set_hdhive_cookie_monitor_state(**kwargs):
@@ -3637,6 +5191,7 @@ def _refresh_hdhive_checkin_action_id_if_needed(base_url: str, cookie: str = "",
         "Cache-Control": "no-cache",
         "Pragma": "no-cache",
     }
+    deadline_ts = now + 12
     cookie_header = _normalize_hdhive_cookie(cookie)
     if cookie_header:
         headers["Cookie"] = cookie_header
@@ -3648,10 +5203,12 @@ def _refresh_hdhive_checkin_action_id_if_needed(base_url: str, cookie: str = "",
         seen_inline_action_ids = set()
 
         for page_path in candidate_pages:
+            if time.time() > deadline_ts:
+                break
             try:
                 html_resp = _requests_get(
                     base_url.rstrip("/") + page_path,
-                    timeout=20,
+                    timeout=6,
                     headers=headers,
                     proxy_scope="service",
                 )
@@ -3671,14 +5228,31 @@ def _refresh_hdhive_checkin_action_id_if_needed(base_url: str, cookie: str = "",
                 seen_chunk_paths.add(path)
                 chunk_paths.append(path)
 
-        for path in chunk_paths[:200]:
+        chunk_paths = [
+            path for _rank, _idx, path in sorted(
+                (
+                    (
+                        0 if "/app/(app)/layout-" in path else (
+                            1 if "/app/" in path and ("layout-" in path or "page-" in path) else 2
+                        ),
+                        idx,
+                        path,
+                    )
+                    for idx, path in enumerate(chunk_paths)
+                ),
+                key=lambda item: (item[0], item[1]),
+            )
+        ]
+        for path in chunk_paths[:80]:
+            if time.time() > deadline_ts:
+                break
             try:
                 js_headers = {
                     "User-Agent": "Mozilla/5.0",
                     "Cache-Control": "no-cache",
                     "Pragma": "no-cache",
                 }
-                js_text = _decode_hdhive_text(_requests_get(base_url.rstrip("/") + path, timeout=15, headers=js_headers, proxy_scope="service").content)
+                js_text = _decode_hdhive_text(_requests_get(base_url.rstrip("/") + path, timeout=4, headers=js_headers, proxy_scope="service").content)
             except Exception:
                 continue
             action_ids = _extract_hdhive_checkin_action_ids_from_js(js_text)
@@ -3694,6 +5268,8 @@ def _refresh_hdhive_checkin_action_id_if_needed(base_url: str, cookie: str = "",
     except Exception:
         pass
 
+    if force_refresh:
+        _HDHIVE_CHECKIN_ACTION_ID = ""
     _HDHIVE_CHECKIN_ACTION_LAST_REFRESH_TS = now
     return _HDHIVE_CHECKIN_ACTION_ID
 
@@ -3749,14 +5325,6 @@ def _refresh_hdhive_login_action_id_if_needed(
 
     _HDHIVE_LOGIN_ACTION_LAST_REFRESH_TS = now
     return _HDHIVE_LOGIN_ACTION_ID
-
-
-def _normalize_hdhive_checkin_path(base_url: str, path: str) -> str:
-    if not path:
-        return ""
-    if path.startswith("http://") or path.startswith("https://"):
-        return path
-    return f"{base_url.rstrip('/')}/{path.lstrip('/')}"
 
 
 def _reset_hdhive_checkin_runtime_cache(clear_action_id: bool = False) -> None:
@@ -3904,7 +5472,7 @@ def _hdhive_next_action_call_sync(
     last_status_code = None
     last_text = ""
     try:
-        resp = _requests_post(f"{base_url}/?_rsc={rsc_token}", data=body, timeout=25, headers=headers, proxy_scope="service")
+        resp = _requests_post(f"{base_url}/?_rsc={rsc_token}", data=body, timeout=8, headers=headers, proxy_scope="service")
         last_status_code = getattr(resp, "status_code", None)
         last_text = _decode_hdhive_text(resp.content)
         parsed = _parse_next_action_rsc_result_text(last_text)
@@ -3914,7 +5482,7 @@ def _hdhive_next_action_call_sync(
         last_text = f"{type(e).__name__}: {e}"
     try:
         alt_url = f"{base_url}{page_path}?_rsc={rsc_token}"
-        resp = _requests_post(alt_url, data=body, timeout=25, headers=headers, proxy_scope="service")
+        resp = _requests_post(alt_url, data=body, timeout=8, headers=headers, proxy_scope="service")
         last_status_code = getattr(resp, "status_code", None)
         last_text = _decode_hdhive_text(resp.content)
         return _parse_next_action_rsc_result_text(last_text), last_status_code, last_text
@@ -3924,9 +5492,74 @@ def _hdhive_next_action_call_sync(
         return None, last_status_code, last_text
 
 
+def _hdhive_checkin_challenge_message(payload) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    nodes = [payload]
+    for key in ("error", "response", "data"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            nodes.append(value)
+    for node in list(nodes):
+        data = node.get("data") if isinstance(node, dict) else None
+        if isinstance(data, dict):
+            nodes.append(data)
+
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        data_node = node.get("data") if isinstance(node.get("data"), dict) else {}
+        challenge_type = str(
+            node.get("challenge_type") or node.get("challengeType")
+            or data_node.get("challenge_type") or data_node.get("challengeType")
+            or ""
+        ).strip()
+        challenge_ticket = str(
+            node.get("challenge_ticket") or node.get("challengeTicket")
+            or data_node.get("challenge_ticket") or data_node.get("challengeTicket")
+            or ""
+        ).strip()
+        challenge_action = str(
+            node.get("challenge_action") or node.get("challengeAction")
+            or data_node.get("challenge_action") or data_node.get("challengeAction")
+            or ""
+        ).strip()
+        code = str(node.get("code") or "").strip()
+        text = " ".join(
+            str(node.get(key) or "")
+            for key in ("message", "description", "challenge_reason", "challengeReason")
+        )
+        lowered = text.lower()
+        is_challenge = bool(
+            challenge_type
+            or challenge_ticket
+            or code == "400401"
+            or "captcha" in lowered
+            or "验证码" in text
+            or "人机" in text
+        )
+        if not is_challenge:
+            continue
+        action_label = f"（{challenge_type}）" if challenge_type else ""
+        reason = str(
+            node.get("challenge_reason") or node.get("challengeReason")
+            or data_node.get("challenge_reason") or data_node.get("challengeReason")
+            or node.get("description") or node.get("message")
+            or ""
+        ).strip()
+        if challenge_action and challenge_action != "checkin":
+            reason = reason or f"操作 {challenge_action} 需要验证"
+        suffix = f"：{reason}" if reason else ""
+        return f"签到需要完成人机验证{action_label}{suffix}，请先在 HDHive 网页完成验证后再重试"
+    return ""
+
+
 def _hdhive_is_checkin_success(data: Optional[dict], text: str = "", status_code: Optional[int] = None) -> Tuple[bool, str]:
     msg = ""
     if isinstance(data, dict):
+        challenge_msg = _hdhive_checkin_challenge_message(data)
+        if challenge_msg:
+            return False, challenge_msg
         msg = str(data.get("message") or data.get("description") or "")
         if data.get("success") is True:
             return True, msg or "success"
@@ -4006,7 +5639,7 @@ def _hdhive_do_checkin_via_server_action(base_url: str, cookie: str, mode: str) 
         action_id = _refresh_hdhive_checkin_action_id_if_needed(base_url, cookie_header, force_refresh=force_refresh)
         router_state_tree_json = _get_hdhive_home_router_state_tree_json(base_url, cookie_header, force_refresh=force_refresh)
         if not action_id:
-            raw_text = "未能定位签到动作"
+            raw_text = _HDHIVE_CHECKIN_ACTION_NOT_FOUND_MESSAGE
             status_code = None
             break
 
@@ -4031,8 +5664,8 @@ def _hdhive_do_checkin_via_server_action(base_url: str, cookie: str, mode: str) 
 
     if not isinstance(parsed, dict):
         if _hdhive_response_is_missing_endpoint(status_code=status_code, payload=parsed, text=raw_text):
-            return False, _HDHIVE_CHECKIN_ENDPOINT_404_MESSAGE, _hdhive_fetch_points(base_url, cookie)
-        return False, _compact_hdhive_response_text(raw_text) or "签到响应异常", _hdhive_fetch_points(base_url, cookie)
+            return False, _HDHIVE_CHECKIN_ENDPOINT_404_MESSAGE, None
+        return False, _compact_hdhive_response_text(raw_text) or "签到响应异常", None
 
     if isinstance(parsed.get("response"), dict):
         response = parsed.get("response") or {}
@@ -4042,38 +5675,48 @@ def _hdhive_do_checkin_via_server_action(base_url: str, cookie: str, mode: str) 
             points = _hdhive_fetch_points(base_url, cookie)
         return True, message or "签到成功", points
 
+    challenge_msg = _hdhive_checkin_challenge_message(parsed)
+    if challenge_msg:
+        return False, challenge_msg, None
+
     err = parsed.get("error")
     if isinstance(err, dict):
         message = _normalize_hdhive_message_text(err.get("message") or "")
         description = _normalize_hdhive_message_text(err.get("description") or "")
         merged = " ".join(part for part in (message, description) if part).strip()
-        points = _hdhive_fetch_points(base_url, cookie)
         lowered = merged.lower()
         if any(token in merged for token in ("已签到", "已经签到", "已簽到", "重复签到")) or any(
             token in lowered for token in ("already signed", "already check")
         ):
+            points = _hdhive_fetch_points(base_url, cookie)
             return True, description or message or "今天已签到", points
         if _hdhive_response_is_missing_endpoint(status_code=status_code, payload=parsed, text=merged):
-            return False, _HDHIVE_CHECKIN_ENDPOINT_404_MESSAGE, points
-        return False, merged or "签到失败", points
+            return False, _HDHIVE_CHECKIN_ENDPOINT_404_MESSAGE, None
+        return False, merged or "签到失败", None
 
-    return False, "签到失败", _hdhive_fetch_points(base_url, cookie)
+    return False, "签到失败", None
 
 
 def _hdhive_do_checkin(base_url: str, cookie: str, mode: str, cfg: dict) -> Tuple[bool, str, Optional[int]]:
-    if not cookie:
+    cookie_header = _normalize_hdhive_cookie(cookie)
+    if not cookie_header:
         return False, "未配置 HDHive Cookie", None
+    expired_msg = _hdhive_cookie_expired_message(cookie_header)
+    if expired_msg:
+        return False, expired_msg, None
     base_url = (base_url or "https://hdhive.com").rstrip("/")
 
     mode = (mode or "normal").strip().lower()
-    custom_path = (cfg.get("gamble_path") or "").strip() if mode == "gamble" else (cfg.get("normal_path") or "").strip()
-    server_action_msg = ""
-
-    if not custom_path:
-        ok, msg, points = _hdhive_do_checkin_via_server_action(base_url, cookie, mode)
-        if ok:
-            return ok, msg, points
-        server_action_msg = msg or ""
+    ok, msg, points = _hdhive_do_checkin_via_server_action(base_url, cookie_header, mode)
+    if ok:
+        return ok, msg, points
+    server_action_msg = msg or ""
+    if server_action_msg and (
+        "人机验证" in server_action_msg
+        or "验证码" in server_action_msg
+        or "未能定位签到动作" in server_action_msg
+    ):
+        return False, server_action_msg, points
 
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -4081,16 +5724,13 @@ def _hdhive_do_checkin(base_url: str, cookie: str, mode: str, cfg: dict) -> Tupl
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Origin": base_url,
         "Referer": f"{base_url}/",
-        "Cookie": _normalize_hdhive_cookie(cookie),
+        "Cookie": cookie_header,
     }
-    if custom_path:
-        paths = [_normalize_hdhive_checkin_path(base_url, custom_path)]
-    else:
-        paths = [
-            f"{base_url}/go-api/customer/sign",
-            f"{base_url}/go-api/customer/checkin",
-            f"{base_url}/go-api/customer/signin",
-        ]
+    paths = [
+        f"{base_url}/go-api/customer/sign",
+        f"{base_url}/go-api/customer/checkin",
+        f"{base_url}/go-api/customer/signin",
+    ]
 
     payloads: List[Optional[dict]] = [None]
     if mode == "gamble":
@@ -4119,7 +5759,7 @@ def _hdhive_do_checkin(base_url: str, cookie: str, mode: str, cfg: dict) -> Tupl
             if ok:
                 points = _extract_points_from_payload(data)
                 if points is None:
-                    points = _hdhive_fetch_points(base_url, cookie)
+                    points = _hdhive_fetch_points(base_url, cookie_header)
                 return True, msg or "签到成功", points
             if payload is None:
                 data, text, status_code = _hdhive_request_json("GET", path, headers=headers)
@@ -4128,7 +5768,7 @@ def _hdhive_do_checkin(base_url: str, cookie: str, mode: str, cfg: dict) -> Tupl
                 if ok:
                     points = _extract_points_from_payload(data)
                     if points is None:
-                        points = _hdhive_fetch_points(base_url, cookie)
+                        points = _hdhive_fetch_points(base_url, cookie_header)
                     return True, msg or "签到成功", points
             if mode == "gamble":
                 for params in gamble_params:
@@ -4138,10 +5778,10 @@ def _hdhive_do_checkin(base_url: str, cookie: str, mode: str, cfg: dict) -> Tupl
                     if ok:
                         points = _extract_points_from_payload(data)
                         if points is None:
-                            points = _hdhive_fetch_points(base_url, cookie)
+                            points = _hdhive_fetch_points(base_url, cookie_header)
                         return True, msg or "签到成功", points
 
-    return False, last_msg or "签到失败", _hdhive_fetch_points(base_url, cookie)
+    return False, last_msg or "签到失败", None
 
 
 def _run_hdhive_checkin(config: dict, reason: str = "", force: bool = False, notify: bool = True) -> None:
@@ -4174,15 +5814,18 @@ def _run_hdhive_checkin(config: dict, reason: str = "", force: bool = False, not
     if points is not None:
         log_line += f" points={points}"
     _append_hdhive_checkin_log(log_line)
-    _set_hdhive_checkin_state(
-        enabled=enabled,
-        last_status=status,
-        last_message=message,
-        last_checkin_at=now_str,
-        last_points=points if points is not None else "",
-        last_points_at=(now_str if points is not None else ""),
-        last_mode=mode,
-    )
+    state_update = {
+        "enabled": enabled,
+        "last_status": status,
+        "last_message": message,
+        "last_checkin_at": now_str,
+        "last_mode": mode,
+    }
+    if points is not None:
+        state_update.update(last_points=points, last_points_at=now_str)
+    else:
+        state_update.update(last_points="", last_points_at="")
+    _set_hdhive_checkin_state(**state_update)
 
     if not notify:
         return
@@ -4311,6 +5954,36 @@ def _ensure_emby_gap_fill_scheduler_started():
         pass
 
 
+def _ensure_emby_role_localization_auto_scheduler_started():
+    if _EMBY_ROLE_LOCALIZATION_AUTO_THREAD and _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.is_alive():
+        return
+    try:
+        config = load_config()
+        drama_cfg = config.get("drama_calendar", {}) if isinstance(config, dict) else {}
+        if not isinstance(drama_cfg, dict):
+            drama_cfg = {}
+        role_cfg = _normalize_emby_role_localization_config(
+            drama_cfg.get("emby_role_localization"),
+            drama_cfg.get("emby_gap_fill"),
+        )
+        enabled = bool(role_cfg.get("auto_enabled", False))
+        if enabled:
+            start_emby_role_localization_auto_scheduler()
+            _set_emby_role_localization_auto_state(
+                enabled=True,
+                running=False,
+                next_check_at="即将启动",
+            )
+        else:
+            _set_emby_role_localization_auto_state(
+                enabled=False,
+                running=False,
+                next_check_at="未启用",
+            )
+    except Exception:
+        pass
+
+
 def _hdhive_cookie_monitor_loop():
     last_check_ts = 0.0
     last_action_status = ""
@@ -4339,16 +6012,25 @@ def _hdhive_cookie_monitor_loop():
         base_url = (config.get("hdhive_base_url") or "https://hdhive.com").strip()
         cookie = (config.get("hdhive_cookie") or "").strip()
         api_key = (config.get("hdhive_open_api_key") or "").strip()
+        relay_cfg = _hdhive_open_api_relay_client_config(config)
 
-        if not force_cookie_test and api_key:
-            ping = _hdhive_open_api_ping(base_url, api_key)
+        symedia_bridge_cfg = _symedia_bridge_client_config(config)
+        if not force_cookie_test and symedia_bridge_cfg.get("ready"):
+            bridge_test = _test_hdhive_symedia_bridge_api(config)
+            status = str(bridge_test.get("status") or ("ok" if bridge_test.get("success") else "invalid"))
+            message = bridge_test.get("message") or ("Symedia 桥接可用" if bridge_test.get("success") else "Symedia 桥接不可用")
+        elif not force_cookie_test and (relay_cfg.get("ready") or api_key):
+            if relay_cfg.get("ready"):
+                ping = _hdhive_open_api_relay_status(relay_cfg.get("base_url") or "", relay_cfg.get("token") or "")
+            else:
+                ping = _hdhive_open_api_ping(base_url, api_key)
             if isinstance(ping, dict) and ping.get("success") is True:
                 status = "ok"
-                message = "Open API Key 有效"
+                message = "Open API 中转可用" if relay_cfg.get("ready") else "Open API 应用 Secret 有效"
             else:
                 code = str((ping or {}).get("code") or "") if isinstance(ping, dict) else ""
                 status = "site_error" if code in ("NETWORK_ERROR", "429") or code.startswith("5") else "invalid"
-                message = (ping.get("message") if isinstance(ping, dict) else None) or "Open API Key 无效"
+                message = (ping.get("message") if isinstance(ping, dict) else None) or ("Open API 中转不可用" if relay_cfg.get("ready") else "Open API 应用 Secret 无效")
         else:
             if not cookie:
                 status = "missing"
@@ -4398,13 +6080,18 @@ def _hdhive_cookie_monitor_loop():
             elif action in ("switch_open_api", "clear_cookie") and last_action_status != status:
                 last_action_status = status
                 if action == "switch_open_api":
-                    if (config.get("hdhive_open_api_key") or "").strip():
+                    open_api_access_token, open_api_refresh_token = _get_hdhive_open_api_tokens(config)
+                    if (
+                        ((config.get("hdhive_open_api_key") or "").strip() and (open_api_access_token or open_api_refresh_token))
+                        or _hdhive_open_api_relay_client_config(config).get("ready")
+                        or _symedia_bridge_client_config(config).get("ready")
+                    ):
                         config["hdhive_open_api_direct_unlock"] = True
                         config["self_service_use_open_api"] = True
                         save_config(config)
                         action_note = "已切换到 Open API 模式"
                     else:
-                        action_note = "未配置 Open API Key，无法切换"
+                        action_note = "未配置 Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接，无法切换"
                 elif action == "clear_cookie":
                     if config.get("hdhive_cookie"):
                         config.pop("hdhive_cookie", None)
@@ -4543,6 +6230,41 @@ def _parse_hdhive_cookie_header(cookie_header: str) -> dict:
     return pairs
 
 
+def _decode_hdhive_jwt_payload(token: str) -> Optional[dict]:
+    parts = str(token or "").split(".")
+    if len(parts) < 2:
+        return None
+    payload = parts[1].replace("-", "+").replace("_", "/")
+    payload += "=" * ((4 - len(payload) % 4) % 4)
+    try:
+        decoded = base64.b64decode(payload.encode("ascii"), validate=False)
+        data = json.loads(decoded.decode("utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _hdhive_cookie_expired_message(cookie_header: str, *, now_ts: Optional[float] = None) -> str:
+    token = str(_parse_hdhive_cookie_header(cookie_header).get("token") or "").strip()
+    payload = _decode_hdhive_jwt_payload(token)
+    if not isinstance(payload, dict):
+        return ""
+    try:
+        exp = int(payload.get("exp") or 0)
+    except Exception:
+        exp = 0
+    if exp <= 0:
+        return ""
+    now = time.time() if now_ts is None else float(now_ts)
+    if exp > (now + 60):
+        return ""
+    try:
+        exp_text = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(exp))
+    except Exception:
+        exp_text = str(exp)
+    return f"Cookie token 已过期（{exp_text}），请重新登录刷新 Cookie"
+
+
 def _extract_hdhive_set_cookie_pairs(resp) -> dict:
     pairs = {}
     now_ts = time.time()
@@ -4656,8 +6378,10 @@ def _hdhive_cookie_text_requires_login(text: str) -> bool:
             "please login",
             "unauthorized",
             "unauthenticated",
+            "invalid token",
             "jwt expired",
             "token expired",
+            "not a valid go or flask jwt token",
             "/login?redirect",
             "next_redirect",
         )
@@ -5436,6 +7160,14 @@ def _test_hdhive_cookie(base_url: str, cookie: str, *, _allow_set_cookie_refresh
     cookie = _normalize_hdhive_cookie(cookie or '')
     if not cookie:
         return {"success": False, "status": "missing", "message": "未配置 Cookie"}
+    expired_msg = _hdhive_cookie_expired_message(cookie)
+    if expired_msg:
+        return {
+            "success": False,
+            "status": "invalid",
+            "message": expired_msg,
+            "details": ["token:expired"],
+        }
 
     headers = {
         "User-Agent": "Mozilla/5.0",
@@ -5755,13 +7487,28 @@ def _describe_hdhive_open_api_failure(resp: dict) -> str:
     if not isinstance(resp, dict):
         return "原因: Open API 返回异常响应"
     code = str(resp.get("code") or "").strip()
+    try:
+        status = int(resp.get("status") or 0)
+    except Exception:
+        status = 0
     message = str(resp.get("description") or resp.get("message") or "").strip()
     compact = re.sub(r"\s+", " ", message)[:120]
-    code_lower = code.lower()
     msg_lower = compact.lower()
     suffix = f"（{compact}）" if compact else (f"（code={code}）" if code else "")
 
-    if code == "429" or "rate limit" in msg_lower or "冷却" in compact or "过于频繁" in compact:
+    if code in {"MISSING_API_KEY", "INVALID_API_KEY", "DISABLED_API_KEY", "EXPIRED_API_KEY"}:
+        return f"原因: Open API 应用 Secret 无效或不可用{suffix}"
+    if code == "OPENAPI_USER_REQUIRED":
+        return f"原因: Open API 需要用户 OAuth 授权 Token{suffix}"
+    if code in {"INVALID_OPENAPI_USER_TOKEN", "OPENAPI_REAUTH_REQUIRED", "USER_NOT_FOUND"}:
+        return f"原因: Open API 用户授权已失效，需要重新授权{suffix}"
+    if code == "OPENAPI_REFRESH_REQUIRED":
+        return f"原因: Open API Access Token 已过期且自动刷新失败{suffix}"
+    if code in {"SCOPE_NOT_ALLOWED", "USER_SCOPE_NOT_ALLOWED", "RELAY_SCOPE_DENIED"}:
+        return f"原因: Open API 授权 scope 不足{suffix}"
+    if code == "VIP_REQUIRED":
+        return f"原因: Open API 当前用户权限不足{suffix}"
+    if code == "429" or status == 429 or code in _HDHIVE_OPEN_API_RATE_LIMIT_CODES or "rate limit" in msg_lower or "冷却" in compact or "过于频繁" in compact:
         return f"原因: Open API 风控/冷却{suffix}"
     if code == "NETWORK_ERROR":
         return f"原因: Open API 网络异常{suffix}"
@@ -5778,10 +7525,16 @@ def _hdhive_open_api_failure_is_transient(resp: dict) -> bool:
     if not isinstance(resp, dict):
         return False
     code = str(resp.get("code") or "").strip()
+    try:
+        status = int(resp.get("status") or 0)
+    except Exception:
+        status = 0
     message = str(resp.get("description") or resp.get("message") or "").strip()
     lower_message = message.lower()
     return (
         code == "429"
+        or status == 429
+        or code in _HDHIVE_OPEN_API_RATE_LIMIT_CODES
         or code == "NETWORK_ERROR"
         or code.startswith("5")
         or "rate limit" in lower_message
@@ -5806,6 +7559,136 @@ def _dedupe_detail_lines(lines: list, max_items: int = 4) -> list:
     return deduped
 
 
+def _get_hdhive_open_api_tokens(config_obj: Optional[dict] = None) -> tuple[str, str]:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    return (
+        str((cfg or {}).get("hdhive_open_api_access_token") or "").strip(),
+        str((cfg or {}).get("hdhive_open_api_refresh_token") or "").strip(),
+    )
+
+
+def _persist_hdhive_open_api_tokens(access_token: str = "", refresh_token: str = "") -> None:
+    access_token = str(access_token or "").strip()
+    refresh_token = str(refresh_token or "").strip()
+    if not access_token and not refresh_token:
+        return
+    with _HDHIVE_OPEN_API_TOKEN_LOCK:
+        cfg = load_config()
+        changed = False
+        if access_token and access_token != str(cfg.get("hdhive_open_api_access_token") or ""):
+            cfg["hdhive_open_api_access_token"] = access_token
+            changed = True
+        if refresh_token and refresh_token != str(cfg.get("hdhive_open_api_refresh_token") or ""):
+            cfg["hdhive_open_api_refresh_token"] = refresh_token
+            changed = True
+        if changed:
+            save_config(cfg)
+
+
+def _hdhive_open_api_base_from_url(url: str) -> str:
+    try:
+        parsed = urlsplit(str(url or "").strip())
+    except Exception:
+        return ""
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+
+
+def _extract_hdhive_open_api_token_pair(resp: dict, old_refresh_token: str = "") -> tuple[str, str]:
+    data = resp.get("data") if isinstance(resp, dict) else None
+    if not isinstance(data, dict):
+        data = resp if isinstance(resp, dict) else {}
+    access_token = str(data.get("access_token") or data.get("accessToken") or "").strip()
+    refresh_token = str(data.get("refresh_token") or data.get("refreshToken") or old_refresh_token or "").strip()
+    return access_token, refresh_token
+
+
+_HDHIVE_OPEN_API_META_PATHS = frozenset({
+    "/api/open/ping",
+    "/api/open/quota",
+    "/api/open/usage",
+    "/api/open/usage/today",
+})
+
+
+def _hdhive_open_api_requires_user_token(url: str) -> bool:
+    try:
+        path = urlsplit(str(url or "").strip()).path.rstrip("/")
+    except Exception:
+        path = ""
+    if not path:
+        return True
+    return path not in _HDHIVE_OPEN_API_META_PATHS
+
+
+def _hdhive_open_api_missing_secret_response() -> dict:
+    return {
+        "success": False,
+        "code": "MISSING_API_KEY",
+        "status": 401,
+        "message": "Open API 应用 Secret 为空",
+    }
+
+
+def _hdhive_open_api_user_required_response() -> dict:
+    return {
+        "success": False,
+        "code": "OPENAPI_USER_REQUIRED",
+        "status": 401,
+        "message": "Open API 非 meta 接口需要用户 OAuth 授权 Token，请先完成授权。",
+    }
+
+
+def _hdhive_open_api_refresh_access_token(
+    base_url: str,
+    api_key: str,
+    refresh_token: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(refresh_token or "").strip()
+    if not base:
+        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API base_url 为空"}
+    if not api_key:
+        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API 应用 Secret 为空"}
+    if not token:
+        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API Refresh Token 为空"}
+    headers = {
+        "X-API-Key": api_key,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = _requests_request(
+            "POST",
+            f"{base}/api/public/openapi/oauth/refresh",
+            headers=headers,
+            json={"refresh_token": token},
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    try:
+        raw_text = (resp.text or "").strip()
+    except Exception:
+        raw_text = ""
+    compact_text = re.sub(r"\s+", " ", raw_text)[:240] or "Invalid JSON response"
+    return {"success": False, "code": str(status_code), "message": compact_text}
+
+
 def _hdhive_open_api_request(
     method: str,
     url: str,
@@ -5814,11 +7697,51 @@ def _hdhive_open_api_request(
     timeout: int = 20,
     *,
     local_rate_limit_per_minute: Optional[int] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    token_updater: Optional[Callable[[str, str], None]] = None,
 ) -> dict:
+    if access_token is None or refresh_token is None:
+        configured_access_token, configured_refresh_token = _get_hdhive_open_api_tokens()
+        if access_token is None:
+            access_token = configured_access_token
+        if refresh_token is None:
+            refresh_token = configured_refresh_token
+    api_key = str(api_key or "").strip()
+    access_token = str(access_token or "").strip()
+    refresh_token = str(refresh_token or "").strip()
+    if not api_key:
+        return _hdhive_open_api_missing_secret_response()
+    requires_user_token = _hdhive_open_api_requires_user_token(url)
+    refreshed_once = False
+    if requires_user_token and not access_token:
+        if not refresh_token:
+            return _hdhive_open_api_user_required_response()
+        refresh_resp = _hdhive_open_api_refresh_access_token(
+            _hdhive_open_api_base_from_url(url),
+            api_key,
+            refresh_token,
+            timeout=timeout,
+        )
+        if isinstance(refresh_resp, dict) and refresh_resp.get("success") is True:
+            new_access_token, new_refresh_token = _extract_hdhive_open_api_token_pair(refresh_resp, refresh_token)
+            if new_access_token:
+                access_token = new_access_token
+                refresh_token = new_refresh_token or refresh_token
+                refreshed_once = True
+                updater = token_updater or _persist_hdhive_open_api_tokens
+                try:
+                    updater(access_token, refresh_token)
+                except Exception:
+                    pass
+        if not access_token:
+            return refresh_resp if isinstance(refresh_resp, dict) else _hdhive_open_api_user_required_response()
     headers = {
         "X-API-Key": api_key,
         "Accept": "application/json",
     }
+    if access_token:
+        headers["Authorization"] = f"Bearer {access_token}"
     if method.upper() in ("POST", "PATCH"):
         headers["Content-Type"] = "application/json"
     local_cap = _normalize_self_service_open_api_rate_limit_per_minute(
@@ -5829,11 +7752,11 @@ def _hdhive_open_api_request(
     backoff_seconds = _get_hdhive_open_api_backoff_seconds(url, api_key)
     if backoff_seconds > 0:
         return {"success": False, "code": "429", "message": f"Open API 冷却中，请 {backoff_seconds} 秒后重试"}
-    max_attempts = 2
+    max_attempts = 3 if refresh_token else 2
     for attempt in range(max_attempts):
         _wait_for_hdhive_open_api_slot(url, api_key, max_requests=local_cap)
         try:
-            resp = _requests_request(method, url, headers=headers, json=json_body, timeout=timeout, proxy_scope="service")
+            resp = _requests_request(method, url, headers=dict(headers), json=json_body, timeout=timeout, proxy_scope="service")
         except Exception as e:
             return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
 
@@ -5859,13 +7782,45 @@ def _hdhive_open_api_request(
         except Exception:
             data = None
         if isinstance(data, dict):
+            if status_code >= 400 and "status" not in data:
+                data = dict(data)
+                data["status"] = status_code
             code = str(data.get("code") or "").strip()
-            if code == "429":
+            try:
+                data_status = int(data.get("status") or 0)
+            except Exception:
+                data_status = 0
+            if code == "429" or code in _HDHIVE_OPEN_API_RATE_LIMIT_CODES or data_status == 429:
                 retry_after = _parse_retry_after_seconds(
                     data.get("retry_after_seconds") or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
                     default_seconds=20,
                 )
                 _set_hdhive_open_api_backoff(url, api_key, retry_after)
+                if attempt < (max_attempts - 1):
+                    time.sleep(retry_after)
+                    continue
+                return {"success": False, "code": code or "429", "status": 429, "message": f"Open API 请求过于频繁，请 {retry_after} 秒后重试"}
+            if code == "OPENAPI_REFRESH_REQUIRED" and refresh_token and not refreshed_once:
+                refreshed_once = True
+                refresh_resp = _hdhive_open_api_refresh_access_token(
+                    _hdhive_open_api_base_from_url(url),
+                    api_key,
+                    refresh_token,
+                    timeout=timeout,
+                )
+                if isinstance(refresh_resp, dict) and refresh_resp.get("success") is True:
+                    new_access_token, new_refresh_token = _extract_hdhive_open_api_token_pair(refresh_resp, refresh_token)
+                    if new_access_token:
+                        access_token = new_access_token
+                        refresh_token = new_refresh_token or refresh_token
+                        headers["Authorization"] = f"Bearer {access_token}"
+                        updater = token_updater or _persist_hdhive_open_api_tokens
+                        try:
+                            updater(access_token, refresh_token)
+                        except Exception:
+                            pass
+                        continue
+                return refresh_resp if isinstance(refresh_resp, dict) else data
             return data
 
         try:
@@ -5903,6 +7858,9 @@ def _hdhive_open_api_resources(
     tmdb_id: str,
     *,
     local_rate_limit_per_minute: Optional[int] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    token_updater: Optional[Callable[[str, str], None]] = None,
 ) -> dict:
     normalized_media_type, normalized_tmdb_id = _normalize_hdhive_open_api_resource_query(media_type, tmdb_id)
     if normalized_media_type not in ("movie", "tv") or not re.fullmatch(r"\d+", normalized_tmdb_id or ""):
@@ -5912,10 +7870,16 @@ def _hdhive_open_api_resources(
             "message": "Open API 资源查询参数无效，已跳过请求",
             "local_validation": True,
         }
+    resolved_access_token, resolved_refresh_token = _get_hdhive_open_api_tokens()
+    if access_token is None:
+        access_token = resolved_access_token
+    if refresh_token is None:
+        refresh_token = resolved_refresh_token
     cache_key = (
         str(base_url or "").rstrip("/").lower(),
         normalized_media_type,
         normalized_tmdb_id,
+        hashlib.sha256(str(access_token or "").encode("utf-8")).hexdigest()[:16] if access_token else "",
     )
     cached = _cache_get(
         _OPEN_API_RESOURCES_CACHE,
@@ -5940,6 +7904,9 @@ def _hdhive_open_api_resources(
         url,
         api_key,
         local_rate_limit_per_minute=local_rate_limit_per_minute,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_updater=token_updater,
     )
     if isinstance(resp, dict) and resp.get("success") is True:
         data = resp.get("data")
@@ -5962,7 +7929,15 @@ def _hdhive_open_api_resources(
     return resp
 
 
-def _hdhive_open_api_ping(base_url: str, api_key: str, *, local_rate_limit_per_minute: Optional[int] = None) -> dict:
+def _hdhive_open_api_ping(
+    base_url: str,
+    api_key: str,
+    *,
+    local_rate_limit_per_minute: Optional[int] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    token_updater: Optional[Callable[[str, str], None]] = None,
+) -> dict:
     api_base = base_url.rstrip("/") + "/api/open"
     url = f"{api_base}/ping"
     return _hdhive_open_api_request(
@@ -5970,6 +7945,9 @@ def _hdhive_open_api_ping(base_url: str, api_key: str, *, local_rate_limit_per_m
         url,
         api_key,
         local_rate_limit_per_minute=local_rate_limit_per_minute,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_updater=token_updater,
     )
 
 
@@ -5979,6 +7957,9 @@ def _hdhive_open_api_unlock(
     slug: str,
     *,
     local_rate_limit_per_minute: Optional[int] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    token_updater: Optional[Callable[[str, str], None]] = None,
 ) -> dict:
     api_base = base_url.rstrip("/") + "/api/open"
     url = f"{api_base}/resources/unlock"
@@ -5988,7 +7969,2372 @@ def _hdhive_open_api_unlock(
         api_key,
         json_body={"slug": slug},
         local_rate_limit_per_minute=local_rate_limit_per_minute,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_updater=token_updater,
     )
+
+
+def _hdhive_open_api_check_resource(
+    base_url: str,
+    api_key: str,
+    resource_url: str,
+    *,
+    local_rate_limit_per_minute: Optional[int] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    token_updater: Optional[Callable[[str, str], None]] = None,
+) -> dict:
+    target_url = str(resource_url or "").strip()
+    if not target_url:
+        return {"success": False, "code": "400", "message": "Open API 资源解析参数无效，缺少资源链接", "local_validation": True}
+    api_base = base_url.rstrip("/") + "/api/open"
+    url = f"{api_base}/check/resource"
+    return _hdhive_open_api_request(
+        "POST",
+        url,
+        api_key,
+        json_body={"url": target_url},
+        local_rate_limit_per_minute=local_rate_limit_per_minute,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        token_updater=token_updater,
+    )
+
+
+def _hdhive_open_api_exchange_authorization_code(
+    base_url: str,
+    api_key: str,
+    code: str,
+    redirect_uri: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    base = str(base_url or "").strip().rstrip("/")
+    secret = str(api_key or "").strip()
+    auth_code = str(code or "").strip()
+    callback = str(redirect_uri or "").strip()
+    if not base:
+        return {"success": False, "code": "OPENAPI_RELAY_CONFIG_ERROR", "message": "HDHive base_url 为空"}
+    if not secret:
+        return {"success": False, "code": "OPENAPI_RELAY_CONFIG_ERROR", "message": "Open API 应用 Secret 为空"}
+    if not auth_code or not callback:
+        return {"success": False, "code": "OPENAPI_RELAY_OAUTH_ERROR", "message": "授权 code 或 redirect_uri 缺失"}
+    headers = {
+        "X-API-Key": secret,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = _requests_request(
+            "POST",
+            f"{base}/api/public/openapi/oauth/token",
+            headers=headers,
+            json={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": callback,
+            },
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    try:
+        raw_text = (resp.text or "").strip()
+    except Exception:
+        raw_text = ""
+    compact_text = re.sub(r"\s+", " ", raw_text)[:240] or "Invalid JSON response"
+    return {"success": False, "code": str(status_code), "message": compact_text}
+
+
+def _hdhive_open_api_revoke_refresh_token(
+    base_url: str,
+    api_key: str,
+    refresh_token: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    base = str(base_url or "").strip().rstrip("/")
+    secret = str(api_key or "").strip()
+    token = str(refresh_token or "").strip()
+    if not base or not secret or not token:
+        return {"success": False, "code": "OPENAPI_RELAY_CONFIG_ERROR", "message": "Open API 撤销参数缺失"}
+    headers = {
+        "X-API-Key": secret,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    try:
+        resp = _requests_request(
+            "POST",
+            f"{base}/api/public/openapi/oauth/revoke",
+            headers=headers,
+            json={"refresh_token": token},
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    return {"success": status_code < 400, "code": str(status_code), "message": "Refresh Token 已撤销" if status_code < 400 else "撤销响应异常"}
+
+
+def _hdhive_open_api_relay_time_label(ts_value: Optional[float] = None) -> str:
+    try:
+        ts_num = float(ts_value if ts_value is not None else time.time())
+    except Exception:
+        ts_num = time.time()
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts_num))
+
+
+def _hdhive_open_api_relay_token_hash(token: str) -> str:
+    return hashlib.sha256(str(token or "").strip().encode("utf-8")).hexdigest()
+
+
+def _normalize_hdhive_open_api_relay_scope(raw_scope: str) -> str:
+    allowed = {"query", "unlock"}
+    tokens = []
+    seen = set()
+    for item in re.split(r"[\s,;，；]+", str(raw_scope or "").strip()):
+        token = item.strip().lower()
+        if token not in allowed or token in seen:
+            continue
+        seen.add(token)
+        tokens.append(token)
+    if not tokens:
+        tokens = ["query", "unlock"]
+    return " ".join(tokens)
+
+
+def _normalize_hdhive_open_api_relay_state(data: dict) -> dict:
+    now_ts = time.time()
+    raw_pending = data.get("pending") if isinstance(data, dict) and isinstance(data.get("pending"), dict) else {}
+    pending = {}
+    for raw_state, raw_info in raw_pending.items():
+        state_token = str(raw_state or "").strip()
+        if not state_token or not isinstance(raw_info, dict):
+            continue
+        try:
+            created_at_ts = float(raw_info.get("created_at_ts") or raw_info.get("created_ts") or 0)
+        except Exception:
+            created_at_ts = 0
+        if created_at_ts > 0 and (now_ts - created_at_ts) > _HDHIVE_OPEN_API_RELAY_PENDING_TTL_SECONDS:
+            continue
+        pending[state_token] = {
+            "label": re.sub(r"\s+", " ", str(raw_info.get("label") or "未命名客户端")).strip()[:120] or "未命名客户端",
+            "scope": _normalize_hdhive_open_api_relay_scope(raw_info.get("scope") or "query unlock"),
+            "redirect_uri": str(raw_info.get("redirect_uri") or "").strip(),
+            "created_at": str(raw_info.get("created_at") or _hdhive_open_api_relay_time_label(created_at_ts or now_ts)).strip(),
+            "created_at_ts": created_at_ts or now_ts,
+        }
+    pending = dict(list(pending.items())[-_HDHIVE_OPEN_API_RELAY_MAX_PENDING:])
+
+    raw_clients = data.get("clients") if isinstance(data, dict) and isinstance(data.get("clients"), list) else []
+    clients = []
+    seen_hashes = set()
+    for raw_client in raw_clients:
+        if not isinstance(raw_client, dict):
+            continue
+        token_hash = str(raw_client.get("token_hash") or "").strip()
+        if not token_hash or token_hash in seen_hashes:
+            continue
+        seen_hashes.add(token_hash)
+        access_token = str(raw_client.get("access_token") or "").strip()
+        refresh_token = str(raw_client.get("refresh_token") or "").strip()
+        if not access_token and not refresh_token:
+            continue
+        try:
+            created_at_ts = float(raw_client.get("created_at_ts") or 0)
+        except Exception:
+            created_at_ts = 0
+        clients.append({
+            "token_hash": token_hash,
+            "label": re.sub(r"\s+", " ", str(raw_client.get("label") or "未命名客户端")).strip()[:120] or "未命名客户端",
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "scope": _normalize_hdhive_open_api_relay_scope(raw_client.get("scope") or "query unlock"),
+            "created_at": str(raw_client.get("created_at") or _hdhive_open_api_relay_time_label(created_at_ts or now_ts)).strip(),
+            "created_at_ts": created_at_ts or now_ts,
+            "last_used_at": str(raw_client.get("last_used_at") or "").strip(),
+            "last_refresh_at": str(raw_client.get("last_refresh_at") or "").strip(),
+            "revoked": bool(raw_client.get("revoked")),
+        })
+    clients = clients[-_HDHIVE_OPEN_API_RELAY_MAX_CLIENTS:]
+    return {
+        "pending": pending,
+        "clients": clients,
+        "updated_at": float(data.get("updated_at") or 0) if isinstance(data, dict) else 0,
+    }
+
+
+def _load_hdhive_open_api_relay_state() -> dict:
+    default = {"pending": {}, "clients": [], "updated_at": 0}
+    try:
+        if not os.path.exists(HDHIVE_OPEN_API_RELAY_STATE_FILE):
+            return default
+        with open(HDHIVE_OPEN_API_RELAY_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return default
+        return _normalize_hdhive_open_api_relay_state(data)
+    except Exception:
+        return default
+
+
+def _save_hdhive_open_api_relay_state(data: dict) -> None:
+    payload = _normalize_hdhive_open_api_relay_state(data if isinstance(data, dict) else {})
+    payload["updated_at"] = time.time()
+    _atomic_write_json(HDHIVE_OPEN_API_RELAY_STATE_FILE, payload, indent=2)
+
+
+def _hdhive_open_api_relay_public_base_url(config_obj: Optional[dict] = None) -> str:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    configured = str((cfg or {}).get("hdhive_open_api_relay_public_base_url") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    try:
+        return request.url_root.rstrip("/")
+    except Exception:
+        return ""
+
+
+def _hdhive_open_api_relay_callback_url(config_obj: Optional[dict] = None) -> str:
+    base = _hdhive_open_api_relay_public_base_url(config_obj)
+    if not base:
+        return ""
+    return base.rstrip("/") + url_for("api_hdhive_open_api_relay_oauth_callback")
+
+
+def _hdhive_open_api_relay_server_enabled(config_obj: Optional[dict] = None) -> bool:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    return _parse_config_bool((cfg or {}).get("hdhive_open_api_relay_server_enabled"), default=False)
+
+
+def _hdhive_open_api_relay_client_config(config_obj: Optional[dict] = None) -> dict:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    enabled = _parse_config_bool((cfg or {}).get("hdhive_open_api_relay_enabled"), default=False)
+    base_url = str((cfg or {}).get("hdhive_open_api_relay_base_url") or "").strip().rstrip("/")
+    token = str((cfg or {}).get("hdhive_open_api_relay_token") or "").strip()
+    return {
+        "enabled": enabled,
+        "base_url": base_url,
+        "token": token,
+        "ready": bool(enabled and base_url and token),
+    }
+
+
+def _hdhive_open_api_relay_status_interval_minutes(config_obj: Optional[dict] = None) -> int:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    return _normalize_hdhive_open_api_relay_status_interval_minutes(
+        (cfg or {}).get("hdhive_open_api_relay_status_interval_minutes")
+    )
+
+
+def _hdhive_open_api_relay_status_cache_key(token_hash: str, base_url: str, api_key: str) -> tuple:
+    secret_hash = hashlib.sha256(str(api_key or "").strip().encode("utf-8")).hexdigest()[:16] if api_key else ""
+    return (
+        str(token_hash or "").strip(),
+        str(base_url or "").strip().rstrip("/").lower(),
+        secret_hash,
+    )
+
+
+def _get_hdhive_open_api_relay_cached_status(cache_key: tuple, interval_minutes: int) -> Optional[dict]:
+    ttl_seconds = max(1, int(interval_minutes or HDHIVE_OPEN_API_RELAY_STATUS_INTERVAL_DEFAULT_MINUTES)) * 60
+    now_ts = time.time()
+    with _HDHIVE_OPEN_API_RELAY_STATUS_CACHE_LOCK:
+        cached = _HDHIVE_OPEN_API_RELAY_STATUS_CACHE.get(cache_key)
+        if not isinstance(cached, dict):
+            return None
+        checked_at_ts = float(cached.get("checked_at_ts") or 0)
+        if checked_at_ts <= 0 or (now_ts - checked_at_ts) >= ttl_seconds:
+            _HDHIVE_OPEN_API_RELAY_STATUS_CACHE.pop(cache_key, None)
+            return None
+        response = copy.deepcopy(cached.get("response"))
+    if not isinstance(response, dict):
+        return None
+    response["cached"] = True
+    response["cache_age_seconds"] = int(max(0, now_ts - checked_at_ts))
+    response["cache_ttl_seconds"] = ttl_seconds
+    return response
+
+
+def _set_hdhive_open_api_relay_cached_status(cache_key: tuple, response: dict) -> None:
+    if not isinstance(response, dict) or response.get("success") is not True:
+        return
+    with _HDHIVE_OPEN_API_RELAY_STATUS_CACHE_LOCK:
+        _HDHIVE_OPEN_API_RELAY_STATUS_CACHE[cache_key] = {
+            "checked_at_ts": time.time(),
+            "response": copy.deepcopy(response),
+        }
+
+
+def _clear_hdhive_open_api_relay_status_cache(token_hash: str = "") -> None:
+    token_hash = str(token_hash or "").strip()
+    with _HDHIVE_OPEN_API_RELAY_STATUS_CACHE_LOCK:
+        if not token_hash:
+            _HDHIVE_OPEN_API_RELAY_STATUS_CACHE.clear()
+            return
+        for key in list(_HDHIVE_OPEN_API_RELAY_STATUS_CACHE.keys()):
+            if isinstance(key, tuple) and key and key[0] == token_hash:
+                _HDHIVE_OPEN_API_RELAY_STATUS_CACHE.pop(key, None)
+
+
+def _hdhive_symedia_bridge_relay_time_label(ts_value: Optional[float] = None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts_value or time.time()))
+
+
+def _hdhive_symedia_bridge_relay_token_hash(token: str) -> str:
+    raw = "hdhive_symedia_relay|" + str(token or "").strip()
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _normalize_hdhive_symedia_bridge_relay_scope(raw_scope: str) -> str:
+    allowed = ("query", "resolve", "transfer")
+    tokens = re.split(r"[\s,;，；]+", str(raw_scope or "").strip().lower())
+    selected = []
+    for token in tokens:
+        if token in allowed and token not in selected:
+            selected.append(token)
+    if not selected:
+        selected = ["query", "resolve"]
+    return " ".join(selected)
+
+
+def _normalize_hdhive_symedia_bridge_relay_state(data: dict) -> dict:
+    raw_clients = data.get("clients") if isinstance(data, dict) and isinstance(data.get("clients"), list) else []
+    clients = []
+    now_ts = time.time()
+    for raw_client in raw_clients:
+        if not isinstance(raw_client, dict):
+            continue
+        token_hash = str(raw_client.get("token_hash") or "").strip()
+        if not token_hash:
+            continue
+        try:
+            created_at_ts = float(raw_client.get("created_at_ts") or 0)
+        except Exception:
+            created_at_ts = 0
+        clients.append({
+            "token_hash": token_hash,
+            "label": str(raw_client.get("label") or "未命名客户端").strip()[:120] or "未命名客户端",
+            "scope": _normalize_hdhive_symedia_bridge_relay_scope(raw_client.get("scope") or "query resolve"),
+            "created_at": str(raw_client.get("created_at") or _hdhive_symedia_bridge_relay_time_label(created_at_ts or now_ts)).strip(),
+            "created_at_ts": created_at_ts or now_ts,
+            "last_used_at": str(raw_client.get("last_used_at") or "").strip(),
+            "revoked": bool(raw_client.get("revoked")),
+        })
+    clients = clients[-_HDHIVE_SYMEDIA_BRIDGE_RELAY_MAX_CLIENTS:]
+    return {"clients": clients}
+
+
+def _load_hdhive_symedia_bridge_relay_state() -> dict:
+    try:
+        if not os.path.exists(HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE):
+            return {"clients": []}
+        with open(HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    return _normalize_hdhive_symedia_bridge_relay_state(data if isinstance(data, dict) else {})
+
+
+def _save_hdhive_symedia_bridge_relay_state(data: dict) -> None:
+    payload = _normalize_hdhive_symedia_bridge_relay_state(data if isinstance(data, dict) else {})
+    os.makedirs(os.path.dirname(HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE) or ".", exist_ok=True)
+    _atomic_write_json(HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE, payload, indent=2)
+
+
+def _hdhive_symedia_bridge_relay_server_enabled(config_obj: Optional[dict] = None) -> bool:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    return _parse_config_bool((cfg or {}).get("hdhive_symedia_bridge_relay_server_enabled"), default=False)
+
+
+def _hdhive_symedia_bridge_relay_public_base_url(config_obj: Optional[dict] = None) -> str:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    configured = str((cfg or {}).get("hdhive_symedia_bridge_relay_public_base_url") or "").strip().rstrip("/")
+    if configured:
+        return configured
+    try:
+        return request.url_root.rstrip("/")
+    except RuntimeError:
+        return ""
+
+
+def _normalize_hdhive_symedia_bridge_relay_base_url(raw_base_url: str) -> str:
+    base = str(raw_base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    suffix = "/api/hdhive/symedia-relay"
+    if base.endswith(suffix):
+        return base
+    return base + suffix
+
+
+def _hdhive_symedia_bridge_relay_client_config(config_obj: Optional[dict] = None) -> dict:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    enabled = _parse_config_bool(
+        (cfg or {}).get("hdhive_symedia_bridge_relay_enabled", (cfg or {}).get("relay_enabled")),
+        default=False,
+    )
+    base_url = str(
+        (cfg or {}).get("hdhive_symedia_bridge_relay_base_url")
+        or (cfg or {}).get("relay_base_url")
+        or ""
+    ).strip().rstrip("/")
+    token = str(
+        (cfg or {}).get("hdhive_symedia_bridge_relay_token")
+        or (cfg or {}).get("relay_token")
+        or ""
+    ).strip()
+    return {
+        "enabled": enabled,
+        "base_url": base_url,
+        "api_base": _normalize_hdhive_symedia_bridge_relay_base_url(base_url),
+        "token": token,
+        "ready": bool(enabled and base_url and token),
+    }
+
+
+def _hdhive_symedia_bridge_relay_extract_token() -> str:
+    auth_header = str(request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    header_token = str(request.headers.get("X-Symedia-Relay-Token") or request.headers.get("X-Relay-Token") or "").strip()
+    if header_token:
+        return header_token
+    return str(request.args.get("token") or "").strip()
+
+
+def _hdhive_symedia_bridge_relay_find_client(token: str, *, update_last_used: bool = True) -> tuple[str, Optional[dict]]:
+    token_text = str(token or "").strip()
+    if not token_text:
+        return "", None
+    token_hash = _hdhive_symedia_bridge_relay_token_hash(token_text)
+    with _HDHIVE_SYMEDIA_BRIDGE_RELAY_LOCK:
+        data = _load_hdhive_symedia_bridge_relay_state()
+        found = None
+        for client in data.get("clients") or []:
+            stored_hash = str(client.get("token_hash") or "").strip()
+            if stored_hash and secrets.compare_digest(stored_hash, token_hash) and not bool(client.get("revoked")):
+                found = copy.deepcopy(client)
+                if update_last_used:
+                    client["last_used_at"] = _hdhive_symedia_bridge_relay_time_label()
+                    _save_hdhive_symedia_bridge_relay_state(data)
+                break
+    return token_hash, found
+
+
+def _hdhive_symedia_bridge_relay_has_scope(client: dict, required_scope: str) -> bool:
+    required = str(required_scope or "").strip().lower()
+    if not required:
+        return True
+    scopes = set(re.split(r"[\s,;，；]+", str((client or {}).get("scope") or "")))
+    return required in scopes
+
+
+def _hdhive_symedia_bridge_relay_mark_client_revoked(token_hash: str) -> bool:
+    token_hash = str(token_hash or "").strip()
+    if not token_hash:
+        return False
+    with _HDHIVE_SYMEDIA_BRIDGE_RELAY_LOCK:
+        data = _load_hdhive_symedia_bridge_relay_state()
+        changed = False
+        for client in data.get("clients") or []:
+            if str(client.get("token_hash") or "").strip() != token_hash:
+                continue
+            client["revoked"] = True
+            changed = True
+            break
+        if changed:
+            _save_hdhive_symedia_bridge_relay_state(data)
+        return changed
+
+
+def _create_hdhive_symedia_bridge_relay_client(label: str = "", scope: str = "query resolve") -> dict:
+    relay_token = "hsr_" + secrets.token_urlsafe(32)
+    token_hash = _hdhive_symedia_bridge_relay_token_hash(relay_token)
+    now_ts = time.time()
+    client_entry = {
+        "token_hash": token_hash,
+        "label": re.sub(r"\s+", " ", str(label or "").strip())[:120] or "未命名客户端",
+        "scope": _normalize_hdhive_symedia_bridge_relay_scope(scope),
+        "created_at": _hdhive_symedia_bridge_relay_time_label(now_ts),
+        "created_at_ts": now_ts,
+        "last_used_at": "",
+        "revoked": False,
+    }
+    with _HDHIVE_SYMEDIA_BRIDGE_RELAY_LOCK:
+        data = _load_hdhive_symedia_bridge_relay_state()
+        clients = data.get("clients") if isinstance(data.get("clients"), list) else []
+        clients.append(client_entry)
+        data["clients"] = clients
+        _save_hdhive_symedia_bridge_relay_state(data)
+    result = copy.deepcopy(client_entry)
+    result["token"] = relay_token
+    return result
+
+
+def _get_hdhive_symedia_bridge_relay_stats() -> dict:
+    with _HDHIVE_SYMEDIA_BRIDGE_RELAY_LOCK:
+        data = _load_hdhive_symedia_bridge_relay_state()
+    clients = data.get("clients") if isinstance(data.get("clients"), list) else []
+    active_clients = [client for client in clients if not bool(client.get("revoked"))]
+    ordered_clients = sorted(
+        clients,
+        key=lambda item: float((item or {}).get("created_at_ts") or 0),
+        reverse=True,
+    )
+    return {
+        "client_count": len(active_clients),
+        "revoked_count": len(clients) - len(active_clients),
+        "clients": copy.deepcopy(ordered_clients),
+        "recent_clients": copy.deepcopy(active_clients[-5:][::-1]),
+    }
+
+
+def _normalize_symedia_bridge_cloud_type(raw) -> str:
+    value = str(raw or "").strip().lower()
+    aliases = {
+        "115": "channel_115",
+        "115网盘": "channel_115",
+        "115云盘": "channel_115",
+        "channel115": "channel_115",
+        "channel_115": "channel_115",
+        "123": "channel_123",
+        "123pan": "channel_123",
+        "123网盘": "channel_123",
+        "channel123": "channel_123",
+        "channel_123": "channel_123",
+    }
+    return aliases.get(value, value or "channel_115")
+
+
+def _normalize_symedia_bridge_transfer_mode(raw, *, parent_id: str = "") -> str:
+    value = str(raw or "").strip().lower()
+    aliases = {
+        "local": "local_115",
+        "local115": "local_115",
+        "local_115": "local_115",
+        "project": "local_115",
+        "project_115": "local_115",
+        "self": "local_115",
+        "self_115": "local_115",
+        "本项目115": "local_115",
+        "symedia": "symedia",
+        "symedia_115": "symedia",
+        "remote": "symedia",
+    }
+    if not value:
+        return "symedia" if str(parent_id or "").strip() else "local_115"
+    return aliases.get(value, "local_115")
+
+
+def _symedia_bridge_storage_from_cloud_type(raw) -> str:
+    cloud_type = _normalize_symedia_bridge_cloud_type(raw)
+    if cloud_type == "channel_115":
+        return "115"
+    if cloud_type == "channel_123":
+        return "123"
+    return ""
+
+
+def _symedia_bridge_api_base(raw_base_url: str) -> str:
+    base = str(raw_base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    if base.endswith("/api/v1"):
+        return base
+    return base + "/api/v1"
+
+
+def _symedia_bridge_client_config(config_obj: Optional[dict] = None) -> dict:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    direct_enabled = _parse_config_bool(
+        (cfg or {}).get("hdhive_symedia_bridge_enabled", (cfg or {}).get("enabled")),
+        default=False,
+    )
+    relay = _hdhive_symedia_bridge_relay_client_config(cfg)
+    relay_enabled = bool(relay.get("enabled"))
+    enabled = bool(direct_enabled or relay_enabled)
+    base_url = str((cfg or {}).get("hdhive_symedia_bridge_base_url") or (cfg or {}).get("base_url") or "").strip().rstrip("/")
+    username = str((cfg or {}).get("hdhive_symedia_bridge_username") or (cfg or {}).get("username") or "").strip()
+    password = str((cfg or {}).get("hdhive_symedia_bridge_password") or (cfg or {}).get("password") or "").strip()
+    cloud_type = _normalize_symedia_bridge_cloud_type(
+        (cfg or {}).get("hdhive_symedia_bridge_cloud_type")
+        or (cfg or {}).get("cloud_type")
+        or "channel_115"
+    )
+    parent_id = str((cfg or {}).get("hdhive_symedia_bridge_115_parent_id") or (cfg or {}).get("parent_id") or "").strip()
+    parent_name = str((cfg or {}).get("hdhive_symedia_bridge_115_parent_name") or (cfg or {}).get("parent_name") or "").strip()
+    transfer_mode = _normalize_symedia_bridge_transfer_mode(
+        (cfg or {}).get("hdhive_symedia_bridge_transfer_mode") or (cfg or {}).get("transfer_mode"),
+        parent_id=parent_id,
+    )
+    share_resolve_path = str(
+        (cfg or {}).get("hdhive_symedia_bridge_share_resolve_path")
+        or (cfg or {}).get("share_resolve_path")
+        or ""
+    ).strip()
+    direct_auth_ready = bool(direct_enabled and base_url and username and password)
+    relay_ready = bool(relay.get("ready"))
+    auth_ready = bool(direct_auth_ready or relay_ready)
+    transfer_ready = bool(
+        auth_ready
+        and cloud_type == "channel_115"
+        and (transfer_mode == "local_115" or parent_id)
+    )
+    return {
+        "enabled": enabled,
+        "direct_enabled": direct_enabled,
+        "base_url": base_url,
+        "api_base": _symedia_bridge_api_base(base_url),
+        "username": username,
+        "password": password,
+        "direct_auth_ready": direct_auth_ready,
+        "relay_enabled": relay_enabled,
+        "relay_base_url": relay.get("base_url") or "",
+        "relay_api_base": relay.get("api_base") or "",
+        "relay_token": relay.get("token") or "",
+        "relay_ready": relay_ready,
+        "cloud_type": cloud_type,
+        "storage": _symedia_bridge_storage_from_cloud_type(cloud_type),
+        "transfer_mode": transfer_mode,
+        "share_resolve_path": share_resolve_path,
+        "parent_id": parent_id,
+        "parent_name": parent_name,
+        "auth_ready": auth_ready,
+        "transfer_ready": transfer_ready,
+        "ready": auth_ready,
+    }
+
+
+def _build_hdhive_symedia_bridge_payload(config_obj: Optional[dict] = None) -> dict:
+    bridge = _symedia_bridge_client_config(config_obj)
+    return {
+        "hdhive_symedia_bridge_enabled": bool(bridge.get("enabled")),
+        "hdhive_symedia_bridge_base_url": bridge.get("base_url") or "",
+        "hdhive_symedia_bridge_username": bridge.get("username") or "",
+        "hdhive_symedia_bridge_password": bridge.get("password") or "",
+        "hdhive_symedia_bridge_relay_enabled": bool(bridge.get("relay_enabled")),
+        "hdhive_symedia_bridge_relay_base_url": bridge.get("relay_base_url") or "",
+        "hdhive_symedia_bridge_relay_token": bridge.get("relay_token") or "",
+        "hdhive_symedia_bridge_cloud_type": bridge.get("cloud_type") or "channel_115",
+        "hdhive_symedia_bridge_transfer_mode": bridge.get("transfer_mode") or "local_115",
+        "hdhive_symedia_bridge_share_resolve_path": bridge.get("share_resolve_path") or "",
+        "hdhive_symedia_bridge_115_parent_id": bridge.get("parent_id") or "",
+        "hdhive_symedia_bridge_115_parent_name": bridge.get("parent_name") or "",
+    }
+
+
+def _build_hdhive_symedia_bridge_direct_payload(config_obj: Optional[dict] = None) -> dict:
+    bridge = _symedia_bridge_client_config(config_obj)
+    return {
+        "hdhive_symedia_bridge_enabled": bool(bridge.get("enabled")),
+        "hdhive_symedia_bridge_base_url": bridge.get("base_url") or "",
+        "hdhive_symedia_bridge_username": bridge.get("username") or "",
+        "hdhive_symedia_bridge_password": bridge.get("password") or "",
+        "hdhive_symedia_bridge_relay_enabled": False,
+        "hdhive_symedia_bridge_relay_base_url": "",
+        "hdhive_symedia_bridge_relay_token": "",
+        "hdhive_symedia_bridge_cloud_type": bridge.get("cloud_type") or "channel_115",
+        "hdhive_symedia_bridge_transfer_mode": bridge.get("transfer_mode") or "local_115",
+        "hdhive_symedia_bridge_share_resolve_path": bridge.get("share_resolve_path") or "",
+        "hdhive_symedia_bridge_115_parent_id": bridge.get("parent_id") or "",
+        "hdhive_symedia_bridge_115_parent_name": bridge.get("parent_name") or "",
+    }
+
+
+def _symedia_bridge_token_cache_key(cfg: dict) -> str:
+    raw = "|".join([
+        str((cfg or {}).get("api_base") or ""),
+        str((cfg or {}).get("username") or ""),
+        str((cfg or {}).get("password") or ""),
+    ])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _symedia_bridge_login(cfg: dict, *, force: bool = False, timeout: int = 15) -> tuple[str, str]:
+    bridge = _symedia_bridge_client_config(cfg)
+    if not bridge.get("direct_auth_ready"):
+        return "", "Symedia 桥接未配置地址、账号或密码"
+    cache_key = _symedia_bridge_token_cache_key(bridge)
+    now_ts = time.time()
+    if not force:
+        with _HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK:
+            cached = _HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE.get(cache_key)
+            if isinstance(cached, dict):
+                token = str(cached.get("token") or "").strip()
+                try:
+                    created_at = float(cached.get("created_at") or 0)
+                except Exception:
+                    created_at = 0
+                if token and (now_ts - created_at) < _HDHIVE_SYMEDIA_BRIDGE_TOKEN_TTL_SECONDS:
+                    return token, ""
+
+    try:
+        resp = _requests_request(
+            "POST",
+            f"{bridge.get('api_base')}/login/access-token",
+            headers={"Accept": "application/json"},
+            data={
+                "username": bridge.get("username") or "",
+                "password": bridge.get("password") or "",
+            },
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return "", f"Symedia 登录异常: {type(e).__name__}: {e}"
+
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        token = str(data.get("access_token") or data.get("accessToken") or "").strip()
+        if token:
+            with _HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK:
+                _HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE[cache_key] = {
+                    "token": token,
+                    "created_at": now_ts,
+                }
+            return token, ""
+        msg = str(data.get("message") or data.get("detail") or data.get("error") or "").strip()
+        return "", f"Symedia 登录失败: {msg or status_code or '未返回 Token'}"
+    try:
+        raw_text = re.sub(r"\s+", " ", (resp.text or "").strip())[:160]
+    except Exception:
+        raw_text = ""
+    return "", f"Symedia 登录响应异常: {status_code} {raw_text}".strip()
+
+
+_HDHIVE_SYMEDIA_BRIDGE_RELAY_RETRY_DELAYS = (0.8,)
+
+
+def _is_hdhive_symedia_bridge_relay_retryable_request(method: str, route_path: str) -> bool:
+    method_upper = str(method or "GET").upper()
+    path = "/" + str(route_path or "").lstrip("/")
+    if method_upper in ("GET", "HEAD", "OPTIONS"):
+        return True
+    return path.startswith(("/discover/", "/plugin/hdhive/", "/check/resource"))
+
+
+def _is_hdhive_symedia_bridge_relay_retryable_exception(exc: Exception) -> bool:
+    raw = f"{type(exc).__name__}: {exc}".lower()
+    if any(marker in raw for marker in (
+        "certificate_verify_failed",
+        "self signed certificate",
+        "hostname",
+        "doesn't match",
+        "does not match",
+    )):
+        return False
+    if isinstance(exc, requests.exceptions.SSLError):
+        return True
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return any(marker in raw for marker in (
+            "unexpected_eof",
+            "unexpected eof",
+            "connection reset",
+            "connection aborted",
+            "remote end closed",
+            "broken pipe",
+            "max retries exceeded",
+            "temporarily unavailable",
+        ))
+    return False
+
+
+def _hdhive_symedia_bridge_relay_network_error_response(exc: Exception, *, attempts: int) -> dict:
+    raw = f"{type(exc).__name__}: {exc}"
+    raw_lower = raw.lower()
+    if any(marker in raw_lower for marker in ("certificate_verify_failed", "self signed certificate")):
+        message = "Symedia 授权网关请求异常: 证书校验失败，请检查网关域名证书链、HTTPS 反代配置或系统 CA。"
+    elif "unexpected_eof" in raw_lower or "unexpected eof" in raw_lower:
+        message = "Symedia 授权网关请求异常: TLS 连接被提前关闭，请检查网关/反代 HTTPS、代理或防火墙。"
+    elif isinstance(exc, requests.exceptions.Timeout):
+        message = "Symedia 授权网关请求超时，请检查网关网络连通性或代理。"
+    else:
+        message = "Symedia 授权网关请求异常: 网络连接失败，请检查网关地址、代理或防火墙。"
+    if attempts > 1:
+        message = message.rstrip("。") + f"，已重试 {attempts - 1} 次仍失败。"
+    return {
+        "success": False,
+        "code": "NETWORK_ERROR",
+        "message": message,
+        "detail": raw[:800],
+        "attempts": attempts,
+    }
+
+
+def _hdhive_symedia_bridge_relay_client_request(
+    relay_base_url: str,
+    relay_token: str,
+    method: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    params: Optional[dict] = None,
+    timeout: int = 20,
+) -> dict:
+    base = _normalize_hdhive_symedia_bridge_relay_base_url(relay_base_url)
+    token = str(relay_token or "").strip()
+    if not base or not token:
+        return {"success": False, "code": "SYMEDIA_RELAY_NOT_CONFIGURED", "message": "Symedia 授权网关地址或 Token 缺失"}
+    route_path = "/" + str(path or "").lstrip("/")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    method_upper = str(method or "GET").upper()
+    if method_upper in ("POST", "PATCH", "PUT"):
+        headers["Content-Type"] = "application/json"
+    retryable_request = _is_hdhive_symedia_bridge_relay_retryable_request(method_upper, route_path)
+    for attempt_index, delay_seconds in enumerate(_HDHIVE_SYMEDIA_BRIDGE_RELAY_RETRY_DELAYS + (0,)):
+        try:
+            resp = _requests_request(
+                method_upper,
+                f"{base}{route_path}",
+                headers=headers,
+                json=json_body,
+                params=params,
+                timeout=timeout,
+                proxy_scope="service",
+            )
+            break
+        except Exception as e:
+            attempts = attempt_index + 1
+            can_retry = (
+                retryable_request
+                and delay_seconds > 0
+                and _is_hdhive_symedia_bridge_relay_retryable_exception(e)
+            )
+            if can_retry:
+                time.sleep(delay_seconds)
+                continue
+            return _hdhive_symedia_bridge_relay_network_error_response(e, attempts=attempts)
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    try:
+        raw_text = (resp.text or "").strip()
+    except Exception:
+        raw_text = ""
+    compact_text = re.sub(r"\s+", " ", raw_text)[:240] or "Invalid JSON response"
+    return {"success": False, "code": str(status_code), "message": compact_text}
+
+
+def _symedia_bridge_request(
+    cfg: dict,
+    method: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    params: Optional[dict] = None,
+    timeout: int = 20,
+) -> dict:
+    bridge = _symedia_bridge_client_config(cfg)
+    if bridge.get("relay_ready") and not bridge.get("direct_auth_ready"):
+        return _hdhive_symedia_bridge_relay_client_request(
+            bridge.get("relay_base_url") or "",
+            bridge.get("relay_token") or "",
+            method,
+            path,
+            json_body=json_body,
+            params=params,
+            timeout=timeout,
+        )
+    if not bridge.get("direct_auth_ready"):
+        return {"success": False, "code": "SYMEDIA_BRIDGE_NOT_CONFIGURED", "message": "Symedia 桥接未配置地址、账号或密码"}
+
+    route_path = "/" + str(path or "").lstrip("/")
+    method_upper = str(method or "GET").upper()
+    last_login_error = ""
+    for attempt in range(2):
+        token, login_error = _symedia_bridge_login(bridge, force=attempt > 0, timeout=timeout)
+        last_login_error = login_error
+        if not token:
+            break
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        }
+        if method_upper in ("POST", "PATCH", "PUT"):
+            headers["Content-Type"] = "application/json"
+        try:
+            resp = _requests_request(
+                method_upper,
+                f"{bridge.get('api_base')}{route_path}",
+                headers=headers,
+                json=json_body,
+                params=params,
+                timeout=timeout,
+                proxy_scope="service",
+            )
+        except Exception as e:
+            return {"success": False, "code": "NETWORK_ERROR", "message": f"Symedia 请求异常: {type(e).__name__}: {e}"}
+
+        status_code = int(getattr(resp, "status_code", 0) or 0)
+        if status_code == 401 and attempt == 0:
+            with _HDHIVE_SYMEDIA_BRIDGE_TOKEN_LOCK:
+                _HDHIVE_SYMEDIA_BRIDGE_TOKEN_CACHE.pop(_symedia_bridge_token_cache_key(bridge), None)
+            continue
+        try:
+            data = resp.json()
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            if status_code >= 400 and "status" not in data:
+                data = dict(data)
+                data["status"] = status_code
+            return data
+        try:
+            raw_text = re.sub(r"\s+", " ", (resp.text or "").strip())[:240]
+        except Exception:
+            raw_text = ""
+        return {"success": False, "code": str(status_code), "message": raw_text or "Symedia 响应不是 JSON"}
+
+    return {"success": False, "code": "SYMEDIA_LOGIN_FAILED", "message": last_login_error or "Symedia 登录失败"}
+
+
+def _is_hdhive_resource_url(url: str) -> bool:
+    text = str(url or "").strip()
+    if not text.startswith(("http://", "https://")):
+        return False
+    try:
+        parsed = urlsplit(text)
+    except Exception:
+        return False
+    host = (parsed.netloc or "").lower()
+    path = (parsed.path or "").strip("/")
+    return host.endswith("hdhive.com") and path.startswith("resource/")
+
+
+def _symedia_bridge_storage_from_url(url: str) -> str:
+    try:
+        path = (urlsplit(str(url or "")).path or "").strip("/")
+    except Exception:
+        path = ""
+    parts = [part for part in path.split("/") if part]
+    if len(parts) >= 2 and parts[0].lower() == "resource":
+        pan_type = parts[1].lower()
+        if pan_type in ("115", "channel_115"):
+            return "115"
+        if pan_type in ("123", "123pan", "channel_123"):
+            return "123"
+    return ""
+
+
+def _resource_is_symedia_bridge_item(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    provider = str(item.get("provider") or item.get("_provider") or "").strip().lower()
+    source = str(item.get("_source") or item.get("source_provider") or "").strip().lower()
+    return provider == "symedia" or source == "symedia_hdhive" or bool(item.get("_symedia_bridge"))
+
+
+def _symedia_bridge_resource_url_for_item(item: dict, *, base_url: str = "https://hdhive.com") -> str:
+    if not isinstance(item, dict):
+        return ""
+    for key in ("resource_url", "full_url", "url"):
+        value = item.get(key)
+        if isinstance(value, str) and value.startswith(("http://", "https://")):
+            return value.strip()
+    slug = str(item.get("slug") or item.get("resource_slug") or "").strip()
+    if not slug:
+        return ""
+    pan_type = str(item.get("pan_type") or item.get("cloud_type") or "115").strip().lower()
+    if pan_type in ("channel_115", "115网盘", "115云盘"):
+        pan_type = "115"
+    elif pan_type in ("channel_123", "123pan", "123网盘"):
+        pan_type = "123"
+    elif pan_type not in ("115", "123"):
+        pan_type = "115"
+    return f"{str(base_url or 'https://hdhive.com').strip().rstrip('/')}/resource/{pan_type}/{slug}"
+
+
+def _symedia_bridge_normalize_resource_item(item: dict, *, base_url: str = "https://hdhive.com") -> dict:
+    normalized = dict(item or {})
+    resource_url = _symedia_bridge_resource_url_for_item(normalized, base_url=base_url)
+    if resource_url:
+        normalized["resource_url"] = resource_url
+        normalized["url"] = resource_url
+        normalized["full_url"] = resource_url
+        normalized["hdhive_url"] = resource_url
+    storage = _symedia_bridge_storage_from_url(resource_url) or _symedia_bridge_storage_from_cloud_type(normalized.get("cloud_type") or normalized.get("pan_type"))
+    if storage:
+        normalized["storage_type"] = storage
+        normalized["cloud_type"] = storage
+        tags = normalized.get("tags") if isinstance(normalized.get("tags"), list) else []
+        normalized["tags"] = list(dict.fromkeys([*tags, storage, "Symedia桥接"]))
+    normalized["provider"] = "symedia"
+    normalized["_provider"] = "symedia"
+    normalized["_source"] = "symedia_hdhive"
+    normalized["_symedia_bridge"] = True
+    if "already_owned" not in normalized and "is_unlocked" in normalized:
+        normalized["already_owned"] = bool(normalized.get("is_unlocked"))
+    return normalized
+
+
+def _symedia_bridge_search_resources(
+    cfg: dict,
+    media_type: str,
+    tmdb_id: str,
+    *,
+    title: str = "",
+    year: str = "",
+    max_results: int = 20,
+    base_url: str = "https://hdhive.com",
+) -> dict:
+    bridge = _symedia_bridge_client_config(cfg)
+    if not bridge.get("auth_ready"):
+        return {"success": False, "code": "SYMEDIA_BRIDGE_NOT_CONFIGURED", "message": "Symedia 桥接未配置地址、账号或密码"}
+    normalized_media_type, normalized_tmdb_id = _normalize_hdhive_open_api_resource_query(media_type, tmdb_id)
+    if normalized_media_type not in ("movie", "tv") or not re.fullmatch(r"\d+", normalized_tmdb_id or ""):
+        return {"success": False, "code": "400", "message": "Symedia 桥接资源查询参数无效，已跳过请求", "local_validation": True}
+
+    body = {
+        "title": str(title or "").strip(),
+        "media_type": normalized_media_type,
+        "cloud_type": bridge.get("cloud_type") or "channel_115",
+        "tmdb_id": int(normalized_tmdb_id),
+        "target": "hdhive",
+    }
+    if year:
+        body["year"] = str(year or "").strip()
+    resp = _symedia_bridge_request(
+        bridge,
+        "POST",
+        "/discover/search_resources",
+        json_body=body,
+        timeout=25,
+    )
+    if not isinstance(resp, dict):
+        return {"success": False, "code": "SYMEDIA_INVALID_RESPONSE", "message": "Symedia 返回异常"}
+    if resp.get("success") is False and (resp.get("code") or resp.get("status")):
+        return resp
+    bucket = resp.get("hdhive") if isinstance(resp.get("hdhive"), dict) else {}
+    if not bucket and isinstance(resp.get("data"), dict):
+        bucket = resp.get("data", {}).get("hdhive") if isinstance(resp.get("data", {}).get("hdhive"), dict) else {}
+    if isinstance(resp.get("data"), list):
+        items = resp.get("data")
+    else:
+        items = bucket.get("items") if isinstance(bucket, dict) else None
+    if not isinstance(items, list):
+        items = []
+    normalized_items = [
+        _symedia_bridge_normalize_resource_item(item, base_url=base_url)
+        for item in items
+        if isinstance(item, dict)
+    ]
+    try:
+        limit = max(1, min(int(max_results or 20), 80))
+    except Exception:
+        limit = 20
+    message = str((bucket or {}).get("message") or resp.get("message") or "").strip()
+    return {
+        "success": True,
+        "data": normalized_items[:limit],
+        "message": message,
+        "raw": resp,
+    }
+
+
+def _test_hdhive_symedia_bridge_api(config_obj: Optional[dict] = None) -> dict:
+    cfg = config_obj if isinstance(config_obj, dict) else load_config()
+    bridge = _symedia_bridge_client_config(cfg)
+    if not bridge.get("ready"):
+        return {
+            "success": False,
+            "status": "missing",
+            "code": "SYMEDIA_BRIDGE_NOT_CONFIGURED",
+            "message": "未配置 Symedia 桥接或外部授权网关",
+        }
+
+    using_relay = bool(bridge.get("relay_ready") and not bridge.get("direct_auth_ready"))
+    label = "外部 Symedia 授权网关" if using_relay else "Symedia 直连桥接"
+    details = [f"mode={'relay' if using_relay else 'direct'}"]
+
+    if using_relay:
+        status_resp = _hdhive_symedia_bridge_relay_client_request(
+            bridge.get("relay_base_url") or "",
+            bridge.get("relay_token") or "",
+            "GET",
+            "/status",
+            timeout=15,
+        )
+        if not (isinstance(status_resp, dict) and status_resp.get("success") is True):
+            msg = _symedia_bridge_response_message(status_resp, "授权网关状态检测失败")
+            code = str((status_resp or {}).get("code") or (status_resp or {}).get("status") or "SYMEDIA_RELAY_STATUS_FAILED")
+            return {
+                "success": False,
+                "status": "invalid",
+                "code": code,
+                "message": f"{label}不可用：{msg}",
+                "details": details,
+            }
+        details.append("relay_status:ok")
+        capabilities = status_resp.get("capabilities") if isinstance(status_resp.get("capabilities"), list) else []
+        if capabilities:
+            details.append("scope=" + ",".join([str(item) for item in capabilities if item]))
+    else:
+        token, login_error = _symedia_bridge_login(cfg, force=True, timeout=15)
+        if not token:
+            return {
+                "success": False,
+                "status": "invalid",
+                "code": "SYMEDIA_LOGIN_FAILED",
+                "message": f"{label}不可用：{login_error or '登录失败'}",
+                "details": details,
+            }
+        details.append("symedia_login:ok")
+
+    base_url = str((cfg or {}).get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    query_resp = _symedia_bridge_search_resources(
+        cfg,
+        "movie",
+        "550",
+        title="搏击俱乐部",
+        year="1999",
+        max_results=1,
+        base_url=base_url,
+    )
+    if isinstance(query_resp, dict) and query_resp.get("success") is True:
+        items = query_resp.get("data") if isinstance(query_resp.get("data"), list) else []
+        details.append(f"query:ok items={len(items)}")
+        if bridge.get("storage"):
+            details.append(f"storage={bridge.get('storage')}")
+        return {
+            "success": True,
+            "status": "ok",
+            "provider": "symedia_bridge",
+            "message": f"{label}可用，已成功调用桥接查询接口；可用于 API 查询/后续解析解锁",
+            "details": details,
+        }
+
+    msg = _symedia_bridge_response_message(query_resp, "桥接查询接口调用失败")
+    code = str((query_resp or {}).get("code") or (query_resp or {}).get("status") or "SYMEDIA_QUERY_FAILED")
+    return {
+        "success": False,
+        "status": "invalid",
+        "code": code,
+        "message": f"{label}不可用：{msg}",
+        "details": details,
+    }
+
+
+def _symedia_bridge_normalize_api_path(raw_path: str) -> str:
+    text = str(raw_path or "").strip()
+    if not text:
+        return ""
+    if text.startswith(("http://", "https://")):
+        try:
+            text = urlsplit(text).path or ""
+        except Exception:
+            text = ""
+    if text.startswith("/api/v1/"):
+        text = text[len("/api/v1"):]
+    elif text == "/api/v1":
+        text = ""
+    return "/" + text.lstrip("/") if text else ""
+
+
+def _symedia_bridge_share_resolve_paths(bridge: dict) -> list:
+    configured = _symedia_bridge_normalize_api_path((bridge or {}).get("share_resolve_path") or "")
+    paths = [
+        configured,
+        "/check/resource",
+        "/discover/hdhive/share/resolve",
+        "/discover/share/resolve",
+        "/plugin/hdhive/share/resolve",
+        "/plugin/hdhive/resolve",
+    ]
+    result = []
+    for path in paths:
+        if path and path not in result:
+            result.append(path)
+    return result
+
+
+def _symedia_bridge_extract_115_share_url(node) -> str:
+    preferred_keys = (
+        "full_url",
+        "share_url",
+        "shareUrl",
+        "share_link",
+        "shareLink",
+        "cloud_link",
+        "cloudLink",
+        "base_link",
+        "baseLink",
+        "url",
+        "link",
+    )
+    found = []
+
+    def _maybe_add(value):
+        text = str(value or "").strip()
+        if text and _is_115_url(text) and text not in found:
+            found.append(text)
+
+    def _walk(value):
+        if len(found) >= 5:
+            return
+        if isinstance(value, dict):
+            for key in preferred_keys:
+                if key in value:
+                    _maybe_add(value.get(key))
+            for child in value.values():
+                _walk(child)
+                if found:
+                    return
+        elif isinstance(value, (list, tuple, set)):
+            for child in value:
+                _walk(child)
+                if found:
+                    return
+        elif isinstance(value, str):
+            _maybe_add(value)
+
+    _walk(node)
+    return found[0] if found else ""
+
+
+def _symedia_bridge_response_message(resp: dict, fallback: str = "") -> str:
+    if not isinstance(resp, dict):
+        return fallback
+    for key in ("message", "detail", "error", "description"):
+        value = resp.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    data = resp.get("data")
+    if isinstance(data, dict):
+        for key in ("message", "detail", "error", "description"):
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return fallback
+
+
+def _symedia_bridge_resolve_115_share_url(real_url: str, payload: dict) -> tuple[bool, str]:
+    bridge = _symedia_bridge_client_config(payload)
+    if not bridge.get("auth_ready"):
+        return False, "symedia_share_resolve_not_configured"
+    target_url = str(real_url or "").strip()
+    if _is_115_url(target_url):
+        return True, target_url
+    if not _is_hdhive_resource_url(target_url):
+        return False, "not_hdhive_resource_url"
+    storage = _symedia_bridge_storage_from_url(target_url) or bridge.get("storage") or ""
+    if storage != "115":
+        return False, "not_115_url"
+
+    slug = _normalize_hdhive_test_slug(target_url)
+    body = {
+        "url": target_url,
+        "resource_url": target_url,
+        "share_url": target_url,
+        "source_type": "hdhive",
+        "cloud_type": bridge.get("cloud_type") or "channel_115",
+        "target": "hdhive",
+    }
+    if slug:
+        body["slug"] = slug
+
+    tried = []
+    last_message = ""
+    for path in _symedia_bridge_share_resolve_paths(bridge):
+        tried.append(path)
+        resp = _symedia_bridge_request(
+            bridge,
+            "POST",
+            path,
+            json_body=body,
+            timeout=20,
+        )
+        if not isinstance(resp, dict):
+            last_message = "响应不是 JSON"
+            continue
+        status_value = str(resp.get("status") or resp.get("status_code") or resp.get("code") or "").strip()
+        if status_value in ("404", "405"):
+            continue
+        share_url = _symedia_bridge_extract_115_share_url(resp)
+        if share_url:
+            return True, share_url
+        last_message = _symedia_bridge_response_message(resp, status_value or "未返回 115 分享链接")
+        if resp.get("success") is False:
+            continue
+
+    configured = bool(bridge.get("share_resolve_path"))
+    if configured and last_message:
+        return False, f"symedia_share_resolve_failed:{last_message}"
+    suffix = f" 已尝试: {', '.join(tried)}" if tried else ""
+    return False, f"symedia_share_resolve_unavailable:Symedia 未提供 115 分享链接解析接口，无法用本项目 115 转存。{suffix}".strip()
+
+
+def _symedia_bridge_resolve_115_share_response(real_url: str, payload: dict) -> dict:
+    ok, note = _symedia_bridge_resolve_115_share_url(real_url, payload)
+    clean_slug = _normalize_hdhive_test_slug(real_url)
+    if ok:
+        return {
+            "success": True,
+            "message": "Symedia 桥接解析成功",
+            "data": {
+                "full_url": note,
+                "url": note,
+                "slug": clean_slug,
+            },
+        }
+    code = "SYMEDIA_SHARE_RESOLVE_FAILED"
+    if str(note or "").startswith("symedia_share_resolve_unavailable:"):
+        code = "SYMEDIA_SHARE_RESOLVE_UNAVAILABLE"
+    elif str(note or "") == "not_115_url":
+        code = "NOT_115_URL"
+    elif str(note or "") == "symedia_share_resolve_not_configured":
+        code = "SYMEDIA_BRIDGE_NOT_CONFIGURED"
+    return {
+        "success": False,
+        "code": code,
+        "message": str(note or "Symedia 桥接解析失败").strip(),
+    }
+
+
+def _hdhive_resolve_115_via_configured_open_api(
+    config_obj: dict,
+    target_url: str = "",
+    *,
+    slug: str = "",
+    local_rate_limit_per_minute: Optional[int] = None,
+) -> dict:
+    cfg = config_obj if isinstance(config_obj, dict) else {}
+    clean_slug = _normalize_hdhive_test_slug(slug or target_url)
+    base_url = str((cfg or {}).get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+    if not clean_slug:
+        return {"success": False, "code": "400", "message": "HDHive OpenAPI 解析参数无效，缺少资源 slug", "local_validation": True}
+
+    relay = _hdhive_open_api_relay_client_config(cfg)
+    open_api_key = str((cfg or {}).get("hdhive_open_api_key") or "").strip()
+    access_token, refresh_token = _get_hdhive_open_api_tokens(cfg)
+    try:
+        if relay.get("ready"):
+            resp = _hdhive_open_api_relay_unlock(
+                relay.get("base_url") or "",
+                relay.get("token") or "",
+                clean_slug,
+            )
+            source_label = "HDHive OpenAPI 中转"
+        elif open_api_key and (access_token or refresh_token):
+            resp = _hdhive_open_api_unlock(
+                base_url,
+                open_api_key,
+                clean_slug,
+                local_rate_limit_per_minute=local_rate_limit_per_minute,
+                access_token=access_token,
+                refresh_token=refresh_token,
+            )
+            source_label = "HDHive OpenAPI OAuth"
+        else:
+            return {"success": False, "code": "OPENAPI_NOT_CONFIGURED", "message": "未配置 HDHive OpenAPI 中转或 OAuth Token"}
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"HDHive OpenAPI 解锁异常: {type(e).__name__}: {e}"}
+
+    if isinstance(resp, dict) and resp.get("success") is True:
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        full_url = _build_hdhive_full_url(data) or _symedia_bridge_extract_115_share_url(resp)
+        if full_url and _is_115_url(full_url):
+            result_data = dict(data)
+            result_data["full_url"] = full_url
+            result_data["url"] = full_url
+            result_data["slug"] = str(result_data.get("slug") or clean_slug).strip()
+            return {"success": True, "message": f"{source_label} 解锁成功", "data": result_data}
+        if full_url:
+            return {"success": False, "code": "NOT_115_URL", "message": f"{source_label} 返回的链接不是 115"}
+        return {"success": False, "code": "OPENAPI_NO_LINK", "message": f"{source_label} 已解锁但未返回可转存链接"}
+
+    resp = resp if isinstance(resp, dict) else {"success": False, "message": "HDHive OpenAPI 响应异常"}
+    result = dict(resp)
+    if not str(result.get("message") or "").strip():
+        result["message"] = "HDHive OpenAPI 解锁失败"
+    return result
+
+
+def _hdhive_transfer_note_allows_resolution_retry(note: str) -> bool:
+    text = str(note or "").strip()
+    if not text:
+        return False
+    if text == "not_115_url":
+        return True
+    retry_prefixes = (
+        "symedia_share_resolve_unavailable:",
+        "symedia_share_resolve_failed:",
+    )
+    return any(text.startswith(prefix) for prefix in retry_prefixes)
+
+
+def _symedia_bridge_transfer_url(real_url: str, payload: dict, *, return_link: bool = False):
+    def _ret(ok: bool, note: str, link: str = ""):
+        return (ok, note, link) if return_link else (ok, note)
+
+    bridge = _symedia_bridge_client_config(payload)
+    if not bridge.get("enabled"):
+        return _ret(False, "symedia_not_configured")
+    if not bridge.get("auth_ready"):
+        return _ret(False, "symedia_missing_config")
+    target_url = str(real_url or "").strip()
+    if not _is_hdhive_resource_url(target_url):
+        return _ret(False, "not_hdhive_resource_url")
+    storage = _symedia_bridge_storage_from_url(target_url) or bridge.get("storage") or ""
+    if storage != "115":
+        return _ret(False, "not_115_url")
+
+    if bridge.get("transfer_mode") == "local_115":
+        if not _get_115_cookie(payload) or not _get_115_target_cid(payload):
+            return _ret(False, "missing_115_config")
+        resolved_ok, resolved_note = _symedia_bridge_resolve_115_share_url(target_url, payload)
+        if not resolved_ok:
+            return _ret(False, resolved_note)
+        ok, note = _try_local_115_share_transfer(resolved_note, payload)
+        return _ret(ok, note, resolved_note)
+
+    if not bridge.get("parent_id"):
+        return _ret(False, "symedia_missing_parent_id")
+
+    resp = _symedia_bridge_request(
+        bridge,
+        "POST",
+        "/telegramsearch/transfer",
+        json_body={
+            "cloud_type": bridge.get("cloud_type") or "channel_115",
+            "parent_id": bridge.get("parent_id") or "",
+            "url": target_url,
+        },
+        timeout=35,
+    )
+    if not isinstance(resp, dict):
+        return _ret(False, "symedia_transfer_invalid_response", target_url)
+    success_value = resp.get("success")
+    code_value = str(resp.get("code") if resp.get("code") is not None else "").strip().lower()
+    status_value = str(resp.get("status") or "").strip().lower()
+    if success_value is True or code_value in ("0", "ok", "success") or status_value in ("success", "ok"):
+        return _ret(True, "transfer_ok", target_url)
+    msg = str(resp.get("message") or resp.get("detail") or resp.get("error") or "").strip()
+    if not msg and isinstance(resp.get("data"), dict):
+        msg = str(resp.get("data", {}).get("message") or resp.get("data", {}).get("detail") or "").strip()
+    return _ret(False, f"symedia_transfer_failed:{msg or code_value or status_value or 'unknown'}", target_url)
+
+
+def _hdhive_open_api_relay_extract_token() -> str:
+    auth_header = str(request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    header_token = str(request.headers.get("X-Relay-Token") or "").strip()
+    if header_token:
+        return header_token
+    return str(request.args.get("token") or "").strip()
+
+
+def _hdhive_open_api_relay_find_client(token: str, *, update_last_used: bool = True) -> tuple[str, Optional[dict]]:
+    token_text = str(token or "").strip()
+    if not token_text:
+        return "", None
+    token_hash = _hdhive_open_api_relay_token_hash(token_text)
+    with _HDHIVE_OPEN_API_RELAY_LOCK:
+        data = _load_hdhive_open_api_relay_state()
+        found = None
+        for client in data.get("clients") or []:
+            stored_hash = str(client.get("token_hash") or "").strip()
+            if stored_hash and secrets.compare_digest(stored_hash, token_hash) and not bool(client.get("revoked")):
+                found = copy.deepcopy(client)
+                if update_last_used:
+                    client["last_used_at"] = _hdhive_open_api_relay_time_label()
+                    _save_hdhive_open_api_relay_state(data)
+                break
+    return token_hash, found
+
+
+def _hdhive_open_api_relay_update_client_tokens(token_hash: str, access_token: str, refresh_token: str) -> None:
+    token_hash = str(token_hash or "").strip()
+    if not token_hash or (not access_token and not refresh_token):
+        return
+    with _HDHIVE_OPEN_API_RELAY_LOCK:
+        data = _load_hdhive_open_api_relay_state()
+        changed = False
+        for client in data.get("clients") or []:
+            if str(client.get("token_hash") or "").strip() != token_hash:
+                continue
+            if access_token:
+                client["access_token"] = str(access_token or "").strip()
+                changed = True
+            if refresh_token:
+                client["refresh_token"] = str(refresh_token or "").strip()
+                changed = True
+            if changed:
+                client["last_refresh_at"] = _hdhive_open_api_relay_time_label()
+            break
+        if changed:
+            _save_hdhive_open_api_relay_state(data)
+            _clear_hdhive_open_api_relay_status_cache(token_hash)
+
+
+def _hdhive_open_api_relay_mark_client_revoked(token_hash: str) -> bool:
+    token_hash = str(token_hash or "").strip()
+    if not token_hash:
+        return False
+    with _HDHIVE_OPEN_API_RELAY_LOCK:
+        data = _load_hdhive_open_api_relay_state()
+        changed = False
+        for client in data.get("clients") or []:
+            if str(client.get("token_hash") or "").strip() != token_hash:
+                continue
+            client["revoked"] = True
+            changed = True
+            break
+        if changed:
+            _save_hdhive_open_api_relay_state(data)
+            _clear_hdhive_open_api_relay_status_cache(token_hash)
+        return changed
+
+
+def _hdhive_open_api_relay_has_scope(client: dict, required_scope: str) -> bool:
+    required = str(required_scope or "").strip().lower()
+    if not required:
+        return True
+    scopes = set(re.split(r"[\s,;，；]+", str((client or {}).get("scope") or "")))
+    return required in scopes
+
+
+def _hdhive_open_api_relay_status_code(resp: dict) -> int:
+    if not isinstance(resp, dict):
+        return 502
+    try:
+        status = int(resp.get("status") or 0)
+    except Exception:
+        status = 0
+    if 400 <= status <= 599:
+        return status
+    code = str(resp.get("code") or "").upper()
+    if code in ("401", "MISSING_API_KEY", "INVALID_API_KEY", "OPENAPI_REAUTH_REQUIRED", "OPENAPI_REFRESH_REQUIRED"):
+        return 401
+    if code in ("403", "INSUFFICIENT_SCOPE", "OPENAPI_SCOPE_REQUIRED"):
+        return 403
+    if code in ("400", "OPENAPI_RELAY_CONFIG_ERROR", "OPENAPI_RELAY_OAUTH_ERROR"):
+        return 400
+    if code in ("404",):
+        return 404
+    if code in ("429",) or code in _HDHIVE_OPEN_API_RATE_LIMIT_CODES:
+        return 429
+    return 200 if resp.get("success") is True else 502
+
+
+def _normalize_hdhive_open_api_relay_base_url(raw_base_url: str) -> str:
+    base = str(raw_base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    suffix = "/api/hdhive/relay"
+    if base.endswith(suffix):
+        return base
+    return base + suffix
+
+
+def _hdhive_open_api_relay_client_request(
+    relay_base_url: str,
+    relay_token: str,
+    method: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    timeout: int = 20,
+) -> dict:
+    base = _normalize_hdhive_open_api_relay_base_url(relay_base_url)
+    token = str(relay_token or "").strip()
+    if not base or not token:
+        return {"success": False, "code": "OPENAPI_RELAY_NOT_CONFIGURED", "message": "Open API 中转站地址或 Token 缺失"}
+    route_path = "/" + str(path or "").lstrip("/")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    method_upper = str(method or "GET").upper()
+    if method_upper in ("POST", "PATCH"):
+        headers["Content-Type"] = "application/json"
+    try:
+        resp = _requests_request(
+            method_upper,
+            f"{base}{route_path}",
+            headers=headers,
+            json=json_body,
+            timeout=timeout,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        if status_code >= 400 and "status" not in data:
+            data = dict(data)
+            data["status"] = status_code
+        return data
+    try:
+        raw_text = (resp.text or "").strip()
+    except Exception:
+        raw_text = ""
+    compact_text = re.sub(r"\s+", " ", raw_text)[:240] or "Invalid JSON response"
+    return {"success": False, "code": str(status_code), "message": compact_text}
+
+
+def _hdhive_open_api_relay_resources(
+    relay_base_url: str,
+    relay_token: str,
+    media_type: str,
+    tmdb_id: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    normalized_media_type, normalized_tmdb_id = _normalize_hdhive_open_api_resource_query(media_type, tmdb_id)
+    if normalized_media_type not in ("movie", "tv") or not re.fullmatch(r"\d+", normalized_tmdb_id or ""):
+        return {
+            "success": False,
+            "code": "400",
+            "message": "Open API 中转资源查询参数无效，已跳过请求",
+            "local_validation": True,
+        }
+    return _hdhive_open_api_relay_client_request(
+        relay_base_url,
+        relay_token,
+        "GET",
+        f"/resources/{quote(normalized_media_type, safe='')}/{quote(normalized_tmdb_id, safe='')}",
+        timeout=timeout,
+    )
+
+
+def _hdhive_open_api_relay_unlock(
+    relay_base_url: str,
+    relay_token: str,
+    slug: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    clean_slug = _normalize_hdhive_test_slug(slug)
+    if not clean_slug:
+        return {"success": False, "code": "400", "message": "Open API 中转解锁参数无效，缺少资源 slug", "local_validation": True}
+    return _hdhive_open_api_relay_client_request(
+        relay_base_url,
+        relay_token,
+        "POST",
+        "/unlock",
+        json_body={"slug": clean_slug},
+        timeout=timeout,
+    )
+
+
+def _hdhive_open_api_relay_check_resource(
+    relay_base_url: str,
+    relay_token: str,
+    resource_url: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    target_url = str(resource_url or "").strip()
+    if not target_url:
+        return {"success": False, "code": "400", "message": "Open API 中转资源解析参数无效，缺少资源链接", "local_validation": True}
+    return _hdhive_open_api_relay_client_request(
+        relay_base_url,
+        relay_token,
+        "POST",
+        "/check/resource",
+        json_body={"url": target_url},
+        timeout=timeout,
+    )
+
+
+def _hdhive_open_api_relay_status(
+    relay_base_url: str,
+    relay_token: str,
+    *,
+    timeout: int = 20,
+) -> dict:
+    return _hdhive_open_api_relay_client_request(
+        relay_base_url,
+        relay_token,
+        "GET",
+        "/status",
+        timeout=timeout,
+    )
+
+
+def _get_hdhive_open_api_relay_stats() -> dict:
+    with _HDHIVE_OPEN_API_RELAY_LOCK:
+        data = _load_hdhive_open_api_relay_state()
+    clients = data.get("clients") if isinstance(data.get("clients"), list) else []
+    active_clients = [client for client in clients if not bool(client.get("revoked"))]
+    return {
+        "pending_count": len(data.get("pending") or {}),
+        "client_count": len(active_clients),
+        "revoked_count": len(clients) - len(active_clients),
+        "recent_clients": copy.deepcopy(active_clients[-5:][::-1]),
+    }
+
+
+def _hdhive_open_api_relay_auth_context(required_scope: str = "") -> tuple[dict, str, dict, Optional[tuple]]:
+    config = load_config()
+    if not _hdhive_open_api_relay_server_enabled(config):
+        return config, "", {}, (jsonify({"success": False, "code": "RELAY_DISABLED", "message": "Open API 中转站未启用"}), 404)
+    token = _hdhive_open_api_relay_extract_token()
+    if not token:
+        return config, "", {}, (jsonify({"success": False, "code": "RELAY_TOKEN_MISSING", "message": "缺少中转 Token"}), 401)
+    token_hash, client = _hdhive_open_api_relay_find_client(token)
+    if not client:
+        return config, token_hash, {}, (jsonify({"success": False, "code": "RELAY_TOKEN_INVALID", "message": "中转 Token 无效或已撤销"}), 401)
+    if required_scope and not _hdhive_open_api_relay_has_scope(client, required_scope):
+        return config, token_hash, client, (jsonify({"success": False, "code": "RELAY_SCOPE_DENIED", "message": f"中转 Token 未授权 {required_scope} 权限"}), 403)
+    return config, token_hash, client, None
+
+
+def _hdhive_open_api_relay_html(title: str, lines: list, *, status_code: int = 200) -> tuple[str, int]:
+    escaped_title = html.escape(str(title or "HDHive Open API 中转站"))
+    body = "\n".join(f"<p>{html.escape(str(line or ''))}</p>" for line in (lines or []) if str(line or "").strip())
+    page = f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{escaped_title}</title>
+  <style>
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 32px; line-height: 1.7; color: #1f2937; }}
+    code {{ display: inline-block; max-width: 100%; overflow-wrap: anywhere; background: #f3f4f6; padding: 2px 6px; border-radius: 6px; }}
+    .box {{ max-width: 760px; }}
+  </style>
+</head>
+<body>
+  <main class="box">
+    <h1>{escaped_title}</h1>
+    {body}
+  </main>
+</body>
+</html>"""
+    return page, status_code
+
+
+@app.route("/api/hdhive/relay/oauth/start", methods=["GET"], strict_slashes=False)
+def api_hdhive_open_api_relay_oauth_start():
+    config = load_config()
+    if not _hdhive_open_api_relay_server_enabled(config):
+        return jsonify({"success": False, "message": "Open API 中转站未启用"}), 404
+
+    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    client_id = str(config.get("hdhive_open_api_client_id") or "").strip()
+    if not api_key or not client_id:
+        return jsonify({"success": False, "message": "请先配置 HDHive Open API 应用 Secret 与 Client ID"}), 400
+
+    invite_key = str(config.get("hdhive_open_api_relay_invite_key") or "").strip()
+    if invite_key:
+        provided_key = str(request.args.get("invite_key") or request.args.get("key") or request.headers.get("X-Relay-Invite-Key") or "").strip()
+        if not provided_key or not secrets.compare_digest(provided_key, invite_key):
+            return jsonify({"success": False, "message": "中转站授权入口口令错误"}), 403
+
+    redirect_uri = _hdhive_open_api_relay_callback_url(config)
+    if not redirect_uri:
+        return jsonify({"success": False, "message": "无法生成中转站回调地址，请配置公开访问地址"}), 400
+
+    state = secrets.token_urlsafe(32)
+    scope = _normalize_hdhive_open_api_relay_scope(request.args.get("scope") or "query unlock")
+    label = re.sub(r"\s+", " ", str(request.args.get("label") or request.args.get("name") or "").strip())[:120] or "未命名客户端"
+    now_ts = time.time()
+    pending_entry = {
+        "label": label,
+        "scope": scope,
+        "redirect_uri": redirect_uri,
+        "created_at": _hdhive_open_api_relay_time_label(now_ts),
+        "created_at_ts": now_ts,
+    }
+    with _HDHIVE_OPEN_API_RELAY_LOCK:
+        data = _load_hdhive_open_api_relay_state()
+        pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
+        pending[state] = pending_entry
+        data["pending"] = pending
+        _save_hdhive_open_api_relay_state(data)
+
+    auth_query = {
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": scope,
+        "state": state,
+    }
+    return redirect(f"{base_url}/openapi/authorize?{urlencode(auth_query)}")
+
+
+@app.route("/api/hdhive/relay/oauth/callback", methods=["GET"], strict_slashes=False)
+def api_hdhive_open_api_relay_oauth_callback():
+    config = load_config()
+    if not _hdhive_open_api_relay_server_enabled(config):
+        return _hdhive_open_api_relay_html("授权失败", ["Open API 中转站未启用。"], status_code=404)
+
+    oauth_error = str(request.args.get("error") or "").strip()
+    if oauth_error:
+        desc = str(request.args.get("error_description") or request.args.get("message") or "").strip()
+        return _hdhive_open_api_relay_html("授权失败", [oauth_error, desc], status_code=400)
+
+    state = str(request.args.get("state") or "").strip()
+    code = str(request.args.get("code") or "").strip()
+    if not state or not code:
+        return _hdhive_open_api_relay_html("授权失败", ["缺少授权 state 或 code。"], status_code=400)
+
+    with _HDHIVE_OPEN_API_RELAY_LOCK:
+        data = _load_hdhive_open_api_relay_state()
+        pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
+        pending_entry = copy.deepcopy(pending.get(state) or {})
+    if not pending_entry:
+        return _hdhive_open_api_relay_html("授权失败", ["授权 state 无效或已过期，请重新发起授权。"], status_code=400)
+
+    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    token_resp = _hdhive_open_api_exchange_authorization_code(
+        base_url,
+        api_key,
+        code,
+        str(pending_entry.get("redirect_uri") or ""),
+    )
+    if not isinstance(token_resp, dict) or token_resp.get("success") is not True:
+        msg = str((token_resp or {}).get("description") or (token_resp or {}).get("message") or "换取 Token 失败").strip()
+        return _hdhive_open_api_relay_html("授权失败", [msg], status_code=_hdhive_open_api_relay_status_code(token_resp if isinstance(token_resp, dict) else {}))
+
+    access_token, refresh_token = _extract_hdhive_open_api_token_pair(token_resp)
+    if not access_token:
+        return _hdhive_open_api_relay_html("授权失败", ["影巢未返回 Access Token。"], status_code=502)
+    token_data = token_resp.get("data") if isinstance(token_resp.get("data"), dict) else {}
+    relay_token = "htr_" + secrets.token_urlsafe(32)
+    token_hash = _hdhive_open_api_relay_token_hash(relay_token)
+    now_ts = time.time()
+    scope = _normalize_hdhive_open_api_relay_scope(token_data.get("scope") or pending_entry.get("scope") or "query unlock")
+    client_entry = {
+        "token_hash": token_hash,
+        "label": str(pending_entry.get("label") or "未命名客户端").strip() or "未命名客户端",
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "scope": scope,
+        "created_at": _hdhive_open_api_relay_time_label(now_ts),
+        "created_at_ts": now_ts,
+        "last_used_at": "",
+        "last_refresh_at": "",
+        "revoked": False,
+    }
+    with _HDHIVE_OPEN_API_RELAY_LOCK:
+        data = _load_hdhive_open_api_relay_state()
+        pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
+        pending.pop(state, None)
+        clients = data.get("clients") if isinstance(data.get("clients"), list) else []
+        clients.append(client_entry)
+        data["pending"] = pending
+        data["clients"] = clients
+        _save_hdhive_open_api_relay_state(data)
+
+    relay_base = _normalize_hdhive_open_api_relay_base_url(_hdhive_open_api_relay_public_base_url(config))
+    return _hdhive_open_api_relay_html("授权成功", [
+        "请保存下面的中转站地址和 Token。Token 只显示这一次，后续无法从页面取回。",
+        f"中转站地址: {relay_base}",
+        f"Relay Token: {relay_token}",
+        f"授权范围: {scope}",
+    ])
+
+
+@app.route("/api/hdhive/relay/status", methods=["GET"], strict_slashes=False)
+def api_hdhive_open_api_relay_status():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_open_api_relay_auth_context("query")
+    if err:
+        _log_relay_bridge_call("openapi", "status", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    force_refresh = str(request.args.get("force") or "").strip().lower() in {"1", "true", "yes", "on"}
+    status_interval = _hdhive_open_api_relay_status_interval_minutes(config)
+    cache_key = _hdhive_open_api_relay_status_cache_key(token_hash, base_url, api_key)
+    resp = None if force_refresh else _get_hdhive_open_api_relay_cached_status(cache_key, status_interval)
+    if not isinstance(resp, dict):
+        resp = _hdhive_open_api_request(
+            "GET",
+            f"{base_url}/api/open/me",
+            api_key,
+            access_token=str(client.get("access_token") or ""),
+            refresh_token=str(client.get("refresh_token") or ""),
+            token_updater=lambda access, refresh: _hdhive_open_api_relay_update_client_tokens(token_hash, access, refresh),
+        )
+        _set_hdhive_open_api_relay_cached_status(cache_key, resp)
+    resp = resp if isinstance(resp, dict) else {"success": False, "message": "Open API 中转状态响应异常"}
+    if resp.get("success") is True:
+        resp = dict(resp)
+        resp["relay"] = {
+            "label": client.get("label") or "",
+            "scope": client.get("scope") or "",
+            "created_at": client.get("created_at") or "",
+            "last_used_at": client.get("last_used_at") or "",
+            "status_interval_minutes": status_interval,
+        }
+    status_code = _hdhive_open_api_relay_status_code(resp)
+    _log_relay_bridge_call(
+        "openapi",
+        "status",
+        start_ts,
+        status_code,
+        success=_relay_bridge_payload_success(resp),
+        token_hash=token_hash,
+        client=client,
+        message="状态探活",
+        cached="1" if resp.get("cached") else "0",
+        interval_minutes=status_interval,
+    )
+    return jsonify(resp), status_code
+
+
+@app.route("/api/hdhive/relay/check/resource", methods=["POST"], strict_slashes=False)
+def api_hdhive_open_api_relay_check_resource():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_open_api_relay_auth_context("query")
+    if err:
+        _log_relay_bridge_call("openapi", "check_resource", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    body = request.get_json(silent=True) if request.is_json else request.form
+    target_url = str((body or {}).get("url") or (body or {}).get("resource_url") or "").strip()
+    if not target_url:
+        _log_relay_bridge_call("openapi", "check_resource", start_ts, 400, success=False, token_hash=token_hash, client=client, message="参数缺失")
+        return jsonify({"success": False, "code": "400", "message": "缺少资源链接"}), 400
+    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    resp = _hdhive_open_api_check_resource(
+        base_url,
+        api_key,
+        target_url,
+        access_token=str(client.get("access_token") or ""),
+        refresh_token=str(client.get("refresh_token") or ""),
+        token_updater=lambda access, refresh: _hdhive_open_api_relay_update_client_tokens(token_hash, access, refresh),
+    )
+    resp = resp if isinstance(resp, dict) else {"success": False, "message": "Open API 中转资源解析响应异常"}
+    status_code = _hdhive_open_api_relay_status_code(resp)
+    _log_relay_bridge_call(
+        "openapi",
+        "check_resource",
+        start_ts,
+        status_code,
+        success=_relay_bridge_payload_success(resp),
+        token_hash=token_hash,
+        client=client,
+        message="资源解析",
+        has_url="1" if target_url else "0",
+    )
+    return jsonify(resp), status_code
+
+
+@app.route("/api/hdhive/relay/resources/<media_type>/<tmdb_id>", methods=["GET"], strict_slashes=False)
+def api_hdhive_open_api_relay_resources(media_type: str, tmdb_id: str):
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_open_api_relay_auth_context("query")
+    if err:
+        _log_relay_bridge_call("openapi", "resources", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败", media_type=media_type, tmdb_id=tmdb_id)
+        return err
+    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    resp = _hdhive_open_api_resources(
+        base_url,
+        api_key,
+        media_type,
+        tmdb_id,
+        access_token=str(client.get("access_token") or ""),
+        refresh_token=str(client.get("refresh_token") or ""),
+        token_updater=lambda access, refresh: _hdhive_open_api_relay_update_client_tokens(token_hash, access, refresh),
+    )
+    resp = resp if isinstance(resp, dict) else {"success": False, "message": "Open API 中转资源响应异常"}
+    status_code = _hdhive_open_api_relay_status_code(resp)
+    data = resp.get("data") if isinstance(resp.get("data"), list) else []
+    _log_relay_bridge_call(
+        "openapi",
+        "resources",
+        start_ts,
+        status_code,
+        success=_relay_bridge_payload_success(resp),
+        token_hash=token_hash,
+        client=client,
+        message="资源查询",
+        media_type=media_type,
+        tmdb_id=tmdb_id,
+        items=len(data) if isinstance(data, list) else "",
+    )
+    return jsonify(resp), status_code
+
+
+@app.route("/api/hdhive/relay/unlock", methods=["POST"], strict_slashes=False)
+def api_hdhive_open_api_relay_unlock():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_open_api_relay_auth_context("unlock")
+    if err:
+        _log_relay_bridge_call("openapi", "unlock", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    body = request.get_json(silent=True) if request.is_json else request.form
+    slug = _normalize_hdhive_test_slug(str((body or {}).get("slug") or "").strip())
+    if not slug:
+        _log_relay_bridge_call("openapi", "unlock", start_ts, 400, success=False, token_hash=token_hash, client=client, message="参数缺失")
+        return jsonify({"success": False, "code": "400", "message": "缺少资源 slug"}), 400
+    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    resp = _hdhive_open_api_unlock(
+        base_url,
+        api_key,
+        slug,
+        access_token=str(client.get("access_token") or ""),
+        refresh_token=str(client.get("refresh_token") or ""),
+        token_updater=lambda access, refresh: _hdhive_open_api_relay_update_client_tokens(token_hash, access, refresh),
+    )
+    resp = resp if isinstance(resp, dict) else {"success": False, "message": "Open API 中转解锁响应异常"}
+    status_code = _hdhive_open_api_relay_status_code(resp)
+    _log_relay_bridge_call(
+        "openapi",
+        "unlock",
+        start_ts,
+        status_code,
+        success=_relay_bridge_payload_success(resp),
+        token_hash=token_hash,
+        client=client,
+        message="资源解锁",
+        slug=slug,
+    )
+    return jsonify(resp), status_code
+
+
+@app.route("/api/hdhive/relay/revoke", methods=["POST"], strict_slashes=False)
+def api_hdhive_open_api_relay_revoke():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_open_api_relay_auth_context()
+    if err:
+        _log_relay_bridge_call("openapi", "revoke", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    refresh_token = str(client.get("refresh_token") or "").strip()
+    revoke_resp = {}
+    if refresh_token:
+        revoke_resp = _hdhive_open_api_revoke_refresh_token(base_url, api_key, refresh_token)
+    _hdhive_open_api_relay_mark_client_revoked(token_hash)
+    _log_relay_bridge_call("openapi", "revoke", start_ts, 200, success=True, token_hash=token_hash, client=client, message="Token 撤销")
+    return jsonify({
+        "success": True,
+        "message": "中转 Token 已撤销",
+        "upstream": revoke_resp if isinstance(revoke_resp, dict) else {},
+    })
+
+
+def _hdhive_symedia_bridge_relay_status_code(resp: dict) -> int:
+    if not isinstance(resp, dict):
+        return 502
+    try:
+        status = int(resp.get("status") or 0)
+    except Exception:
+        status = 0
+    if 400 <= status <= 599:
+        return status
+    code = str(resp.get("code") or "").upper()
+    if code in ("401", "SYMEDIA_RELAY_TOKEN_MISSING", "SYMEDIA_RELAY_TOKEN_INVALID"):
+        return 401
+    if code in ("403", "SYMEDIA_RELAY_SCOPE_DENIED"):
+        return 403
+    if code in ("400", "SYMEDIA_RELAY_CONFIG_ERROR"):
+        return 400
+    if code in ("404",):
+        return 404
+    if code in ("429", "RATE_LIMIT_EXCEEDED"):
+        return 429
+    return 200 if resp.get("success") is True else 502
+
+
+def _hdhive_symedia_bridge_relay_auth_context(required_scope: str = "") -> tuple[dict, str, dict, Optional[tuple]]:
+    config = load_config()
+    if not _hdhive_symedia_bridge_relay_server_enabled(config):
+        return config, "", {}, (jsonify({"success": False, "code": "SYMEDIA_RELAY_DISABLED", "message": "Symedia 授权网关未启用"}), 404)
+    token = _hdhive_symedia_bridge_relay_extract_token()
+    if not token:
+        return config, "", {}, (jsonify({"success": False, "code": "SYMEDIA_RELAY_TOKEN_MISSING", "message": "缺少 Symedia 授权网关 Token"}), 401)
+    token_hash, client = _hdhive_symedia_bridge_relay_find_client(token)
+    if not client:
+        return config, token_hash, {}, (jsonify({"success": False, "code": "SYMEDIA_RELAY_TOKEN_INVALID", "message": "Symedia 授权网关 Token 无效或已撤销"}), 401)
+    if required_scope and not _hdhive_symedia_bridge_relay_has_scope(client, required_scope):
+        return config, token_hash, client, (jsonify({
+            "success": False,
+            "code": "SYMEDIA_RELAY_SCOPE_DENIED",
+            "message": f"Symedia 授权网关 Token 未授权 {required_scope} 权限",
+        }), 403)
+    return config, token_hash, client, None
+
+
+@app.route("/api/hdhive/symedia-relay/tokens", methods=["POST"], strict_slashes=False)
+def api_hdhive_symedia_bridge_relay_create_token():
+    if not session.get("logged_in"):
+        return jsonify({"success": False, "code": "AUTH_REQUIRED", "message": "请先登录后台"}), 401
+    config = load_config()
+    if not _hdhive_symedia_bridge_relay_server_enabled(config):
+        return jsonify({"success": False, "code": "SYMEDIA_RELAY_DISABLED", "message": "Symedia 授权网关未启用"}), 404
+    bridge = _symedia_bridge_client_config(config)
+    if not bridge.get("direct_auth_ready"):
+        return jsonify({"success": False, "code": "SYMEDIA_RELAY_CONFIG_ERROR", "message": "请先配置本机 Symedia 地址、账号和密码"}), 400
+    body = request.get_json(silent=True) if request.is_json else request.form
+    label = str((body or {}).get("label") or (body or {}).get("name") or "").strip()
+    scope = str((body or {}).get("scope") or "query resolve").strip()
+    client_entry = _create_hdhive_symedia_bridge_relay_client(label, scope)
+    relay_base = _normalize_hdhive_symedia_bridge_relay_base_url(_hdhive_symedia_bridge_relay_public_base_url(config))
+    return jsonify({
+        "success": True,
+        "message": "Symedia 授权网关 Token 已生成；Token 只返回这一次。",
+        "relay_base_url": relay_base,
+        "token": client_entry.get("token"),
+        "client": {k: v for k, v in client_entry.items() if k != "token"},
+    })
+
+
+@app.route("/api/hdhive/symedia-relay/tokens/revoke", methods=["POST"], strict_slashes=False)
+def api_hdhive_symedia_bridge_relay_admin_revoke_token():
+    if not session.get("logged_in"):
+        return jsonify({"success": False, "code": "AUTH_REQUIRED", "message": "请先登录后台"}), 401
+    body = request.get_json(silent=True) if request.is_json else request.form
+    token = str((body or {}).get("token") or "").strip()
+    token_hash = str((body or {}).get("token_hash") or "").strip()
+    if token and not token_hash:
+        token_hash = _hdhive_symedia_bridge_relay_token_hash(token)
+    if not token_hash:
+        return jsonify({"success": False, "code": "400", "message": "缺少 token 或 token_hash"}), 400
+    revoked = _hdhive_symedia_bridge_relay_mark_client_revoked(token_hash)
+    return jsonify({
+        "success": bool(revoked),
+        "message": "Symedia 授权网关 Token 已撤销" if revoked else "未找到可撤销的 Token",
+    }), 200 if revoked else 404
+
+
+@app.route("/api/hdhive/symedia-relay/status", methods=["GET"], strict_slashes=False)
+def api_hdhive_symedia_bridge_relay_status():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_symedia_bridge_relay_auth_context("query")
+    if err:
+        _log_relay_bridge_call("symedia", "status", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    bridge = _symedia_bridge_client_config(config)
+    if not bridge.get("direct_auth_ready"):
+        _log_relay_bridge_call("symedia", "status", start_ts, 400, success=False, token_hash=token_hash, client=client, message="网关配置缺失")
+        return jsonify({"success": False, "code": "SYMEDIA_RELAY_CONFIG_ERROR", "message": "网关未配置本机 Symedia 桥接凭证"}), 400
+    capabilities = ["query"]
+    if _hdhive_symedia_bridge_relay_has_scope(client, "resolve"):
+        capabilities.append("resolve")
+    if _hdhive_symedia_bridge_relay_has_scope(client, "transfer"):
+        capabilities.append("transfer")
+    resp = {
+        "success": True,
+        "message": "Symedia 授权网关可用",
+        "relay": {
+            "label": client.get("label") or "",
+            "scope": client.get("scope") or "",
+            "created_at": client.get("created_at") or "",
+            "last_used_at": client.get("last_used_at") or "",
+        },
+        "capabilities": capabilities,
+    }
+    _log_relay_bridge_call("symedia", "status", start_ts, 200, success=True, token_hash=token_hash, client=client, message="状态探活")
+    return jsonify(resp)
+
+
+@app.route("/api/hdhive/symedia-relay/discover/search_resources", methods=["POST"], strict_slashes=False)
+def api_hdhive_symedia_bridge_relay_search_resources():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_symedia_bridge_relay_auth_context("query")
+    if err:
+        _log_relay_bridge_call("symedia", "search", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    body = request.get_json(silent=True) if request.is_json else request.form
+    body = body if isinstance(body, dict) else {}
+    direct_payload = _build_hdhive_symedia_bridge_direct_payload(config)
+    if not _symedia_bridge_client_config(direct_payload).get("direct_auth_ready"):
+        _log_relay_bridge_call("symedia", "search", start_ts, 400, success=False, token_hash=token_hash, client=client, message="网关配置缺失")
+        return jsonify({"success": False, "code": "SYMEDIA_RELAY_CONFIG_ERROR", "message": "网关未配置本机 Symedia 桥接凭证"}), 400
+    resp = _symedia_bridge_search_resources(
+        direct_payload,
+        str(body.get("media_type") or body.get("type") or "").strip(),
+        str(body.get("tmdb_id") or body.get("tmdb") or "").strip(),
+        title=str(body.get("title") or "").strip(),
+        year=str(body.get("year") or "").strip(),
+        max_results=body.get("max_results") or 20,
+        base_url=str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com",
+    )
+    resp = resp if isinstance(resp, dict) else {"success": False, "message": "Symedia 授权网关资源响应异常"}
+    if resp.get("success") is True:
+        items = resp.get("data") if isinstance(resp.get("data"), list) else []
+        resp = dict(resp)
+        resp["hdhive"] = {"items": items, "message": resp.get("message") or ""}
+    status_code = _hdhive_symedia_bridge_relay_status_code(resp)
+    data = resp.get("data") if isinstance(resp.get("data"), list) else []
+    _log_relay_bridge_call(
+        "symedia",
+        "search",
+        start_ts,
+        status_code,
+        success=_relay_bridge_payload_success(resp),
+        token_hash=token_hash,
+        client=client,
+        message="资源搜索",
+        media_type=str(body.get("media_type") or body.get("type") or "").strip(),
+        tmdb_id=str(body.get("tmdb_id") or body.get("tmdb") or "").strip(),
+        title=str(body.get("title") or "").strip(),
+        items=len(data) if isinstance(data, list) else "",
+    )
+    return jsonify(resp), status_code
+
+
+@app.route("/api/hdhive/symedia-relay/discover/hdhive/share/resolve", methods=["POST"], strict_slashes=False)
+@app.route("/api/hdhive/symedia-relay/discover/share/resolve", methods=["POST"], strict_slashes=False)
+@app.route("/api/hdhive/symedia-relay/plugin/hdhive/share/resolve", methods=["POST"], strict_slashes=False)
+@app.route("/api/hdhive/symedia-relay/plugin/hdhive/resolve", methods=["POST"], strict_slashes=False)
+def api_hdhive_symedia_bridge_relay_share_resolve():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_symedia_bridge_relay_auth_context("resolve")
+    if err:
+        _log_relay_bridge_call("symedia", "resolve", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    body = request.get_json(silent=True) if request.is_json else request.form
+    body = body if isinstance(body, dict) else {}
+    target_url = str(
+        body.get("url")
+        or body.get("resource_url")
+        or body.get("share_url")
+        or body.get("link")
+        or ""
+    ).strip()
+    slug = _normalize_hdhive_test_slug(str(body.get("slug") or "").strip())
+    if not target_url and slug:
+        target_url = f"{str(config.get('hdhive_base_url') or 'https://hdhive.com').strip().rstrip('/')}/resource/115/{slug}"
+    if not slug:
+        slug = _normalize_hdhive_test_slug(target_url)
+    direct_payload = _build_hdhive_symedia_bridge_direct_payload(config)
+    ok, note = _symedia_bridge_resolve_115_share_url(target_url, direct_payload)
+    if ok:
+        _log_relay_bridge_call("symedia", "resolve", start_ts, 200, success=True, token_hash=token_hash, client=client, message="分享解析", slug=slug, has_url="1" if target_url else "0")
+        return jsonify({
+            "success": True,
+            "data": {"share_url": note, "url": note},
+            "share_url": note,
+            "url": note,
+        })
+    open_api_resp = _hdhive_resolve_115_via_configured_open_api(config, target_url, slug=slug)
+    if isinstance(open_api_resp, dict) and open_api_resp.get("success") is True:
+        data = open_api_resp.get("data") if isinstance(open_api_resp.get("data"), dict) else {}
+        share_url = _build_hdhive_full_url(data)
+        _log_relay_bridge_call("symedia", "resolve", start_ts, 200, success=True, token_hash=token_hash, client=client, message="OpenAPI 解析", slug=slug, has_url="1" if target_url else "0")
+        return jsonify({
+            "success": True,
+            "message": open_api_resp.get("message") or "OpenAPI 解析成功",
+            "data": {"share_url": share_url, "url": share_url, "full_url": share_url, "slug": slug or _normalize_hdhive_test_slug(target_url)},
+            "share_url": share_url,
+            "url": share_url,
+        })
+    open_api_msg = _symedia_bridge_response_message(open_api_resp, "")
+    combined_note = note
+    if open_api_msg:
+        combined_note = f"{combined_note}；OpenAPI fallback: {open_api_msg}" if combined_note else open_api_msg
+    _log_relay_bridge_call("symedia", "resolve", start_ts, 502, success=False, token_hash=token_hash, client=client, message="分享解析失败", slug=slug, has_url="1" if target_url else "0", err=combined_note)
+    return jsonify({"success": False, "code": "SYMEDIA_RELAY_RESOLVE_FAILED", "message": combined_note}), 502
+
+
+@app.route("/api/hdhive/symedia-relay/telegramsearch/transfer", methods=["POST"], strict_slashes=False)
+def api_hdhive_symedia_bridge_relay_transfer():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_symedia_bridge_relay_auth_context("transfer")
+    if err:
+        _log_relay_bridge_call("symedia", "transfer", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    body = request.get_json(silent=True) if request.is_json else request.form
+    body = dict(body) if isinstance(body, dict) else {}
+    direct_payload = _build_hdhive_symedia_bridge_direct_payload(config)
+    resp = _symedia_bridge_request(
+        direct_payload,
+        "POST",
+        "/telegramsearch/transfer",
+        json_body=body,
+        timeout=35,
+    )
+    resp = resp if isinstance(resp, dict) else {"success": False, "message": "Symedia 授权网关转存响应异常"}
+    status_code = _hdhive_symedia_bridge_relay_status_code(resp)
+    _log_relay_bridge_call(
+        "symedia",
+        "transfer",
+        start_ts,
+        status_code,
+        success=_relay_bridge_payload_success(resp),
+        token_hash=token_hash,
+        client=client,
+        message="转存请求",
+        title=str(body.get("title") or body.get("name") or "").strip(),
+        cloud_type=str(body.get("cloud_type") or body.get("cloudType") or "").strip(),
+    )
+    transfer_url = str(
+        body.get("url")
+        or body.get("resource_url")
+        or body.get("share_url")
+        or body.get("link")
+        or ""
+    ).strip()
+    _append_transfer_log_record(
+        status="success" if _relay_bridge_payload_success(resp) else "failed",
+        title=str(body.get("title") or body.get("name") or "").strip(),
+        content=str(body.get("title") or body.get("name") or transfer_url or "中转桥接转存").strip(),
+        link=transfer_url,
+        source="symedia_relay",
+        source_label="Symedia 中转桥接",
+        source_detail=str((client or {}).get("label") or "").strip(),
+        cloud=str(body.get("cloud_type") or body.get("cloudType") or "115").strip(),
+        target_cid=str(body.get("parent_id") or body.get("target_cid") or "").strip(),
+        message=str(resp.get("message") or resp.get("detail") or resp.get("error") or "").strip(),
+        duration_ms=int(max(0, (time.time() - start_ts) * 1000)),
+        extra={"status_code": status_code, "path": request.path},
+    )
+    return jsonify(resp), status_code
+
+
+@app.route("/api/hdhive/symedia-relay/revoke", methods=["POST"], strict_slashes=False)
+def api_hdhive_symedia_bridge_relay_revoke():
+    start_ts = time.time()
+    config, token_hash, client, err = _hdhive_symedia_bridge_relay_auth_context()
+    if err:
+        _log_relay_bridge_call("symedia", "revoke", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
+        return err
+    _hdhive_symedia_bridge_relay_mark_client_revoked(token_hash)
+    _log_relay_bridge_call("symedia", "revoke", start_ts, 200, success=True, token_hash=token_hash, client=client, message="Token 撤销")
+    return jsonify({"success": True, "message": "Symedia 授权网关 Token 已撤销"})
 
 
 def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
@@ -6236,6 +10582,8 @@ def _resource_source_label(item: dict) -> str:
         if source and source_norm not in {"pansou", "pan sou"}:
             return f"PanSou / {source}"
         return "PanSou"
+    if provider == "symedia" or source_marker == "symedia_hdhive" or bool(item.get("_symedia_bridge")):
+        return "影巢"
     if provider == "hdhive" or source_marker in {"hdhive", "hdhive_site", "tmdb", "keyword", "open_api"}:
         return "影巢"
     return source
@@ -6329,6 +10677,16 @@ def _build_hdhive_full_url(data: dict) -> str:
     full_url = data.get("full_url") or ""
     if isinstance(full_url, str) and full_url.startswith("http"):
         return full_url
+    resource_url = data.get("resource_url") or ""
+    if isinstance(resource_url, str) and resource_url.startswith("http"):
+        return resource_url
+    base_link = data.get("base_link") or data.get("baseLink") or ""
+    if isinstance(base_link, str) and base_link.startswith("http"):
+        access_code = data.get("access_code") or data.get("accessCode")
+        if isinstance(access_code, str) and access_code and access_code not in base_link:
+            sep = "&" if "?" in base_link else "?"
+            return f"{base_link}{sep}password={access_code}"
+        return base_link
     url = data.get("url") or ""
     if isinstance(url, str) and url.startswith("http"):
         access_code = data.get("access_code")
@@ -7467,6 +11825,7 @@ def _build_self_service_interactive_resources(
         item_provider = str(base_item.get("provider") or base_item.get("_provider") or "").strip().lower()
         item_source = str(base_item.get("_source") or "").strip().lower()
         is_pansou_item = item_provider == "pansou" or item_source == "pansou"
+        is_symedia_item = _resource_is_symedia_bridge_item(base_item)
         slug = str(base_item.get("slug") or "").strip()
         title = _resource_title(base_item)
         full_url_for_key = _build_hdhive_full_url(base_item)
@@ -7488,6 +11847,8 @@ def _build_self_service_interactive_resources(
                 url_storage_guess = "115"
             elif _is_123_url(full_url):
                 url_storage_guess = "123"
+            elif is_symedia_item and _is_hdhive_resource_url(full_url):
+                url_storage_guess = _symedia_bridge_storage_from_url(full_url)
 
         storage_guess = _resource_guess_storage_mode(merged)
         if not storage_guess and url_storage_guess:
@@ -7512,6 +11873,7 @@ def _build_self_service_interactive_resources(
         subtitle_text = _resource_display_text(merged.get("subtitle"))
         release_name = _resource_display_text(merged.get("release_name"))
         description = _resource_display_text(merged.get("description"), max_len=220)
+        hdhive_url = _resource_display_text(merged.get("hdhive_url"), max_len=220)
         note_text = _resource_collect_meta_text(
             merged,
             exact_keys=(
@@ -7545,6 +11907,7 @@ def _build_self_service_interactive_resources(
             f"副标题: {subtitle_text}" if subtitle_text else "",
             f"发布名: {release_name}" if release_name else "",
             f"链接: {full_url}" if full_url else "",
+            f"影巢: {hdhive_url}" if hdhive_url else "",
             f"Slug: {slug}" if slug else "",
         ], max_lines=14, max_line_len=420)
 
@@ -7566,6 +11929,7 @@ def _build_self_service_interactive_resources(
             "storage_guess_label": _storage_guess_label(storage_guess),
             "source_label": source_label,
             "full_url": full_url,
+            "hdhive_url": hdhive_url,
             "last_action_status": "",
             "last_action_note": "",
             "last_action_at": 0,
@@ -7672,10 +12036,12 @@ def _get_115_target_cid(data: Optional[dict]) -> str:
 
 
 def _build_115_transfer_payload(config: dict) -> dict:
-    return {
+    payload = {
         "115_cookie": _get_115_cookie(config),
         "115_target_cid": _get_115_target_cid(config),
     }
+    payload.update(_build_hdhive_symedia_bridge_payload(config))
+    return payload
 
 
 def _build_emby_gap_self_service_queries(title: str, year: str = "") -> tuple[str, str]:
@@ -7705,30 +12071,90 @@ def _get_self_service_runtime(config: dict) -> dict:
         tmdb_key = (config.get("drama_calendar", {}).get("tmdb_api_key") or "").strip()
     except Exception:
         tmdb_key = ""
+    hdhive_cookie = (config.get("hdhive_cookie") or "").strip()
+    hdhive_api_key = (config.get("hdhive_open_api_key") or "").strip()
+    hdhive_access_token, hdhive_refresh_token = _get_hdhive_open_api_tokens(config)
+    hdhive_relay = _hdhive_open_api_relay_client_config(config)
+    hdhive_symedia_bridge = _symedia_bridge_client_config(config)
+    use_open_api = _parse_config_bool(config.get("self_service_use_open_api"), default=False)
+    resource_provider = _normalize_self_service_resource_provider(config.get("self_service_resource_provider"))
+    pansou_enabled = _parse_config_bool(config.get("pansou_enabled"), default=False)
+    pansou_base_url = str(config.get("pansou_base_url") or "").strip().rstrip("/")
+    pansou_ready = bool(pansou_enabled and pansou_base_url)
+    hdhive_open_api_direct_ready = bool(hdhive_api_key and (hdhive_access_token or hdhive_refresh_token))
+    hdhive_open_api_ready = bool(
+        hdhive_open_api_direct_ready
+        or hdhive_relay.get("ready")
+        or hdhive_symedia_bridge.get("ready")
+    )
+    hdhive_ready = bool((use_open_api and hdhive_open_api_ready) or ((not use_open_api) and hdhive_cookie))
+    if resource_provider == "all" and not pansou_ready:
+        resource_provider = "hdhive"
+    elif resource_provider == "pansou" and not pansou_ready and hdhive_ready:
+        resource_provider = "hdhive"
     return {
         "enabled": bool(config.get("self_service_enabled", False)),
         "targets": targets,
         "notify_targets": notify_targets,
         "effective_targets": effective_targets,
         "max_results": max_results,
-        "hdhive_cookie": (config.get("hdhive_cookie") or "").strip(),
-        "hdhive_api_key": (config.get("hdhive_open_api_key") or "").strip(),
-        "use_open_api": bool(config.get("self_service_use_open_api", False)),
-        "resource_provider": _normalize_self_service_resource_provider(config.get("self_service_resource_provider")),
+        "hdhive_cookie": hdhive_cookie,
+        "hdhive_api_key": hdhive_api_key,
+        "hdhive_open_api_access_token": hdhive_access_token,
+        "hdhive_open_api_refresh_token": hdhive_refresh_token,
+        "hdhive_open_api_relay_enabled": bool(hdhive_relay.get("enabled")),
+        "hdhive_open_api_relay_base_url": hdhive_relay.get("base_url") or "",
+        "hdhive_open_api_relay_token": hdhive_relay.get("token") or "",
+        "hdhive_open_api_relay_ready": bool(hdhive_relay.get("ready")),
+        "hdhive_open_api_direct_ready": hdhive_open_api_direct_ready,
+        "hdhive_symedia_bridge_enabled": bool(hdhive_symedia_bridge.get("enabled")),
+        "hdhive_symedia_bridge_base_url": hdhive_symedia_bridge.get("base_url") or "",
+        "hdhive_symedia_bridge_username": hdhive_symedia_bridge.get("username") or "",
+        "hdhive_symedia_bridge_password": hdhive_symedia_bridge.get("password") or "",
+        "hdhive_symedia_bridge_relay_enabled": bool(hdhive_symedia_bridge.get("relay_enabled")),
+        "hdhive_symedia_bridge_relay_base_url": hdhive_symedia_bridge.get("relay_base_url") or "",
+        "hdhive_symedia_bridge_relay_token": hdhive_symedia_bridge.get("relay_token") or "",
+        "hdhive_symedia_bridge_relay_ready": bool(hdhive_symedia_bridge.get("relay_ready")),
+        "hdhive_symedia_bridge_cloud_type": hdhive_symedia_bridge.get("cloud_type") or "channel_115",
+        "hdhive_symedia_bridge_transfer_mode": hdhive_symedia_bridge.get("transfer_mode") or "local_115",
+        "hdhive_symedia_bridge_share_resolve_path": hdhive_symedia_bridge.get("share_resolve_path") or "",
+        "hdhive_symedia_bridge_115_parent_id": hdhive_symedia_bridge.get("parent_id") or "",
+        "hdhive_symedia_bridge_115_parent_name": hdhive_symedia_bridge.get("parent_name") or "",
+        "hdhive_symedia_bridge_ready": bool(hdhive_symedia_bridge.get("ready")),
+        "hdhive_symedia_bridge_transfer_ready": bool(hdhive_symedia_bridge.get("transfer_ready")),
+        "use_open_api": use_open_api,
+        "resource_provider": resource_provider,
         "open_api_local_rate_limit_per_minute": open_api_local_rate_limit,
-        "open_api_no_site_fallback": bool(config.get("self_service_open_api_no_site_fallback", True)),
-        "allow_open_api_direct": bool(config.get("hdhive_open_api_direct_unlock", False)),
+        "open_api_no_site_fallback": _parse_config_bool(config.get("self_service_open_api_no_site_fallback"), default=True),
+        "allow_open_api_direct": _parse_config_bool(config.get("hdhive_open_api_direct_unlock"), default=False),
         "storage_mode": _normalize_self_service_storage_mode(config.get("self_service_storage_mode", "any")),
         "base_url": base_url,
         "tmdb_api_key": tmdb_key,
-        "pansou_enabled": bool(config.get("pansou_enabled", False)),
-        "pansou_base_url": str(config.get("pansou_base_url") or "").strip().rstrip("/"),
+        "pansou_enabled": pansou_enabled,
+        "pansou_base_url": pansou_base_url,
         "pansou_auth_token": str(config.get("pansou_auth_token") or "").strip(),
         "pansou_cloud_types": _parse_csv_tokens(config.get("pansou_cloud_types") or "115"),
         "pansou_source_type": str(config.get("pansou_source_type") or "all").strip().lower(),
         "pansou_plugins": _parse_csv_tokens(config.get("pansou_plugins")),
         "pansou_channels": _parse_csv_tokens(config.get("pansou_channels") or DEFAULT_PANSOU_CHANNELS),
     }
+
+
+def _runtime_hdhive_open_api_ready(runtime: dict) -> bool:
+    if not isinstance(runtime, dict):
+        return False
+    readiness_keys = (
+        "hdhive_open_api_direct_ready",
+        "hdhive_open_api_relay_ready",
+        "hdhive_symedia_bridge_ready",
+    )
+    if any(key in runtime for key in readiness_keys):
+        return bool(
+            runtime.get("hdhive_open_api_direct_ready")
+            or runtime.get("hdhive_open_api_relay_ready")
+            or runtime.get("hdhive_symedia_bridge_ready")
+        )
+    return bool(runtime.get("hdhive_api_key") or runtime.get("hdhive_open_api_key"))
 
 
 def _normalize_self_service_requester_account(raw) -> str:
@@ -8045,8 +12471,8 @@ def _submit_self_service_request(
     wants_pansou = resource_provider in ("pansou", "all")
     pansou_ready = bool(runtime.get("pansou_enabled") and runtime.get("pansou_base_url"))
     if wants_hdhive and effective_use_open_api:
-        if not runtime.get("hdhive_api_key"):
-            flash("未配置 HDHive Open API Key，无法使用 API 搜索。", "error")
+        if not _runtime_hdhive_open_api_ready(runtime):
+            flash("未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接，无法使用 API 搜索。", "error")
             return redirect(url_for(endpoint))
     elif wants_hdhive:
         if not runtime.get("hdhive_cookie"):
@@ -8189,6 +12615,23 @@ def _submit_self_service_request(
         "open_api_local_rate_limit_per_minute": int(runtime.get("open_api_local_rate_limit_per_minute") or _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS),
         "open_api_no_site_fallback": bool(runtime.get("open_api_no_site_fallback", True)),
         "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
+        "hdhive_open_api_access_token": runtime.get("hdhive_open_api_access_token") or "",
+        "hdhive_open_api_refresh_token": runtime.get("hdhive_open_api_refresh_token") or "",
+        "hdhive_open_api_relay_enabled": bool(runtime.get("hdhive_open_api_relay_enabled")),
+        "hdhive_open_api_relay_base_url": runtime.get("hdhive_open_api_relay_base_url") or "",
+        "hdhive_open_api_relay_token": runtime.get("hdhive_open_api_relay_token") or "",
+        "hdhive_symedia_bridge_enabled": bool(runtime.get("hdhive_symedia_bridge_enabled")),
+        "hdhive_symedia_bridge_base_url": runtime.get("hdhive_symedia_bridge_base_url") or "",
+        "hdhive_symedia_bridge_username": runtime.get("hdhive_symedia_bridge_username") or "",
+        "hdhive_symedia_bridge_password": runtime.get("hdhive_symedia_bridge_password") or "",
+        "hdhive_symedia_bridge_relay_enabled": bool(runtime.get("hdhive_symedia_bridge_relay_enabled")),
+        "hdhive_symedia_bridge_relay_base_url": runtime.get("hdhive_symedia_bridge_relay_base_url") or "",
+        "hdhive_symedia_bridge_relay_token": runtime.get("hdhive_symedia_bridge_relay_token") or "",
+        "hdhive_symedia_bridge_cloud_type": runtime.get("hdhive_symedia_bridge_cloud_type") or "channel_115",
+        "hdhive_symedia_bridge_transfer_mode": runtime.get("hdhive_symedia_bridge_transfer_mode") or "local_115",
+        "hdhive_symedia_bridge_share_resolve_path": runtime.get("hdhive_symedia_bridge_share_resolve_path") or "",
+        "hdhive_symedia_bridge_115_parent_id": runtime.get("hdhive_symedia_bridge_115_parent_id") or "",
+        "hdhive_symedia_bridge_115_parent_name": runtime.get("hdhive_symedia_bridge_115_parent_name") or "",
         "pansou_enabled": bool(runtime.get("pansou_enabled")),
         "pansou_base_url": runtime.get("pansou_base_url") or "",
         "pansou_auth_token": runtime.get("pansou_auth_token") or "",
@@ -8249,7 +12692,7 @@ def _submit_self_service_request(
     return redirect(url_for(endpoint, rid=request_id))
 
 
-def _try_115_share_transfer(real_url: str, payload: dict) -> tuple[bool, str]:
+def _try_local_115_share_transfer(real_url: str, payload: dict) -> tuple[bool, str]:
     if not real_url or not _is_115_url(real_url):
         return False, "not_115_url"
     cookie = _get_115_cookie(payload)
@@ -8271,8 +12714,21 @@ def _try_115_share_transfer(real_url: str, payload: dict) -> tuple[bool, str]:
     except Exception:
         timeout_seconds = 90
 
+    api_timeout_seconds = max(10, min(30, timeout_seconds - 10))
+    try:
+        raw_api_timeout = payload.get("115_share_api_timeout_seconds") or payload.get("share_115_api_timeout_seconds")
+        if raw_api_timeout:
+            api_timeout_seconds = max(10, min(600, int(raw_api_timeout)))
+    except Exception:
+        api_timeout_seconds = max(10, min(30, timeout_seconds - 10))
+
     def _receive_once():
-        return client.receive_share_link(real_url, target_cid=target_cid, accept_all=True)
+        return client.receive_share_link(
+            real_url,
+            target_cid=target_cid,
+            accept_all=True,
+            api_timeout_seconds=api_timeout_seconds,
+        )
 
     try:
         executor = ThreadPoolExecutor(max_workers=1)
@@ -8290,6 +12746,42 @@ def _try_115_share_transfer(real_url: str, payload: dict) -> tuple[bool, str]:
         return False, f"115 转存超时（{timeout_seconds}秒），链接已解析，可稍后重试或手动转存"
     except Exception as e:
         return False, str(e)
+
+
+def _try_115_share_transfer(real_url: str, payload: dict, log_context: Optional[dict] = None) -> tuple[bool, str]:
+    started_at = time.time()
+    transfer_link = str(real_url or "").strip()
+    if real_url and _is_hdhive_resource_url(real_url):
+        symedia_result = _symedia_bridge_transfer_url(real_url, payload, return_link=True)
+        if isinstance(symedia_result, tuple) and len(symedia_result) >= 3:
+            symedia_ok, symedia_note, symedia_link = symedia_result[:3]
+        else:
+            symedia_ok, symedia_note = symedia_result
+            symedia_link = ""
+        if symedia_link:
+            transfer_link = symedia_link
+        if symedia_ok or symedia_note not in ("symedia_not_configured", "not_hdhive_resource_url"):
+            _record_115_transfer_attempt(
+                real_url,
+                payload,
+                symedia_ok,
+                symedia_note,
+                started_at=started_at,
+                log_context=log_context,
+                transfer_link=transfer_link,
+            )
+            return symedia_ok, symedia_note
+    local_ok, local_note = _try_local_115_share_transfer(real_url, payload)
+    _record_115_transfer_attempt(
+        real_url,
+        payload,
+        local_ok,
+        local_note,
+        started_at=started_at,
+        log_context=log_context,
+        transfer_link=transfer_link,
+    )
+    return local_ok, local_note
 
 
 def _storage_mode_label(mode: str) -> str:
@@ -8447,6 +12939,25 @@ def _normalize_hdhive_url(url: str, base_url: str) -> str:
         return url
     base_url = (base_url or "https://hdhive.com").rstrip("/")
     return f"{base_url}/resource/115/{url.strip('/')}"
+
+
+def _build_hdhive_site_resource_item(url: str, *, base_url: str, title: str = "", index: int = 1) -> dict:
+    hdhive_url = _normalize_hdhive_url(url, base_url)
+    slug = _normalize_hdhive_test_slug(hdhive_url)
+    title_text = str(title or "").strip() or f"影巢候选 {index}"
+    return {
+        "slug": slug,
+        "title": title_text,
+        "resource_title": title_text,
+        "release_name": title_text,
+        "provider": "hdhive",
+        "_source": "hdhive_site",
+        "source": "影巢 Cookie 搜索",
+        "storage_type": "115",
+        "tags": ["影巢", "Cookie 搜索", "115"],
+        "description": f"影巢页面: {hdhive_url}" if hdhive_url else "",
+        "hdhive_url": hdhive_url,
+    }
 
 
 def _hdhive_url_is_dolby(url: str, base_url: str, cookie_header: str, cache: Optional[dict] = None) -> Optional[bool]:
@@ -9032,6 +13543,9 @@ def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 
         _append_emby_gap_fill_log([
             f"[{_format_scheduler_ts(time.time())}] [WARN] Emby 删除请求失败 method={method} url={url} item_id={iid} err={last_err}"
         ])
+        _append_emby_manage_log([
+            _emby_manage_log_line("WARN", "delete_request", "Emby 删除请求失败", method=method, item_id=iid, err=last_err)
+        ])
     return False, last_err or "删除 Emby 资源失败"
 
 
@@ -9055,6 +13569,18 @@ def _delete_emby_version_via_emby(
             f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 删除动作收到 "
             f"action={action} item_id={item_id or '-'} source_id={source_id or '-'} "
             f"user_id={user_id or '-'} token_type={'user' if emby_cfg.get('delete_access_token') else 'api_key'}"
+        )
+    ])
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO",
+            "delete",
+            "删除动作收到",
+            delete_action=action,
+            item_id=item_id or "-",
+            source_id=source_id or "-",
+            user_id=user_id or "-",
+            token_type="user" if emby_cfg.get("delete_access_token") else "api_key",
         )
     ])
 
@@ -9442,6 +13968,31 @@ def _run_self_service_request(payload: dict) -> None:
     wants_hdhive_provider = resource_provider in ("hdhive", "all")
     wants_pansou_provider = resource_provider in ("pansou", "all")
     open_api_key = (payload.get("hdhive_open_api_key") or "").strip()
+    open_api_access_token = str(payload.get("hdhive_open_api_access_token") or "").strip()
+    open_api_refresh_token = str(payload.get("hdhive_open_api_refresh_token") or "").strip()
+    open_api_relay_enabled = _parse_config_bool(payload.get("hdhive_open_api_relay_enabled"), default=False)
+    open_api_relay_base_url = str(payload.get("hdhive_open_api_relay_base_url") or "").strip().rstrip("/")
+    open_api_relay_token = str(payload.get("hdhive_open_api_relay_token") or "").strip()
+    open_api_relay_ready = bool(open_api_relay_enabled and open_api_relay_base_url and open_api_relay_token)
+    symedia_bridge_cfg = _symedia_bridge_client_config(payload)
+    symedia_bridge_ready = bool(symedia_bridge_cfg.get("ready"))
+    official_open_api_ready = bool(open_api_relay_ready or (open_api_key and (open_api_access_token or open_api_refresh_token)))
+    open_api_direct_source_label = "Open API 中转直链" if open_api_relay_ready else "Open API 直链"
+    open_api_search_source_label = "Open API 中转搜索" if open_api_relay_ready else "Open API 搜索"
+    symedia_bridge_source_label = "Symedia 桥接搜索"
+    symedia_bridge_direct_label = "Symedia 解析 + 本项目 115" if symedia_bridge_cfg.get("transfer_mode") == "local_115" else "Symedia 桥接转存"
+    open_api_token_state = {
+        "access": open_api_access_token,
+        "refresh": open_api_refresh_token,
+    }
+
+    def _remember_open_api_tokens(access_token: str, refresh_token: str) -> None:
+        if access_token:
+            open_api_token_state["access"] = str(access_token or "").strip()
+        if refresh_token:
+            open_api_token_state["refresh"] = str(refresh_token or "").strip()
+        _persist_hdhive_open_api_tokens(access_token, refresh_token)
+
     open_api_local_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
         payload.get("open_api_local_rate_limit_per_minute"),
         default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
@@ -9491,6 +14042,8 @@ def _run_self_service_request(payload: dict) -> None:
         "request_resolution": resolution_preference,
         "open_api_local_rate_limit_per_minute": open_api_local_rate_limit,
         "open_api_no_site_fallback": open_api_no_site_fallback,
+        "open_api_relay_enabled": open_api_relay_ready,
+        "symedia_bridge_enabled": symedia_bridge_ready,
         "resource_provider": resource_provider,
     }
 
@@ -9548,11 +14101,47 @@ def _run_self_service_request(payload: dict) -> None:
 
     if not wants_hdhive_provider:
         use_open_api = False
-    if use_open_api and direct_url and not allow_open_api_direct:
+    if use_open_api and direct_url and not allow_open_api_direct and not symedia_bridge_ready:
         use_open_api = False
 
+    def _call_open_api_resources(media_type_value: str, tmdb_id_value: str) -> dict:
+        if open_api_relay_ready:
+            return _hdhive_open_api_relay_resources(
+                open_api_relay_base_url,
+                open_api_relay_token,
+                media_type_value,
+                tmdb_id_value,
+            )
+        return _hdhive_open_api_resources(
+            base_url,
+            open_api_key,
+            media_type_value,
+            tmdb_id_value,
+            local_rate_limit_per_minute=open_api_local_rate_limit,
+            access_token=open_api_token_state.get("access") or "",
+            refresh_token=open_api_token_state.get("refresh") or "",
+            token_updater=_remember_open_api_tokens,
+        )
+
+    def _call_open_api_unlock(slug_value: str) -> dict:
+        if open_api_relay_ready:
+            return _hdhive_open_api_relay_unlock(
+                open_api_relay_base_url,
+                open_api_relay_token,
+                slug_value,
+            )
+        return _hdhive_open_api_unlock(
+            base_url,
+            open_api_key,
+            slug_value,
+            local_rate_limit_per_minute=open_api_local_rate_limit,
+            access_token=open_api_token_state.get("access") or "",
+            refresh_token=open_api_token_state.get("refresh") or "",
+            token_updater=_remember_open_api_tokens,
+        )
+
     _append_self_service_log([
-        f"[{ts}] [INFO] submit query={query} requester={requester_label or '-'} targets={target_ids}"
+        f"[{ts}] [INFO] submit query={query} requester={requester_label or '-'} targets={target_ids} open_api_relay={open_api_relay_ready} symedia_bridge={symedia_bridge_ready}"
     ])
 
     dolby_url_cache: dict = {}
@@ -9642,6 +14231,102 @@ def _run_self_service_request(payload: dict) -> None:
             filter_exclude=["预告", "花絮"],
         )
 
+    def _fetch_symedia_bridge_resources() -> tuple[list, str]:
+        if not symedia_bridge_ready or direct_url:
+            return [], ""
+        media_type_value = _self_service_request_type_to_media_type(request_type)
+        tmdb_pairs = []
+        seen_pairs = set()
+
+        def _add_pair(mt_value: str, tid_value: str) -> None:
+            mt_norm, tid_norm = _normalize_hdhive_open_api_resource_query(mt_value, tid_value)
+            if mt_norm not in ("movie", "tv") or not re.fullmatch(r"\d+", tid_norm or ""):
+                return
+            key = (mt_norm, tid_norm)
+            if key in seen_pairs:
+                return
+            seen_pairs.add(key)
+            tmdb_pairs.append(key)
+
+        if tmdb_id_input:
+            mt_norm, tid_norm = _normalize_hdhive_open_api_resource_query(media_type_value, tmdb_id_input)
+            if mt_norm and tid_norm:
+                _add_pair(mt_norm, tid_norm)
+            elif media_type_value:
+                _add_pair(media_type_value, tmdb_id_input)
+            else:
+                preferred = "tv" if requested_seasons else "movie"
+                _add_pair(preferred, tmdb_id_input)
+                _add_pair("tv" if preferred == "movie" else "movie", tmdb_id_input)
+        else:
+            tmdb_key = str(payload.get("tmdb_api_key") or "").strip()
+            if not tmdb_key:
+                return [], "Symedia 桥接需要 TMDB ID，当前未配置 TMDB API Key"
+            tmdb_query_candidates = _build_tmdb_query_candidates(title_for_search, title, query, max_items=4)
+            if not tmdb_query_candidates:
+                return [], "Symedia 桥接缺少可搜索片名"
+            search_languages = ("zh-CN", "en-US")
+            if media_type_value:
+                for q in tmdb_query_candidates:
+                    found_ids = []
+                    for lang in search_languages:
+                        found_ids = _tmdb_search_ids(tmdb_key, q, request_year, media_type_value, language=lang)
+                        if found_ids:
+                            break
+                    for tid in found_ids[:3]:
+                        _add_pair(media_type_value, str(tid))
+                    if tmdb_pairs:
+                        break
+            else:
+                prefer_tv_first = bool(requested_seasons)
+                ordered_types = ("tv", "movie") if prefer_tv_first else ("movie", "tv")
+                for q in tmdb_query_candidates:
+                    any_found = False
+                    for mt in ordered_types:
+                        found_ids = []
+                        for lang in search_languages:
+                            found_ids = _tmdb_search_ids(tmdb_key, q, request_year, mt, language=lang)
+                            if found_ids:
+                                break
+                        for tid in found_ids[:2]:
+                            _add_pair(mt, str(tid))
+                            any_found = True
+                    if any_found:
+                        break
+
+        if not tmdb_pairs:
+            return [], "Symedia 桥接未命中 TMDB ID"
+
+        resources = []
+        errors = []
+        seen_urls = set()
+        for mt, tid in tmdb_pairs[:3]:
+            resp = _symedia_bridge_search_resources(
+                symedia_bridge_cfg,
+                mt,
+                tid,
+                title=title_for_search or title or query,
+                year=request_year,
+                max_results=max(search_fetch_limit, max_results),
+                base_url=base_url,
+            )
+            if not isinstance(resp, dict) or not resp.get("success"):
+                errors.append(str((resp or {}).get("message") or (resp or {}).get("description") or "Symedia 查询失败"))
+                continue
+            for item in resp.get("data") or []:
+                if not isinstance(item, dict):
+                    continue
+                full_url = _build_hdhive_full_url(item)
+                key = full_url or str(item.get("slug") or "").strip() or _normalize_title_for_match(_resource_title(item))
+                if not key or key in seen_urls:
+                    continue
+                seen_urls.add(key)
+                resources.append(item)
+            if resources:
+                break
+
+        return resources, "；".join(_dedupe_detail_lines(errors, max_items=3))
+
     def _handle_direct_resources(resources: list, source_label_text: str, provider_key: str) -> bool:
         resource_items = [dict(item) for item in (resources or []) if isinstance(item, dict)]
         if not resource_items:
@@ -9712,6 +14397,8 @@ def _run_self_service_request(payload: dict) -> None:
                         guess = "115"
                     elif _is_123_url(full_url):
                         guess = "123"
+                    elif _resource_is_symedia_bridge_item(item) and _is_hdhive_resource_url(full_url):
+                        guess = _symedia_bridge_storage_from_url(full_url) or guess
                 if guess and not _storage_guess_matches_mode(guess, storage_mode):
                     continue
                 filtered.append(item)
@@ -9740,11 +14427,14 @@ def _run_self_service_request(payload: dict) -> None:
             if not interactive_resources:
                 return False
             manual_transfer_supported = bool(
-                _get_115_cookie(payload)
-                and _get_115_target_cid(payload)
-                and Client115
-                and storage_mode != "123"
+                (
+                    _get_115_cookie(payload)
+                    and _get_115_target_cid(payload)
+                    and Client115
+                )
+                or (symedia_bridge_ready and provider_key == "symedia")
             )
+            manual_transfer_supported = bool(manual_transfer_supported and storage_mode != "123")
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 "模式: 高级交互",
@@ -9802,14 +14492,31 @@ def _run_self_service_request(payload: dict) -> None:
             full_url = _build_hdhive_full_url(item)
             if not full_url:
                 continue
-            if not _match_storage_mode(full_url, storage_mode):
+            is_symedia_transferable = bool(
+                _resource_is_symedia_bridge_item(item)
+                and _is_hdhive_resource_url(full_url)
+                and _storage_guess_matches_mode(
+                    _symedia_bridge_storage_from_url(full_url) or _resource_guess_storage_mode(item),
+                    storage_mode,
+                )
+            )
+            if not _match_storage_mode(full_url, storage_mode) and not is_symedia_transferable:
                 filtered_count += 1
                 continue
-            if storage_mode == "any" and not _is_115_url(full_url):
+            if storage_mode == "any" and not _is_115_url(full_url) and not is_symedia_transferable:
                 if fallback_non115 is None:
                     fallback_non115 = (item, full_url)
                 continue
-            transfer_ok, transfer_note = _try_115_share_transfer(full_url, payload)
+            transfer_ok, transfer_note = _try_115_share_transfer(full_url, payload, log_context={
+                "title": _resource_title(item) or title,
+                "content": _format_resource_line(item) or title,
+                "source": provider_key,
+                "source_label": source_label_text,
+                "source_detail": "自助观影自动入库",
+                "request_id": request_id,
+                "cloud": "115",
+                "extra": {"query": query, "storage_mode": storage_mode},
+            })
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
@@ -9850,16 +14557,6 @@ def _run_self_service_request(payload: dict) -> None:
             _set_self_service_result(request_id, "error", "未配置通知用户。", detail)
         return
 
-    if advanced_mode and not use_open_api and not wants_pansou_provider:
-        detail = _build_self_service_detail([
-            f"片名: {title}" if title else "",
-            "模式: 高级交互",
-            "说明: 高级交互模式当前仅支持 HDHive Open API 或 PanSou 搜索",
-        ])
-        _record_result(False, detail=detail, resolved=False)
-        _append_self_service_log([f"[{ts}] [WARN] interactive mode requires open api or pansou query={query}"])
-        return
-
     pansou_resources = []
     pansou_error = ""
     if wants_pansou_provider and not direct_url:
@@ -9894,7 +14591,10 @@ def _run_self_service_request(payload: dict) -> None:
             ], max_lines=10)
             _record_result(False, detail=detail, resolved=False)
             return
-        if advanced_mode and not use_open_api:
+        if advanced_mode and not use_open_api and pansou_resources and not wants_hdhive_provider:
+            if _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
+                return
+        if advanced_mode and not use_open_api and not wants_hdhive_provider:
             if _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
                 return
             fallback_lines = [
@@ -9914,15 +14614,110 @@ def _run_self_service_request(payload: dict) -> None:
             return
 
     if use_open_api:
-        if not open_api_key:
+        if not symedia_bridge_ready and not official_open_api_ready:
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
-                "说明: Open API Key 缺失",
+                "说明: Open API 应用 Secret + OAuth Token / 中转站 / Symedia 桥接配置缺失",
             ])
             _record_result(False, detail=detail, resolved=False)
-            _append_self_service_log([f"[{ts}] [WARN] open_api missing api key"])
+            _append_self_service_log([f"[{ts}] [WARN] open_api missing app secret/token relay or symedia bridge"])
             return
+
+        if symedia_bridge_ready and direct_url:
+            slug = _normalize_hdhive_test_slug(direct_url)
+            bridge_url = direct_url if direct_url.startswith(("http://", "https://")) else ""
+            if not bridge_url and slug:
+                bridge_url = f"{base_url.rstrip('/')}/resource/115/{slug}"
+            if bridge_url and not _is_hdhive_resource_url(bridge_url) and slug:
+                bridge_url = f"{base_url.rstrip('/')}/resource/115/{slug}"
+            if not bridge_url or not _is_hdhive_resource_url(bridge_url):
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    f"来源: {symedia_bridge_direct_label}",
+                    "说明: 无法识别影巢资源链接",
+                ])
+                _record_result(False, detail=detail, resolved=False)
+                _append_self_service_log([f"[{ts}] [WARN] symedia direct invalid url={direct_url}"])
+                return
+            bridge_storage = _symedia_bridge_storage_from_url(bridge_url) or symedia_bridge_cfg.get("storage") or ""
+            if bridge_storage and not _storage_guess_matches_mode(bridge_storage, storage_mode):
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    f"来源: {symedia_bridge_direct_label}",
+                    "说明: 非目标网盘，已过滤",
+                    f"链接: {bridge_url}",
+                ])
+                _record_result(False, detail=detail, resolved=False)
+                _append_self_service_log([f"[{ts}] [WARN] symedia direct storage filtered url={bridge_url}"])
+                return
+            transfer_ok, transfer_note = _try_115_share_transfer(bridge_url, payload, log_context={
+                "title": title,
+                "content": title or bridge_url,
+                "source": "symedia_direct",
+                "source_label": symedia_bridge_direct_label,
+                "source_detail": "自助观影直链入库",
+                "request_id": request_id,
+                "cloud": "115",
+                "extra": {"query": query, "storage_mode": storage_mode},
+            })
+            if transfer_ok or not official_open_api_ready:
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    f"来源: {symedia_bridge_direct_label}",
+                    f"链接: {bridge_url}",
+                    f"入库: {transfer_note}" if transfer_note else "",
+                    f"分辨率: {resolution_label}" if resolution_preference else "",
+                ])
+                _record_result(transfer_ok, detail=detail, resolved=bool(bridge_url))
+                _append_self_service_log([f"[{ts}] [INFO] symedia direct transfer={transfer_ok} note={transfer_note} url={bridge_url}"])
+                return
+            _append_self_service_log([
+                f"[{ts}] [WARN] symedia direct failed, fallback official openapi url={bridge_url} note={transfer_note}"
+            ])
+
+        if symedia_bridge_ready and not direct_url:
+            symedia_resources, symedia_error = _fetch_symedia_bridge_resources()
+            _append_self_service_log([
+                f"[{ts}] [INFO] symedia candidates query={query} resources={len(symedia_resources)} error={symedia_error[:160] if symedia_error else '-'}"
+            ])
+            symedia_handle_resources = symedia_resources
+            symedia_handle_source_label = symedia_bridge_source_label
+            if advanced_mode and symedia_resources and wants_pansou_provider and pansou_resources:
+                symedia_handle_resources = list(symedia_resources or []) + list(pansou_resources or [])
+                symedia_handle_source_label = f"{symedia_bridge_source_label} + PanSou 搜索"
+            if _handle_direct_resources(symedia_handle_resources, symedia_handle_source_label, "symedia"):
+                return
+            if symedia_resources and _try_interactive_fallback("symedia_candidates_not_auto_usable"):
+                return
+            if not official_open_api_ready:
+                if pansou_resources and wants_pansou_provider and _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
+                    return
+                filter_notes = []
+                if storage_label != "不限":
+                    filter_notes.append(f"网盘={storage_label}")
+                if season_label:
+                    filter_notes.append(f"季={season_label}")
+                if resolution_label:
+                    filter_notes.append(f"分辨率={resolution_label}")
+                if dolby_preference != "any":
+                    filter_notes.append(f"杜比={dolby_label}")
+                filter_desc = "、".join(filter_notes) if filter_notes else "当前筛选条件"
+                if symedia_resources and not symedia_error:
+                    symedia_error = f"Symedia 返回 {len(symedia_resources)} 条候选，但被{filter_desc}过滤"
+                detail = _build_self_service_detail([
+                    f"片名: {title}" if title else "",
+                    f"网盘: {storage_label}" if storage_label != "不限" else "",
+                    f"来源: {symedia_bridge_source_label}",
+                    f"说明: {symedia_error}" if symedia_error else "说明: 未找到可用资源",
+                    f"杜比: {dolby_label}" if dolby_preference != "any" else "",
+                    f"分辨率: {resolution_label}" if resolution_preference else "",
+                ], max_lines=10)
+                _record_result(False, detail=detail, resolved=False)
+                return
 
         # Direct resource slug unlock
         if direct_url:
@@ -9945,7 +14740,7 @@ def _run_self_service_request(payload: dict) -> None:
                 detail = _build_self_service_detail([
                     f"片名: {title}" if title else "",
                     f"网盘: {storage_label}" if storage_label != "不限" else "",
-                    "来源: Open API 直链",
+                    f"来源: {open_api_direct_source_label}",
                     f"说明: 需要 {unlock_points} 积分 > 阈值 {unlock_threshold}，已跳过解锁",
                     f"分辨率: {resolution_label}" if resolution_preference else "",
                 ])
@@ -9956,20 +14751,15 @@ def _run_self_service_request(payload: dict) -> None:
                 detail = _build_self_service_detail([
                     f"片名: {title}" if title else "",
                     f"网盘: {storage_label}" if storage_label != "不限" else "",
-                    "来源: Open API 直链",
+                    f"来源: {open_api_direct_source_label}",
                     "说明: Open API 直链解锁已关闭，无法通过 slug 获取分享链接",
                     f"分辨率: {resolution_label}" if resolution_preference else "",
                 ])
                 _record_result(False, detail=detail, resolved=False)
                 _append_self_service_log([f"[{ts}] [WARN] open_api direct unlock disabled slug={slug}"])
                 return
-            direct_source_label = "Open API 直链"
-            unlock_resp = _hdhive_open_api_unlock(
-                base_url,
-                open_api_key,
-                slug,
-                local_rate_limit_per_minute=open_api_local_rate_limit,
-            )
+            direct_source_label = open_api_direct_source_label
+            unlock_resp = _call_open_api_unlock(slug)
             if not unlock_resp.get("success"):
                 open_api_reason = _describe_hdhive_open_api_failure(unlock_resp)
                 if _hdhive_open_api_failure_is_transient(unlock_resp):
@@ -9989,7 +14779,7 @@ def _run_self_service_request(payload: dict) -> None:
                         detail = _build_self_service_detail([
                             f"片名: {title}" if title else "",
                             f"网盘: {storage_label}" if storage_label != "不限" else "",
-                            "来源: Open API 直链",
+                            f"来源: {open_api_direct_source_label}",
                             open_api_reason,
                             fallback_note,
                             f"说明: {msg}",
@@ -10031,7 +14821,7 @@ def _run_self_service_request(payload: dict) -> None:
                 detail = _build_self_service_detail([
                     f"片名: {title}" if title else "",
                     f"网盘: {storage_label}" if storage_label != "不限" else "",
-                    "来源: Open API 直链",
+                    f"来源: {open_api_direct_source_label}",
                     "说明: Open API 未返回可用链接",
                     f"分辨率: {resolution_label}" if resolution_preference else "",
                 ])
@@ -10057,7 +14847,16 @@ def _run_self_service_request(payload: dict) -> None:
                     title=_resource_title(data) if isinstance(data, dict) else title,
                     episode_hint_text=" ".join(part for part in (_resource_title(data) if isinstance(data, dict) else "", title, query, season_label) if part),
                 )
-            transfer_ok, transfer_note = _try_115_share_transfer(full_url, payload)
+            transfer_ok, transfer_note = _try_115_share_transfer(full_url, payload, log_context={
+                "title": title or (_resource_title(data) if isinstance(data, dict) else ""),
+                "content": title or (_resource_title(data) if isinstance(data, dict) else "") or full_url,
+                "source": "open_api_direct",
+                "source_label": direct_source_label,
+                "source_detail": "自助观影 OpenAPI 直链解锁",
+                "request_id": request_id,
+                "cloud": "115",
+                "extra": {"query": query, "slug": slug, "storage_mode": storage_mode},
+            })
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 f"网盘: {storage_label}" if storage_label != "不限" else "",
@@ -10138,8 +14937,14 @@ def _run_self_service_request(payload: dict) -> None:
         resource_query_error_reasons = []
         open_api_no_resource_diagnostics = []
         search_cache_miss_hit = False
+        open_api_cache_identity = (
+            "relay:" + hashlib.sha256(f"{open_api_relay_base_url}|{open_api_relay_token}".encode("utf-8")).hexdigest()[:16]
+            if open_api_relay_ready
+            else "direct:" + hashlib.sha256(f"{open_api_key}|{open_api_token_state.get('access') or ''}".encode("utf-8")).hexdigest()[:16]
+        )
         search_cache_key = (
             str(base_url or "").strip().rstrip("/").lower(),
+            open_api_cache_identity,
             str(media_type or "").strip().lower(),
             str(request_type or "").strip().lower(),
             str(request_year or "").strip(),
@@ -10251,13 +15056,7 @@ def _run_self_service_request(payload: dict) -> None:
                 for mt in mt_candidates:
                     tmdb_call_count += 1
                     try:
-                        resp = _hdhive_open_api_resources(
-                            base_url,
-                            open_api_key,
-                            mt,
-                            tid,
-                            local_rate_limit_per_minute=open_api_local_rate_limit,
-                        )
+                        resp = _call_open_api_resources(mt, tid)
                         resp = resp if isinstance(resp, dict) else {}
                         if not resp.get("success"):
                             resource_query_error_reasons.append(_describe_hdhive_open_api_failure(resp))
@@ -10432,11 +15231,14 @@ def _run_self_service_request(payload: dict) -> None:
                 return
 
             manual_transfer_supported = bool(
-                _get_115_cookie(payload)
-                and _get_115_target_cid(payload)
-                and Client115
-                and storage_mode != "123"
+                (
+                    _get_115_cookie(payload)
+                    and _get_115_target_cid(payload)
+                    and Client115
+                )
+                or (symedia_bridge_ready and any(_resource_is_symedia_bridge_item(item) for item in collected_resources))
             )
+            manual_transfer_supported = bool(manual_transfer_supported and storage_mode != "123")
             detail = _build_self_service_detail([
                 f"片名: {title}" if title else "",
                 "模式: 高级交互",
@@ -10610,12 +15412,7 @@ def _run_self_service_request(payload: dict) -> None:
             already_owned = bool(item.get("already_owned") or item.get("is_unlocked"))
             if not full_url:
                 used_cookie_fallback = False
-                unlock_resp = _hdhive_open_api_unlock(
-                    base_url,
-                    open_api_key,
-                    slug,
-                    local_rate_limit_per_minute=open_api_local_rate_limit,
-                )
+                unlock_resp = _call_open_api_unlock(slug)
                 if not unlock_resp.get("success"):
                     open_api_reason = _describe_hdhive_open_api_failure(unlock_resp)
                     if _hdhive_open_api_failure_is_transient(unlock_resp):
@@ -10681,8 +15478,17 @@ def _run_self_service_request(payload: dict) -> None:
                 title=_resource_title(picked),
                 episode_hint_text=" ".join(part for part in (_resource_title(picked), title, query, season_label) if part),
             )
-        transfer_ok, transfer_note = _try_115_share_transfer(picked_full_url, payload)
-        picked_source_label = "PanSou 搜索" if isinstance(picked, dict) and str(picked.get("provider") or "").lower() == "pansou" else "Open API 搜索"
+        picked_source_label = "PanSou 搜索" if isinstance(picked, dict) and str(picked.get("provider") or "").lower() == "pansou" else open_api_search_source_label
+        transfer_ok, transfer_note = _try_115_share_transfer(picked_full_url, payload, log_context={
+            "title": title or (_resource_title(picked) if isinstance(picked, dict) else ""),
+            "content": _format_resource_line(picked) if picked else (title or picked_full_url),
+            "source": "pansou" if isinstance(picked, dict) and str(picked.get("provider") or "").lower() == "pansou" else "open_api_search",
+            "source_label": picked_source_label,
+            "source_detail": "自助观影搜索入库",
+            "request_id": request_id,
+            "cloud": "115",
+            "extra": {"query": query, "slug": picked_slug, "storage_mode": storage_mode},
+        })
         detail = _build_self_service_detail([
             f"片名: {title}" if title else "",
             f"网盘: {storage_label}" if storage_label != "不限" else "",
@@ -10815,6 +15621,41 @@ def _run_self_service_request(payload: dict) -> None:
                 resolution_preference=resolution_preference,
                 max_items=max_results,
             )
+        if candidates and advanced_mode and not use_open_api:
+            site_resources = []
+            base_title = title_for_search or title or query or "影巢资源"
+            for idx, cand in enumerate(candidates[:max(search_fetch_limit, max_results)], start=1):
+                item_title = base_title if len(candidates) == 1 else f"{base_title} #{idx}"
+                item = _build_hdhive_site_resource_item(
+                    str(cand or ""),
+                    base_url=base_url,
+                    title=item_title,
+                    index=idx,
+                )
+                if item.get("slug"):
+                    site_resources.append(item)
+            handle_resources = site_resources
+            handle_source_label = "影巢 Cookie 搜索"
+            if wants_pansou_provider and pansou_resources:
+                handle_resources = list(site_resources or []) + list(pansou_resources or [])
+                handle_source_label = "影巢 Cookie 搜索 + PanSou 搜索"
+            if _handle_direct_resources(handle_resources, handle_source_label, "hdhive"):
+                return
+            detail = _build_self_service_detail([
+                f"片名: {title}" if title else "",
+                "模式: 高级交互",
+                f"网盘: {storage_label}" if storage_label != "不限" else "",
+                f"来源: {handle_source_label}",
+                f"候选资源: {len(handle_resources)} 条" if handle_resources else "",
+                "说明: 未找到可展示的候选资源",
+                f"杜比: {dolby_label}" if dolby_preference != "any" else "",
+                f"分辨率: {resolution_label}" if resolution_preference else "",
+            ], max_lines=10)
+            _record_result(False, detail=detail, resolved=False)
+            _append_self_service_log([
+                f"[{ts}] [WARN] hdhive site interactive no resources query={query} candidates={len(candidates)}"
+            ])
+            return
     if not candidates:
         if pansou_resources and _handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
             return
@@ -10846,7 +15687,15 @@ def _run_self_service_request(payload: dict) -> None:
     fallback_non115 = None
     try:
         import telegram_monitor as tg_monitor
-        tg_monitor.current_config = tg_monitor.load_config()
+        tg_config = tg_monitor.load_config()
+        if isinstance(tg_config, dict):
+            tg_config["hdhive_cookie"] = hdhive_cookie
+            tg_config["hdhive_base_url"] = base_url
+            tg_config["hdhive_auto_unlock_points_threshold"] = unlock_threshold
+            if not use_open_api:
+                tg_config["hdhive_open_api_key"] = ""
+                tg_config["hdhive_open_api_direct_unlock"] = False
+        tg_monitor.current_config = tg_config
         for idx, cand in enumerate(candidates[:max_results], start=1):
             resolved_url, resolved_note = tg_monitor._resolve_hdhive_115_url_with_note_sync(cand)
             if resolved_url and not _match_storage_mode(resolved_url, storage_mode):
@@ -10914,7 +15763,16 @@ def _run_self_service_request(payload: dict) -> None:
         candidate_notes.append((primary, note))
 
     if real_url:
-        transfer_ok, transfer_note = _try_115_share_transfer(real_url, payload)
+        transfer_ok, transfer_note = _try_115_share_transfer(real_url, payload, log_context={
+            "title": title or query,
+            "content": title or query or primary or real_url,
+            "source": "hdhive_cookie",
+            "source_label": "影巢 Cookie 解析",
+            "source_detail": "自助观影站点解析入库",
+            "request_id": request_id,
+            "cloud": "115",
+            "extra": {"query": used_query, "primary": primary, "storage_mode": storage_mode},
+        })
     else:
         transfer_ok, transfer_note = False, "no_real_url"
 
@@ -11083,7 +15941,201 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     cfg["duplicate_scan_max_scan_seconds"] = _parse_scan_limit("duplicate_scan_max_scan_seconds", 0, 3600)
     cfg["duplicate_scan_max_enrich_items"] = _parse_scan_limit("duplicate_scan_max_enrich_items", 0, 300000)
     cfg["duplicate_scan_enrich_timeout_seconds"] = _parse_scan_limit("duplicate_scan_enrich_timeout_seconds", 0, 3600)
+
+    for legacy_key in (
+        "role_localization_ai_base_url",
+        "role_localization_ai_api_key",
+        "role_localization_ai_model",
+        "role_localization_max_items",
+        "danmu_api_enabled",
+        "danmu_api_base_url",
+        "danmu_api_key",
+        "danmu_api_timeout_seconds",
+        "danmu_webhook_api_key",
+        "danmu_webhook_cooldown_minutes",
+        "danmu_trigger_detail_events",
+        "danmu_trigger_play_events",
+        "danmu_trigger_progress_events",
+        "danmu_tv_download_scope",
+        "danmu_next_episode_enabled",
+        "danmu_next_episode_progress_percent",
+    ):
+        cfg.pop(legacy_key, None)
     return cfg
+
+
+def _normalize_danmu_auto_download_config(raw_cfg: Optional[dict], legacy_gap_cfg: Optional[dict] = None) -> dict:
+    cfg = _default_danmu_auto_download_config()
+    if isinstance(legacy_gap_cfg, dict):
+        for key in cfg.keys():
+            if key in legacy_gap_cfg:
+                cfg[key] = legacy_gap_cfg.get(key)
+    if isinstance(raw_cfg, dict):
+        cfg.update(raw_cfg)
+
+    enabled_raw = cfg.get("danmu_api_enabled", False)
+    if isinstance(enabled_raw, str):
+        cfg["danmu_api_enabled"] = enabled_raw.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        cfg["danmu_api_enabled"] = bool(enabled_raw)
+
+    cfg["danmu_api_base_url"] = _sanitize_danmu_api_base_url(cfg.get("danmu_api_base_url") or "")
+    cfg["danmu_api_key"] = str(cfg.get("danmu_api_key") or "").strip()
+    cfg["danmu_webhook_api_key"] = str(cfg.get("danmu_webhook_api_key") or "").strip()
+
+    try:
+        timeout_seconds = int(cfg.get("danmu_api_timeout_seconds", 20) or 20)
+    except Exception:
+        timeout_seconds = 20
+    cfg["danmu_api_timeout_seconds"] = max(3, min(timeout_seconds, 120))
+
+    try:
+        cooldown_minutes = int(cfg.get("danmu_webhook_cooldown_minutes", 360) or 360)
+    except Exception:
+        cooldown_minutes = 360
+    cfg["danmu_webhook_cooldown_minutes"] = max(0, min(cooldown_minutes, 30 * 24 * 60))
+
+    cfg["danmu_trigger_detail_events"] = ",".join(_parse_csv_tokens(cfg.get("danmu_trigger_detail_events") or ""))
+    cfg["danmu_trigger_play_events"] = ",".join(_parse_csv_tokens(cfg.get("danmu_trigger_play_events") or ""))
+    cfg["danmu_trigger_progress_events"] = ",".join(_parse_csv_tokens(cfg.get("danmu_trigger_progress_events") or ""))
+
+    tv_scope_raw = str(cfg.get("danmu_tv_download_scope") or "all_seasons").strip().lower()
+    tv_scope_alias = {
+        "all": "all_seasons",
+        "all_seasons": "all_seasons",
+        "series": "all_seasons",
+        "full_series": "all_seasons",
+        "current_season": "current_season",
+        "season": "current_season",
+        "single_episode": "single_episode",
+        "episode": "single_episode",
+    }
+    cfg["danmu_tv_download_scope"] = tv_scope_alias.get(tv_scope_raw, "all_seasons")
+
+    next_episode_enabled_raw = cfg.get("danmu_next_episode_enabled", False)
+    if isinstance(next_episode_enabled_raw, str):
+        cfg["danmu_next_episode_enabled"] = next_episode_enabled_raw.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        cfg["danmu_next_episode_enabled"] = bool(next_episode_enabled_raw)
+
+    try:
+        next_episode_progress = int(cfg.get("danmu_next_episode_progress_percent", 85) or 85)
+    except Exception:
+        next_episode_progress = 85
+    cfg["danmu_next_episode_progress_percent"] = max(1, min(next_episode_progress, 99))
+    return cfg
+
+
+def _normalize_emby_role_localization_config(raw_cfg: Optional[dict], legacy_gap_cfg: Optional[dict] = None) -> dict:
+    cfg = _default_emby_role_localization_config()
+    if isinstance(legacy_gap_cfg, dict):
+        legacy_map = {
+            "role_localization_ai_base_url": "ai_base_url",
+            "role_localization_ai_api_key": "ai_api_key",
+            "role_localization_ai_model": "ai_model",
+            "role_localization_max_items": "max_items",
+        }
+        for old_key, new_key in legacy_map.items():
+            if old_key in legacy_gap_cfg:
+                cfg[new_key] = legacy_gap_cfg.get(old_key)
+    if isinstance(raw_cfg, dict):
+        cfg.update(raw_cfg)
+
+    cfg["ai_base_url"] = str(cfg.get("ai_base_url") or "").strip().rstrip("/")
+    cfg["ai_api_key"] = str(cfg.get("ai_api_key") or "").strip()
+    cfg["ai_model"] = str(cfg.get("ai_model") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+    try:
+        ai_timeout_seconds = int(cfg.get("ai_timeout_seconds", 30) or 30)
+    except Exception:
+        ai_timeout_seconds = 30
+    cfg["ai_timeout_seconds"] = max(5, min(ai_timeout_seconds, 180))
+    try:
+        ai_retry_times = int(cfg.get("ai_retry_times", 3) or 3)
+    except Exception:
+        ai_retry_times = 3
+    cfg["ai_retry_times"] = max(0, min(ai_retry_times, 8))
+    cfg["mode"] = _normalize_emby_role_localization_mode(cfg.get("mode"), default="incremental")
+    english_role_strategy = str(cfg.get("english_role_strategy") or "keep").strip().lower()
+    cfg["english_role_strategy"] = (
+        english_role_strategy if english_role_strategy in ("keep", "ai_transliterate") else "keep"
+    )
+    role_prefix_mode = str(cfg.get("role_prefix_mode") or "with_prefix").strip().lower()
+    cfg["role_prefix_mode"] = role_prefix_mode if role_prefix_mode in ("with_prefix", "none") else "with_prefix"
+    cfg["auto_enabled"] = bool(cfg.get("auto_enabled", False))
+    try:
+        auto_interval_minutes = int(cfg.get("auto_interval_minutes", 5) or 5)
+    except Exception:
+        auto_interval_minutes = 5
+    cfg["auto_interval_minutes"] = max(1, min(auto_interval_minutes, 24 * 60))
+    try:
+        auto_recent_limit = int(cfg.get("auto_recent_limit", 30) or 30)
+    except Exception:
+        auto_recent_limit = 30
+    cfg["auto_recent_limit"] = max(5, min(auto_recent_limit, 200))
+    cfg["auto_excluded_library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("auto_excluded_library_ids")))
+    raw_max_items = cfg.get("max_items", 0)
+    if isinstance(raw_max_items, str):
+        raw_max_items = raw_max_items.strip()
+    try:
+        max_items = int(raw_max_items) if raw_max_items not in (None, "") else 0
+    except Exception:
+        max_items = 0
+    cfg["max_items"] = 0 if max_items <= 0 else max(1, min(max_items, 10000))
+    try:
+        item_delay_ms = int(cfg.get("item_delay_ms", 200) or 200)
+    except Exception:
+        item_delay_ms = 200
+    cfg["item_delay_ms"] = max(0, min(item_delay_ms, 3000))
+    return cfg
+
+
+def _normalize_emby_subtitle_check_config(raw_cfg: Optional[dict]) -> dict:
+    cfg = _default_emby_subtitle_check_config()
+    if isinstance(raw_cfg, dict):
+        cfg.update(raw_cfg)
+
+    def _as_bool(value, default: bool = False) -> bool:
+        if isinstance(value, str):
+            token = value.strip().lower()
+            if token in ("1", "true", "yes", "on"):
+                return True
+            if token in ("0", "false", "no", "off"):
+                return False
+        return bool(value) if value is not None else bool(default)
+
+    def _as_int(value, default: int, min_value: int, max_value: int, *, zero_as_zero: bool = False) -> int:
+        raw = value.strip() if isinstance(value, str) else value
+        if raw in (None, ""):
+            return default
+        try:
+            num = int(raw)
+        except Exception:
+            return default
+        if zero_as_zero and num <= 0:
+            return 0
+        num = max(min_value, num)
+        return min(num, max_value)
+
+    cfg["enabled"] = _as_bool(cfg.get("enabled"), default=False)
+    cfg["auto_download"] = _as_bool(cfg.get("auto_download"), default=True)
+    cfg["prefer_perfect_match"] = _as_bool(cfg.get("prefer_perfect_match"), default=True)
+    cfg["library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("library_ids")))
+    cfg["max_series"] = _as_int(cfg.get("max_series"), 0, 1, 5000, zero_as_zero=True)
+    cfg["max_episodes_per_series"] = _as_int(cfg.get("max_episodes_per_series"), 0, 1, 10000, zero_as_zero=True)
+    cfg["max_episodes_total"] = _as_int(cfg.get("max_episodes_total"), 3000, 1, 200000)
+    cfg["request_timeout_seconds"] = _as_int(cfg.get("request_timeout_seconds"), 20, 5, 120)
+    cfg["search_languages"] = ",".join(_parse_csv_tokens(cfg.get("search_languages") or "chi,zho,zh-CN,zh-TW,zh"))
+    if not cfg["search_languages"]:
+        cfg["search_languages"] = "chi,zho,zh-CN,zh-TW,zh"
+    return cfg
+
+
+def _normalize_emby_role_localization_mode(mode_value, default: str = "incremental") -> str:
+    fallback = str(default or "incremental").strip().lower()
+    if fallback not in ("incremental", "full"):
+        fallback = "incremental"
+    mode = str(mode_value or "").strip().lower()
+    return mode if mode in ("incremental", "full") else fallback
 
 
 def _normalize_emby_duplicate_source_rules(raw, *, use_defaults: bool = True) -> list:
@@ -11967,7 +17019,2459 @@ def _emby_request_json_cached(
     return ok, payload, err
 
 
-def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = "") -> Tuple[str, str]:
+def _emby_post_json(
+    base_url: str,
+    api_key: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    params: Optional[dict] = None,
+    timeout: int = 25,
+) -> Tuple[bool, Optional[object], str]:
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    normalized_path = "/" + str(path or "").strip().lstrip("/")
+    if not base:
+        return False, None, "Emby 地址为空"
+    if not token:
+        return False, None, "Emby API Key 为空"
+    if normalized_path == "/":
+        return False, None, "Emby 路径为空"
+
+    candidate_paths = [normalized_path]
+    if normalized_path.startswith("/emby/"):
+        fallback = normalized_path[len("/emby"):]
+        if fallback and fallback not in candidate_paths:
+            candidate_paths.append(fallback)
+    else:
+        fallback = "/emby" + normalized_path
+        if fallback not in candidate_paths:
+            candidate_paths.append(fallback)
+
+    base_params = dict(params or {})
+    base_params.setdefault("api_key", token)
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-Emby-Token": token,
+        "User-Agent": "tg-file-monitor/emby-role-localization",
+    }
+
+    last_error = ""
+    for idx, sub_path in enumerate(candidate_paths):
+        url = f"{base}{sub_path}"
+        try:
+            resp = _requests_post(
+                url,
+                params=base_params,
+                headers=headers,
+                json=json_body if isinstance(json_body, dict) else {},
+                timeout=timeout,
+                proxy_scope="service",
+            )
+        except Exception as e:
+            last_error = f"{type(e).__name__}: {e}"
+            continue
+
+        status = int(getattr(resp, "status_code", 0) or 0)
+        text = (resp.text or "").strip()
+        if status == 404 and idx == 0 and len(candidate_paths) > 1:
+            last_error = "HTTP 404"
+            continue
+        if status >= 400:
+            snippet = re.sub(r"\s+", " ", text)[:160]
+            return False, None, f"HTTP {status}: {snippet}" if snippet else f"HTTP {status}"
+        if not text:
+            return True, {}, ""
+        try:
+            payload = resp.json()
+        except Exception:
+            return True, {}, ""
+        return True, payload, ""
+
+    return False, None, last_error or "Emby 写入失败"
+
+
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_DOUBAN_ROLE_CACHE = {}
+_DOUBAN_ROLE_CACHE_LOCK = threading.Lock()
+_DOUBAN_SUBJECT_SEARCH_CACHE = {}
+_DOUBAN_SUBJECT_SEARCH_CACHE_LOCK = threading.Lock()
+_DOUBAN_ROLE_RATE_LIMIT_LOCK = threading.Lock()
+_DOUBAN_ROLE_LAST_REQUEST_AT = 0.0
+_DOUBAN_ROLE_BACKOFF_UNTIL = 0.0
+_DOUBAN_ROLE_FAILURE_COUNT = 0
+_DOUBAN_ROLE_MIN_INTERVAL_SECONDS = 3.0
+_DOUBAN_ROLE_BACKOFF_BASE_SECONDS = 60.0
+_DOUBAN_ROLE_BACKOFF_MAX_SECONDS = 30 * 60.0
+
+
+def _contains_cjk(text: str) -> bool:
+    return bool(_CJK_RE.search(str(text or "")))
+
+
+def _contains_latin(text: str) -> bool:
+    return bool(_LATIN_RE.search(str(text or "")))
+
+
+def _strip_trailing_latin_alias(role_name: str) -> str:
+    text = str(role_name or "").strip()
+    if not text or not _contains_cjk(text):
+        return text
+    # Drop bracketed trailing Latin aliases like "(Siu-lung-noi)".
+    text = re.sub(r"[（(]\s*[A-Za-z][A-Za-z0-9 .,'’`-]{0,60}\s*[）)]\s*$", "", text).strip()
+    # Drop trailing Latin tails like "小龙女Siu-lung-noi" / "杨过 YeungKuo".
+    text = re.sub(r"[\s:：\-_/|·]*[A-Za-z][A-Za-z0-9 .,'’`-]{0,60}$", "", text).strip()
+    return text
+
+
+def _strip_role_descriptive_prefix(role_name: str) -> str:
+    text = str(role_name or "").strip()
+    # Drop descriptive prefix fragments like "战功的冯石将"/"神秘的张三".
+    # Keep only the tail role phrase when both sides are CJK chunks.
+    for _ in range(2):
+        trimmed = re.sub(r"^[\u3400-\u9fff·]{2,12}的(?=[\u3400-\u9fff·]{2,10}$)", "", text).strip()
+        if trimmed == text:
+            break
+        text = trimmed
+    return text
+
+
+def _format_localized_emby_role_name(role_name: str, *, prefix_mode: str = "with_prefix") -> str:
+    text = re.sub(r"\s+", " ", str(role_name or "")).strip()
+    if not text or not _contains_cjk(text):
+        return ""
+    text = re.sub(r"^饰(?:演)?[\s:：-]*", "", text).strip()
+    # Some overviews contain actor aliases like "梁咏琪饰"; drop trailing actor markers.
+    text = re.sub(r"[\s:：-]*(?:饰演|饰)$", "", text).strip()
+    text = _strip_trailing_latin_alias(text)
+    text = _strip_role_descriptive_prefix(text)
+    text = _strip_role_narrative_tail(text)
+    if not text or not _contains_cjk(text):
+        return ""
+    mode = str(prefix_mode or "with_prefix").strip().lower()
+    if mode == "none":
+        return text
+    return f"饰 {text}"
+
+
+def _strip_emby_role_actor_prefix(role_name: str) -> str:
+    text = re.sub(r"\s+", "", str(role_name or "")).strip()
+    text = re.sub(r"^饰(?:演)?[\s:：-]*", "", text).strip()
+    return re.sub(r"[\s:：-]*(?:饰演|饰)$", "", text).strip()
+
+
+def _strip_role_narrative_tail(role_name: str) -> str:
+    text = _strip_emby_role_actor_prefix(role_name)
+    text = _strip_role_descriptive_prefix(text)
+    text = re.sub(r"(?:就范|妥协|知道了?|发现|调查|绑架了?|开始|一直|秘密|公司|女儿)$", "", text).strip()
+    narrative_split = re.match(
+        r"^([\u3400-\u9fff][\u3400-\u9fff·]{1,7})(?:是个|是一|是|已|已经|在|并|却|对|把|将|被|让|使|令|因|为|与|和|及|但|而)",
+        text,
+    )
+    if narrative_split:
+        text = str(narrative_split.group(1) or "").strip()
+    return text
+
+
+def _localized_role_has_narrative_tail(role_name: str) -> bool:
+    text = _strip_emby_role_actor_prefix(role_name)
+    if not text or not _contains_cjk(text):
+        return False
+    cleaned = _strip_role_narrative_tail(text)
+    return bool(cleaned and cleaned != text)
+
+
+def _is_suspicious_cjk_role_name(role_name: str) -> bool:
+    text = _strip_emby_role_actor_prefix(role_name)
+    if not text or not _contains_cjk(text):
+        return False
+    token = re.sub(r"\s+", "", text).strip()
+    if not token:
+        return False
+    if _contains_latin(token):
+        return True
+    # Alias-style role names (e.g. "瓦西里/刘玉虎") are commonly valid;
+    # do not treat them as suspicious by length alone.
+    if re.search(r"[/|]", token):
+        return False
+    if re.search(r"[，。！？；：,.!?;]", token):
+        return True
+    if re.search(r"(?:为了|试图|自己|这个|那个|开始|一直|知道|发现|绑架|公司|女儿|就范|妥协)", token):
+        return True
+    cleaned = _trim_overview_name_edges(token)
+    if cleaned and cleaned != token and _looks_like_chinese_name(cleaned):
+        return True
+    if token[:1] in _OVERVIEW_NAME_BAD_PREFIX_CHARS or token[-1:] in _OVERVIEW_NAME_BAD_SUFFIX_CHARS:
+        return True
+    return False
+
+
+def _is_generic_actor_role(role_name: str) -> bool:
+    raw = str(role_name or "").strip()
+    if not raw:
+        return False
+    text = _strip_emby_role_actor_prefix(raw)
+    text = re.sub(r"\s+", "", text).strip().lower()
+    if not text:
+        return False
+    generic_roles = {
+        "演员", "男演员", "女演员", "主演", "配音", "声演", "出演", "嘉宾", "角色", "未知",
+        "actor", "actress", "cast", "voice",
+    }
+    return text in generic_roles
+
+
+def _is_low_quality_localized_role(role_name: str) -> bool:
+    text = _strip_emby_role_actor_prefix(role_name)
+    text = re.sub(r"\s+", "", str(text or "")).strip()
+    if not text:
+        return True
+    if not _contains_cjk(text):
+        return False
+    if len(text) == 1:
+        return True
+    placeholder_words = {
+        "演员", "角色", "未知", "某", "某人", "人员", "职员", "成员", "路人", "甲乙", "暂无",
+        "员", "人", "甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸",
+    }
+    if text in placeholder_words:
+        return True
+    if re.fullmatch(r"[某甲乙丙丁戊己庚辛壬癸]+", text):
+        return True
+    return False
+
+
+def _extract_douban_subject_id_from_item(item: dict) -> str:
+    provider_ids = item.get("ProviderIds") if isinstance(item, dict) and isinstance(item.get("ProviderIds"), dict) else {}
+    for key in ("Douban", "douban", "DouBan"):
+        value = str(provider_ids.get(key) or "").strip()
+        if re.fullmatch(r"\d{4,12}", value):
+            return value
+    for value in provider_ids.values():
+        text = str(value or "")
+        m = re.search(r"(?:movie\.douban\.com/subject/|douban:)(\d{4,12})", text, flags=re.IGNORECASE)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _normalize_douban_title_key(text: str) -> str:
+    value = html.unescape(str(text or "")).strip().lower()
+    if not value:
+        return ""
+    value = re.sub(r"[\s\-_/:：·•'\"“”‘’`~!@#$%^&*(){}\[\]<>?/\\|,.，。！？、；;]+", "", value)
+    return value
+
+
+def _extract_douban_year_value(value) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    m = re.search(r"(19|20)\d{2}", text)
+    return m.group(0) if m else ""
+
+
+def _douban_subject_suggest_score(row: dict, *, item_year: str = "", title_keys: Optional[list] = None, query_key: str = "") -> int:
+    title_keys = [key for key in (title_keys or []) if key]
+    row_title = str(row.get("title") or "").strip()
+    row_sub_title = str(row.get("sub_title") or "").strip()
+    candidate_keys = [
+        _normalize_douban_title_key(row_title),
+        _normalize_douban_title_key(row_sub_title),
+    ]
+    candidate_keys = [key for key in candidate_keys if key]
+    score = 0
+
+    for key in title_keys:
+        if key in candidate_keys:
+            score = max(score, 130)
+        elif any(key and cand and (key in cand or cand in key) for cand in candidate_keys):
+            score = max(score, 90)
+
+    if query_key:
+        if query_key in candidate_keys:
+            score = max(score, 120)
+        elif any(query_key and cand and (query_key in cand or cand in query_key) for cand in candidate_keys):
+            score = max(score, 85)
+
+    row_year = _extract_douban_year_value(row.get("year"))
+    if item_year and row_year:
+        if item_year == row_year:
+            score += 30
+        else:
+            try:
+                if abs(int(item_year) - int(row_year)) <= 1:
+                    score += 8
+            except Exception:
+                pass
+    elif item_year and not row_year:
+        score -= 4
+
+    if _contains_cjk(row_title):
+        score += 3
+    return score
+
+
+def _search_douban_subject_id_by_title(
+    query_title: str,
+    *,
+    item_year: str = "",
+    title_keys: Optional[list] = None,
+) -> Tuple[str, str]:
+    query = str(query_title or "").strip()
+    if not query:
+        return "", "豆瓣自动检索缺少标题"
+    cache_key = f"{_normalize_douban_title_key(query)}|{item_year}"
+    with _DOUBAN_SUBJECT_SEARCH_CACHE_LOCK:
+        cached = _DOUBAN_SUBJECT_SEARCH_CACHE.get(cache_key)
+        if isinstance(cached, tuple) and len(cached) == 2:
+            return str(cached[0] or ""), str(cached[1] or "")
+
+    rate_limited_err = _douban_role_rate_limit_before_request()
+    if rate_limited_err:
+        return "", rate_limited_err
+
+    url = "https://movie.douban.com/j/subject_suggest"
+    headers = {
+        "Accept": "application/json,text/plain,*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Referer": "https://movie.douban.com/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) tg-file-monitor/emby-role-localization",
+    }
+    try:
+        resp = _requests_get(
+            url,
+            params={"q": query},
+            timeout=20,
+            headers=headers,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+        _douban_role_record_request_result(err=err)
+        return "", err
+
+    status = int(getattr(resp, "status_code", 0) or 0)
+    text = str(resp.text or "")
+    if status >= 400:
+        _douban_role_record_request_result(status_code=status)
+        return "", f"豆瓣检索 HTTP {status}"
+    if re.search(r"(验证码|异常请求|forbidden|captcha|sec\.douban\.com)", text, flags=re.I):
+        err = "豆瓣检索疑似风控页面"
+        _douban_role_record_request_result(status_code=403, err=err)
+        return "", err
+
+    try:
+        payload = resp.json()
+    except Exception:
+        _douban_role_record_request_result(status_code=200, err="豆瓣检索返回非JSON")
+        return "", "豆瓣检索返回非 JSON"
+    if not isinstance(payload, list):
+        _douban_role_record_request_result(status_code=200, err="豆瓣检索响应格式异常")
+        return "", "豆瓣检索响应格式异常"
+
+    keys = [key for key in (title_keys or []) if key]
+    if not keys:
+        keys = [_normalize_douban_title_key(query)]
+    query_key = _normalize_douban_title_key(query)
+    best_score = -10_000
+    best_id = ""
+    for row in payload[:20]:
+        if not isinstance(row, dict):
+            continue
+        row_id = str(row.get("id") or "").strip()
+        if not re.fullmatch(r"\d{4,12}", row_id):
+            continue
+        score = _douban_subject_suggest_score(
+            row,
+            item_year=item_year,
+            title_keys=keys,
+            query_key=query_key,
+        )
+        if score > best_score:
+            best_score = score
+            best_id = row_id
+
+    if best_id and best_score >= 80:
+        result = (best_id, "")
+        _douban_role_record_request_result(status_code=200)
+        with _DOUBAN_SUBJECT_SEARCH_CACHE_LOCK:
+            _DOUBAN_SUBJECT_SEARCH_CACHE[cache_key] = result
+        return result
+
+    err = "豆瓣自动检索未命中"
+    _douban_role_record_request_result(status_code=200, err=err)
+    with _DOUBAN_SUBJECT_SEARCH_CACHE_LOCK:
+        _DOUBAN_SUBJECT_SEARCH_CACHE[cache_key] = ("", err)
+    return "", err
+
+
+def _resolve_douban_subject_id_from_item(item: dict) -> Tuple[str, str]:
+    if not isinstance(item, dict):
+        return "", "豆瓣自动检索缺少条目"
+    subject_id = _extract_douban_subject_id_from_item(item)
+    if subject_id:
+        return subject_id, ""
+    title_candidates = []
+    for key in ("Name", "OriginalTitle"):
+        value = str(item.get(key) or "").strip()
+        if value and value not in title_candidates:
+            title_candidates.append(value)
+    if not title_candidates:
+        return "", "豆瓣自动检索缺少标题"
+    item_year = _extract_douban_year_value(item.get("ProductionYear"))
+    title_keys = [_normalize_douban_title_key(v) for v in title_candidates]
+    title_keys = [v for v in title_keys if v]
+    last_err = ""
+    for title in title_candidates[:2]:
+        sid, err = _search_douban_subject_id_by_title(
+            title,
+            item_year=item_year,
+            title_keys=title_keys,
+        )
+        if sid:
+            return sid, ""
+        if err:
+            last_err = err
+    return "", (last_err or "豆瓣自动检索未命中")
+
+
+def _normalize_douban_role_text(role: str) -> str:
+    text = html.unescape(str(role or ""))
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" \t\r\n/，,。；;")
+    # Prefer explicit "(饰 XXX)" fragment when bilingual labels like
+    # "演员 Actor (饰 顾维钧)" are present.
+    decorated_match = re.search(r"[（(]\s*饰(?:演)?\s*([^()（）]{1,40})\s*[）)]", text)
+    if decorated_match:
+        text = str(decorated_match.group(1) or "").strip()
+    else:
+        text = re.sub(r"^饰(?:演)?[\s:：-]*", "", text).strip()
+        if not text:
+            return ""
+        # Remove common role labels before extracting final role phrase.
+        text = re.sub(
+            r"^(?:演员|主演|配音|声演|出演|嘉宾|角色|cast|actor|actress|voice|director|编剧|导演)[\s:：-]*",
+            "",
+            text,
+            flags=re.I,
+        ).strip()
+        direct_match = re.search(r"(?:饰|饰演)\s*([^\s,，。；;()（）]{1,40})", text)
+        if direct_match:
+            text = str(direct_match.group(1) or "").strip()
+        else:
+            text = re.sub(r"[\s　]*(?:（.*?）|\(.*?\))$", "", text).strip()
+    if not text or not _contains_cjk(text):
+        return ""
+    generic_roles = {
+        "演员", "主演", "配音", "声演", "出演", "嘉宾", "自己", "本人", "角色", "未知",
+        "actor", "actress", "cast", "voice", "director",
+    }
+    if not text or text in generic_roles:
+        return ""
+    if len(re.sub(r"\s+", "", text)) > 40:
+        return ""
+    return text
+
+
+def _normalize_douban_person_key(name: str) -> str:
+    text = html.unescape(str(name or ""))
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if _contains_cjk(text):
+        cjk_only = re.sub(r"[^\u3400-\u9fff·・]", "", text)
+        if cjk_only:
+            text = cjk_only
+    text = re.sub(r"\s+", "", text).strip().lower()
+    return re.sub(r"[·・.'’`-]+", "", text)
+
+
+def _extract_douban_celebrity_roles_from_html(html_text: str) -> dict:
+    text = str(html_text or "")
+    if not text:
+        return {}
+    roles = {}
+
+    blocks = re.findall(r"<li\b[^>]*class=[\"'][^\"']*celebrity[^\"']*[\"'][^>]*>(.*?)</li>", text, flags=re.I | re.S)
+    if not blocks:
+        blocks = re.findall(r"<div\b[^>]*class=[\"'][^\"']*celebrity[^\"']*[\"'][^>]*>(.*?)</div>", text, flags=re.I | re.S)
+    for block in blocks:
+        names = []
+        for m in re.finditer(r"<a\b[^>]*(?:title=[\"']([^\"']+)[\"'])?[^>]*>(.*?)</a>", block, flags=re.I | re.S):
+            title = (m.group(1) or "").strip()
+            body = re.sub(r"<[^>]+>", " ", m.group(2) or "")
+            for value in (title, body):
+                value = html.unescape(re.sub(r"\s+", " ", value)).strip()
+                if value and value not in names:
+                    names.append(value)
+        if not names:
+            continue
+        role = ""
+        role_match = re.search(r"class=[\"'][^\"']*role[^\"']*[\"'][^>]*(?:title=[\"']([^\"']+)[\"'])?[^>]*>(.*?)<", block, flags=re.I | re.S)
+        if role_match:
+            role = role_match.group(1) or role_match.group(2) or ""
+        role = _normalize_douban_role_text(role)
+        if not role:
+            continue
+        for name in names:
+            key = _normalize_douban_person_key(name)
+            if key:
+                roles.setdefault(key, role)
+    return roles
+
+
+def _douban_role_rate_limit_before_request() -> str:
+    global _DOUBAN_ROLE_LAST_REQUEST_AT
+    with _DOUBAN_ROLE_RATE_LIMIT_LOCK:
+        now = time.time()
+        if now < _DOUBAN_ROLE_BACKOFF_UNTIL:
+            wait_seconds = int(max(1, _DOUBAN_ROLE_BACKOFF_UNTIL - now))
+            return f"豆瓣演员表抓取退避中，约 {wait_seconds}s 后恢复"
+        wait_seconds = _DOUBAN_ROLE_MIN_INTERVAL_SECONDS - (now - _DOUBAN_ROLE_LAST_REQUEST_AT)
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+        _DOUBAN_ROLE_LAST_REQUEST_AT = time.time()
+    return ""
+
+
+def _douban_role_record_request_result(status_code: int = 0, err: str = "") -> None:
+    global _DOUBAN_ROLE_BACKOFF_UNTIL, _DOUBAN_ROLE_FAILURE_COUNT
+    with _DOUBAN_ROLE_RATE_LIMIT_LOCK:
+        transient_failure = bool(err) or int(status_code or 0) in (403, 418, 429, 500, 502, 503, 504)
+        if not transient_failure:
+            _DOUBAN_ROLE_FAILURE_COUNT = 0
+            return
+        _DOUBAN_ROLE_FAILURE_COUNT += 1
+        if int(status_code or 0) in (403, 418, 429) or _DOUBAN_ROLE_FAILURE_COUNT >= 3:
+            backoff = min(
+                _DOUBAN_ROLE_BACKOFF_MAX_SECONDS,
+                _DOUBAN_ROLE_BACKOFF_BASE_SECONDS * (2 ** max(0, _DOUBAN_ROLE_FAILURE_COUNT - 1)),
+            )
+            _DOUBAN_ROLE_BACKOFF_UNTIL = max(_DOUBAN_ROLE_BACKOFF_UNTIL, time.time() + backoff)
+
+
+def _extract_douban_sec_challenge_fields(html_text: str) -> Optional[dict]:
+    text = str(html_text or "")
+    if not text:
+        return None
+    tok_match = re.search(r'id="tok"[^>]*value="([^"]+)"', text, flags=re.I)
+    cha_match = re.search(r'id="cha"[^>]*value="([^"]+)"', text, flags=re.I)
+    red_match = re.search(r'id="red"[^>]*value="([^"]+)"', text, flags=re.I)
+    if not tok_match or not cha_match:
+        return None
+    difficulty = 4
+    diff_match = re.search(r"process\(\s*data\s*,\s*difficulty\s*=\s*(\d+)\s*\)", text, flags=re.I)
+    if diff_match:
+        try:
+            difficulty = int(diff_match.group(1))
+        except Exception:
+            difficulty = 4
+    return {
+        "tok": str(tok_match.group(1) or "").strip(),
+        "cha": str(cha_match.group(1) or "").strip(),
+        "red": str((red_match.group(1) if red_match else "") or "").strip(),
+        "difficulty": max(1, min(difficulty, 6)),
+    }
+
+
+def _looks_like_douban_sec_challenge_page(html_text: str) -> bool:
+    text = str(html_text or "")
+    if not text:
+        return False
+    fields = _extract_douban_sec_challenge_fields(text)
+    if not fields:
+        return False
+    markers = (
+        'id="sec"',
+        "crypto.subtle.digest",
+        "requestSubmit()",
+        "sec.douban.com/c",
+    )
+    compact = text.lower()
+    return any(marker.lower() in compact for marker in markers)
+
+
+def _solve_douban_sec_challenge_nonce(challenge: str, difficulty: int = 4, max_nonce: int = 2_000_000) -> str:
+    cha = str(challenge or "").strip()
+    if not cha:
+        return ""
+    try:
+        diff = int(difficulty or 4)
+    except Exception:
+        diff = 4
+    diff = max(1, min(diff, 6))
+    try:
+        nonce_cap = int(max_nonce or 2_000_000)
+    except Exception:
+        nonce_cap = 2_000_000
+    nonce_cap = max(10_000, min(nonce_cap, 10_000_000))
+    target = "0" * diff
+    for nonce in range(1, nonce_cap + 1):
+        digest = hashlib.sha512(f"{cha}{nonce}".encode("utf-8")).hexdigest()
+        if digest.startswith(target):
+            return str(nonce)
+    return ""
+
+
+def _fetch_douban_html_with_sec_solver(url: str, headers: dict, timeout: int = 20) -> Tuple[str, str, int]:
+    request_headers = dict(headers or {})
+    proxies = _build_requests_proxies(None, "service")
+    req_kwargs = {
+        "headers": request_headers,
+        "timeout": timeout,
+        "allow_redirects": True,
+    }
+    if proxies:
+        req_kwargs["proxies"] = proxies
+    with requests.Session() as session:
+        resp = session.get(url, **req_kwargs)
+        status = int(getattr(resp, "status_code", 0) or 0)
+        html_text = str(resp.text or "")
+        if not _looks_like_douban_sec_challenge_page(html_text):
+            return html_text, "", status
+
+        fields = _extract_douban_sec_challenge_fields(html_text)
+        if not fields:
+            return html_text, "豆瓣安全校验页解析失败", status
+        nonce = _solve_douban_sec_challenge_nonce(fields.get("cha"), difficulty=int(fields.get("difficulty") or 4))
+        if not nonce:
+            return html_text, "豆瓣安全校验计算失败", status
+
+        base_url = str(resp.url or url)
+        post_url = urljoin(base_url, "/c")
+        payload = {
+            "tok": fields.get("tok") or "",
+            "cha": fields.get("cha") or "",
+            "sol": nonce,
+            "red": fields.get("red") or url,
+        }
+        post_resp = session.post(post_url, data=payload, **req_kwargs)
+        solved_html = str(post_resp.text or "")
+        solved_status = int(getattr(post_resp, "status_code", 0) or 0)
+        if _looks_like_douban_sec_challenge_page(solved_html):
+            red_url = str(fields.get("red") or url).strip()
+            if red_url:
+                final_resp = session.get(red_url, **req_kwargs)
+                solved_html = str(final_resp.text or "")
+                solved_status = int(getattr(final_resp, "status_code", 0) or 0)
+        if _looks_like_douban_sec_challenge_page(solved_html):
+            return solved_html, "豆瓣安全校验未通过", solved_status
+        return solved_html, "", solved_status
+
+
+def _fetch_douban_celebrity_roles(subject_id: str) -> Tuple[dict, str]:
+    sid = str(subject_id or "").strip()
+    if not sid:
+        return {}, ""
+    with _DOUBAN_ROLE_CACHE_LOCK:
+        cached = _DOUBAN_ROLE_CACHE.get(sid)
+        if isinstance(cached, tuple) and len(cached) == 2:
+            return cached
+    rate_limited_err = _douban_role_rate_limit_before_request()
+    if rate_limited_err:
+        return {}, rate_limited_err
+    url = f"https://movie.douban.com/subject/{sid}/celebrities"
+    headers = {
+        "Accept": "text/html,application/xhtml+xml",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) tg-file-monitor/emby-role-localization",
+    }
+    try:
+        html_text, sec_err, status = _fetch_douban_html_with_sec_solver(url, headers, timeout=20)
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
+        _douban_role_record_request_result(err=err)
+        return {}, err
+    if status >= 400:
+        _douban_role_record_request_result(status_code=status)
+        return {}, f"HTTP {status}"
+    roles = _extract_douban_celebrity_roles_from_html(html_text)
+    risk_page = (
+        _looks_like_douban_sec_challenge_page(html_text)
+        or re.search(r"(验证码|异常请求|登录|forbidden|captcha|sec\.douban\.com)", html_text or "", flags=re.I)
+    )
+    if not roles and (sec_err or risk_page):
+        err = sec_err or "豆瓣疑似风控页面"
+        _douban_role_record_request_result(status_code=403, err=err)
+        return {}, err
+    if not roles:
+        err = "豆瓣页面未返回演员表"
+        _douban_role_record_request_result(status_code=200, err=err)
+        return {}, err
+    _douban_role_record_request_result(status_code=status)
+    result = (roles, "")
+    with _DOUBAN_ROLE_CACHE_LOCK:
+        _DOUBAN_ROLE_CACHE[sid] = result
+    return result
+
+
+def _match_douban_roles_to_emby_candidates(item: dict, candidates: list) -> Tuple[dict, str, str]:
+    subject_id, subject_err = _resolve_douban_subject_id_from_item(item)
+    if not subject_id or not candidates:
+        return {}, subject_id, subject_err
+    role_by_person, err = _fetch_douban_celebrity_roles(subject_id)
+    if not role_by_person:
+        return {}, subject_id, err
+    matched = {}
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        person_key = _normalize_douban_person_key(candidate.get("person") or "")
+        if not person_key:
+            continue
+        zh = role_by_person.get(person_key)
+        if not zh:
+            continue
+        try:
+            idx = int(candidate.get("index"))
+        except Exception:
+            continue
+        matched[idx] = zh
+    return matched, subject_id, ""
+
+
+def _emby_role_localization_state(**updates) -> dict:
+    with _EMBY_ROLE_LOCALIZATION_LOCK:
+        if updates:
+            _EMBY_ROLE_LOCALIZATION_STATE.update(updates)
+            _EMBY_ROLE_LOCALIZATION_STATE["updated_at"] = time.time()
+        return copy.deepcopy(_EMBY_ROLE_LOCALIZATION_STATE)
+
+
+def get_emby_role_localization_state() -> dict:
+    return _emby_role_localization_state()
+
+
+def _emby_subtitle_check_state(**updates) -> dict:
+    with _EMBY_SUBTITLE_CHECK_LOCK:
+        if updates:
+            _EMBY_SUBTITLE_CHECK_STATE.update(updates)
+            _EMBY_SUBTITLE_CHECK_STATE["updated_at"] = time.time()
+        state = copy.deepcopy(_EMBY_SUBTITLE_CHECK_STATE)
+    state["series_reports"] = (state.get("series_reports") or [])[:200]
+    state["episode_reports"] = (state.get("episode_reports") or [])[:300]
+    return state
+
+
+def get_emby_subtitle_check_state() -> dict:
+    return _emby_subtitle_check_state()
+
+
+def _stop_emby_subtitle_check() -> bool:
+    state = _emby_subtitle_check_state()
+    running = bool(state.get("running"))
+    if running:
+        _EMBY_SUBTITLE_CHECK_STOP_EVENT.set()
+        _emby_subtitle_check_state(
+            last_status="stopping",
+            last_message="正在停止字幕检查，当前条目完成后会退出...",
+        )
+        _append_emby_manage_log([
+            _emby_manage_log_line("WARN", "subtitle_check", "用户请求停止字幕检查")
+        ])
+    else:
+        _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
+    return running
+
+
+def _raise_if_emby_subtitle_check_cancelled() -> None:
+    if _EMBY_SUBTITLE_CHECK_STOP_EVENT.is_set():
+        raise EmbyTaskCancelled("用户已停止字幕检查")
+
+
+def _stop_emby_role_localization() -> bool:
+    state = _emby_role_localization_state()
+    running = bool(state.get("running"))
+    if running:
+        _EMBY_ROLE_LOCALIZATION_STOP_EVENT.set()
+        _emby_role_localization_state(
+            last_status="stopping",
+            last_message="正在停止角色中文化，当前请求完成后会退出...",
+        )
+        _append_emby_manage_log([
+            _emby_manage_log_line("WARN", "role_localization", "用户请求停止角色中文化")
+        ])
+    else:
+        _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
+    return running
+
+
+def _raise_if_emby_role_localization_cancelled() -> None:
+    if _EMBY_ROLE_LOCALIZATION_STOP_EVENT.is_set():
+        raise EmbyTaskCancelled("用户已停止角色中文化")
+
+
+def _load_emby_role_localization_auto_state_data() -> dict:
+    default = {
+        "seen_item_ids": [],
+        "last_seen_date_created": "",
+        "updated_at": 0,
+    }
+    try:
+        if not os.path.exists(EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE):
+            return default
+        with open(EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return default
+        seen = data.get("seen_item_ids")
+        if not isinstance(seen, list):
+            seen = []
+        cleaned_seen = []
+        seen_set = set()
+        for raw in seen:
+            item_id = str(raw or "").strip()
+            if item_id and item_id not in seen_set:
+                cleaned_seen.append(item_id)
+                seen_set.add(item_id)
+        return {
+            "seen_item_ids": cleaned_seen[:1000],
+            "last_seen_date_created": str(data.get("last_seen_date_created") or "").strip(),
+            "updated_at": float(data.get("updated_at") or 0),
+        }
+    except Exception:
+        return default
+
+
+def _save_emby_role_localization_auto_state_data(data: dict) -> None:
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        seen = []
+        seen_set = set()
+        for raw in (data or {}).get("seen_item_ids") or []:
+            item_id = str(raw or "").strip()
+            if item_id and item_id not in seen_set:
+                seen.append(item_id)
+                seen_set.add(item_id)
+        payload = {
+            "seen_item_ids": seen[:1000],
+            "last_seen_date_created": str((data or {}).get("last_seen_date_created") or "").strip(),
+            "updated_at": time.time(),
+        }
+        with open(EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _normalize_emby_role_localization_failure_entry(raw: dict) -> Optional[dict]:
+    if not isinstance(raw, dict):
+        return None
+    item_id = str(raw.get("item_id") or raw.get("Id") or "").strip()
+    if not item_id:
+        return None
+
+    def _compact(value, limit: int = 300) -> str:
+        text = re.sub(r"\s+", " ", str(value or "")).strip()
+        return text[:limit]
+
+    try:
+        failure_count = int(raw.get("failure_count") or 0)
+    except Exception:
+        failure_count = 0
+    try:
+        candidates = int(raw.get("candidates") or 0)
+    except Exception:
+        candidates = 0
+
+    return {
+        "item_id": item_id,
+        "title": _compact(raw.get("title") or raw.get("Name") or "", 160),
+        "year": _compact(raw.get("year") or raw.get("ProductionYear") or "", 16),
+        "media_type": _compact(raw.get("media_type") or raw.get("Type") or "", 32),
+        "original_title": _compact(raw.get("original_title") or raw.get("OriginalTitle") or "", 160),
+        "err": _compact(raw.get("err") or raw.get("error") or "", 500),
+        "sample_roles": _compact(raw.get("sample_roles") or "", 300),
+        "mode": _normalize_emby_role_localization_mode(raw.get("mode"), default="incremental"),
+        "trigger": _compact(raw.get("trigger") or "", 64),
+        "candidates": max(0, candidates),
+        "failure_count": max(1, failure_count),
+        "first_failed_at": _compact(raw.get("first_failed_at") or raw.get("failed_at") or "", 32),
+        "last_failed_at": _compact(raw.get("last_failed_at") or raw.get("failed_at") or "", 32),
+    }
+
+
+def _load_emby_role_localization_failure_data() -> dict:
+    default = {"items": [], "updated_at": 0}
+    try:
+        if not os.path.exists(EMBY_ROLE_LOCALIZATION_FAILURES_FILE):
+            return default
+        with open(EMBY_ROLE_LOCALIZATION_FAILURES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            raw_items = data
+        elif isinstance(data, dict):
+            raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+        else:
+            return default
+
+        items = []
+        seen = set()
+        for raw in raw_items:
+            entry = _normalize_emby_role_localization_failure_entry(raw)
+            if not entry or entry["item_id"] in seen:
+                continue
+            seen.add(entry["item_id"])
+            items.append(entry)
+        items.sort(key=lambda item: str(item.get("last_failed_at") or ""), reverse=True)
+        return {"items": items[:500], "updated_at": float((data or {}).get("updated_at") or 0) if isinstance(data, dict) else 0}
+    except Exception:
+        return default
+
+
+def _save_emby_role_localization_failure_data(data: dict) -> None:
+    try:
+        items = []
+        seen = set()
+        for raw in (data or {}).get("items") or []:
+            entry = _normalize_emby_role_localization_failure_entry(raw)
+            if not entry or entry["item_id"] in seen:
+                continue
+            seen.add(entry["item_id"])
+            items.append(entry)
+        items.sort(key=lambda item: str(item.get("last_failed_at") or ""), reverse=True)
+        payload = {"items": items[:500], "updated_at": time.time()}
+        _atomic_write_json(EMBY_ROLE_LOCALIZATION_FAILURES_FILE, payload, indent=2)
+    except Exception:
+        pass
+
+
+def get_emby_role_localization_failure_items(limit: int = 100) -> list:
+    try:
+        max_items = int(limit or 100)
+    except Exception:
+        max_items = 100
+    max_items = max(1, min(max_items, 500))
+    with _EMBY_ROLE_LOCALIZATION_FAILURES_LOCK:
+        data = _load_emby_role_localization_failure_data()
+        return copy.deepcopy((data.get("items") or [])[:max_items])
+
+
+def _upsert_emby_role_localization_failure(entry: dict) -> None:
+    normalized = _normalize_emby_role_localization_failure_entry(entry)
+    if not normalized:
+        return
+    now_str = _format_scheduler_ts(time.time())
+    normalized["last_failed_at"] = now_str
+    with _EMBY_ROLE_LOCALIZATION_FAILURES_LOCK:
+        data = _load_emby_role_localization_failure_data()
+        items_by_id = {
+            str(item.get("item_id") or ""): item
+            for item in (data.get("items") or [])
+            if str(item.get("item_id") or "")
+        }
+        previous = items_by_id.get(normalized["item_id"]) or {}
+        normalized["first_failed_at"] = str(previous.get("first_failed_at") or now_str)
+        try:
+            previous_count = int(previous.get("failure_count") or 0)
+        except Exception:
+            previous_count = 0
+        normalized["failure_count"] = previous_count + 1
+        items_by_id[normalized["item_id"]] = normalized
+        _save_emby_role_localization_failure_data({"items": list(items_by_id.values())})
+
+
+def _remove_emby_role_localization_failures(item_ids: list) -> int:
+    remove_ids = {
+        str(item_id or "").strip()
+        for item_id in (item_ids or [])
+        if str(item_id or "").strip()
+    }
+    if not remove_ids:
+        return 0
+    with _EMBY_ROLE_LOCALIZATION_FAILURES_LOCK:
+        data = _load_emby_role_localization_failure_data()
+        before = len(data.get("items") or [])
+        kept = [item for item in (data.get("items") or []) if str(item.get("item_id") or "") not in remove_ids]
+        removed = before - len(kept)
+        if removed:
+            _save_emby_role_localization_failure_data({"items": kept})
+        return removed
+
+
+def _clear_emby_role_localization_failures() -> int:
+    with _EMBY_ROLE_LOCALIZATION_FAILURES_LOCK:
+        data = _load_emby_role_localization_failure_data()
+        count = len(data.get("items") or [])
+        _save_emby_role_localization_failure_data({"items": []})
+        return count
+
+
+def _resolve_role_localization_ai_config(role_cfg: dict) -> dict:
+    base_url = (
+        str(role_cfg.get("ai_base_url") or "").strip().rstrip("/")
+        or str(os.environ.get("OPENAI_BASE_URL") or "").strip().rstrip("/")
+        or "https://api.openai.com/v1"
+    )
+    try:
+        timeout_seconds = int(role_cfg.get("ai_timeout_seconds", 30) or 30)
+    except Exception:
+        timeout_seconds = 30
+    timeout_seconds = max(5, min(timeout_seconds, 180))
+    try:
+        retry_times = int(role_cfg.get("ai_retry_times", 3) or 3)
+    except Exception:
+        retry_times = 3
+    retry_times = max(0, min(retry_times, 8))
+    return {
+        "base_url": base_url,
+        "api_key": (
+            str(role_cfg.get("ai_api_key") or "").strip()
+            or str(os.environ.get("OPENAI_API_KEY") or "").strip()
+        ),
+        "model": (
+            str(role_cfg.get("ai_model") or "").strip()
+            or str(os.environ.get("OPENAI_MODEL") or "").strip()
+            or "gpt-4o-mini"
+        ),
+        "timeout_seconds": timeout_seconds,
+        "retry_times": retry_times,
+    }
+
+
+def _extract_json_object_from_text(text: str) -> Optional[dict]:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+        raw = re.sub(r"\s*```$", "", raw)
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        pass
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            data = json.loads(raw[start:end + 1])
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+    return None
+
+
+def _extract_role_name_candidates_from_overview(overview: str) -> list:
+    text = str(overview or "").strip()
+    if not text:
+        return []
+    candidates = []
+    seen = set()
+
+    def _add(value: str) -> None:
+        token = re.sub(r"\s+", "", str(value or "")).strip("，。！？、；：:,.!?;（）()《》“”\"'[]【】")
+        if re.match(r"^(?:了|的|他|她|太|不|可|这个|那个)", token):
+            return
+        token = re.sub(r"^(?:为了|为|通过|逼迫|迫使|让|使|令|调查|发现|知道|开始|一直|最终)+", "", token)
+        token = re.sub(r"(?:就范|妥协|知道了?|发现|调查|绑架了?|开始|一直|秘密|公司|女儿)$", "", token)
+        token = _strip_role_descriptive_prefix(token)
+        if not token or token in seen:
+            return
+        if len(token) < 2 or len(token) > 8:
+            return
+        if not _contains_cjk(token):
+            return
+        generic_words = {
+            "故事", "电影", "影片", "讲述", "一个", "一位", "一名", "为了", "因为", "于是", "他们",
+            "她们", "学校", "老师", "学生", "校长", "小镇", "众人", "一场", "生活", "命运",
+            "演员", "主演", "配角", "角色", "导演", "编剧", "制片", "嘉宾", "本人", "自己",
+        }
+        if token in generic_words:
+            return
+        seen.add(token)
+        candidates.append(token)
+
+    # Prefer explicitly named terms in Chinese punctuation.
+    for m in re.finditer(r"[《“\"'「『（(]([\u3400-\u9fff][\u3400-\u9fff·]{1,7})[》”\"'」』）)]", text):
+        _add(m.group(1))
+
+    # Common compact Chinese names/role names that appear around relationship verbs.
+    patterns = [
+        r"(?:为了|为)?(?:逼迫|迫使|通过|让|使|令)([\u3400-\u9fff][\u3400-\u9fff·]{1,5})(?:就范|妥协|知道|发现)",
+        r"(?:饰演|扮演|角色|名叫|化名|叫做|叫|成为|与|和)([\u3400-\u9fff][\u3400-\u9fff·]{1,5})",
+        r"([\u3400-\u9fff][\u3400-\u9fff·]{1,5})(?:知道了?|就范|妥协)",
+        r"([\u3400-\u9fff][\u3400-\u9fff·]{1,5})(?:老师|校长|先生|女士|夫人|姑娘|小姐|兄弟|父亲|母亲|一角)",
+        r"([\u3400-\u9fff]{2,4})(?:、|，|和|与|及)",
+    ]
+    for pattern in patterns:
+        for m in re.finditer(pattern, text):
+            _add(m.group(1))
+
+    # Fallback: short CJK chunks, keeping order and a modest cap.
+    for m in re.finditer(r"[\u3400-\u9fff][\u3400-\u9fff·]{1,5}", text):
+        _add(m.group(0))
+        if len(candidates) >= 30:
+            break
+    return candidates[:30]
+
+
+_PINYIN_FALLBACK_MAP = {
+    "吴": "wu", "文": "wen", "学": "xue", "李": "li", "楠": "nan", "张": "zhang", "燕": "yan",
+    "筱": "xiao", "小": "xiao", "晓": "xiao", "子": "zi", "何": "he", "芬": "fen", "崔": "cui",
+    "振": "zhen", "海": "hai", "徐": "xu", "朗": "lang", "老": "lao", "白": "bai", "章": "zhang",
+    "宝": "bao", "保": "bao", "民": "min", "陈": "chen", "王": "wang", "刘": "liu", "赵": "zhao",
+    "黄": "huang", "周": "zhou", "杨": "yang", "林": "lin", "马": "ma", "胡": "hu", "高": "gao",
+    "梁": "liang", "宋": "song", "郑": "zheng", "谢": "xie", "唐": "tang", "许": "xu", "邓": "deng",
+    "冯": "feng", "曹": "cao", "彭": "peng", "曾": "zeng", "萧": "xiao", "田": "tian", "董": "dong",
+    "袁": "yuan", "于": "yu", "余": "yu", "叶": "ye", "韩": "han", "邱": "qiu", "秦": "qin",
+    "江": "jiang", "石": "shi", "金": "jin", "陆": "lu", "龙": "long", "雷": "lei", "大": "da",
+    "力": "li", "一": "yi", "曼": "man", "韦": "wei", "布": "bu", "马": "ma", "杰": "jie",
+    "克": "ke", "托": "tuo", "尼": "ni", "斯": "si", "塔": "ta",
+}
+
+_COMMON_CHINESE_SURNAMES = set(
+    "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜"
+    "戚谢邹喻柏水窦章云苏潘葛范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费"
+    "廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和"
+    "穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜"
+    "阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞"
+    "万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程"
+    "嵇邢滑裴陆荣翁荀羊於惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧"
+    "隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶"
+    "司韶郜黎蓟薄印宿白怀蒲台从鄂索咸籍赖卓蔺屠乔阴郁胥能苍双闻莘党翟"
+    "谭贡劳逄姬申扶堵冉宰郦雍璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴"
+    "瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广"
+    "禄阙东欧殳沃利蔚越夔隆师巩厍聂晁勾敖融冷辛阚那简饶空曾毋沙乜养鞠"
+    "须丰巢关蒯相查后荆红游竺权逯盖益桓公"
+)
+_COMPOUND_CHINESE_SURNAMES = {
+    "欧阳", "司马", "上官", "诸葛", "东方", "皇甫", "尉迟", "公孙",
+    "慕容", "司徒", "令狐", "宇文", "长孙", "独孤", "南宫", "夏侯",
+    "闻人", "轩辕", "仲孙", "司空", "端木",
+}
+_OVERVIEW_NAME_BAD_PREFIX_CHARS = set("矿律警医师工员者老小大阿该这那其本此骗哄逼")
+_OVERVIEW_NAME_BAD_SUFFIX_CHARS = set("为了着过把将在于和与及并却而的地得呢吗啊吧呀么他她它你我咱自已们人试图")
+
+
+def _normalize_latin_role_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _candidate_chinese_pinyin_keys(text: str) -> set:
+    token = re.sub(r"\s+", "", str(text or "")).strip()
+    if not token:
+        return set()
+    keys = set()
+    syllables = []
+    try:
+        from pypinyin import lazy_pinyin  # type: ignore
+        syllables = [str(v or "").lower() for v in lazy_pinyin(token, errors="ignore") if str(v or "").strip()]
+    except Exception:
+        syllables = [_PINYIN_FALLBACK_MAP.get(ch, "") for ch in token]
+        syllables = [part for part in syllables if part]
+    if syllables:
+        keys.add("".join(syllables))
+        keys.add("".join(part[:1] for part in syllables if part))
+    return {key for key in keys if key}
+
+
+def _looks_like_chinese_name(text: str) -> bool:
+    token = re.sub(r"\s+", "", str(text or "")).strip()
+    if not token or not _contains_cjk(token):
+        return False
+    token = re.sub(r"[^\u3400-\u9fff·]", "", token)
+    if not token or len(token) < 2 or len(token) > 6:
+        return False
+    if token[:1] in _OVERVIEW_NAME_BAD_PREFIX_CHARS:
+        return False
+    if token[-1:] in _OVERVIEW_NAME_BAD_SUFFIX_CHARS:
+        return False
+    if len(token) >= 3 and token[:2] in _COMPOUND_CHINESE_SURNAMES:
+        return True
+    return token[:1] in _COMMON_CHINESE_SURNAMES
+
+
+def _trim_overview_name_edges(text: str) -> str:
+    token = re.sub(r"\s+", "", str(text or "")).strip()
+    token = re.sub(r"[^\u3400-\u9fff·]", "", token)
+    if not token:
+        return ""
+    while len(token) > 2 and token[:1] in _OVERVIEW_NAME_BAD_PREFIX_CHARS:
+        token = token[1:]
+    while len(token) > 2 and token[-1:] in _OVERVIEW_NAME_BAD_SUFFIX_CHARS:
+        token = token[:-1]
+    return token
+
+
+def _extract_name_like_fragments(text: str) -> list:
+    token = _trim_overview_name_edges(text)
+    if not token:
+        return []
+    candidates = []
+    seen = set()
+
+    def _push(value: str) -> None:
+        v = _trim_overview_name_edges(value)
+        if not v or v in seen:
+            return
+        if _looks_like_chinese_name(v):
+            seen.add(v)
+            candidates.append(v)
+
+    _push(token)
+    for part in re.split(r"[的之]", token):
+        _push(part)
+
+    # Sliding fragments help recover names from noisy phrases like "矿工张保民为".
+    max_len = len(token)
+    for i in range(max_len):
+        for size in (4, 3, 2):
+            if i + size > max_len:
+                continue
+            frag = token[i:i + size]
+            _push(frag)
+    return candidates
+
+
+def _overview_name_quality_score(text: str) -> int:
+    token = _trim_overview_name_edges(text)
+    if not token:
+        return -10
+    score = 0
+    length = len(token)
+    if _looks_like_chinese_name(token):
+        score += 6
+    if length == 3:
+        score += 3
+    elif length in (2, 4):
+        score += 2
+    elif length > 4:
+        score -= (length - 4) * 2
+    if token[:1] in _OVERVIEW_NAME_BAD_PREFIX_CHARS:
+        score -= 4
+    if token[-1:] in _OVERVIEW_NAME_BAD_SUFFIX_CHARS:
+        score -= 4
+    return score
+
+
+def _sanitize_overview_matched_name(text: str) -> str:
+    fragments = _extract_name_like_fragments(text)
+    if fragments:
+        return max(fragments, key=_overview_name_quality_score)
+    token = _trim_overview_name_edges(text)
+    if _looks_like_chinese_name(token):
+        return token
+    return ""
+
+
+def _match_roles_from_overview_candidates(roles: list, overview_candidates: list) -> dict:
+    if not roles or not overview_candidates:
+        return {}
+    candidate_pairs = []
+    for candidate in overview_candidates:
+        value = str(candidate or "").strip()
+        if not value:
+            continue
+        fragments = _extract_name_like_fragments(value)
+        if not fragments:
+            cleaned = _trim_overview_name_edges(value)
+            if _looks_like_chinese_name(cleaned):
+                fragments = [cleaned]
+        for frag in fragments:
+            for key in _candidate_chinese_pinyin_keys(frag):
+                candidate_pairs.append((key, frag))
+
+    matched = {}
+    for role in roles:
+        if not isinstance(role, dict):
+            continue
+        role_text = str(role.get("role") or "").strip()
+        role_key = _normalize_latin_role_key(role_text)
+        if not role_key:
+            continue
+        exact_values = [value for key, value in candidate_pairs if key == role_key]
+        zh = ""
+        if exact_values:
+            zh = max(exact_values, key=_overview_name_quality_score)
+        if zh and len(re.sub(r"\s+", "", zh)) <= 2:
+            for key, value in candidate_pairs:
+                if len(value) > len(zh) and len(key) >= 5 and key.endswith(role_key):
+                    zh = value
+                    break
+        if not zh:
+            # Some sources include spaces or punctuation around aliases; compare by containment only for long keys.
+            containment_values = []
+            for key, value in candidate_pairs:
+                if len(key) >= 5 and (role_key in key or key in role_key):
+                    containment_values.append((key, value))
+            if containment_values:
+                zh = max(
+                    containment_values,
+                    key=lambda kv: (
+                        _overview_name_quality_score(kv[1]),
+                        -abs(len(kv[0]) - len(role_key)),
+                        -len(kv[0]),
+                    ),
+                )[1]
+        zh = _sanitize_overview_matched_name(zh)
+        if not zh:
+            continue
+        try:
+            idx = int(role.get("index"))
+        except Exception:
+            continue
+        matched[idx] = zh
+    return matched
+
+
+def _correct_cjk_role_from_overview_candidates(role_name: str, overview_candidates: list) -> str:
+    base = _strip_role_narrative_tail(role_name)
+    if _localized_role_has_narrative_tail(role_name) or _is_suspicious_cjk_role_name(role_name):
+        base = _sanitize_overview_matched_name(base) or base
+    if not base or not _contains_cjk(base):
+        return ""
+    best = ""
+    exact = ""
+    for candidate in overview_candidates or []:
+        value = str(candidate or "").strip()
+        if not value or not _contains_cjk(value):
+            continue
+        if value == base:
+            exact = value
+            continue
+        if base in value and len(value) > len(best):
+            best = value
+    return best or exact or base
+
+
+def _post_role_localization_ai_request(
+    url: str,
+    headers: dict,
+    payload: dict,
+    *,
+    timeout_seconds: int = 30,
+    retry_times: int = 3,
+    progress_cb: Optional[Callable[[dict], None]] = None,
+) -> Tuple[Optional[requests.Response], str]:
+    def _emit_progress(phase: str, **fields) -> None:
+        if not callable(progress_cb):
+            return
+        event = {"phase": phase}
+        event.update(fields)
+        try:
+            progress_cb(event)
+        except Exception:
+            return
+
+    request_payload = payload
+    try:
+        timeout_seconds = int(timeout_seconds or 30)
+    except Exception:
+        timeout_seconds = 30
+    timeout_seconds = max(5, min(timeout_seconds, 180))
+    try:
+        retry_times = int(retry_times or 0)
+    except Exception:
+        retry_times = 3
+    retry_times = max(0, min(retry_times, 8))
+    max_attempts = 1 + retry_times
+    transient_statuses = {408, 409, 425, 429, 500, 502, 503, 504}
+    last_err = ""
+    response_format_fallback_used = False
+
+    attempt = 1
+    while attempt <= max_attempts:
+        _emit_progress(
+            "attempt",
+            attempt=attempt,
+            max_attempts=max_attempts,
+            timeout_seconds=timeout_seconds,
+        )
+        try:
+            resp = _requests_post(
+                url,
+                headers=headers,
+                json=request_payload,
+                timeout=timeout_seconds,
+                proxy_scope="service",
+            )
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            last_err = f"{type(e).__name__}: {e}"
+            wait_seconds = min(2 * attempt, 5)
+            _emit_progress(
+                "retry",
+                attempt=attempt,
+                max_attempts=max_attempts,
+                timeout_seconds=timeout_seconds,
+                wait_seconds=wait_seconds,
+                err=last_err,
+            )
+            attempt += 1
+            if attempt <= max_attempts:
+                time.sleep(wait_seconds)
+            continue
+        except Exception as e:
+            _emit_progress("fatal", attempt=attempt, max_attempts=max_attempts, err=f"{type(e).__name__}: {e}")
+            return None, f"{type(e).__name__}: {e}"
+
+        status = int(getattr(resp, "status_code", 0) or 0)
+        text = (resp.text or "").strip()
+        if status in (400, 422) and "response_format" in text and not response_format_fallback_used:
+            fallback_payload = dict(payload)
+            fallback_payload.pop("response_format", None)
+            request_payload = fallback_payload
+            response_format_fallback_used = True
+            _emit_progress("response_format_fallback", attempt=attempt, max_attempts=max_attempts)
+            attempt = 1
+            continue
+        if status in transient_statuses:
+            snippet = re.sub(r"\s+", " ", text)[:160]
+            last_err = f"AI HTTP {status}: {snippet}"
+            wait_seconds = min(2 * attempt, 5)
+            _emit_progress(
+                "retry",
+                attempt=attempt,
+                max_attempts=max_attempts,
+                timeout_seconds=timeout_seconds,
+                wait_seconds=wait_seconds,
+                status_code=status,
+                err=last_err,
+            )
+            attempt += 1
+            if attempt <= max_attempts:
+                time.sleep(wait_seconds)
+            continue
+        _emit_progress("success", attempt=attempt, max_attempts=max_attempts, status_code=status)
+        return resp, ""
+
+    _emit_progress("failed", max_attempts=max_attempts, err=last_err)
+    return None, f"{last_err}（已重试 {retry_times} 次）" if last_err else f"AI 请求失败（已重试 {retry_times} 次）"
+
+
+def _ai_translate_emby_roles(
+    ai_cfg: dict,
+    title: str,
+    year: str,
+    media_type: str,
+    roles: list,
+    *,
+    original_title: str = "",
+    overview: str = "",
+    english_role_strategy: str = "keep",
+    progress_cb: Optional[Callable[[dict], None]] = None,
+) -> Tuple[dict, str]:
+    api_key = str((ai_cfg or {}).get("api_key") or "").strip()
+    base_url = str((ai_cfg or {}).get("base_url") or "").strip().rstrip("/")
+    model = str((ai_cfg or {}).get("model") or "gpt-4o-mini").strip()
+    try:
+        timeout_seconds = int((ai_cfg or {}).get("timeout_seconds") or 30)
+    except Exception:
+        timeout_seconds = 30
+    timeout_seconds = max(5, min(timeout_seconds, 180))
+    try:
+        retry_times = int((ai_cfg or {}).get("retry_times") or 3)
+    except Exception:
+        retry_times = 3
+    retry_times = max(0, min(retry_times, 8))
+    if not api_key:
+        return {}, "AI API Key 为空"
+    if not base_url:
+        return {}, "AI Base URL 为空"
+    if not roles:
+        return {}, ""
+    english_strategy = str(english_role_strategy or "keep").strip().lower()
+    enforce_transliteration = english_strategy == "ai_transliterate"
+
+    overview_role_candidates = _extract_role_name_candidates_from_overview(overview)
+    system_prompt = (
+        "你是影视元数据中文本地化助手。任务是把 Emby 演员表里的角色名本地化为简体中文。"
+        "必须优先从剧情简介中的中文人名、称谓或角色名里选择最匹配的中文角色名；"
+        "简介中有匹配项时，直接使用简介原文，不要自行音译或改写。"
+        "只有简介找不到可信匹配时，才把英文角色名翻译，或把汉语拼音角色名根据影片标题、简介和演员名还原为中文姓名。"
+        "例如 Zhang Yiman 应还原为张一曼，Tony Stark / Iron Man 应写作托尼·斯塔克 / 钢铁侠。"
+        "不要翻译演员姓名，只输出角色名。"
+        "禁止输出占位词或垃圾词，如“员、人、某、甲、乙、丙、丁、角色、演员、未知、某人、路人”。"
+        "若无法给出可靠角色名，请返回空字符串。"
+    )
+    if enforce_transliteration:
+        system_prompt += "若角色名是英文或拉丁字母，必须返回中文音译或约定俗成中文名，禁止原样返回英文。"
+    else:
+        system_prompt += "不能确定时也要给出最可能的中文角色名；"
+    system_prompt += "原角色名已经是中文才原样返回。输出严格 JSON。"
+    url = f"{base_url}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "tg-file-monitor/emby-role-localization",
+    }
+
+    def _translate_batch(batch_roles: list) -> Tuple[dict, str]:
+        def _post_progress(event: dict) -> None:
+            if not callable(progress_cb):
+                return
+            payload = dict(event or {})
+            payload["batch_size"] = len(batch_roles)
+            try:
+                progress_cb(payload)
+            except Exception:
+                return
+
+        payload = {
+            "model": model,
+            "temperature": 0.1,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": system_prompt,
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps({
+                        "title": title,
+                        "original_title": original_title,
+                        "year": year,
+                        "media_type": media_type,
+                        "overview": str(overview or "")[:500],
+                        "overview_role_candidates": overview_role_candidates,
+                        "items": batch_roles,
+                        "output_schema": {"translations": [{"index": 0, "zh": "中文角色名"}]},
+                    }, ensure_ascii=False),
+                },
+            ],
+        }
+        resp, request_err = _post_role_localization_ai_request(
+            url,
+            headers,
+            payload,
+            timeout_seconds=timeout_seconds,
+            retry_times=retry_times,
+            progress_cb=_post_progress,
+        )
+        if request_err:
+            return {}, request_err
+        if resp is None:
+            return {}, "AI 请求失败"
+        status = int(getattr(resp, "status_code", 0) or 0)
+        text = (resp.text or "").strip()
+        if status >= 400:
+            snippet = re.sub(r"\s+", " ", text)[:160]
+            return {}, f"AI HTTP {status}: {snippet}"
+        try:
+            data = resp.json()
+        except Exception:
+            return {}, "AI 响应不是 JSON"
+        choices = data.get("choices") if isinstance(data, dict) else None
+        content = ""
+        if isinstance(choices, list) and choices:
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else {}
+            content = str((msg or {}).get("content") or "").strip()
+        parsed = _extract_json_object_from_text(content)
+        translations = parsed.get("translations") if isinstance(parsed, dict) else None
+        if not isinstance(translations, list):
+            return {}, "AI 响应缺少 translations"
+        batch_result = {}
+        low_quality_ignored = 0
+        for entry in translations:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                idx = int(entry.get("index"))
+            except Exception:
+                continue
+            zh = str(entry.get("zh") or "").strip()
+            if idx >= 0 and zh:
+                if _is_low_quality_localized_role(zh):
+                    low_quality_ignored += 1
+                    continue
+                batch_result[idx] = zh[:80]
+        if not batch_result and low_quality_ignored > 0:
+            return {}, f"AI 响应均为低质量占位词（{low_quality_ignored}）"
+        return batch_result, ""
+
+    # Large batches can hang for a long time on some providers; split to keep UI responsive.
+    batch_size = 8
+    merged = {}
+    first_err = ""
+    for i in range(0, len(roles), batch_size):
+        batch = roles[i:i + batch_size]
+        part, err = _translate_batch(batch)
+        if part:
+            merged.update(part)
+        elif err and not first_err:
+            first_err = err
+    if merged:
+        return merged, ""
+    return {}, first_err
+
+
+def _emby_fetch_role_localization_items(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    library_ids: list,
+    max_items: int,
+    progress_cb=None,
+    cancel_cb=None,
+) -> Tuple[list, str]:
+    uid = str(user_id or "").strip()
+    if not uid:
+        return [], "缺少 Emby 用户 ID"
+    page_size = 100
+    try:
+        limit_total = int(max_items or 0)
+    except Exception:
+        limit_total = 0
+    unlimited = limit_total <= 0
+    if not unlimited:
+        limit_total = max(1, min(limit_total, 10000))
+    parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
+    user_path = f"/Users/{quote(uid, safe='')}/Items"
+    items_out = []
+    seen_ids = set()
+    errors = []
+    for parent_id in parent_ids:
+        if cancel_cb and cancel_cb():
+            return items_out, "用户已停止角色中文化"
+        if not unlimited and len(items_out) >= limit_total:
+            break
+        start_index = 0
+        while unlimited or len(items_out) < limit_total:
+            if cancel_cb and cancel_cb():
+                return items_out, "用户已停止角色中文化"
+            page_limit = page_size if unlimited else min(page_size, limit_total - len(items_out))
+            params = {
+                "Recursive": "true",
+                "IncludeItemTypes": "Movie,Series",
+                "Fields": "People,ProviderIds,ProductionYear,OriginalTitle,Overview",
+                "SortBy": "SortName",
+                "SortOrder": "Ascending",
+                "Limit": str(page_limit),
+                "StartIndex": str(start_index),
+            }
+            if parent_id:
+                params["ParentId"] = parent_id
+            ok, payload, err = _emby_request_json(base_url, api_key, user_path, params=params, timeout=30)
+            if not ok or not isinstance(payload, dict):
+                errors.append(err or "媒体列表查询失败")
+                break
+            page_items = payload.get("Items")
+            if not isinstance(page_items, list) or not page_items:
+                break
+            for item in page_items:
+                if cancel_cb and cancel_cb():
+                    return items_out, "用户已停止角色中文化"
+                if not isinstance(item, dict):
+                    continue
+                item_id = str(item.get("Id") or "").strip()
+                if not item_id or item_id in seen_ids:
+                    continue
+                seen_ids.add(item_id)
+                items_out.append(item)
+                if not unlimited and len(items_out) >= limit_total:
+                    break
+            total = int(payload.get("TotalRecordCount") or 0)
+            start_index += len(page_items)
+            if progress_cb:
+                try:
+                    progress_cb(len(items_out), total, parent_id)
+                except Exception:
+                    pass
+            if len(page_items) < page_size or (total and start_index >= total):
+                break
+    return items_out, "；".join(errors[:5])
+
+
+def _emby_fetch_recent_role_localization_items(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    library_ids: list,
+    limit: int,
+) -> Tuple[list, str]:
+    uid = str(user_id or "").strip()
+    if not uid:
+        return [], "缺少 Emby 用户 ID"
+    try:
+        fetch_limit = int(limit or 30)
+    except Exception:
+        fetch_limit = 30
+    fetch_limit = max(5, min(fetch_limit, 200))
+    parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
+    user_path = f"/Users/{quote(uid, safe='')}/Items"
+    items_out = []
+    seen_ids = set()
+    errors = []
+    for parent_id in parent_ids:
+        params = {
+            "Recursive": "true",
+            "IncludeItemTypes": "Movie,Series",
+            "Fields": "People,ProviderIds,ProductionYear,OriginalTitle,Overview,DateCreated",
+            "SortBy": "DateCreated",
+            "SortOrder": "Descending",
+            "Limit": str(fetch_limit),
+            "StartIndex": "0",
+        }
+        if parent_id:
+            params["ParentId"] = parent_id
+        ok, payload, err = _emby_request_json(base_url, api_key, user_path, params=params, timeout=30)
+        if not ok or not isinstance(payload, dict):
+            errors.append(err or "最近入库媒体查询失败")
+            continue
+        for item in payload.get("Items") or []:
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("Id") or "").strip()
+            if not item_id or item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            items_out.append(item)
+    items_out.sort(key=lambda item: str((item or {}).get("DateCreated") or ""), reverse=True)
+    return items_out[:fetch_limit], "；".join(errors[:5])
+
+
+def _emby_item_role_candidates(
+    item: dict,
+    *,
+    mode: str = "incremental",
+    role_prefix_mode: str = "with_prefix",
+) -> list:
+    people = item.get("People") if isinstance(item, dict) else None
+    if not isinstance(people, list):
+        return []
+    full_mode = str(mode or "").strip().lower() == "full"
+    candidates = []
+    for idx, person in enumerate(people):
+        if not isinstance(person, dict):
+            continue
+        if str(person.get("Type") or "").strip().lower() != "actor":
+            continue
+        role = str(person.get("Role") or "").strip()
+        if not role:
+            continue
+        generic_actor_role = _is_generic_actor_role(role)
+        suspicious_cjk_role = _is_suspicious_cjk_role_name(role)
+        if _contains_cjk(role) and (
+            (not full_mode and not generic_actor_role and not suspicious_cjk_role)
+            or (
+                _format_localized_emby_role_name(role, prefix_mode=role_prefix_mode) == role
+                and not _localized_role_has_narrative_tail(role)
+                and not suspicious_cjk_role
+            )
+        ):
+            continue
+        candidates.append({
+            "index": idx,
+            "person": str(person.get("Name") or "").strip(),
+            "role": role,
+        })
+        if len(candidates) >= 40:
+            break
+    return candidates
+
+
+def _emby_fetch_role_item_detail(base_url: str, api_key: str, user_id: str, item_id: str) -> Tuple[dict, str]:
+    uid = str(user_id or "").strip()
+    iid = str(item_id or "").strip()
+    if not uid or not iid:
+        return {}, "缺少用户 ID 或媒体 ID"
+    path = f"/Users/{quote(uid, safe='')}/Items/{quote(iid, safe='')}"
+    params = {"Fields": "People,ProviderIds,ProductionYear,OriginalTitle,Overview"}
+    ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=25)
+    if ok and isinstance(payload, dict):
+        return payload, ""
+    return {}, err or "媒体详情查询失败"
+
+
+def _emby_update_item_people_roles(base_url: str, api_key: str, item: dict) -> Tuple[bool, str]:
+    item_id = str((item or {}).get("Id") or "").strip()
+    if not item_id:
+        return False, "缺少媒体 ID"
+    ok, _, err = _emby_post_json(
+        base_url,
+        api_key,
+        f"/Items/{quote(item_id, safe='')}",
+        json_body=item,
+        timeout=30,
+    )
+    return bool(ok), err
+
+
+def _run_emby_role_localization_once(
+    config: dict,
+    selected_library_ids: Optional[list] = None,
+    candidate_items: Optional[list] = None,
+    trigger: str = "manual",
+    mode_override: Optional[str] = None,
+) -> dict:
+    drama_cfg = (config or {}).get("drama_calendar") or {}
+    emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    role_cfg = _normalize_emby_role_localization_config(
+        drama_cfg.get("emby_role_localization"),
+        drama_cfg.get("emby_gap_fill"),
+    )
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    if not base_url or not api_key:
+        return {"success": False, "message": "未配置 Emby 地址或 API Key"}
+    user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "")
+    if not user_id:
+        return {"success": False, "message": user_err or "未找到 Emby 用户 ID"}
+    ai_cfg = _resolve_role_localization_ai_config(role_cfg)
+    if not ai_cfg.get("api_key"):
+        return {"success": False, "message": "未配置 AI API Key（可填设置页，或用 OPENAI_API_KEY 环境变量）"}
+
+    try:
+        max_items = int(role_cfg.get("max_items", 0))
+    except Exception:
+        max_items = 0
+    mode = _normalize_emby_role_localization_mode(
+        mode_override if mode_override is not None else role_cfg.get("mode"),
+        default="incremental",
+    )
+    english_role_strategy = str(role_cfg.get("english_role_strategy") or "keep").strip().lower()
+    role_prefix_mode = str(role_cfg.get("role_prefix_mode") or "with_prefix").strip().lower()
+    item_delay_ms = max(0, min(int(role_cfg.get("item_delay_ms", 200) or 200), 3000))
+    mode_label = "全量" if mode == "full" else "增量"
+    max_items_label = max_items if max_items > 0 else "all"
+    if selected_library_ids is None:
+        library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids"))
+    else:
+        library_ids = _parse_emby_library_ids(selected_library_ids)
+    auto_items_mode = isinstance(candidate_items, list)
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO",
+            "role_localization",
+            "AI 角色名中文化开始",
+            max_items=max_items_label,
+            libraries=",".join(library_ids) or "all",
+            model=ai_cfg.get("model"),
+            ai_timeout_seconds=ai_cfg.get("timeout_seconds"),
+            ai_retry_times=ai_cfg.get("retry_times"),
+            mode=mode_label,
+            english_strategy=("AI音译" if english_role_strategy == "ai_transliterate" else "保留英文"),
+            prefix_mode=("不加饰" if role_prefix_mode == "none" else "加饰"),
+            item_delay_ms=item_delay_ms,
+            trigger=trigger,
+        )
+    ])
+    if auto_items_mode:
+        items = [item for item in (candidate_items or []) if isinstance(item, dict) and str(item.get("Id") or "").strip()]
+        fetch_err = ""
+        _append_emby_manage_log([
+            _emby_manage_log_line("INFO", "role_localization", "使用入库自动检测条目", items=len(items))
+        ])
+    else:
+        if mode == "incremental":
+            try:
+                recent_limit = int(role_cfg.get("auto_recent_limit", 30) or 30)
+            except Exception:
+                recent_limit = 30
+            recent_limit = max(5, min(recent_limit, 200))
+            if max_items > 0:
+                recent_limit = max(recent_limit, min(max_items, 200))
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "增量模式仅检测最近入库条目",
+                    recent_limit=recent_limit,
+                    max_items=max_items_label,
+                )
+            ])
+            recent_items, fetch_err = _emby_fetch_recent_role_localization_items(
+                base_url,
+                api_key,
+                user_id,
+                library_ids,
+                recent_limit,
+            )
+            _raise_if_emby_role_localization_cancelled()
+            state_data = _load_emby_role_localization_auto_state_data()
+            seen_ids = [str(v or "").strip() for v in (state_data.get("seen_item_ids") or []) if str(v or "").strip()]
+            seen_set = set(seen_ids)
+            recent_ids = [
+                str((item or {}).get("Id") or "").strip()
+                for item in recent_items
+                if str((item or {}).get("Id") or "").strip()
+            ]
+            if not seen_ids:
+                state_data["seen_item_ids"] = recent_ids
+                state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else ""
+                _save_emby_role_localization_auto_state_data(state_data)
+                message = f"增量模式首次运行：已建立入库基线（最近 {len(recent_ids)} 条），本次不处理历史条目。"
+                if fetch_err:
+                    message += f" 拉取告警：{fetch_err}"
+                _append_emby_manage_log([
+                    _emby_manage_log_line("INFO", "role_localization", message)
+                ])
+                return {
+                    "success": True,
+                    "message": message,
+                    "summary": {
+                        "scanned": 0,
+                        "updated_items": 0,
+                        "translated_roles": 0,
+                        "mode": mode,
+                        "trigger": trigger,
+                        "skipped_items": 0,
+                        "detail_failed": 0,
+                        "no_people_or_roles": 0,
+                        "douban_matched_items": 0,
+                        "douban_matched_roles": 0,
+                        "ai_failed": 0,
+                        "unchanged_items": 0,
+                        "write_failed": 0,
+                        "errors": [fetch_err] if fetch_err else [],
+                    },
+                }
+            new_items = [
+                item for item in recent_items
+                if str((item or {}).get("Id") or "").strip() not in seen_set
+            ]
+            if max_items > 0:
+                new_items = new_items[:max_items]
+            state_data["seen_item_ids"] = (recent_ids + seen_ids)[:1000]
+            if recent_items:
+                state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip()
+            _save_emby_role_localization_auto_state_data(state_data)
+            if not new_items:
+                message = "增量模式未发现新入库条目。"
+                if fetch_err:
+                    message += f" 拉取告警：{fetch_err}"
+                _append_emby_manage_log([
+                    _emby_manage_log_line("INFO", "role_localization", message, recent=len(recent_items))
+                ])
+                return {
+                    "success": True,
+                    "message": message,
+                    "summary": {
+                        "scanned": 0,
+                        "updated_items": 0,
+                        "translated_roles": 0,
+                        "mode": mode,
+                        "trigger": trigger,
+                        "skipped_items": 0,
+                        "detail_failed": 0,
+                        "no_people_or_roles": 0,
+                        "douban_matched_items": 0,
+                        "douban_matched_roles": 0,
+                        "ai_failed": 0,
+                        "unchanged_items": 0,
+                        "write_failed": 0,
+                        "errors": [fetch_err] if fetch_err else [],
+                    },
+                }
+            items = [item for item in new_items if isinstance(item, dict) and str(item.get("Id") or "").strip()]
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "增量模式命中新入库条目",
+                    recent=len(recent_items),
+                    new=len(items),
+                )
+            ])
+        else:
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "role_localization", "正在从 Emby 拉取待扫描媒体", max_items=max_items_label)
+            ])
+            fetch_progress_state = {"last_logged": 0, "last_ts": 0.0}
+
+            def _fetch_progress(count: int, total: int, parent_id: str) -> None:
+                now = time.time()
+                should_log = (
+                    count <= 100
+                    or count - int(fetch_progress_state.get("last_logged") or 0) >= 500
+                    or now - float(fetch_progress_state.get("last_ts") or 0) >= 20
+                    or (max_items > 0 and count >= max_items)
+                )
+                if not should_log:
+                    return
+                fetch_progress_state["last_logged"] = count
+                fetch_progress_state["last_ts"] = now
+                _append_emby_manage_log([
+                    _emby_manage_log_line(
+                        "INFO",
+                        "role_localization",
+                        "Emby 媒体拉取进度",
+                        fetched=count,
+                        total=total or "?",
+                        library=parent_id or "all",
+                    )
+                ])
+
+            items, fetch_err = _emby_fetch_role_localization_items(
+                base_url,
+                api_key,
+                user_id,
+                library_ids,
+                max_items,
+                progress_cb=_fetch_progress,
+                cancel_cb=_EMBY_ROLE_LOCALIZATION_STOP_EVENT.is_set,
+            )
+            _raise_if_emby_role_localization_cancelled()
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "role_localization", "Emby 媒体拉取完成", fetched=len(items), err=fetch_err or "")
+            ])
+    scanned = len(items)
+    translated_roles = 0
+    updated_items = 0
+    skipped_items = 0
+    detail_failed = 0
+    no_people_or_roles = 0
+    douban_matched_items = 0
+    douban_matched_roles = 0
+    ai_failed = 0
+    unchanged_items = 0
+    write_failed = 0
+    errors = []
+    last_progress_ts = 0.0
+    detail_requested_items = 0
+    resolved_failure_ids = set()
+    current_ai_failure_ids = set()
+
+    for pos, item in enumerate(items, 1):
+        _raise_if_emby_role_localization_cancelled()
+        item_id = str(item.get("Id") or "").strip()
+        # Quick pre-check from list payload: skip obvious no-op rows before per-item detail request.
+        if isinstance(item.get("People"), list):
+            preview_candidates = _emby_item_role_candidates(item, mode=mode, role_prefix_mode=role_prefix_mode)
+            if not preview_candidates:
+                if item_id:
+                    resolved_failure_ids.add(item_id)
+                skipped_items += 1
+                no_people_or_roles += 1
+                now = time.time()
+                if pos <= 20 or pos % 100 == 0 or now - last_progress_ts >= 30:
+                    last_progress_ts = now
+                    _append_emby_manage_log([
+                        _emby_manage_log_line(
+                            "INFO",
+                            "role_localization",
+                            "扫描进度",
+                            progress=f"{pos}/{scanned}",
+                            updated=updated_items,
+                            roles=translated_roles,
+                            skipped=skipped_items,
+                            no_roles=no_people_or_roles,
+                        )
+                    ])
+                continue
+        if detail_requested_items > 0 and item_delay_ms > 0:
+            time.sleep(item_delay_ms / 1000.0)
+        detail_requested_items += 1
+        detail, detail_err = _emby_fetch_role_item_detail(base_url, api_key, user_id, item_id)
+        _raise_if_emby_role_localization_cancelled()
+        if not detail:
+            detail_failed += 1
+            if detail_err and len(errors) < 8:
+                errors.append(f"{item.get('Name') or item_id}: {detail_err}")
+            if detail_err and detail_failed <= 5:
+                _append_emby_manage_log([
+                    _emby_manage_log_line("WARN", "role_localization", "媒体详情获取失败", title=item.get("Name") or item_id, err=detail_err)
+                ])
+            continue
+        candidates = _emby_item_role_candidates(detail, mode=mode, role_prefix_mode=role_prefix_mode)
+        if not candidates:
+            if item_id:
+                resolved_failure_ids.add(item_id)
+            skipped_items += 1
+            no_people_or_roles += 1
+            now = time.time()
+            if pos <= 20 or pos % 100 == 0 or now - last_progress_ts >= 30:
+                last_progress_ts = now
+                _append_emby_manage_log([
+                    _emby_manage_log_line(
+                        "INFO",
+                        "role_localization",
+                        "扫描进度",
+                        progress=f"{pos}/{scanned}",
+                        updated=updated_items,
+                        roles=translated_roles,
+                        skipped=skipped_items,
+                        no_roles=no_people_or_roles,
+                    )
+                ])
+            continue
+        title = str(detail.get("Name") or item.get("Name") or "").strip()
+        year = str(detail.get("ProductionYear") or item.get("ProductionYear") or "").strip()
+        media_type = str(detail.get("Type") or item.get("Type") or "").strip()
+        original_title = str(detail.get("OriginalTitle") or item.get("OriginalTitle") or "").strip()
+        overview = str(detail.get("Overview") or item.get("Overview") or "").strip()
+        douban_translations, douban_subject_id, douban_err = _match_douban_roles_to_emby_candidates(detail, candidates)
+        if douban_translations:
+            douban_matched_items += 1
+            douban_matched_roles += len(douban_translations)
+            douban_samples = []
+            for candidate in candidates[:5]:
+                try:
+                    sample_idx = int(candidate.get("index"))
+                except Exception:
+                    continue
+                if sample_idx in douban_translations:
+                    douban_samples.append(f"{candidate.get('person')}:{candidate.get('role')}->{douban_translations[sample_idx]}")
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "豆瓣演员表命中",
+                    title=title or item_id,
+                    subject=douban_subject_id,
+                    matches=len(douban_translations),
+                    samples=" | ".join(douban_samples),
+                    progress=f"{pos}/{scanned}",
+                )
+            ])
+        elif not douban_subject_id and pos <= 10:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "豆瓣演员表跳过",
+                    title=title or item_id,
+                    err=douban_err or "缺少 Douban Subject ID",
+                    progress=f"{pos}/{scanned}",
+                )
+            ])
+        elif douban_err and douban_subject_id and pos <= 10:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "豆瓣演员表未命中",
+                    title=title or item_id,
+                    subject=douban_subject_id,
+                    err=douban_err,
+                    progress=f"{pos}/{scanned}",
+                )
+            ])
+        overview_candidates = _extract_role_name_candidates_from_overview(overview)
+        unresolved_candidates = []
+        for candidate in candidates:
+            try:
+                candidate_idx = int(candidate.get("index"))
+            except Exception:
+                candidate_idx = -1
+            if candidate_idx not in douban_translations:
+                unresolved_candidates.append(candidate)
+        ai_candidates = list(unresolved_candidates)
+        if pos <= 10 or pos % 25 == 0:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "调用 AI 翻译角色",
+                    title=title or item_id,
+                    candidates=len(ai_candidates),
+                    overview_candidates=len(overview_candidates),
+                    progress=f"{pos}/{scanned}",
+                    mode=mode_label,
+                )
+            ])
+        translations = dict(douban_translations)
+        ai_err = ""
+        if ai_candidates:
+            def _ai_request_progress(event: dict) -> None:
+                phase = str((event or {}).get("phase") or "").strip().lower()
+                attempt = int((event or {}).get("attempt") or 0)
+                max_attempts = int((event or {}).get("max_attempts") or 0)
+                attempt_label = ""
+                if attempt > 0 and max_attempts > 0:
+                    attempt_label = f"{attempt}/{max_attempts}"
+                timeout_label = (event or {}).get("timeout_seconds")
+                if phase == "attempt":
+                    if attempt <= 1:
+                        return
+                    _append_emby_manage_log([
+                        _emby_manage_log_line(
+                            "INFO",
+                            "role_localization",
+                            "AI 请求重试中",
+                            title=title or item_id,
+                            progress=f"{pos}/{scanned}",
+                            attempt=attempt_label,
+                            candidates=len(ai_candidates),
+                            timeout_seconds=timeout_label,
+                        )
+                    ])
+                    return
+                if phase == "retry":
+                    _append_emby_manage_log([
+                        _emby_manage_log_line(
+                            "WARN",
+                            "role_localization",
+                            "AI 请求失败准备重试",
+                            title=title or item_id,
+                            progress=f"{pos}/{scanned}",
+                            attempt=attempt_label,
+                            candidates=len(ai_candidates),
+                            timeout_seconds=timeout_label,
+                            wait_seconds=(event or {}).get("wait_seconds"),
+                            err=(event or {}).get("err") or "",
+                        )
+                    ])
+
+            ai_translations, ai_err = _ai_translate_emby_roles(
+                ai_cfg,
+                title,
+                year,
+                media_type,
+                ai_candidates,
+                original_title=original_title,
+                overview=overview,
+                english_role_strategy=english_role_strategy,
+                progress_cb=_ai_request_progress,
+            )
+            _raise_if_emby_role_localization_cancelled()
+            translations.update(ai_translations)
+        if ai_err:
+            ai_failed += 1
+            if item_id:
+                current_ai_failure_ids.add(item_id)
+                sample_roles = []
+                for sample in ai_candidates[:5]:
+                    person_name = str(sample.get("person") or "").strip()
+                    role_name = str(sample.get("role") or "").strip()
+                    if person_name or role_name:
+                        sample_roles.append(f"{person_name}:{role_name}".strip(":"))
+                _upsert_emby_role_localization_failure({
+                    "item_id": item_id,
+                    "title": title or item.get("Name") or "",
+                    "year": year,
+                    "media_type": media_type,
+                    "original_title": original_title,
+                    "err": ai_err,
+                    "sample_roles": " | ".join(sample_roles),
+                    "candidates": len(ai_candidates),
+                    "mode": mode,
+                    "trigger": trigger,
+                })
+            if len(errors) < 8:
+                errors.append(f"{title or item_id}: {ai_err}")
+            if ai_failed <= 10:
+                _append_emby_manage_log([
+                    _emby_manage_log_line("WARN", "role_localization", "AI 翻译失败，已加入失败列表", title=title or item_id, item_id=item_id, err=ai_err)
+                ])
+            continue
+        people = detail.get("People") if isinstance(detail.get("People"), list) else []
+        changed = 0
+        for candidate in candidates:
+            try:
+                idx = int(candidate.get("index"))
+            except Exception:
+                idx = -1
+            original = str(candidate.get("role") or "").strip()
+            zh = str(translations.get(idx) or "").strip()
+            if idx < 0 or idx >= len(people) or not zh:
+                continue
+            if _is_low_quality_localized_role(zh):
+                continue
+            localized_role = _format_localized_emby_role_name(zh, prefix_mode=role_prefix_mode)
+            if not localized_role:
+                continue
+            if localized_role == original:
+                continue
+            people[idx]["Role"] = localized_role
+            changed += 1
+        if not changed:
+            if item_id:
+                resolved_failure_ids.add(item_id)
+            skipped_items += 1
+            unchanged_items += 1
+            if unchanged_items <= 10 or pos % 100 == 0:
+                returned_samples = []
+                for sample in candidates[:3]:
+                    try:
+                        sample_idx = int(sample.get("index"))
+                    except Exception:
+                        sample_idx = -1
+                    original_role = str(sample.get("role") or "").strip()
+                    returned_role = str(translations.get(sample_idx) or "").strip()
+                    returned_samples.append(f"{original_role}->{returned_role or '-'}")
+                _append_emby_manage_log([
+                    _emby_manage_log_line(
+                        "INFO",
+                        "role_localization",
+                        "AI 未返回可写回中文角色",
+                        title=title or item_id,
+                        candidates=len(candidates),
+                        samples=" | ".join(returned_samples),
+                        progress=f"{pos}/{scanned}",
+                    )
+                ])
+            continue
+        ok, update_err = _emby_update_item_people_roles(base_url, api_key, detail)
+        _raise_if_emby_role_localization_cancelled()
+        if ok:
+            if item_id:
+                resolved_failure_ids.add(item_id)
+            updated_items += 1
+            translated_roles += changed
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "已中文化角色",
+                    title=title or item_id,
+                    roles=changed,
+                    progress=f"{pos}/{scanned}",
+                )
+            ])
+        else:
+            write_failed += 1
+            if len(errors) < 8:
+                errors.append(f"{title or item_id}: {update_err or '写回失败'}")
+            _append_emby_manage_log([
+                _emby_manage_log_line("WARN", "role_localization", "Emby 写回失败", title=title or item_id, err=update_err or "写回失败")
+            ])
+
+        now = time.time()
+        if pos == scanned or pos % 50 == 0 or now - last_progress_ts >= 30:
+            last_progress_ts = now
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO",
+                    "role_localization",
+                    "扫描进度",
+                    progress=f"{pos}/{scanned}",
+                    updated=updated_items,
+                    roles=translated_roles,
+                    skipped=skipped_items,
+                    ai_failed=ai_failed,
+                    write_failed=write_failed,
+                    douban_roles=douban_matched_roles,
+                )
+            ])
+
+    resolved_failure_ids = resolved_failure_ids - current_ai_failure_ids
+    cleared_failure_count = _remove_emby_role_localization_failures(list(resolved_failure_ids))
+    if cleared_failure_count:
+        _append_emby_manage_log([
+            _emby_manage_log_line("INFO", "role_localization", "已从失败列表移除成功处理条目", count=cleared_failure_count)
+        ])
+
+    message = (
+        f"扫描 {scanned} 个条目，更新 {updated_items} 个条目 / {translated_roles} 个角色，"
+        f"豆瓣命中 {douban_matched_items} 个条目 / {douban_matched_roles} 个角色，"
+        f"跳过 {skipped_items}，详情失败 {detail_failed}，AI失败 {ai_failed}，写回失败 {write_failed}"
+    )
+    if fetch_err:
+        errors.append(fetch_err)
+    if errors:
+        message += "；部分失败：" + "；".join(errors[:3])
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO" if (not errors or updated_items > 0) else "WARN",
+            "role_localization",
+            message,
+        )
+    ])
+    return {
+        "success": not errors or updated_items > 0,
+        "message": message,
+        "summary": {
+            "scanned": scanned,
+            "updated_items": updated_items,
+            "translated_roles": translated_roles,
+            "mode": mode,
+            "trigger": trigger,
+            "skipped_items": skipped_items,
+            "detail_failed": detail_failed,
+            "no_people_or_roles": no_people_or_roles,
+            "douban_matched_items": douban_matched_items,
+            "douban_matched_roles": douban_matched_roles,
+            "ai_failed": ai_failed,
+            "unchanged_items": unchanged_items,
+            "write_failed": write_failed,
+            "failure_list_added": len(current_ai_failure_ids),
+            "failure_list_cleared": cleared_failure_count,
+            "errors": errors[:8],
+        },
+    }
+
+
+def _start_emby_role_localization_background(
+    config: dict,
+    selected_library_ids: Optional[list] = None,
+    candidate_items: Optional[list] = None,
+    trigger: str = "manual",
+    mode_override: Optional[str] = None,
+) -> bool:
+    global _EMBY_ROLE_LOCALIZATION_THREAD
+    drama_cfg = (config or {}).get("drama_calendar") or {}
+    role_cfg = _normalize_emby_role_localization_config(
+        drama_cfg.get("emby_role_localization"),
+        drama_cfg.get("emby_gap_fill"),
+    )
+    effective_mode = _normalize_emby_role_localization_mode(
+        mode_override if mode_override is not None else role_cfg.get("mode"),
+        default="incremental",
+    )
+    mode_label = "全量" if effective_mode == "full" else "增量"
+    _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
+    with _EMBY_ROLE_LOCALIZATION_LOCK:
+        if _EMBY_ROLE_LOCALIZATION_THREAD and _EMBY_ROLE_LOCALIZATION_THREAD.is_alive():
+            return False
+        _EMBY_ROLE_LOCALIZATION_STATE.update({
+            "running": True,
+            "last_status": "running",
+            "last_message": (
+                f"正在以{mode_label}模式调用 AI 中文化角色名（入库自动检测：{len(candidate_items or [])} 个条目）"
+                if isinstance(candidate_items, list)
+                else f"正在以{mode_label}模式调用 AI 中文化角色名（媒体库：{len(selected_library_ids or [])} 个）"
+                if selected_library_ids
+                else f"正在以{mode_label}模式调用 AI 中文化角色名（全部媒体库）"
+            ),
+            "last_run_at": _format_scheduler_ts(time.time()),
+            "updated_at": time.time(),
+            "summary": {},
+        })
+
+    def _worker():
+        try:
+            result = _run_emby_role_localization_once(
+                copy.deepcopy(config),
+                selected_library_ids=list(selected_library_ids or []),
+                candidate_items=copy.deepcopy(candidate_items) if isinstance(candidate_items, list) else None,
+                trigger=trigger,
+                mode_override=effective_mode,
+            )
+            _emby_role_localization_state(
+                running=False,
+                last_status="success" if result.get("success") else "error",
+                last_message=result.get("message") or "",
+                summary=result.get("summary") or {},
+            )
+            _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
+        except EmbyTaskCancelled:
+            _emby_role_localization_state(
+                running=False,
+                last_status="stopped",
+                last_message="角色中文化已停止。",
+            )
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "role_localization", "角色中文化已停止")
+            ])
+            _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            _append_emby_manage_log([
+                _emby_manage_log_line("ERROR", "role_localization", f"后台任务异常 {err}")
+            ])
+            _emby_role_localization_state(
+                running=False,
+                last_status="error",
+                last_message=err,
+                summary={},
+            )
+            _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
+
+    _EMBY_ROLE_LOCALIZATION_THREAD = threading.Thread(
+        target=_worker,
+        name="emby-role-localization",
+        daemon=True,
+    )
+    _EMBY_ROLE_LOCALIZATION_THREAD.start()
+    return True
+
+
+def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = "", timeout: int = 20) -> Tuple[str, str]:
     preferred = str(preferred_user_id or "").strip()
     if preferred:
         return preferred, ""
@@ -11977,7 +19481,7 @@ def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = 
         api_key,
         "/Users/Query",
         params={"Limit": "50"},
-        timeout=20,
+        timeout=max(3, int(timeout or 20)),
         ttl_seconds=60,
     )
     if not ok or not isinstance(payload, dict):
@@ -12004,6 +19508,944 @@ def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = 
     if not resolved:
         return "", "未找到可用 Emby 用户 ID"
     return resolved, ""
+
+
+def _normalize_event_token(value: str) -> str:
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "", raw)
+
+
+def _event_token_set(raw) -> set:
+    return {token for token in (_normalize_event_token(v) for v in _parse_csv_tokens(raw)) if token}
+
+
+def _event_name_matches_tokens(event_name: str, tokens: set) -> bool:
+    normalized_event = _normalize_event_token(event_name)
+    if not normalized_event or not tokens:
+        return False
+    if normalized_event in tokens:
+        return True
+    for token in tokens:
+        if len(token) < 4:
+            continue
+        if token in normalized_event:
+            return True
+    return False
+
+
+def _coerce_year_int(value) -> Optional[int]:
+    try:
+        year = int(str(value or "").strip())
+    except Exception:
+        return None
+    if year < 1900 or year > 2200:
+        return None
+    return year
+
+
+def _parse_year_from_text(value: str) -> Optional[int]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    match = re.search(r"\b(19\d{2}|20\d{2}|21\d{2})\b", text)
+    if not match:
+        return None
+    return _coerce_year_int(match.group(1))
+
+
+def _coerce_progress_percent(value) -> Optional[float]:
+    if value in (None, ""):
+        return None
+    try:
+        progress = float(value)
+    except Exception:
+        return None
+    if progress < 0:
+        return None
+    if progress <= 1:
+        progress *= 100.0
+    if progress > 100:
+        return None
+    return round(progress, 2)
+
+
+def _coerce_ticks(value) -> int:
+    try:
+        ticks = int(float(value or 0))
+    except Exception:
+        ticks = 0
+    return max(0, ticks)
+
+
+def _extract_danmu_progress_percent(payload: dict, item: dict) -> Optional[float]:
+    percent_keys = (
+        "PlayedPercentage",
+        "PlayedPercent",
+        "ProgressPercentage",
+        "progress_percentage",
+        "progress_percent",
+        "progress",
+        "percent",
+    )
+    for source in (payload, item):
+        if not isinstance(source, dict):
+            continue
+        for key in percent_keys:
+            progress = _coerce_progress_percent(source.get(key))
+            if progress is not None:
+                return progress
+
+    position_ticks = 0
+    runtime_ticks = 0
+    for source in (payload, item):
+        if not isinstance(source, dict):
+            continue
+        if not position_ticks:
+            for key in ("PlaybackPositionTicks", "PositionTicks", "position_ticks", "playback_position_ticks"):
+                ticks = _coerce_ticks(source.get(key))
+                if ticks > 0:
+                    position_ticks = ticks
+                    break
+        if not runtime_ticks:
+            for key in ("RunTimeTicks", "RuntimeTicks", "run_time_ticks", "runtime_ticks"):
+                ticks = _coerce_ticks(source.get(key))
+                if ticks > 0:
+                    runtime_ticks = ticks
+                    break
+
+    if position_ticks > 0 and runtime_ticks > 0:
+        try:
+            return round(max(0.0, min(100.0, (float(position_ticks) / float(runtime_ticks)) * 100.0)), 2)
+        except Exception:
+            return None
+    return None
+
+
+def _parse_webhook_payload(req) -> Tuple[Optional[dict], str]:
+    raw_body = req.get_data(cache=True)
+    if not raw_body:
+        return None, "请求体为空"
+
+    content_type = str(req.headers.get("content-type") or "").strip().lower()
+    parsed = None
+
+    if "application/x-www-form-urlencoded" in content_type:
+        payload_text = str(req.form.get("payload") or "").strip()
+        if payload_text:
+            try:
+                parsed = json.loads(payload_text)
+            except Exception as e:
+                return None, f"payload 字段不是合法 JSON: {e}"
+        else:
+            parsed = dict(req.form or {})
+    else:
+        parsed = req.get_json(silent=True)
+        if parsed is None:
+            try:
+                parsed = json.loads(raw_body.decode("utf-8", errors="ignore"))
+            except Exception as e:
+                return None, f"请求体不是合法 JSON: {e}"
+
+    if not isinstance(parsed, dict):
+        return None, "请求体不是对象 JSON"
+    return parsed, ""
+
+
+def _extract_provider_ids_from_webhook_payload(payload: dict, item: dict) -> dict:
+    provider_map = {}
+    for source in (
+        item.get("ProviderIds") if isinstance(item, dict) else None,
+        item.get("providerIds") if isinstance(item, dict) else None,
+        payload.get("ProviderIds") if isinstance(payload, dict) else None,
+        payload.get("providerIds") if isinstance(payload, dict) else None,
+    ):
+        if not isinstance(source, dict):
+            continue
+        for key, value in source.items():
+            token = str(key or "").strip().lower()
+            value_text = str(value or "").strip()
+            if token and value_text:
+                provider_map[token] = value_text
+
+    for key, value in (payload or {}).items():
+        token = str(key or "").strip()
+        if not token:
+            continue
+        token_lower = token.lower()
+        if token_lower.startswith("provider_"):
+            provider_name = token_lower.split("_", 1)[1].strip()
+            value_text = str(value or "").strip()
+            if provider_name and value_text:
+                provider_map[provider_name] = value_text
+
+    def _pick(*names) -> str:
+        for name in names:
+            token = str(name or "").strip().lower()
+            value = str(provider_map.get(token) or "").strip()
+            if value:
+                return value
+        return ""
+
+    return {
+        "tmdb": _pick("tmdb", "themoviedb"),
+        "imdb": _pick("imdb"),
+        "tvdb": _pick("tvdb", "thetvdb"),
+        "douban": _pick("doubanid", "douban", "douban_id"),
+        "bangumi": _pick("bangumi"),
+    }
+
+
+def _extract_danmu_media_info_from_webhook(payload: dict, source_hint: str = "") -> dict:
+    source = str(source_hint or "").strip().lower()
+    event_name = ""
+    for key in ("Event", "event", "NotificationType", "notification_type", "event_type", "eventType"):
+        value = str(payload.get(key) or "").strip()
+        if value:
+            event_name = value
+            break
+
+    item = payload.get("Item") if isinstance(payload.get("Item"), dict) else {}
+    if not item and isinstance(payload.get("item"), dict):
+        item = payload.get("item")
+    progress_percent = _extract_danmu_progress_percent(payload, item)
+
+    item_type = str(
+        item.get("Type")
+        or item.get("ItemType")
+        or payload.get("ItemType")
+        or payload.get("item_type")
+        or ""
+    ).strip()
+    item_type_norm = item_type.lower()
+
+    if item_type_norm in ("movie", "film"):
+        media_type = "movie"
+    elif item_type_norm in ("episode", "series", "season", "tvseries", "tv_show", "tvshow", "show"):
+        media_type = "tv_series"
+    else:
+        media_type = ""
+
+    item_id = str(
+        item.get("Id")
+        or item.get("ItemId")
+        or payload.get("ItemId")
+        or payload.get("item_id")
+        or ""
+    ).strip()
+    series_id = str(
+        item.get("SeriesId")
+        or payload.get("SeriesId")
+        or payload.get("series_id")
+        or ""
+    ).strip()
+    season_number = _coerce_season_int(
+        item.get("ParentIndexNumber")
+        or item.get("SeasonNumber")
+        or payload.get("SeasonNumber")
+        or payload.get("season")
+        or payload.get("season_num")
+    )
+    episode_number = _coerce_episode_int(
+        item.get("IndexNumber")
+        or item.get("EpisodeNumber")
+        or payload.get("EpisodeNumber")
+        or payload.get("episode")
+        or payload.get("episode_num")
+    )
+
+    if media_type == "movie":
+        title = str(item.get("Name") or payload.get("Name") or payload.get("Title") or payload.get("title") or "").strip()
+    elif item_type_norm == "episode":
+        title = str(
+            item.get("SeriesName")
+            or payload.get("SeriesName")
+            or payload.get("show_name")
+            or item.get("Name")
+            or payload.get("Name")
+            or ""
+        ).strip()
+    else:
+        title = str(item.get("Name") or payload.get("Name") or payload.get("Title") or payload.get("title") or "").strip()
+
+    if media_type == "tv_series" and not series_id:
+        if item_type_norm in ("series", "show", "tvshow", "tvseries"):
+            series_id = item_id
+
+    provider_ids = _extract_provider_ids_from_webhook_payload(payload, item)
+    year = _coerce_year_int(
+        item.get("ProductionYear")
+        or payload.get("ProductionYear")
+        or payload.get("production_year")
+        or payload.get("Year")
+        or payload.get("year")
+    )
+    if year is None:
+        for candidate in (
+            item.get("PremiereDate"),
+            payload.get("PremiereDate"),
+            payload.get("premiere_date"),
+            payload.get("release_date"),
+            payload.get("ReleaseDate"),
+        ):
+            year = _parse_year_from_text(str(candidate or ""))
+            if year is not None:
+                break
+
+    return {
+        "source": source,
+        "event_name": event_name,
+        "item_type": item_type,
+        "media_type": media_type,
+        "title": title,
+        "item_id": item_id,
+        "series_id": series_id,
+        "season_number": season_number,
+        "episode_number": episode_number,
+        "progress_percent": progress_percent,
+        "year": year,
+        "tmdb_id": provider_ids.get("tmdb") or "",
+        "imdb_id": provider_ids.get("imdb") or "",
+        "tvdb_id": provider_ids.get("tvdb") or "",
+        "douban_id": provider_ids.get("douban") or "",
+        "bangumi_id": provider_ids.get("bangumi") or "",
+    }
+
+
+def _classify_danmu_trigger_kind(event_name: str, danmu_cfg: dict) -> str:
+    default_detail = "item.viewed,itemviewed,iteminfoviewed,detail.opened"
+    default_play = "playback.start,playbackstart,playbackstarted,PlaybackStart"
+    default_progress = "playback.progress,playbackprogress,progress"
+    detail_tokens = _event_token_set((danmu_cfg or {}).get("danmu_trigger_detail_events") or default_detail)
+    play_tokens = _event_token_set((danmu_cfg or {}).get("danmu_trigger_play_events") or default_play)
+    progress_tokens = _event_token_set((danmu_cfg or {}).get("danmu_trigger_progress_events") or default_progress)
+
+    if _event_name_matches_tokens(event_name, progress_tokens):
+        return "progress"
+    if _event_name_matches_tokens(event_name, play_tokens):
+        return "play"
+    if _event_name_matches_tokens(event_name, detail_tokens):
+        return "detail"
+
+    normalized = _normalize_event_token(event_name)
+    if normalized and "playback" in normalized and "start" in normalized:
+        return "play"
+    if normalized and ("progress" in normalized or "timeupdate" in normalized):
+        return "progress"
+    if normalized and ("itemview" in normalized or "detail" in normalized):
+        return "detail"
+    return ""
+
+
+def _build_danmu_cooldown_key(media_info: dict) -> str:
+    media_type = str((media_info or {}).get("media_type") or "").strip().lower()
+    tmdb_id = str((media_info or {}).get("tmdb_id") or "").strip()
+    item_id = str((media_info or {}).get("item_id") or "").strip()
+    series_id = str((media_info or {}).get("series_id") or "").strip()
+    title_key = _normalize_title_for_match(str((media_info or {}).get("title") or ""))
+    year = str((media_info or {}).get("year") or "").strip()
+
+    if media_type == "movie":
+        if tmdb_id:
+            return f"movie:tmdb:{tmdb_id}"
+        if item_id:
+            return f"movie:item:{item_id}"
+        return f"movie:title:{title_key}:{year}" if title_key else ""
+
+    if media_type == "tv_series":
+        if tmdb_id:
+            return f"tv:tmdb:{tmdb_id}"
+        if series_id:
+            return f"tv:series:{series_id}"
+        if item_id:
+            return f"tv:item:{item_id}"
+        return f"tv:title:{title_key}" if title_key else ""
+
+    return ""
+
+
+def _build_danmu_tv_identity_key(media_info: dict) -> str:
+    tmdb_id = str((media_info or {}).get("tmdb_id") or "").strip()
+    series_id = str((media_info or {}).get("series_id") or "").strip()
+    item_id = str((media_info or {}).get("item_id") or "").strip()
+    title_key = _normalize_title_for_match(str((media_info or {}).get("title") or ""))
+    if tmdb_id:
+        return f"tmdb:{tmdb_id}"
+    if series_id:
+        return f"series:{series_id}"
+    if item_id:
+        return f"item:{item_id}"
+    if title_key:
+        return f"title:{title_key}"
+    return ""
+
+
+def _build_danmu_tv_season_cooldown_key(media_info: dict, season: int) -> str:
+    season_num = _coerce_season_int(season)
+    if not season_num:
+        return _build_danmu_cooldown_key(media_info)
+    ident = _build_danmu_tv_identity_key(media_info)
+    if not ident:
+        return _build_danmu_cooldown_key(media_info)
+    return f"tv:season:{ident}:s{int(season_num):02d}"
+
+
+def _build_danmu_tv_episode_cooldown_key(media_info: dict, season: int, episode: int) -> str:
+    season_num = _coerce_season_int(season)
+    episode_num = _coerce_episode_int(episode)
+    if not season_num or not episode_num:
+        return _build_danmu_cooldown_key(media_info)
+    ident = _build_danmu_tv_identity_key(media_info)
+    if not ident:
+        return _build_danmu_cooldown_key(media_info)
+    return f"tv:episode:{ident}:s{int(season_num):02d}:e{int(episode_num):03d}"
+
+
+def _danmu_cooldown_should_skip(cache_key: str, cooldown_minutes: int) -> Tuple[bool, int]:
+    if not cache_key or cooldown_minutes <= 0:
+        return False, 0
+    ttl_seconds = max(0, int(cooldown_minutes)) * 60
+    if ttl_seconds <= 0:
+        return False, 0
+
+    now_ts = time.time()
+    with _DANMU_AUTO_DOWNLOAD_CACHE_LOCK:
+        cached = _DANMU_AUTO_DOWNLOAD_SUCCESS_CACHE.get(cache_key)
+        if not cached:
+            return False, 0
+        last_ts = float(cached.get("ts") or 0)
+        if last_ts <= 0:
+            return False, 0
+        delta = now_ts - last_ts
+        if delta >= ttl_seconds:
+            _DANMU_AUTO_DOWNLOAD_SUCCESS_CACHE.pop(cache_key, None)
+            return False, 0
+        remain = max(1, int((ttl_seconds - delta) / 60))
+        return True, remain
+
+
+def _danmu_cooldown_mark_success(cache_key: str) -> None:
+    if not cache_key:
+        return
+    now_ts = time.time()
+    with _DANMU_AUTO_DOWNLOAD_CACHE_LOCK:
+        _DANMU_AUTO_DOWNLOAD_SUCCESS_CACHE[cache_key] = {"ts": now_ts}
+        if len(_DANMU_AUTO_DOWNLOAD_SUCCESS_CACHE) <= _DANMU_AUTO_DOWNLOAD_CACHE_MAX_ITEMS:
+            return
+        stale_items = sorted(
+            _DANMU_AUTO_DOWNLOAD_SUCCESS_CACHE.items(),
+            key=lambda kv: float((kv[1] or {}).get("ts") or 0),
+        )
+        remove_count = max(1, len(stale_items) - _DANMU_AUTO_DOWNLOAD_CACHE_MAX_ITEMS)
+        for key, _ in stale_items[:remove_count]:
+            _DANMU_AUTO_DOWNLOAD_SUCCESS_CACHE.pop(key, None)
+
+
+def _call_danmu_auto_import(danmu_cfg: dict, params: dict) -> Tuple[bool, dict, str]:
+    base_url = _sanitize_danmu_api_base_url((danmu_cfg or {}).get("danmu_api_base_url") or "")
+    api_key = str((danmu_cfg or {}).get("danmu_api_key") or "").strip()
+    try:
+        timeout_seconds = int((danmu_cfg or {}).get("danmu_api_timeout_seconds") or 20)
+    except Exception:
+        timeout_seconds = 20
+    timeout_seconds = max(3, min(timeout_seconds, 120))
+
+    if not base_url:
+        return False, {}, "未配置弹幕 API 地址"
+    if not api_key:
+        return False, {}, "未配置弹幕 API Key"
+
+    req_params = dict(params or {})
+    req_params["api_key"] = api_key
+    url = f"{base_url}/api/control/import/auto"
+    req_headers = {
+        "X-API-KEY": api_key,
+    }
+    try:
+        resp = _requests_post(
+            url,
+            params=req_params,
+            headers=req_headers,
+            timeout=timeout_seconds,
+            proxy_scope="service",
+        )
+    except Exception as e:
+        return False, {}, f"{type(e).__name__}: {e}"
+
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    payload = {}
+    try:
+        parsed = resp.json()
+        if isinstance(parsed, dict):
+            payload = parsed
+    except Exception:
+        payload = {}
+
+    if status_code not in (200, 201, 202):
+        detail = str(payload.get("detail") or payload.get("message") or "").strip()
+        if not detail:
+            detail = re.sub(r"\s+", " ", str(getattr(resp, "text", "") or "").strip())[:180]
+        detail_lower = detail.lower()
+        if (
+            "webhook api key" in detail_lower
+            or "无效的webhook api key" in detail_lower
+            or "invalid webhook api key" in detail_lower
+        ):
+            detail = (
+                f"{detail}（请检查：弹幕 API 地址应为弹幕服务根地址，如 http://host:port，"
+                "不要填写 /api/webhook/... 或本项目的回调地址；并确认使用的是弹幕服务“外部控制 API Key”。）"
+            )
+        return False, payload, detail or f"HTTP {status_code}"
+    return True, payload, ""
+
+
+def _build_danmu_auto_import_queries(
+    *,
+    media_type: str,
+    title: str,
+    tmdb_id: str,
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    year: Optional[int] = None,
+) -> list:
+    media_type_token = str(media_type or "").strip()
+    title_token = str(title or "").strip()
+    tmdb_token = str(tmdb_id or "").strip()
+    season_num = _coerce_season_int(season)
+    episode_num = _coerce_episode_int(episode)
+    year_num = _coerce_year_int(year)
+
+    queries = []
+
+    if title_token:
+        keyword_term = title_token
+        if media_type_token == "movie" and year_num:
+            keyword_term = f"{title_token} {year_num}"
+        keyword_query = {
+            "searchType": "keyword",
+            "searchTerm": keyword_term,
+            "mediaType": media_type_token,
+        }
+        if media_type_token == "tv_series" and season_num:
+            keyword_query["season"] = str(int(season_num))
+            if episode_num:
+                keyword_query["episode"] = str(int(episode_num))
+        queries.append(keyword_query)
+
+    if tmdb_token:
+        tmdb_query = {
+            "searchType": "tmdb",
+            "searchTerm": tmdb_token,
+            "mediaType": media_type_token,
+        }
+        if media_type_token == "tv_series" and season_num:
+            tmdb_query["season"] = str(int(season_num))
+            if episode_num:
+                tmdb_query["episode"] = str(int(episode_num))
+        queries.append(tmdb_query)
+
+    if not queries and media_type_token:
+        fallback_term = tmdb_token or title_token
+        if fallback_term:
+            fallback_query = {
+                "searchType": "tmdb" if tmdb_token else "keyword",
+                "searchTerm": fallback_term,
+                "mediaType": media_type_token,
+            }
+            if media_type_token == "tv_series" and season_num:
+                fallback_query["season"] = str(int(season_num))
+                if episode_num:
+                    fallback_query["episode"] = str(int(episode_num))
+            queries.append(fallback_query)
+
+    return queries
+
+
+def _resolve_series_seasons_for_danmu(emby_cfg: dict, media_info: dict) -> Tuple[list, str]:
+    initial_season = _coerce_season_int((media_info or {}).get("season_number"))
+    fallback = [initial_season] if initial_season else [1]
+
+    base_url = str((emby_cfg or {}).get("base_url") or "").strip().rstrip("/")
+    api_key = str((emby_cfg or {}).get("api_key") or "").strip()
+    series_id = str((media_info or {}).get("series_id") or "").strip()
+    if not series_id:
+        item_type_norm = str((media_info or {}).get("item_type") or "").strip().lower()
+        if item_type_norm in ("series", "show", "tvshow", "tvseries"):
+            series_id = str((media_info or {}).get("item_id") or "").strip()
+
+    if not (base_url and api_key and series_id):
+        return fallback, "未配置 Emby 连接信息或缺少剧集 ID，回退单季模式"
+
+    user_id, user_err = _emby_resolve_user_id(base_url, api_key, (emby_cfg or {}).get("user_id") or "", timeout=20)
+    if not user_id:
+        return fallback, f"解析 Emby 用户失败：{user_err or 'unknown'}，回退单季模式"
+
+    seasons, season_err = _emby_fetch_season_items(base_url, api_key, user_id, series_id)
+    if season_err:
+        return fallback, f"读取剧集季列表失败：{season_err}，回退单季模式"
+
+    season_numbers = []
+    seen = set()
+    for season_item in seasons or []:
+        if not isinstance(season_item, dict):
+            continue
+        season_num = _coerce_season_int(season_item.get("IndexNumber") or season_item.get("ParentIndexNumber"))
+        if not season_num or season_num <= 0 or season_num in seen:
+            continue
+        seen.add(season_num)
+        season_numbers.append(season_num)
+    season_numbers.sort()
+
+    if season_numbers:
+        return season_numbers, ""
+    return fallback, "剧集季列表为空，回退单季模式"
+
+
+def _resolve_next_episode_for_danmu(emby_cfg: dict, media_info: dict) -> Tuple[Optional[int], Optional[int], str]:
+    season_now = _coerce_season_int((media_info or {}).get("season_number"))
+    episode_now = _coerce_episode_int((media_info or {}).get("episode_number"))
+    if not season_now or not episode_now:
+        return None, None, "缺少当前季集信息，无法推断下一集"
+
+    fallback_season = int(season_now)
+    fallback_episode = int(episode_now) + 1
+
+    base_url = str((emby_cfg or {}).get("base_url") or "").strip().rstrip("/")
+    api_key = str((emby_cfg or {}).get("api_key") or "").strip()
+    series_id = str((media_info or {}).get("series_id") or "").strip()
+    if not series_id:
+        item_type_norm = str((media_info or {}).get("item_type") or "").strip().lower()
+        if item_type_norm in ("series", "show", "tvshow", "tvseries"):
+            series_id = str((media_info or {}).get("item_id") or "").strip()
+    if not (base_url and api_key and series_id):
+        return fallback_season, fallback_episode, "缺少 Emby 连接或剧集 ID，回退同季下一集"
+
+    user_id, user_err = _emby_resolve_user_id(base_url, api_key, (emby_cfg or {}).get("user_id") or "", timeout=20)
+    if not user_id:
+        return fallback_season, fallback_episode, f"解析 Emby 用户失败：{user_err or 'unknown'}，回退同季下一集"
+
+    episodes, episode_err = _emby_fetch_episode_items(base_url, api_key, user_id, series_id, is_missing=False)
+    if episode_err or not isinstance(episodes, list):
+        return fallback_season, fallback_episode, f"读取分集列表失败：{episode_err or 'unknown'}，回退同季下一集"
+
+    sequence = []
+    seen = set()
+    for ep in episodes:
+        if not isinstance(ep, dict):
+            continue
+        season_num = _coerce_season_int(ep.get("ParentIndexNumber") or ep.get("SeasonNumber"))
+        episode_num = _coerce_episode_int(ep.get("IndexNumber") or ep.get("EpisodeNumber"))
+        if not season_num or not episode_num:
+            continue
+        key = (int(season_num), int(episode_num))
+        if key in seen:
+            continue
+        seen.add(key)
+        sequence.append(key)
+    if not sequence:
+        return fallback_season, fallback_episode, "分集列表为空，回退同季下一集"
+    sequence.sort(key=lambda x: (x[0], x[1]))
+
+    current = (int(season_now), int(episode_now))
+    for candidate in sequence:
+        if candidate > current:
+            return int(candidate[0]), int(candidate[1]), ""
+    return None, None, "当前已是最后一集，无需预下载下一集弹幕"
+
+
+def _trigger_danmu_auto_download(danmu_cfg: dict, emby_cfg: dict, media_info: dict, trigger_kind: str) -> dict:
+    media_type = str((media_info or {}).get("media_type") or "").strip()
+    title = str((media_info or {}).get("title") or "").strip()
+    tmdb_id = str((media_info or {}).get("tmdb_id") or "").strip()
+    year = _coerce_year_int((media_info or {}).get("year"))
+    season_number = _coerce_season_int((media_info or {}).get("season_number"))
+    episode_number = _coerce_episode_int((media_info or {}).get("episode_number"))
+    progress_percent = _coerce_progress_percent((media_info or {}).get("progress_percent"))
+    tv_scope = str((danmu_cfg or {}).get("danmu_tv_download_scope") or "all_seasons").strip().lower()
+    if tv_scope not in ("all_seasons", "current_season", "single_episode"):
+        tv_scope = "all_seasons"
+    next_episode_enabled = bool((danmu_cfg or {}).get("danmu_next_episode_enabled"))
+    try:
+        next_episode_threshold = int((danmu_cfg or {}).get("danmu_next_episode_progress_percent") or 85)
+    except Exception:
+        next_episode_threshold = 85
+    next_episode_threshold = max(1, min(next_episode_threshold, 99))
+
+    if media_type not in ("movie", "tv_series"):
+        return {"ok": False, "status": "ignored", "message": "未识别媒体类型", "tasks": []}
+    if not title and not tmdb_id:
+        return {"ok": False, "status": "ignored", "message": "缺少标题和 TMDB ID，无法触发", "tasks": []}
+
+    try:
+        cooldown_minutes = int((danmu_cfg or {}).get("danmu_webhook_cooldown_minutes") or 0)
+    except Exception:
+        cooldown_minutes = 0
+    cooldown_minutes = max(0, min(cooldown_minutes, 30 * 24 * 60))
+
+    cooldown_key = _build_danmu_cooldown_key(media_info)
+    if media_type == "tv_series":
+        if trigger_kind == "progress":
+            cooldown_key = _build_danmu_tv_episode_cooldown_key(
+                media_info,
+                season_number or 1,
+                episode_number or 1,
+            )
+        elif tv_scope == "current_season":
+            cooldown_key = _build_danmu_tv_season_cooldown_key(media_info, season_number or 1)
+        elif tv_scope == "single_episode":
+            if season_number and episode_number:
+                cooldown_key = _build_danmu_tv_episode_cooldown_key(media_info, season_number, episode_number)
+
+    skip, remain_minutes = _danmu_cooldown_should_skip(cooldown_key, cooldown_minutes)
+    if skip:
+        return {
+            "ok": True,
+            "status": "skipped",
+            "message": f"命中冷却窗口，约 {remain_minutes} 分钟后可再次触发",
+            "tasks": [],
+            "cooldown_key": cooldown_key,
+        }
+
+    tasks = []
+    errors = []
+    success_count = 0
+
+    def _submit_queries_for_target(
+        *,
+        target_type: str,
+        season: Optional[int] = None,
+        episode: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        nonlocal success_count
+        query_candidates = _build_danmu_auto_import_queries(
+            media_type="tv_series",
+            title=title,
+            tmdb_id=tmdb_id,
+            season=season,
+            episode=episode,
+            year=year,
+        )
+        target_ok = False
+        last_err = ""
+        for idx, query in enumerate(query_candidates):
+            ok, payload, err = _call_danmu_auto_import(danmu_cfg, query)
+            task_entry = {
+                "type": target_type,
+                "title": title,
+                "query": query,
+                "ok": ok,
+                "task_id": str((payload or {}).get("taskId") or "").strip(),
+                "message": str((payload or {}).get("message") or err or "").strip(),
+            }
+            if season:
+                task_entry["season"] = int(season)
+            if episode:
+                task_entry["episode"] = int(episode)
+            if len(query_candidates) > 1:
+                task_entry["attempt"] = idx + 1
+            tasks.append(task_entry)
+            if ok:
+                target_ok = True
+                success_count += 1
+                break
+            last_err = err or "提交失败"
+        return target_ok, last_err or "提交失败"
+
+    if media_type == "movie":
+        query_candidates = _build_danmu_auto_import_queries(
+            media_type="movie",
+            title=title,
+            tmdb_id=tmdb_id,
+            year=year,
+        )
+        movie_ok = False
+        last_err = ""
+        for idx, query in enumerate(query_candidates):
+            ok, payload, err = _call_danmu_auto_import(danmu_cfg, query)
+            task_entry = {
+                "type": "movie",
+                "title": title,
+                "query": query,
+                "ok": ok,
+                "task_id": str((payload or {}).get("taskId") or "").strip(),
+                "message": str((payload or {}).get("message") or err or "").strip(),
+            }
+            if len(query_candidates) > 1:
+                task_entry["attempt"] = idx + 1
+            tasks.append(task_entry)
+            if ok:
+                movie_ok = True
+                success_count += 1
+                break
+            last_err = err or "电影弹幕任务提交失败"
+        if not movie_ok:
+            errors.append(last_err or "电影弹幕任务提交失败")
+    else:
+        if trigger_kind == "progress":
+            if not next_episode_enabled:
+                return {
+                    "ok": True,
+                    "status": "ignored",
+                    "message": "未启用播放进度阈值触发下一集弹幕预下载",
+                    "tasks": [],
+                }
+            if progress_percent is None:
+                return {
+                    "ok": True,
+                    "status": "ignored",
+                    "message": "Webhook 未提供播放进度，已忽略下一集预下载",
+                    "tasks": [],
+                }
+            if progress_percent < float(next_episode_threshold):
+                return {
+                    "ok": True,
+                    "status": "skipped",
+                    "message": f"播放进度 {progress_percent:.2f}% 未达阈值 {next_episode_threshold}%",
+                    "tasks": [],
+                    "cooldown_key": cooldown_key,
+                }
+
+            next_season, next_episode, next_note = _resolve_next_episode_for_danmu(emby_cfg, media_info)
+            if next_note and not (next_season and next_episode):
+                return {
+                    "ok": True,
+                    "status": "skipped",
+                    "message": next_note,
+                    "tasks": [],
+                    "cooldown_key": cooldown_key,
+                }
+
+            if next_season and next_episode:
+                cooldown_key = _build_danmu_tv_episode_cooldown_key(media_info, next_season, next_episode)
+                skip_next, remain_minutes = _danmu_cooldown_should_skip(cooldown_key, cooldown_minutes)
+                if skip_next:
+                    return {
+                        "ok": True,
+                        "status": "skipped",
+                        "message": f"下一集预下载命中冷却窗口，约 {remain_minutes} 分钟后可再次触发",
+                        "tasks": [],
+                        "cooldown_key": cooldown_key,
+                    }
+                target_ok, target_err = _submit_queries_for_target(
+                    target_type="tv_series_next_episode",
+                    season=int(next_season),
+                    episode=int(next_episode),
+                )
+                if next_note:
+                    errors.append(next_note)
+                if not target_ok:
+                    errors.append(f"S{int(next_season):02d}E{int(next_episode):02d}: {target_err}")
+            else:
+                errors.append("无法推断下一集")
+        elif tv_scope == "single_episode":
+            if not season_number or not episode_number:
+                return {
+                    "ok": True,
+                    "status": "ignored",
+                    "message": "单集模式需要 webhook 提供季集信息（建议用播放事件触发）",
+                    "tasks": [],
+                }
+            target_ok, target_err = _submit_queries_for_target(
+                target_type="tv_series_episode",
+                season=int(season_number),
+                episode=int(episode_number),
+            )
+            if not target_ok:
+                errors.append(f"S{int(season_number):02d}E{int(episode_number):02d}: {target_err}")
+        elif tv_scope == "current_season":
+            target_season = season_number or 1
+            target_ok, target_err = _submit_queries_for_target(
+                target_type="tv_series_season",
+                season=int(target_season),
+            )
+            if not target_ok:
+                errors.append(f"S{int(target_season):02d}: {target_err}")
+        else:
+            seasons, season_note = _resolve_series_seasons_for_danmu(emby_cfg, media_info)
+            if season_note:
+                errors.append(season_note)
+            for season in seasons:
+                target_ok, target_err = _submit_queries_for_target(
+                    target_type="tv_series",
+                    season=int(season),
+                )
+                if not target_ok:
+                    errors.append(f"S{int(season):02d}: {target_err}")
+
+    if success_count > 0:
+        _danmu_cooldown_mark_success(cooldown_key)
+        if media_type == "tv_series" and trigger_kind == "progress" and success_count > 0 and tasks:
+            last_task = tasks[-1] if isinstance(tasks[-1], dict) else {}
+            target_season = _coerce_season_int(last_task.get("season"))
+            target_episode = _coerce_episode_int(last_task.get("episode"))
+            if target_season and target_episode:
+                message = f"已提交下一集弹幕预下载任务：S{int(target_season):02d}E{int(target_episode):02d}"
+            else:
+                message = f"已提交 {success_count} 个弹幕下载任务"
+        else:
+            message = f"已提交 {success_count} 个弹幕下载任务"
+        if errors:
+            message += f"（部分失败：{'; '.join(errors[:2])}）"
+        return {
+            "ok": True,
+            "status": "ok",
+            "message": message,
+            "tasks": tasks,
+            "cooldown_key": cooldown_key,
+            "trigger_kind": trigger_kind,
+        }
+
+    return {
+        "ok": False,
+        "status": "error",
+        "message": "未成功提交弹幕下载任务",
+        "errors": errors,
+        "tasks": tasks,
+        "cooldown_key": cooldown_key,
+        "trigger_kind": trigger_kind,
+    }
+
+
+def _enrich_danmu_media_info_with_emby_detail(emby_cfg: dict, media_info: dict) -> Tuple[dict, str]:
+    info = dict(media_info or {})
+    base_url = str((emby_cfg or {}).get("base_url") or "").strip().rstrip("/")
+    api_key = str((emby_cfg or {}).get("api_key") or "").strip()
+    item_id = str(info.get("item_id") or "").strip()
+    if not (base_url and api_key and item_id):
+        return info, ""
+
+    user_id, user_err = _emby_resolve_user_id(base_url, api_key, (emby_cfg or {}).get("user_id") or "", timeout=20)
+    if not user_id:
+        return info, user_err or "无法解析 Emby 用户"
+
+    detail, detail_err = _emby_fetch_item_detail_for_versions(base_url, api_key, user_id, item_id)
+    if detail_err or not isinstance(detail, dict):
+        return info, detail_err or "读取 Emby 条目详情失败"
+
+    detail_payload = {"Item": detail}
+    parsed = _extract_danmu_media_info_from_webhook(detail_payload, "emby")
+    for key in (
+        "item_type",
+        "media_type",
+        "title",
+        "series_id",
+        "season_number",
+        "episode_number",
+        "year",
+        "tmdb_id",
+        "imdb_id",
+        "tvdb_id",
+        "douban_id",
+        "bangumi_id",
+    ):
+        value = parsed.get(key)
+        if value in (None, "", 0):
+            continue
+        if key in ("season_number", "episode_number") and not value:
+            continue
+        info[key] = value
+    return info, ""
 
 
 def _emby_version_group_key(item: dict) -> str:
@@ -12387,6 +20829,761 @@ def _emby_collapse_strm_proxy_versions(details: list) -> list:
     return collapsed
 
 
+_EMBY_SUBTITLE_IMAGE_CODECS = {
+    "pgs",
+    "hdmv_pgs_subtitle",
+    "dvdsub",
+    "dvb_subtitle",
+    "vobsub",
+    "xsub",
+    "sup",
+}
+_EMBY_SUBTITLE_TEXT_CODECS = {
+    "srt",
+    "subrip",
+    "ass",
+    "ssa",
+    "vtt",
+    "webvtt",
+    "ttml",
+    "dfxp",
+}
+_EMBY_SUBTITLE_CHINESE_LANG_CODES = {
+    "zh",
+    "zh-cn",
+    "zh-sg",
+    "zh-tw",
+    "zh-hk",
+    "chi",
+    "zho",
+    "chs",
+    "cht",
+    "cmn",
+}
+
+
+def _parse_emby_subtitle_languages(raw) -> list:
+    result = []
+    seen = set()
+    for token in _parse_csv_tokens(raw):
+        text = str(token or "").strip()
+        if not text:
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(text)
+    return result
+
+
+def _emby_collect_subtitle_streams_from_episode(item: dict) -> list:
+    if not isinstance(item, dict):
+        return []
+
+    root_streams = item.get("MediaStreams")
+    root_streams = root_streams if isinstance(root_streams, list) else []
+    sources = _emby_split_media_sources(item)
+    if not sources and root_streams:
+        sources = [{"Id": "", "Name": "默认版本", "MediaStreams": root_streams}]
+    if not sources:
+        return []
+
+    result = []
+    seen = set()
+    for idx, source in enumerate(sources):
+        source_id = str((source or {}).get("Id") or "").strip()
+        source_name = str((source or {}).get("Name") or "").strip()
+        streams = source.get("MediaStreams") if isinstance(source, dict) else None
+        if not isinstance(streams, list):
+            streams = root_streams if idx == 0 else []
+        for stream in streams:
+            if not isinstance(stream, dict):
+                continue
+            if str(stream.get("Type") or "").strip().lower() != "subtitle":
+                continue
+            stream_index = stream.get("Index")
+            if stream_index in (None, ""):
+                stream_index = stream.get("StreamIndex")
+            if stream_index in (None, ""):
+                stream_index = stream.get("Order")
+            key = (
+                source_id,
+                str(stream_index or ""),
+                str(stream.get("Language") or "").strip().lower(),
+                str(stream.get("Title") or "").strip().lower(),
+                str(stream.get("DisplayTitle") or "").strip().lower(),
+                str(stream.get("Codec") or "").strip().lower(),
+                str(stream.get("DeliveryMethod") or "").strip().lower(),
+                bool(stream.get("IsExternal")),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append({
+                "source_id": source_id,
+                "source_name": source_name,
+                "stream_index": stream_index,
+                "language": str(stream.get("Language") or "").strip(),
+                "title": str(stream.get("Title") or "").strip(),
+                "display_title": str(stream.get("DisplayTitle") or "").strip(),
+                "display_language": str(stream.get("DisplayLanguage") or "").strip(),
+                "codec": str(stream.get("Codec") or "").strip(),
+                "delivery_method": str(stream.get("DeliveryMethod") or "").strip(),
+                "is_external": bool(stream.get("IsExternal")),
+                "is_text": bool(stream.get("IsTextSubtitleStream")),
+                "forced": bool(stream.get("IsForced")),
+                "raw": stream,
+            })
+    return result
+
+
+def _emby_subtitle_stream_type_label(stream: dict) -> str:
+    if not isinstance(stream, dict):
+        return "未知"
+    delivery = str(stream.get("delivery_method") or "").strip().lower()
+    codec = str(stream.get("codec") or "").strip().lower()
+    is_external = bool(stream.get("is_external"))
+    is_text = bool(stream.get("is_text"))
+
+    if is_external or delivery in ("external", "hls", "drop"):
+        return "外挂"
+    if delivery == "encode":
+        return "内嵌"
+    if delivery == "embed":
+        return "内封"
+    if codec in _EMBY_SUBTITLE_IMAGE_CODECS:
+        return "内封"
+    if codec in _EMBY_SUBTITLE_TEXT_CODECS:
+        return "内封"
+    if is_text:
+        return "内封"
+    # Without explicit delivery metadata, default to soft subtitles (内封) to avoid
+    # over-reporting "burned-in" subtitles.
+    return "内封"
+
+
+def _emby_is_chinese_subtitle_stream(stream: dict) -> bool:
+    if not isinstance(stream, dict):
+        return False
+    lang = str(stream.get("language") or "").strip().lower().replace("_", "-")
+    if lang in _EMBY_SUBTITLE_CHINESE_LANG_CODES or lang.startswith("zh-"):
+        return True
+    text_parts = [
+        stream.get("language"),
+        stream.get("title"),
+        stream.get("display_title"),
+        stream.get("display_language"),
+    ]
+    merged_text = " ".join(str(part or "") for part in text_parts)
+    lowered = merged_text.lower()
+    if any(token in merged_text for token in ("中文", "简体", "繁体", "双语")):
+        return True
+    if "chinese" in lowered or "mandarin" in lowered:
+        return True
+    if re.search(r"(?:^|[^a-z0-9])(chi|zho|zh|chs|cht|cmn)(?:[^a-z0-9]|$)", lowered):
+        return True
+    return False
+
+
+def _emby_episode_subtitle_snapshot(item: dict) -> dict:
+    streams = _emby_collect_subtitle_streams_from_episode(item)
+    counts = {"内封": 0, "内嵌": 0, "外挂": 0}
+    chinese_counts = {"内封": 0, "内嵌": 0, "外挂": 0}
+    for stream in streams:
+        type_label = _emby_subtitle_stream_type_label(stream)
+        if type_label not in counts:
+            continue
+        counts[type_label] += 1
+        if _emby_is_chinese_subtitle_stream(stream):
+            chinese_counts[type_label] += 1
+
+    has_chinese = sum(chinese_counts.values()) > 0
+    summary = " / ".join(
+        f"{label}{counts[label]}"
+        for label in ("内封", "内嵌", "外挂")
+    )
+    chinese_summary = " / ".join(
+        f"{label}{chinese_counts[label]}"
+        for label in ("内封", "内嵌", "外挂")
+    )
+    return {
+        "streams": streams,
+        "counts": counts,
+        "chinese_counts": chinese_counts,
+        "has_chinese": has_chinese,
+        "summary": summary,
+        "chinese_summary": chinese_summary,
+    }
+
+
+def _emby_remote_subtitle_score(candidate: dict) -> float:
+    if not isinstance(candidate, dict):
+        return -1.0
+    score = 0.0
+    if bool(candidate.get("IsHashMatch")):
+        score += 1000.0
+    if bool(candidate.get("Forced")):
+        score -= 80.0
+    if bool(candidate.get("HearingImpaired")):
+        score -= 20.0
+    if bool(candidate.get("MachineTranslated")):
+        score -= 10.0
+    if bool(candidate.get("AiTranslated")):
+        score += 5.0
+    try:
+        score += max(0.0, float(candidate.get("CommunityRating") or 0.0) * 10.0)
+    except Exception:
+        pass
+    try:
+        score += min(200.0, max(0.0, float(candidate.get("DownloadCount") or 0.0) / 50.0))
+    except Exception:
+        pass
+
+    text = " ".join(
+        str(candidate.get(key) or "")
+        for key in ("Name", "ProviderName", "Format", "ThreeLetterISOLanguageName")
+    )
+    lowered = text.lower()
+    if any(token in text for token in ("中文", "简体", "繁体", "双语")):
+        score += 60.0
+    if "chinese" in lowered:
+        score += 40.0
+    if re.search(r"(?:^|[^a-z0-9])(chi|zho|zh|chs|cht|cmn)(?:[^a-z0-9]|$)", lowered):
+        score += 30.0
+    return score
+
+
+def _emby_pick_best_remote_subtitle(candidates: list, *, prefer_perfect_match: bool = True) -> dict:
+    rows = [row for row in (candidates or []) if isinstance(row, dict) and str(row.get("Id") or "").strip()]
+    if not rows:
+        return {}
+    if prefer_perfect_match:
+        perfect = [row for row in rows if bool(row.get("IsHashMatch"))]
+        if perfect:
+            rows = perfect
+    rows.sort(key=_emby_remote_subtitle_score, reverse=True)
+    return rows[0] if rows else {}
+
+
+def _emby_request_post(
+    base_url: str,
+    api_key: str,
+    path: str,
+    *,
+    params: Optional[dict] = None,
+    timeout: int = 20,
+) -> Tuple[bool, dict, str]:
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    normalized_path = "/" + str(path or "").strip().lstrip("/")
+    if not base:
+        return False, {}, "Emby 地址为空"
+    if not token:
+        return False, {}, "Emby API Key 为空"
+    if normalized_path == "/":
+        return False, {}, "Emby 路径为空"
+
+    candidate_paths = [normalized_path]
+    if normalized_path.startswith("/emby/"):
+        fallback = normalized_path[len("/emby"):]
+        if fallback and fallback not in candidate_paths:
+            candidate_paths.append(fallback)
+    else:
+        fallback = "/emby" + normalized_path
+        if fallback not in candidate_paths:
+            candidate_paths.append(fallback)
+
+    base_params = dict(params or {})
+    base_params.setdefault("api_key", token)
+    headers = {
+        "Accept": "application/json",
+        "X-Emby-Token": token,
+        "User-Agent": "tg-file-monitor/emby-subtitle-check",
+    }
+
+    last_error = ""
+    for idx, sub_path in enumerate(candidate_paths):
+        url = f"{base}{sub_path}"
+        try:
+            resp = _requests_request(
+                "POST",
+                url,
+                params=base_params,
+                headers=headers,
+                timeout=timeout,
+                proxy_scope="service",
+            )
+        except Exception as e:
+            last_error = f"{type(e).__name__}: {e}"
+            continue
+
+        status = int(getattr(resp, "status_code", 0) or 0)
+        text = re.sub(r"\s+", " ", str(getattr(resp, "text", "") or "").strip())
+        payload = {}
+        try:
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                payload = parsed
+        except Exception:
+            payload = {}
+
+        if status == 404 and idx == 0 and len(candidate_paths) > 1:
+            last_error = "HTTP 404"
+            continue
+        if status in (200, 201, 202, 204):
+            return True, payload, ""
+        detail = str(payload.get("detail") or payload.get("message") or "").strip()
+        if not detail:
+            detail = text[:180]
+        return False, payload, detail or f"HTTP {status}"
+
+    return False, {}, last_error or "Emby POST 请求失败"
+
+
+def _emby_search_remote_subtitles(
+    base_url: str,
+    api_key: str,
+    item_id: str,
+    language: str,
+    *,
+    timeout: int = 20,
+    prefer_perfect_match: bool = True,
+) -> Tuple[list, str]:
+    iid = str(item_id or "").strip()
+    lang = str(language or "").strip()
+    if not iid or not lang:
+        return [], "缺少 item_id 或 language"
+    path = f"/Items/{quote(iid, safe='')}/RemoteSearch/Subtitles/{quote(lang, safe='')}"
+    params_options = [{"IsPerfectMatch": "true"}] if prefer_perfect_match else [{}]
+    if prefer_perfect_match:
+        params_options.append({})
+    errors = []
+    for params in params_options:
+        ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=timeout)
+        if not ok:
+            if err:
+                errors.append(err)
+            continue
+        if isinstance(payload, list):
+            rows = [row for row in payload if isinstance(row, dict)]
+        elif isinstance(payload, dict):
+            if isinstance(payload.get("Items"), list):
+                rows = [row for row in (payload.get("Items") or []) if isinstance(row, dict)]
+            elif isinstance(payload.get("Data"), list):
+                rows = [row for row in (payload.get("Data") or []) if isinstance(row, dict)]
+            else:
+                rows = []
+        else:
+            rows = []
+        if rows:
+            return rows, ""
+    return [], "；".join(errors[:2]) if errors else "未找到可用远程字幕"
+
+
+def _emby_download_remote_subtitle(
+    base_url: str,
+    api_key: str,
+    item_id: str,
+    subtitle_id: str,
+    *,
+    timeout: int = 20,
+) -> Tuple[bool, str]:
+    iid = str(item_id or "").strip()
+    sid = str(subtitle_id or "").strip()
+    if not iid or not sid:
+        return False, "缺少 item_id 或 subtitle_id"
+    attempts = [
+        (f"/Items/{quote(iid, safe='')}/RemoteSearch/Subtitles/{quote(sid, safe='')}", {}),
+        (f"/Items/{quote(iid, safe='')}/DownloadRemoteSubtitles", {"SubtitleId": sid}),
+        (f"/Items/{quote(iid, safe='')}/DownloadRemoteSubtitles", {"Id": sid}),
+    ]
+    errors = []
+    for path, params in attempts:
+        ok, payload, err = _emby_request_post(base_url, api_key, path, params=params, timeout=timeout)
+        if ok:
+            if isinstance(payload, dict) and ("Success" in payload) and (not bool(payload.get("Success"))):
+                detail = str(payload.get("Message") or payload.get("message") or "").strip() or "success=false"
+                errors.append(detail)
+                continue
+            return True, ""
+        if err:
+            errors.append(err)
+    return False, "；".join(errors[:3]) if errors else "字幕下载失败"
+
+
+def _emby_episode_label(item: dict) -> str:
+    season_num = _coerce_season_int((item or {}).get("ParentIndexNumber")) or 0
+    episode_num = _coerce_episode_int((item or {}).get("IndexNumber")) or 0
+    if season_num > 0 and episode_num > 0:
+        return f"S{season_num:02d}E{episode_num:02d}"
+    if episode_num > 0:
+        return f"E{episode_num:02d}"
+    return "-"
+
+
+def _run_emby_subtitle_check_once(
+    config: dict,
+    *,
+    selected_library_ids: Optional[list] = None,
+    trigger: str = "manual",
+) -> dict:
+    runtime_config = copy.deepcopy(config or {})
+    drama_cfg = runtime_config.get("drama_calendar") if isinstance(runtime_config.get("drama_calendar"), dict) else {}
+    emby_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
+    subtitle_cfg = _normalize_emby_subtitle_check_config((drama_cfg or {}).get("emby_subtitle_check"))
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    timeout = int(subtitle_cfg.get("request_timeout_seconds") or 20)
+    auto_download = bool(subtitle_cfg.get("auto_download"))
+    prefer_perfect = bool(subtitle_cfg.get("prefer_perfect_match"))
+    search_languages = _parse_emby_subtitle_languages(subtitle_cfg.get("search_languages"))
+
+    if not base_url or not api_key:
+        return {
+            "success": False,
+            "message": "未配置 Emby 地址或 API Key",
+            "summary": {},
+            "series_reports": [],
+            "episode_reports": [],
+        }
+
+    user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "", timeout=timeout)
+    if not user_id:
+        return {
+            "success": False,
+            "message": f"解析 Emby 用户失败：{user_err or 'unknown'}",
+            "summary": {},
+            "series_reports": [],
+            "episode_reports": [],
+        }
+
+    libraries, library_err = _emby_fetch_library_items(base_url, api_key, user_id, timeout=timeout)
+    wanted_ids = _parse_emby_library_ids(selected_library_ids or subtitle_cfg.get("library_ids"))
+    tv_type_set = {"tvshows", "series", "tvshow", "tv"}
+    tv_library_ids = _emby_library_ids_by_type(libraries, wanted_ids, tv_type_set)
+    if not tv_library_ids and wanted_ids:
+        tv_library_ids = wanted_ids
+    if not tv_library_ids:
+        tv_library_ids = _emby_library_ids_by_type(libraries, [], tv_type_set)
+    if not tv_library_ids and libraries:
+        tv_library_ids = [str(lib.get("id") or "").strip() for lib in libraries if str(lib.get("id") or "").strip()]
+
+    max_series = int(subtitle_cfg.get("max_series") or 0)
+    max_eps_per_series = int(subtitle_cfg.get("max_episodes_per_series") or 0)
+    max_eps_total = max(1, int(subtitle_cfg.get("max_episodes_total") or 3000))
+
+    series_items, series_err = _emby_fetch_series_items(
+        base_url,
+        api_key,
+        user_id,
+        tv_library_ids,
+        max_series,
+    )
+    if not series_items:
+        message = series_err or library_err or "未读取到电视剧"
+        return {
+            "success": False,
+            "message": message,
+            "summary": {
+                "series_total": 0,
+                "episodes_scanned": 0,
+                "episodes_missing_chinese": 0,
+                "downloads_ok": 0,
+                "downloads_failed": 0,
+            },
+            "series_reports": [],
+            "episode_reports": [],
+        }
+
+    episodes_scanned = 0
+    episodes_with_chinese = 0
+    episodes_missing_chinese = 0
+    downloads_ok = 0
+    downloads_failed = 0
+    chinese_internal = 0
+    chinese_burned = 0
+    chinese_external = 0
+    series_reports = []
+    episode_reports = []
+    errors = []
+    stopped = False
+
+    for series in series_items:
+        _raise_if_emby_subtitle_check_cancelled()
+        series_id = str(series.get("Id") or "").strip()
+        series_title = str(series.get("Name") or "").strip() or series_id or "未命名剧集"
+        if not series_id:
+            continue
+        if episodes_scanned >= max_eps_total:
+            break
+        episodes, episode_err = _emby_fetch_episodes_for_series_versions(
+            base_url,
+            api_key,
+            user_id,
+            series_id,
+        )
+        if episode_err and len(errors) < 8:
+            errors.append(f"{series_title}: {episode_err}")
+        if not isinstance(episodes, list):
+            episodes = []
+
+        episodes = [row for row in episodes if isinstance(row, dict)]
+        episodes.sort(
+            key=lambda row: (
+                _coerce_season_int(row.get("ParentIndexNumber")) or 0,
+                _coerce_episode_int(row.get("IndexNumber")) or 0,
+                str(row.get("Name") or ""),
+            )
+        )
+        if max_eps_per_series > 0:
+            episodes = episodes[:max_eps_per_series]
+        remain_total = max_eps_total - episodes_scanned
+        if remain_total <= 0:
+            break
+        if len(episodes) > remain_total:
+            episodes = episodes[:remain_total]
+
+        series_total = 0
+        series_missing = 0
+        series_download_ok = 0
+        series_download_failed = 0
+
+        for episode in episodes:
+            _raise_if_emby_subtitle_check_cancelled()
+            item_id = str(episode.get("Id") or "").strip()
+            if not item_id:
+                continue
+            series_total += 1
+            episodes_scanned += 1
+            snapshot = _emby_episode_subtitle_snapshot(episode)
+            counts = snapshot.get("counts") if isinstance(snapshot.get("counts"), dict) else {}
+            chinese_counts = snapshot.get("chinese_counts") if isinstance(snapshot.get("chinese_counts"), dict) else {}
+            has_chinese = bool(snapshot.get("has_chinese"))
+            chinese_internal += int(chinese_counts.get("内封") or 0)
+            chinese_burned += int(chinese_counts.get("内嵌") or 0)
+            chinese_external += int(chinese_counts.get("外挂") or 0)
+
+            episode_name = str(episode.get("Name") or "").strip() or item_id
+            episode_label = _emby_episode_label(episode)
+            download_status = ""
+            downloaded = False
+            picked_provider = ""
+            picked_subtitle = ""
+
+            if has_chinese:
+                episodes_with_chinese += 1
+            else:
+                episodes_missing_chinese += 1
+                series_missing += 1
+                if auto_download:
+                    best_candidate = {}
+                    search_errs = []
+                    for lang in search_languages:
+                        candidates, search_err = _emby_search_remote_subtitles(
+                            base_url,
+                            api_key,
+                            item_id,
+                            lang,
+                            timeout=timeout,
+                            prefer_perfect_match=prefer_perfect,
+                        )
+                        if not candidates:
+                            if search_err:
+                                search_errs.append(f"{lang}:{search_err}")
+                            continue
+                        best_candidate = _emby_pick_best_remote_subtitle(
+                            candidates,
+                            prefer_perfect_match=prefer_perfect,
+                        )
+                        if best_candidate:
+                            break
+                    if best_candidate:
+                        subtitle_id = str(best_candidate.get("Id") or "").strip()
+                        ok, err = _emby_download_remote_subtitle(
+                            base_url,
+                            api_key,
+                            item_id,
+                            subtitle_id,
+                            timeout=timeout,
+                        )
+                        if ok:
+                            downloaded = True
+                            downloads_ok += 1
+                            series_download_ok += 1
+                            picked_provider = str(best_candidate.get("ProviderName") or "").strip()
+                            picked_subtitle = str(best_candidate.get("Name") or subtitle_id).strip()
+                            download_status = "已提交下载"
+                        else:
+                            downloads_failed += 1
+                            series_download_failed += 1
+                            download_status = err or "下载失败"
+                    else:
+                        downloads_failed += 1
+                        series_download_failed += 1
+                        download_status = "未找到候选字幕"
+                        if search_errs:
+                            download_status = f"{download_status}（{'；'.join(search_errs[:2])}）"
+
+            if len(episode_reports) < 300:
+                episode_reports.append({
+                    "series": series_title,
+                    "episode": episode_label,
+                    "name": episode_name,
+                    "item_id": item_id,
+                    "subtitle_summary": snapshot.get("summary") or "-",
+                    "chinese_summary": snapshot.get("chinese_summary") or "-",
+                    "has_chinese": has_chinese,
+                    "missing_chinese": not has_chinese,
+                    "downloaded": downloaded,
+                    "download_status": download_status,
+                    "download_provider": picked_provider,
+                    "download_subtitle": picked_subtitle,
+                    "internal_count": int(counts.get("内封") or 0),
+                    "embedded_count": int(counts.get("内嵌") or 0),
+                    "external_count": int(counts.get("外挂") or 0),
+                })
+
+        if series_total > 0 and len(series_reports) < 200:
+            series_reports.append({
+                "series_id": series_id,
+                "title": series_title,
+                "episodes_scanned": series_total,
+                "missing_chinese": series_missing,
+                "download_ok": series_download_ok,
+                "download_failed": series_download_failed,
+            })
+
+    if _EMBY_SUBTITLE_CHECK_STOP_EVENT.is_set():
+        stopped = True
+
+    summary = {
+        "series_total": len(series_reports),
+        "episodes_scanned": episodes_scanned,
+        "episodes_with_chinese": episodes_with_chinese,
+        "episodes_missing_chinese": episodes_missing_chinese,
+        "downloads_ok": downloads_ok,
+        "downloads_failed": downloads_failed,
+        "chinese_internal": chinese_internal,
+        "chinese_embedded": chinese_burned,
+        "chinese_external": chinese_external,
+        "trigger": trigger,
+        "searched_languages": ",".join(search_languages),
+        "auto_download": auto_download,
+        "errors": errors[:8],
+    }
+
+    message = (
+        f"字幕检查完成：扫描 {episodes_scanned} 集，缺少中文 {episodes_missing_chinese} 集，"
+        f"自动下载成功 {downloads_ok} 集，失败 {downloads_failed} 集。"
+    )
+    if stopped:
+        message = (
+            f"字幕检查已停止：已扫描 {episodes_scanned} 集，缺少中文 {episodes_missing_chinese} 集，"
+            f"自动下载成功 {downloads_ok} 集。"
+        )
+    if errors:
+        message += f"（告警：{'；'.join(errors[:2])}）"
+
+    return {
+        "success": True,
+        "stopped": stopped,
+        "message": message,
+        "summary": summary,
+        "series_reports": series_reports,
+        "episode_reports": episode_reports,
+    }
+
+
+def _start_emby_subtitle_check_background(
+    config: dict,
+    *,
+    selected_library_ids: Optional[list] = None,
+    trigger: str = "manual",
+) -> bool:
+    global _EMBY_SUBTITLE_CHECK_THREAD
+    selected_ids = _parse_emby_library_ids(selected_library_ids or [])
+    _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
+    with _EMBY_SUBTITLE_CHECK_LOCK:
+        if _EMBY_SUBTITLE_CHECK_THREAD and _EMBY_SUBTITLE_CHECK_THREAD.is_alive():
+            return False
+        _EMBY_SUBTITLE_CHECK_STATE.update({
+            "running": True,
+            "last_status": "running",
+            "last_message": (
+                f"正在检查电视剧字幕（媒体库：{len(selected_ids)} 个）"
+                if selected_ids
+                else "正在检查电视剧字幕（全部媒体库）"
+            ),
+            "last_run_at": _format_scheduler_ts(time.time()),
+            "updated_at": time.time(),
+            "summary": {},
+            "series_reports": [],
+            "episode_reports": [],
+        })
+
+    def _worker():
+        try:
+            result = _run_emby_subtitle_check_once(
+                copy.deepcopy(config),
+                selected_library_ids=selected_ids,
+                trigger=trigger,
+            )
+            summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO" if result.get("success") else "ERROR",
+                    "subtitle_check",
+                    result.get("message") or "字幕检查完成",
+                    episodes=summary.get("episodes_scanned"),
+                    missing=summary.get("episodes_missing_chinese"),
+                    download_ok=summary.get("downloads_ok"),
+                    download_failed=summary.get("downloads_failed"),
+                )
+            ])
+            _emby_subtitle_check_state(
+                running=False,
+                last_status="stopped" if result.get("stopped") else ("success" if result.get("success") else "error"),
+                last_message=result.get("message") or "",
+                summary=result.get("summary") or {},
+                series_reports=result.get("series_reports") or [],
+                episode_reports=result.get("episode_reports") or [],
+            )
+            _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
+        except EmbyTaskCancelled:
+            _emby_subtitle_check_state(
+                running=False,
+                last_status="stopped",
+                last_message="字幕检查已停止。",
+            )
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "subtitle_check", "字幕检查已停止")
+            ])
+            _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            _append_emby_manage_log([
+                _emby_manage_log_line("ERROR", "subtitle_check", f"后台任务异常 {err}")
+            ])
+            _emby_subtitle_check_state(
+                running=False,
+                last_status="error",
+                last_message=err,
+                summary={},
+                series_reports=[],
+                episode_reports=[],
+            )
+            _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
+
+    _EMBY_SUBTITLE_CHECK_THREAD = threading.Thread(
+        target=_worker,
+        name="emby-subtitle-check",
+        daemon=True,
+    )
+    _EMBY_SUBTITLE_CHECK_THREAD.start()
+    return True
+
+
 def _emby_media_version_title(item: dict) -> str:
     if not isinstance(item, dict):
         return "未命名媒体"
@@ -12401,7 +21598,7 @@ def _emby_media_version_title(item: dict) -> str:
     return name
 
 
-def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "") -> Tuple[list, str]:
+def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "", timeout: int = 20) -> Tuple[list, str]:
     candidates = [
         ("/Library/MediaFolders", {}),
     ]
@@ -12418,7 +21615,7 @@ def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "") ->
             api_key,
             path,
             params=params,
-            timeout=20,
+            timeout=max(3, int(timeout or 20)),
             ttl_seconds=60,
         )
         if not ok or not isinstance(payload, dict):
@@ -12490,6 +21687,7 @@ def _emby_fetch_media_items_for_dedupe(
     limit_total: int = 0,
     max_scan_seconds: int = 0,
     year_filter: Optional[dict] = None,
+    cancel_cb=None,
 ) -> Tuple[list, str]:
     items_out = []
     seen_ids = set()
@@ -12511,6 +21709,9 @@ def _emby_fetch_media_items_for_dedupe(
         parent_seen = set()
         start_index = 0
         while len(parent_items) < per_parent_limit:
+            if cancel_cb and cancel_cb():
+                parent_errors.append("用户已停止扫描")
+                break
             if deadline and time.time() > deadline:
                 parent_errors.append(f"媒体列表扫描超过 {scan_seconds} 秒，已提前返回部分结果")
                 break
@@ -12534,6 +21735,9 @@ def _emby_fetch_media_items_for_dedupe(
             if not isinstance(page_items, list) or not page_items:
                 break
             for item in page_items:
+                if cancel_cb and cancel_cb():
+                    parent_errors.append("用户已停止扫描")
+                    break
                 if not isinstance(item, dict):
                     continue
                 item_id = str(item.get("Id") or "").strip()
@@ -12544,6 +21748,8 @@ def _emby_fetch_media_items_for_dedupe(
                 if len(parent_items) >= per_parent_limit:
                     break
             total = int(payload.get("TotalRecordCount") or 0)
+            if cancel_cb and cancel_cb():
+                break
             start_index += len(page_items)
             if len(page_items) < page_size or (total and start_index >= total):
                 break
@@ -12575,6 +21781,9 @@ def _emby_fetch_media_items_for_dedupe(
     for parent_items, parent_errors in parent_results:
         errors.extend(parent_errors)
         for item in parent_items:
+            if cancel_cb and cancel_cb():
+                errors.append("用户已停止扫描")
+                break
             item_id = str((item or {}).get("Id") or "").strip()
             if not item_id or item_id in seen_ids:
                 continue
@@ -12583,6 +21792,8 @@ def _emby_fetch_media_items_for_dedupe(
             if len(items_out) >= max_total:
                 break
         if len(items_out) >= max_total:
+            break
+        if cancel_cb and cancel_cb():
             break
     if len(items_out) >= max_total:
         if configured_limit > 0:
@@ -12752,6 +21963,7 @@ def _emby_enrich_items_with_version_details(
     max_enrich_items: int = 0,
     max_enrich_seconds: int = 0,
     progress_cb=None,
+    cancel_cb=None,
 ) -> Tuple[list, str]:
     source_items = [item for item in (items or []) if isinstance(item, dict) and str(item.get("Id") or "").strip()]
     if not source_items:
@@ -12774,6 +21986,8 @@ def _emby_enrich_items_with_version_details(
     timed_out = False
     completed_count = 0
     try:
+        if cancel_cb and cancel_cb():
+            return source_items, "用户已停止扫描"
         future_map = {
             executor.submit(
                 _emby_fetch_item_detail_for_versions,
@@ -12786,6 +22000,10 @@ def _emby_enrich_items_with_version_details(
         }
         as_completed_iter = as_completed(future_map, timeout=enrich_seconds + 5) if enrich_seconds > 0 else as_completed(future_map)
         for future in as_completed_iter:
+            if cancel_cb and cancel_cb():
+                timed_out = True
+                errors.append("用户已停止扫描")
+                break
             original = future_map[future]
             item_id = str(original.get("Id") or "").strip()
             completed_count += 1
@@ -12819,6 +22037,10 @@ def _emby_enrich_items_with_version_details(
                     errors.append(f"{original.get('Name') or item_id}: {err}")
             if deadline and time.time() > deadline:
                 timed_out = True
+                break
+            if cancel_cb and cancel_cb():
+                timed_out = True
+                errors.append("用户已停止扫描")
                 break
             if progress_cb and (completed_count == 1 or completed_count % 50 == 0 or completed_count == len(source_items)):
                 try:
@@ -13339,6 +22561,43 @@ def _update_emby_duplicate_scan_progress(scan_key: str, message: str, scanned_co
         _save_emby_duplicate_scan_state(state)
 
 
+def _emby_duplicate_scan_stop_requested(scan_key: str) -> bool:
+    if _EMBY_DUPLICATE_SCAN_STOP_EVENT.is_set():
+        return True
+    if not scan_key:
+        return False
+    try:
+        state = _load_emby_duplicate_scan_state()
+        return str(state.get("key") or "") == scan_key and bool(state.get("stop_requested"))
+    except Exception:
+        return False
+
+
+def _raise_if_emby_duplicate_scan_cancelled(scan_key: str) -> None:
+    if _emby_duplicate_scan_stop_requested(scan_key):
+        raise EmbyTaskCancelled("用户已停止 Emby 扫描")
+
+
+def _stop_emby_duplicate_scan(scan_key: str = "") -> bool:
+    stopped = False
+    with _EMBY_DUPLICATE_SCAN_LOCK:
+        state = _load_emby_duplicate_scan_state()
+        if state.get("status") == "running" and (not scan_key or str(state.get("key") or "") == scan_key):
+            _EMBY_DUPLICATE_SCAN_STOP_EVENT.set()
+            state["stop_requested"] = True
+            state["message"] = "正在停止扫描，当前请求完成后会退出..."
+            state["updated_at"] = time.time()
+            _save_emby_duplicate_scan_state(state)
+            stopped = True
+    if not stopped:
+        _EMBY_DUPLICATE_SCAN_STOP_EVENT.clear()
+    if stopped:
+        _append_emby_manage_log([
+            _emby_manage_log_line("WARN", "scan", "用户请求停止 Emby 扫描")
+        ])
+    return stopped
+
+
 def _get_matching_emby_duplicate_scan_state(active_tab: str, selected_library_ids: list, year_filter: Optional[dict], organize_filter: Optional[dict] = None) -> dict:
     wanted_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter, organize_filter)
     with _EMBY_DUPLICATE_SCAN_LOCK:
@@ -13503,6 +22762,11 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
     user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "")
     if not user_id:
         return {"groups": [], "scanned_count": 0, "error": user_err or "未能解析 Emby 用户 ID"}
+
+    def _cancel_requested() -> bool:
+        return _emby_duplicate_scan_stop_requested(scan_key)
+
+    _raise_if_emby_duplicate_scan_cancelled(scan_key)
     scan_max_items = _emby_scan_option_int(
         emby_cfg.get("duplicate_scan_max_items"),
         default=0,
@@ -13529,6 +22793,7 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
     )
 
     emby_libraries, library_error = _emby_fetch_library_items(base_url, api_key, user_id)
+    _raise_if_emby_duplicate_scan_cancelled(scan_key)
     scan_library_ids = selected_library_ids or []
     movie_library_ids = _emby_library_ids_by_type(emby_libraries, scan_library_ids, {"movies", "boxsets"})
     tv_library_ids = _emby_library_ids_by_type(emby_libraries, scan_library_ids, {"tvshows"})
@@ -13550,7 +22815,9 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             limit_total=scan_max_items,
             max_scan_seconds=scan_max_seconds,
             year_filter=duplicate_year_filter,
+            cancel_cb=_cancel_requested,
         )
+        _raise_if_emby_duplicate_scan_cancelled(scan_key)
         generic_items = [
             item for item in media_items
             if isinstance(item, dict) and str(item.get("Type") or "").strip().lower() in ("movie", "episode")
@@ -13571,7 +22838,9 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             # Years per episode, which can slice a cross-year season before the
             # local whole-season filter has a chance to keep it together.
             year_filter=None,
+            cancel_cb=_cancel_requested,
         )
+        _raise_if_emby_duplicate_scan_cancelled(scan_key)
         tv_episode_items.extend([
             item for item in episodes
             if isinstance(item, dict) and str(item.get("Type") or "").strip().lower() == "episode"
@@ -13585,8 +22854,10 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
         if item_id and item_id not in candidates_by_id:
             candidates_by_id[item_id] = item
     candidate_items = _filter_emby_items_by_year(list(candidates_by_id.values()), duplicate_year_filter)
+    _raise_if_emby_duplicate_scan_cancelled(scan_key)
     if active_tab == "organize":
         candidate_items = _filter_emby_items_by_organize_rules(candidate_items, organize_filter)
+    _raise_if_emby_duplicate_scan_cancelled(scan_key)
     scanned_count = len(candidate_items)
     if active_tab == "organize":
         enriched_items = candidate_items
@@ -13612,6 +22883,7 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             warning_parts.append("大库详情补全已启用 300 秒保护时间；如需完整深扫，请在设置中调大 duplicate_scan_enrich_timeout_seconds")
 
         def _publish_enrich_progress(done: int, total: int) -> None:
+            _raise_if_emby_duplicate_scan_cancelled(scan_key)
             _update_emby_duplicate_scan_progress(
                 scan_key,
                 f"正在补全媒体详情 {done} / {total}（候选 {len(enrich_candidates)} / {len(candidate_items)}）...",
@@ -13631,10 +22903,13 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             max_enrich_items=enrich_max_items,
             max_enrich_seconds=effective_enrich_timeout_seconds,
             progress_cb=_publish_enrich_progress,
+            cancel_cb=_cancel_requested,
         )
+        _raise_if_emby_duplicate_scan_cancelled(scan_key)
         if detail_err:
             warning_parts.append(detail_err)
     _update_emby_duplicate_scan_progress(scan_key, "正在整理扫描结果...", scanned_count)
+    _raise_if_emby_duplicate_scan_cancelled(scan_key)
     duplicate_groups = _build_emby_organize_groups(enriched_items) if active_tab == "organize" else _build_emby_duplicate_groups(enriched_items)
     duplicate_groups = _filter_emby_duplicate_groups_by_year(duplicate_groups, duplicate_year_filter)
     if library_error:
@@ -13660,6 +22935,16 @@ def _run_emby_duplicate_scan_background(config: dict, active_tab: str, selected_
             "finished_at": time.time(),
             "updated_at": time.time(),
         }
+    except EmbyTaskCancelled:
+        update = {
+            "status": "stopped",
+            "message": "扫描已停止。",
+            "groups": [],
+            "scanned_count": 0,
+            "error": "",
+            "finished_at": time.time(),
+            "updated_at": time.time(),
+        }
     except Exception as e:
         update = {
             "status": "error",
@@ -13670,18 +22955,32 @@ def _run_emby_duplicate_scan_background(config: dict, active_tab: str, selected_
             "finished_at": time.time(),
             "updated_at": time.time(),
         }
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO" if update.get("status") in ("success", "stopped") else "ERROR",
+            "scan",
+            update.get("message") or "",
+            tab=active_tab,
+            scanned=update.get("scanned_count"),
+            groups=len(update.get("groups") or []),
+            error=update.get("error") or "",
+        )
+    ])
     with _EMBY_DUPLICATE_SCAN_LOCK:
         state = _load_emby_duplicate_scan_state()
         if str(state.get("key") or "") != scan_key:
             return
         state.update(update)
+        state.pop("stop_requested", None)
         _save_emby_duplicate_scan_state(state)
+    _EMBY_DUPLICATE_SCAN_STOP_EVENT.clear()
 
 
 def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict, organize_filter: Optional[dict] = None) -> bool:
     global _EMBY_DUPLICATE_SCAN_THREAD
     scan_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, duplicate_year_filter, organize_filter)
     now = time.time()
+    _EMBY_DUPLICATE_SCAN_STOP_EVENT.clear()
     with _EMBY_DUPLICATE_SCAN_LOCK:
         state = _load_emby_duplicate_scan_state()
         if (
@@ -13703,6 +23002,7 @@ def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selecte
             "groups": [],
             "scanned_count": 0,
             "error": "",
+            "stop_requested": False,
             "started_at": now,
             "updated_at": now,
         }
@@ -13713,6 +23013,15 @@ def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selecte
             daemon=True,
         )
         _EMBY_DUPLICATE_SCAN_THREAD.start()
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO",
+            "scan",
+            "后台扫描已启动",
+            tab=active_tab,
+            libraries=",".join(selected_library_ids or []) or "all",
+        )
+    ])
     return True
 
 
@@ -13721,6 +23030,29 @@ def _wants_json_response() -> bool:
         request.headers.get("X-Requested-With") == "XMLHttpRequest"
         or "application/json" in str(request.headers.get("Accept") or "").lower()
     )
+
+
+def _emby_media_delete_exception_message(exc: Exception) -> str:
+    detail = f"{type(exc).__name__}: {exc}".strip()
+    return f"删除请求异常：{detail}" if detail else "删除请求异常"
+
+
+def _emby_media_delete_exception_response(action: str, exc: Exception, **fields):
+    message = _emby_media_delete_exception_message(exc)
+    logging.exception("Emby media delete failed action=%s", action)
+    _append_emby_manage_log([
+        _emby_manage_log_line("ERROR", action or "delete", "删除请求异常", err=message, **fields)
+    ])
+    if _wants_json_response():
+        payload = {
+            "success": False,
+            "message": message,
+            "errors": [message],
+        }
+        payload.update({key: value for key, value in fields.items() if value not in (None, "")})
+        return jsonify(payload), 500
+    flash(message, "danger")
+    return None
 
 
 def _emby_delete_selected_versions(config: dict, version_payloads: list) -> tuple[int, list]:
@@ -14003,19 +23335,109 @@ def _build_emby_organize_groups(items: list, max_groups: int = 1000) -> list:
 
 def _emby_gap_cfg_from_form(base: dict) -> dict:
     emby_gap_fill = _normalize_emby_gap_fill_config(base)
-    emby_gap_fill["enabled"] = request.form.get("drama_emby_gap_fill_enabled") == "on"
-    emby_gap_fill["resource_provider"] = _normalize_emby_gap_fill_config({
-        "resource_provider": request.form.get("drama_emby_resource_provider") or "self_service"
-    }).get("resource_provider", "self_service")
     emby_gap_fill["base_url"] = (request.form.get("drama_emby_base_url") or "").strip().rstrip("/")
     emby_gap_fill["api_key"] = (request.form.get("drama_emby_api_key") or "").strip()
     emby_gap_fill["user_id"] = (request.form.get("drama_emby_user_id") or "").strip()
     emby_gap_fill["library_ids"] = (request.form.get("drama_emby_library_ids") or "").strip()
-    emby_gap_fill["ignore_list"] = (request.form.get("drama_emby_ignore_list") or "").strip()
     emby_gap_fill["duplicate_source_rules"] = _normalize_emby_duplicate_source_rules(
         request.form.get("drama_emby_duplicate_source_rules") or "",
         use_defaults=False,
     )
+    for form_key, cfg_key, max_value in (
+        ("drama_emby_duplicate_scan_max_items", "duplicate_scan_max_items", 300000),
+        ("drama_emby_duplicate_scan_max_scan_seconds", "duplicate_scan_max_scan_seconds", 3600),
+        ("drama_emby_duplicate_scan_max_enrich_items", "duplicate_scan_max_enrich_items", 300000),
+        ("drama_emby_duplicate_scan_enrich_timeout_seconds", "duplicate_scan_enrich_timeout_seconds", 3600),
+    ):
+        try:
+            raw_value = (request.form.get(form_key) or "").strip()
+            value = int(raw_value) if raw_value else 0
+        except Exception:
+            value = 0
+        emby_gap_fill[cfg_key] = max(0, min(max_value, value))
+    return emby_gap_fill
+
+
+def _danmu_auto_download_cfg_from_form(base: dict, legacy_gap_cfg: Optional[dict] = None) -> dict:
+    danmu_cfg = _normalize_danmu_auto_download_config(base, legacy_gap_cfg)
+    danmu_cfg["danmu_api_enabled"] = request.form.get("drama_danmu_api_enabled") == "on"
+    danmu_cfg["danmu_api_base_url"] = _sanitize_danmu_api_base_url(
+        request.form.get("drama_danmu_api_base_url") or ""
+    )
+    danmu_cfg["danmu_api_key"] = (request.form.get("drama_danmu_api_key") or "").strip()
+    danmu_cfg["danmu_webhook_api_key"] = (request.form.get("drama_danmu_webhook_api_key") or "").strip()
+    danmu_cfg["danmu_trigger_detail_events"] = ",".join(_parse_csv_tokens(request.form.get("drama_danmu_trigger_detail_events") or ""))
+    danmu_cfg["danmu_trigger_play_events"] = ",".join(_parse_csv_tokens(request.form.get("drama_danmu_trigger_play_events") or ""))
+    danmu_cfg["danmu_trigger_progress_events"] = ",".join(_parse_csv_tokens(request.form.get("drama_danmu_trigger_progress_events") or ""))
+    tv_scope_raw = (request.form.get("drama_danmu_tv_download_scope") or "all_seasons").strip().lower()
+    if tv_scope_raw not in ("all_seasons", "current_season", "single_episode"):
+        tv_scope_raw = "all_seasons"
+    danmu_cfg["danmu_tv_download_scope"] = tv_scope_raw
+    danmu_cfg["danmu_next_episode_enabled"] = request.form.get("drama_danmu_next_episode_enabled") == "on"
+    try:
+        timeout_raw = (request.form.get("drama_danmu_api_timeout_seconds") or "").strip()
+        timeout_seconds = int(timeout_raw) if timeout_raw else int(danmu_cfg.get("danmu_api_timeout_seconds", 20) or 20)
+    except Exception:
+        timeout_seconds = 20
+    danmu_cfg["danmu_api_timeout_seconds"] = max(3, min(timeout_seconds, 120))
+    try:
+        cooldown_raw = (request.form.get("drama_danmu_webhook_cooldown_minutes") or "").strip()
+        cooldown_minutes = int(cooldown_raw) if cooldown_raw else int(danmu_cfg.get("danmu_webhook_cooldown_minutes", 360) or 360)
+    except Exception:
+        cooldown_minutes = 360
+    danmu_cfg["danmu_webhook_cooldown_minutes"] = max(0, min(cooldown_minutes, 30 * 24 * 60))
+    try:
+        progress_raw = (request.form.get("drama_danmu_next_episode_progress_percent") or "").strip()
+        progress_percent = int(progress_raw) if progress_raw else int(danmu_cfg.get("danmu_next_episode_progress_percent", 85) or 85)
+    except Exception:
+        progress_percent = 85
+    danmu_cfg["danmu_next_episode_progress_percent"] = max(1, min(progress_percent, 99))
+    return danmu_cfg
+
+
+def _emby_subtitle_check_cfg_from_form(base: dict) -> dict:
+    subtitle_cfg = _normalize_emby_subtitle_check_config(base)
+    subtitle_cfg["enabled"] = request.form.get("drama_emby_subtitle_enabled") == "on"
+    subtitle_cfg["auto_download"] = request.form.get("drama_emby_subtitle_auto_download") == "on"
+    subtitle_cfg["prefer_perfect_match"] = request.form.get("drama_emby_subtitle_prefer_perfect_match") == "on"
+    subtitle_cfg["library_ids"] = ",".join(_parse_emby_library_ids(request.form.getlist("drama_emby_subtitle_library_id")))
+    subtitle_cfg["search_languages"] = ",".join(_parse_csv_tokens(request.form.get("drama_emby_subtitle_search_languages") or ""))
+    if not subtitle_cfg["search_languages"]:
+        subtitle_cfg["search_languages"] = "chi,zho,zh-CN,zh-TW,zh"
+    try:
+        max_series_raw = (request.form.get("drama_emby_subtitle_max_series") or "").strip()
+        max_series = int(max_series_raw) if max_series_raw else int(subtitle_cfg.get("max_series", 0) or 0)
+    except Exception:
+        max_series = 0
+    subtitle_cfg["max_series"] = 0 if max_series <= 0 else max(1, min(max_series, 5000))
+    try:
+        max_eps_series_raw = (request.form.get("drama_emby_subtitle_max_episodes_per_series") or "").strip()
+        max_eps_series = int(max_eps_series_raw) if max_eps_series_raw else int(subtitle_cfg.get("max_episodes_per_series", 0) or 0)
+    except Exception:
+        max_eps_series = 0
+    subtitle_cfg["max_episodes_per_series"] = 0 if max_eps_series <= 0 else max(1, min(max_eps_series, 10000))
+    try:
+        max_eps_total_raw = (request.form.get("drama_emby_subtitle_max_episodes_total") or "").strip()
+        max_eps_total = int(max_eps_total_raw) if max_eps_total_raw else int(subtitle_cfg.get("max_episodes_total", 3000) or 3000)
+    except Exception:
+        max_eps_total = 3000
+    subtitle_cfg["max_episodes_total"] = max(1, min(max_eps_total, 200000))
+    try:
+        timeout_raw = (request.form.get("drama_emby_subtitle_request_timeout_seconds") or "").strip()
+        timeout_seconds = int(timeout_raw) if timeout_raw else int(subtitle_cfg.get("request_timeout_seconds", 20) or 20)
+    except Exception:
+        timeout_seconds = 20
+    subtitle_cfg["request_timeout_seconds"] = max(5, min(timeout_seconds, 120))
+    return subtitle_cfg
+
+
+def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
+    emby_gap_fill = _normalize_emby_gap_fill_config(base)
+    emby_gap_fill["enabled"] = request.form.get("drama_emby_gap_fill_enabled") == "on"
+    emby_gap_fill["resource_provider"] = _normalize_emby_gap_fill_config({
+        "resource_provider": request.form.get("drama_emby_resource_provider") or "self_service"
+    }).get("resource_provider", "self_service")
+    emby_gap_fill["ignore_list"] = (request.form.get("drama_emby_ignore_list") or "").strip()
     emby_gap_fill["notify_user_ids"] = (request.form.get("drama_emby_notify_user_ids") or "").strip()
     emby_gap_fill["only_aired"] = request.form.get("drama_emby_only_aired") == "on"
     emby_gap_fill["strict_missing_markers_only"] = request.form.get("drama_emby_strict_missing_markers_only") == "on"
@@ -14045,18 +23467,6 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
         )
     except Exception:
         emby_gap_fill["series_workers"] = 6
-    for form_key, cfg_key, max_value in (
-        ("drama_emby_duplicate_scan_max_items", "duplicate_scan_max_items", 300000),
-        ("drama_emby_duplicate_scan_max_scan_seconds", "duplicate_scan_max_scan_seconds", 3600),
-        ("drama_emby_duplicate_scan_max_enrich_items", "duplicate_scan_max_enrich_items", 300000),
-        ("drama_emby_duplicate_scan_enrich_timeout_seconds", "duplicate_scan_enrich_timeout_seconds", 3600),
-    ):
-        try:
-            raw_value = (request.form.get(form_key) or "").strip()
-            value = int(raw_value) if raw_value else 0
-        except Exception:
-            value = 0
-        emby_gap_fill[cfg_key] = max(0, min(max_value, value))
     try:
         emby_gap_fill["auto_sync_interval_minutes"] = max(
             1,
@@ -14070,6 +23480,79 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
         emby_cron_expr = ""
     emby_gap_fill["auto_sync_cron_expr"] = emby_cron_expr
     return emby_gap_fill
+
+
+def _emby_role_localization_cfg_from_form(base: dict, legacy_gap_cfg: Optional[dict] = None) -> dict:
+    role_cfg = _normalize_emby_role_localization_config(base, legacy_gap_cfg)
+    try:
+        raw_value = (request.form.get("drama_emby_role_localization_max_items") or "").strip()
+        max_items = int(raw_value) if raw_value else 0
+    except Exception:
+        max_items = 0
+    role_cfg["max_items"] = 0 if max_items <= 0 else max(1, min(max_items, 10000))
+    try:
+        delay_raw = (request.form.get("drama_emby_role_item_delay_ms") or "").strip()
+        item_delay_ms = int(delay_raw) if delay_raw else int(role_cfg.get("item_delay_ms", 200) or 200)
+    except Exception:
+        item_delay_ms = 200
+    role_cfg["item_delay_ms"] = max(0, min(item_delay_ms, 3000))
+    role_cfg["ai_base_url"] = (request.form.get("drama_emby_role_ai_base_url") or "").strip().rstrip("/")
+    role_cfg["ai_api_key"] = (request.form.get("drama_emby_role_ai_api_key") or "").strip()
+    role_cfg["ai_model"] = (request.form.get("drama_emby_role_ai_model") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+    try:
+        timeout_raw = (request.form.get("drama_emby_role_ai_timeout_seconds") or "").strip()
+        ai_timeout_seconds = int(timeout_raw) if timeout_raw else int(role_cfg.get("ai_timeout_seconds", 30) or 30)
+    except Exception:
+        ai_timeout_seconds = 30
+    role_cfg["ai_timeout_seconds"] = max(5, min(ai_timeout_seconds, 180))
+    try:
+        retry_raw = (request.form.get("drama_emby_role_ai_retry_times") or "").strip()
+        ai_retry_times = int(retry_raw) if retry_raw else int(role_cfg.get("ai_retry_times", 3) or 3)
+    except Exception:
+        ai_retry_times = 3
+    role_cfg["ai_retry_times"] = max(0, min(ai_retry_times, 8))
+    # 角色中文化自动任务固定按增量执行，手动任务模式由运行表单单次选择。
+    role_cfg["mode"] = "incremental"
+    english_role_strategy = (request.form.get("drama_emby_role_english_strategy") or "keep").strip().lower()
+    role_cfg["english_role_strategy"] = (
+        english_role_strategy if english_role_strategy in ("keep", "ai_transliterate") else "keep"
+    )
+    role_prefix_mode = (request.form.get("drama_emby_role_prefix_mode") or "with_prefix").strip().lower()
+    role_cfg["role_prefix_mode"] = role_prefix_mode if role_prefix_mode in ("with_prefix", "none") else "with_prefix"
+    role_cfg["auto_enabled"] = request.form.get("drama_emby_role_auto_enabled") == "on"
+    try:
+        auto_interval = int((request.form.get("drama_emby_role_auto_interval_minutes") or "5").strip() or 5)
+    except Exception:
+        auto_interval = 5
+    role_cfg["auto_interval_minutes"] = max(1, min(auto_interval, 24 * 60))
+    try:
+        auto_recent_limit = int((request.form.get("drama_emby_role_auto_recent_limit") or "30").strip() or 30)
+    except Exception:
+        auto_recent_limit = 30
+    role_cfg["auto_recent_limit"] = max(5, min(auto_recent_limit, 200))
+    role_cfg["auto_excluded_library_ids"] = ",".join(
+        _parse_emby_library_ids(request.form.getlist("drama_emby_role_auto_excluded_library_id"))
+    )
+    return role_cfg
+
+
+def _form_has_emby_role_localization_settings(form) -> bool:
+    setting_names = {
+        "drama_emby_role_localization_max_items",
+        "drama_emby_role_item_delay_ms",
+        "drama_emby_role_ai_base_url",
+        "drama_emby_role_ai_api_key",
+        "drama_emby_role_ai_model",
+        "drama_emby_role_ai_timeout_seconds",
+        "drama_emby_role_ai_retry_times",
+        "drama_emby_role_english_strategy",
+        "drama_emby_role_prefix_mode",
+        "drama_emby_role_auto_enabled",
+        "drama_emby_role_auto_interval_minutes",
+        "drama_emby_role_auto_recent_limit",
+        "drama_emby_role_auto_excluded_library_id",
+    }
+    return any(name in form for name in setting_names)
 
 
 def _format_emby_ticks(value) -> str:
@@ -14378,13 +23861,24 @@ def _emby_reporting_days_from_request() -> int:
 def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, active_tab: str = "dashboard") -> dict:
     drama_cfg = config.get("drama_calendar") or {}
     emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    danmu_cfg = _normalize_danmu_auto_download_config(
+        drama_cfg.get("danmu_auto_download"),
+        drama_cfg.get("emby_gap_fill"),
+    )
+    subtitle_cfg = _normalize_emby_subtitle_check_config(
+        drama_cfg.get("emby_subtitle_check"),
+    )
+    role_localization_cfg = _normalize_emby_role_localization_config(
+        drama_cfg.get("emby_role_localization"),
+        drama_cfg.get("emby_gap_fill"),
+    )
     base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
     api_key = str(emby_cfg.get("api_key") or "").strip()
     library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids"))
     selected_duplicate_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
     duplicate_year_filter = _emby_duplicate_year_filter_from_request_args()
     organize_filter = _emby_organize_filter_from_request_args()
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings") else "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
     if (not scan_duplicates) and active_tab in ("duplicates", "organize"):
         with _EMBY_DUPLICATE_SCAN_LOCK:
             latest_duplicate_scan_state = _load_emby_duplicate_scan_state()
@@ -14407,15 +23901,16 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
             latest_organize_filter = latest_duplicate_scan_state.get("organize_filter")
             if isinstance(latest_organize_filter, dict):
                 organize_filter = _normalize_emby_organize_filter(latest_organize_filter)
-    needs_user = active_tab in ("dashboard", "duplicates", "organize") or bool(scan_duplicates)
-    needs_libraries = active_tab in ("dashboard", "duplicates", "organize") or bool(scan_duplicates)
+    role_tab_fast_mode = active_tab == "role_localization" and not bool(scan_duplicates)
+    needs_user = active_tab in ("dashboard", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
+    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
     needs_dashboard = active_tab == "dashboard"
     needs_playback = active_tab in ("dashboard", "playback")
     needs_reporting = active_tab == "playback"
     user_id = ""
     user_err = ""
     if needs_user:
-        user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "")
+        user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "", timeout=8)
     connection_error = user_err if (base_url and api_key and needs_user and not user_id) else ""
 
     system_info = {}
@@ -14445,14 +23940,14 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
                 api_key,
                 "/Users/Query",
                 params={"Limit": "100"},
-                timeout=15,
+                timeout=8,
                 ttl_seconds=60,
             )
             if ok and isinstance(payload, dict) and isinstance(payload.get("Items"), list):
                 users = payload.get("Items") or []
 
         if needs_playback:
-            ok, payload, err = _emby_request_json_cached(base_url, api_key, "/Sessions", timeout=15, ttl_seconds=5)
+            ok, payload, err = _emby_request_json_cached(base_url, api_key, "/Sessions", timeout=8, ttl_seconds=5)
             if ok and isinstance(payload, list):
                 playback_stats = _build_emby_playback_stats(payload)
             elif err:
@@ -14461,15 +23956,20 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         if needs_reporting:
             reporting_stats = _build_emby_reporting_stats(base_url, api_key, days=reporting_days)
 
+        if role_tab_fast_mode:
+            # Keep role-localization tab responsive even when Emby is slow/busy.
+            user_err = ""
+            connection_error = ""
+
         if user_id and needs_libraries:
-            emby_libraries, library_error = _emby_fetch_library_items(base_url, api_key, user_id)
+            emby_libraries, library_error = _emby_fetch_library_items(base_url, api_key, user_id, timeout=8)
             if needs_dashboard:
                 ok, payload, _ = _emby_request_json_cached(
                     base_url,
                     api_key,
                     "/Items/Counts",
                     params={"UserId": user_id},
-                    timeout=15,
+                    timeout=8,
                     ttl_seconds=60,
                 )
                 if ok and isinstance(payload, dict):
@@ -14490,18 +23990,33 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
                     duplicate_scan_error = str(duplicate_scan_state.get("error") or duplicate_scan_state.get("message") or "扫描失败")
                 elif duplicate_scan_state.get("status") == "running":
                     duplicate_scan_error = ""
+        if active_tab == "role_localization" and not emby_libraries and library_ids:
+            # Fallback: keep library selector usable even when Emby is slow/unreachable.
+            emby_libraries = [
+                {"id": lid, "name": f"库 {lid}", "type": ""}
+                for lid in library_ids
+                if str(lid or "").strip()
+            ]
 
     scheduler_state = get_emby_gap_fill_scheduler_state()
+    role_localization_state = get_emby_role_localization_state()
+    role_localization_auto_state = get_emby_role_localization_auto_state()
+    role_localization_failures = get_emby_role_localization_failure_items(limit=100)
+    subtitle_state = get_emby_subtitle_check_state()
     missing_items = scheduler_state.get("last_missing_items") if isinstance(scheduler_state.get("last_missing_items"), list) else []
     submitted_items = scheduler_state.get("last_submitted_items") if isinstance(scheduler_state.get("last_submitted_items"), list) else []
     emby_summary = scheduler_state.get("last_summary") if isinstance(scheduler_state.get("last_summary"), dict) else {}
     duplicate_scan_query = _emby_duplicate_scan_query(active_tab, selected_duplicate_library_ids, duplicate_year_filter, organize_filter)
     return {
         "emby_cfg": emby_cfg,
+        "danmu_cfg": danmu_cfg,
+        "subtitle_cfg": subtitle_cfg,
+        "role_localization_cfg": role_localization_cfg,
         "base_url": base_url,
         "has_api_key": bool(api_key),
         "user_id": user_id,
         "configured_library_ids": library_ids,
+        "subtitle_library_ids": _parse_emby_library_ids(subtitle_cfg.get("library_ids")),
         "emby_libraries": emby_libraries,
         "library_error": library_error,
         "selected_duplicate_library_ids": selected_duplicate_library_ids,
@@ -14519,6 +24034,10 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "reporting_stats": reporting_stats,
         "reporting_days": reporting_days,
         "scheduler_state": scheduler_state,
+        "role_localization_state": role_localization_state,
+        "role_localization_auto_state": role_localization_auto_state,
+        "role_localization_failures": role_localization_failures,
+        "subtitle_state": subtitle_state,
         "emby_summary": emby_summary,
         "missing_items": missing_items,
         "submitted_items": submitted_items,
@@ -15051,8 +24570,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 return _return_early("error", "未配置自助观影通知用户，无法执行 Emby 补缺")
             if wants_hdhive_provider:
                 if runtime.get("use_open_api"):
-                    if not runtime.get("hdhive_api_key"):
-                        return _return_early("error", "Emby 补缺选择影巢，但未配置 HDHive Open API Key")
+                    if not _runtime_hdhive_open_api_ready(runtime):
+                        return _return_early("error", "Emby 补缺选择影巢，但未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接")
                 else:
                     if not runtime.get("hdhive_cookie"):
                         return _return_early("error", "Emby 补缺选择影巢，但未配置 HDHive Cookie")
@@ -15718,6 +25237,11 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "use_open_api": bool(runtime.get("use_open_api")),
                     "resource_provider": effective_resource_provider,
                     "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
+                    "hdhive_open_api_access_token": runtime.get("hdhive_open_api_access_token") or "",
+                    "hdhive_open_api_refresh_token": runtime.get("hdhive_open_api_refresh_token") or "",
+                    "hdhive_open_api_relay_enabled": bool(runtime.get("hdhive_open_api_relay_enabled")),
+                    "hdhive_open_api_relay_base_url": runtime.get("hdhive_open_api_relay_base_url") or "",
+                    "hdhive_open_api_relay_token": runtime.get("hdhive_open_api_relay_token") or "",
                     "pansou_enabled": bool(runtime.get("pansou_enabled")),
                     "pansou_base_url": runtime.get("pansou_base_url") or "",
                     "pansou_auth_token": runtime.get("pansou_auth_token") or "",
@@ -15983,8 +25507,8 @@ def _submit_emby_gap_item(
     wants_pansou_provider = effective_resource_provider in ("pansou", "all")
     if wants_hdhive_provider:
         if runtime.get("use_open_api"):
-            if not runtime.get("hdhive_api_key"):
-                return {"ok": False, "status": "error", "message": "Emby 补缺选择影巢，但未配置 HDHive Open API Key"}
+            if not _runtime_hdhive_open_api_ready(runtime):
+                return {"ok": False, "status": "error", "message": "Emby 补缺选择影巢，但未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接"}
         else:
             if not runtime.get("hdhive_cookie"):
                 return {"ok": False, "status": "error", "message": "Emby 补缺选择影巢，但未配置 HDHive Cookie"}
@@ -16048,6 +25572,11 @@ def _submit_emby_gap_item(
         "use_open_api": bool(runtime.get("use_open_api")),
         "resource_provider": effective_resource_provider,
         "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
+        "hdhive_open_api_access_token": runtime.get("hdhive_open_api_access_token") or "",
+        "hdhive_open_api_refresh_token": runtime.get("hdhive_open_api_refresh_token") or "",
+        "hdhive_open_api_relay_enabled": bool(runtime.get("hdhive_open_api_relay_enabled")),
+        "hdhive_open_api_relay_base_url": runtime.get("hdhive_open_api_relay_base_url") or "",
+        "hdhive_open_api_relay_token": runtime.get("hdhive_open_api_relay_token") or "",
         "pansou_enabled": bool(runtime.get("pansou_enabled")),
         "pansou_base_url": runtime.get("pansou_base_url") or "",
         "pansou_auth_token": runtime.get("pansou_auth_token") or "",
@@ -16202,6 +25731,9 @@ def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = F
     _append_emby_gap_fill_log([
         f"[{now_str}] [INFO] trigger={trigger_label} mode={run_mode} 后台任务已启动"
     ])
+    _append_emby_manage_log([
+        _emby_manage_log_line("INFO", "gap_fill", "后台任务已启动", trigger=trigger_label, mode=run_mode)
+    ])
 
     def _worker() -> None:
         try:
@@ -16211,6 +25743,9 @@ def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = F
             err_ts = _format_scheduler_ts(time.time())
             _append_emby_gap_fill_log([
                 f"[{err_ts}] [ERROR] trigger={trigger_label} mode={run_mode} 后台任务异常: {type(e).__name__}: {e}"
+            ])
+            _append_emby_manage_log([
+                _emby_manage_log_line("ERROR", "gap_fill", f"后台任务异常 {type(e).__name__}: {e}", trigger=trigger_label, mode=run_mode)
             ])
             result = {
                 "ok": False,
@@ -16226,6 +25761,16 @@ def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = F
                 "missing_items": [],
             }
         _update_emby_gap_fill_state_from_result(result)
+        _append_emby_manage_log([
+            _emby_manage_log_line(
+                "INFO" if bool(result.get("ok")) else "WARN",
+                "gap_fill",
+                result.get("message") or "",
+                trigger=trigger_label,
+                mode=run_mode,
+                status=result.get("status") or "",
+            )
+        ])
 
     threading.Thread(
         target=_worker,
@@ -16667,6 +26212,193 @@ def start_emby_gap_fill_scheduler():
     _EMBY_GAP_FILL_SCHEDULER_THREAD.start()
 
 
+def _emby_role_localization_auto_scheduler_loop():
+    last_signature = None
+    next_check_ts = 0.0
+
+    while not _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.is_set():
+        config = load_config()
+        drama_cfg = config.get("drama_calendar", {}) if isinstance(config, dict) else {}
+        if not isinstance(drama_cfg, dict):
+            drama_cfg = {}
+        emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+        role_cfg = _normalize_emby_role_localization_config(
+            drama_cfg.get("emby_role_localization"),
+            drama_cfg.get("emby_gap_fill"),
+        )
+        enabled = bool(role_cfg.get("auto_enabled", False))
+        interval_minutes = int(role_cfg.get("auto_interval_minutes") or 5)
+        recent_limit = int(role_cfg.get("auto_recent_limit") or 30)
+        library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids"))
+        excluded_library_ids = set(_parse_emby_library_ids(role_cfg.get("auto_excluded_library_ids")))
+        auto_library_ids = [lib_id for lib_id in library_ids if lib_id not in excluded_library_ids]
+        signature = (
+            enabled,
+            interval_minutes,
+            recent_limit,
+            str(emby_cfg.get("base_url") or ""),
+            bool(emby_cfg.get("api_key")),
+            str(emby_cfg.get("user_id") or ""),
+            ",".join(auto_library_ids),
+        )
+        if signature != last_signature:
+            last_signature = signature
+            next_check_ts = time.time() + 5 if enabled else 0
+
+        if not enabled:
+            _set_emby_role_localization_auto_state(
+                enabled=False,
+                running=False,
+                next_check_at="未启用",
+            )
+            _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(2)
+            continue
+
+        now = time.time()
+        if next_check_ts <= 0:
+            next_check_ts = now + 5
+        if now < next_check_ts:
+            _set_emby_role_localization_auto_state(
+                enabled=True,
+                running=False,
+                next_check_at=_format_scheduler_ts(next_check_ts),
+            )
+            _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(min(5, max(1, int(next_check_ts - now))))
+            continue
+
+        next_check_ts = time.time() + max(1, interval_minutes) * 60
+        now_str = _format_scheduler_ts(time.time())
+        _set_emby_role_localization_auto_state(
+            enabled=True,
+            running=True,
+            last_check_at=now_str,
+            next_check_at=_format_scheduler_ts(next_check_ts),
+        )
+
+        base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+        api_key = str(emby_cfg.get("api_key") or "").strip()
+        ai_cfg = _resolve_role_localization_ai_config(role_cfg)
+        if not base_url or not api_key:
+            _set_emby_role_localization_auto_state(
+                running=False,
+                last_status="error",
+                last_message="未配置 Emby 地址或 API Key",
+            )
+            _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(2)
+            continue
+        if not ai_cfg.get("api_key"):
+            _set_emby_role_localization_auto_state(
+                running=False,
+                last_status="error",
+                last_message="未配置 AI API Key",
+            )
+            _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(2)
+            continue
+
+        user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "")
+        if not user_id:
+            _set_emby_role_localization_auto_state(
+                running=False,
+                last_status="error",
+                last_message=user_err or "未找到 Emby 用户 ID",
+            )
+            _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(2)
+            continue
+
+        recent_items, fetch_err = _emby_fetch_recent_role_localization_items(
+            base_url,
+            api_key,
+            user_id,
+            auto_library_ids,
+            recent_limit,
+        )
+        with _EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK:
+            state_data = _load_emby_role_localization_auto_state_data()
+            seen_ids = [str(v or "").strip() for v in state_data.get("seen_item_ids") or [] if str(v or "").strip()]
+            seen_set = set(seen_ids)
+            recent_ids = [str((item or {}).get("Id") or "").strip() for item in recent_items if str((item or {}).get("Id") or "").strip()]
+            if not seen_ids:
+                state_data["seen_item_ids"] = recent_ids
+                state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else ""
+                _save_emby_role_localization_auto_state_data(state_data)
+                _set_emby_role_localization_auto_state(
+                    running=False,
+                    last_status="success" if not fetch_err else "warning",
+                    last_message=(f"已建立入库检测基线：{len(recent_ids)} 个最近条目" + (f"；{fetch_err}" if fetch_err else "")),
+                    last_detected_count=0,
+                    last_item_titles=[],
+                )
+                continue
+
+            new_items = [item for item in recent_items if str((item or {}).get("Id") or "").strip() not in seen_set]
+            if not new_items:
+                state_data["seen_item_ids"] = (recent_ids + seen_ids)[:1000]
+                if recent_items:
+                    state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip()
+                _save_emby_role_localization_auto_state_data(state_data)
+                _set_emby_role_localization_auto_state(
+                    running=False,
+                    last_status="success" if not fetch_err else "warning",
+                    last_message=("未发现新入库条目" + (f"；{fetch_err}" if fetch_err else "")),
+                    last_detected_count=0,
+                    last_item_titles=[],
+                )
+                continue
+
+            started = _start_emby_role_localization_background(
+                config,
+                selected_library_ids=auto_library_ids,
+                candidate_items=new_items,
+                trigger="auto_new_item",
+                mode_override="incremental",
+            )
+            if started:
+                state_data["seen_item_ids"] = (recent_ids + seen_ids)[:1000]
+                state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip()
+                _save_emby_role_localization_auto_state_data(state_data)
+                titles = [str((item or {}).get("Name") or (item or {}).get("Id") or "").strip() for item in new_items[:10]]
+                _append_emby_manage_log([
+                    _emby_manage_log_line(
+                        "INFO",
+                        "role_localization_auto",
+                        "发现新入库条目，已提交角色中文化",
+                        count=len(new_items),
+                        titles=" | ".join(titles),
+                    )
+                ])
+                _set_emby_role_localization_auto_state(
+                    running=False,
+                    last_run_at=now_str,
+                    last_status="success",
+                    last_message=f"发现 {len(new_items)} 个新入库条目，已提交角色中文化",
+                    last_detected_count=len(new_items),
+                    last_item_titles=titles,
+                )
+            else:
+                _set_emby_role_localization_auto_state(
+                    running=False,
+                    last_status="warning",
+                    last_message=f"发现 {len(new_items)} 个新入库条目，但角色中文化任务正在运行，稍后重试",
+                    last_detected_count=len(new_items),
+                    last_item_titles=[str((item or {}).get("Name") or (item or {}).get("Id") or "").strip() for item in new_items[:10]],
+                )
+
+    _set_emby_role_localization_auto_state(running=False, next_check_at="已停止")
+
+
+def start_emby_role_localization_auto_scheduler():
+    global _EMBY_ROLE_LOCALIZATION_AUTO_THREAD
+    if _EMBY_ROLE_LOCALIZATION_AUTO_THREAD and _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.is_alive():
+        return
+    _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.clear()
+    _EMBY_ROLE_LOCALIZATION_AUTO_THREAD = threading.Thread(
+        target=_emby_role_localization_auto_scheduler_loop,
+        name="emby-role-localization-auto",
+        daemon=True,
+    )
+    _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.start()
+
+
 def load_download_risk_stats():
     default_stats = {
         "blocked_total": 0,
@@ -16753,14 +26485,14 @@ def login_required(f):
         if not session.get('logged_in'):
             flash('请先登录以访问此页面。', 'warning')
             return redirect(url_for('web_login'))
-        
+
         if is_async_func:
             return await f(*args, **kwargs)
         else:
             # If f is synchronous, call it directly.
             # Flask's async context will handle the Response object.
             return f(*args, **kwargs)
-            
+
     return decorated_function
 
 # --- Process Management Logic ---
@@ -16860,7 +26592,7 @@ class ProcessManager:
             pass
         if not lines:
             lines = list(self.log_buffer)
-        
+
         # 合并连续的进度日志，只保留最新一条
         result = []
         for line in lines:
@@ -16948,10 +26680,10 @@ class ProcessManager:
                 if self.script_path == 'app/bot_monitor.py':
                     from downloader_module import downloader
                     downloader.log(line.strip())
-                
+
                 # 检测是否为进度日志（单行更新）
                 is_progress_log = '下载进度' in entry or '下载完成' in entry
-                
+
                 if is_progress_log and len(self.log_buffer) > 0:
                     # 检查最后一条是否也是进度日志
                     last_entry = self.log_buffer[-1]
@@ -16964,10 +26696,10 @@ class ProcessManager:
                 else:
                     # 非进度日志或 buffer 为空，正常追加
                     self.log_buffer.append(entry)
-                
+
                 # 写入文件时始终追加（保留完整历史）
                 self._append_to_log_file(entry)
-                
+
                 if len(self.log_buffer) > self.log_buffer_size:
                     self.log_buffer.pop(0)
         pipe.close()
@@ -16983,12 +26715,21 @@ file_monitor_log_buffer = file_monitor_mgr.log_buffer
 
 def _has_file_monitor_tasks(cfg: dict) -> bool:
     tasks = (cfg or {}).get('file_monitoring_tasks', [])
-    if not isinstance(tasks, list):
+    has_sync_tasks = False
+    if isinstance(tasks, list):
+        for task in tasks:
+            if isinstance(task, dict) and (task.get('source_dir') or task.get('destination_dir')):
+                has_sync_tasks = True
+                break
+
+    if has_sync_tasks:
+        return True
+
+    cleanup_enabled = bool((cfg or {}).get("115_auto_cleanup_enabled", False))
+    if not cleanup_enabled:
         return False
-    for task in tasks:
-        if isinstance(task, dict) and (task.get('source_dir') or task.get('destination_dir')):
-            return True
-    return False
+    cleanup_cid = str((cfg or {}).get("115_auto_cleanup_cid") or (cfg or {}).get("115_target_cid") or "").strip()
+    return bool(cleanup_cid)
 
 def start_monitor_process(): return tg_monitor_mgr.start()
 def stop_monitor_process():
@@ -17263,7 +27004,7 @@ def _load_message_queue_size() -> int:
 def colorize_log_line(line):
     """Applies CSS classes to log line based on keywords for colorization, supports ANSI color codes."""
     import uuid
-    
+
     # ANSI color code mapping to HTML colors
     ansi_to_html = {
         '\033[0m': '</span>',       # Reset
@@ -17273,7 +27014,7 @@ def colorize_log_line(line):
         '\033[93m': '<span style="color: #ffc107;">',  # Yellow (Warning)
         '\033[96m': '<span style="color: #17a2b8;">',  # Cyan (Progress/秒传)
     }
-    
+
     if '\x1b[' not in line:
         return html.escape(line)
 
@@ -17284,10 +27025,10 @@ def colorize_log_line(line):
             marker = f"___ANSI_{uuid.uuid4().hex}___"
             markers[marker] = html_tag
             line = line.replace(ansi_code, marker)
-    
+
     # Step 2: Escape HTML to prevent XSS
     line = html.escape(line)
-    
+
     # Step 3: Restore markers with HTML tags
     for marker, html_tag in markers.items():
         line = line.replace(marker, html_tag)
@@ -17302,7 +27043,7 @@ def colorize_log_line(line):
         )
     except Exception:
         pass
-    
+
     # Step 5: Apply additional colorization based on keywords (only if no ANSI color detected)
     has_ansi_color = any(marker in line for marker in markers.keys()) or '<span style="color:' in line
     if not has_ansi_color:
@@ -17314,7 +27055,7 @@ def colorize_log_line(line):
             return f'<span class="text-warning fw-bold">{line}</span>'
         elif "[INFO]" in line or "INFO:" in line or "info" in line or "正在连接" in line or "已更新" in line:
             return f'<span class="text-info fw-bold">{line}</span>'
-    
+
     return line
 
 
@@ -17327,20 +27068,20 @@ async def index():
     api_id = config['telegram'].get('api_id')
     api_hash = config['telegram'].get('api_hash')
     bot_token = config.get('bot', {}).get('token')
-    
+
     api_id_env = os.environ.get('TELEGRAM_API_ID')
     api_hash_env = os.environ.get('TELEGRAM_API_HASH')
     bot_token_env = os.environ.get('TELEGRAM_BOT_TOKEN')
-    
+
     # 检查凭证是否直接写在 config.json 中
     # 注意：load_config() 已经尝试用环境变量覆盖了，所以如果 api_id 有值且不是来自环境变量，
     # 那它一定是从 config.json 中读取的基础值且没有对应的环境变量覆盖。
-    
+
     # 这里的逻辑稍作调整：如果环境变量缺失任何一个，且 config.json 中有任何一个值，则提醒
     if not (api_id_env and api_hash_env):
         if api_id or api_hash:
              flash("警告: 建议将 Telegram API 凭据存储在环境变量中而不是 config.json 中。", "warning")
-    
+
     if not bot_token_env and bot_token:
         flash("提示: 建议将 Bot Token 也存储在环境变量 (TELEGRAM_BOT_TOKEN) 中。", "info")
 
@@ -17350,7 +27091,7 @@ async def index():
         auth_status = "已认证 (会话文件存在)"
 
     download_queue_stats = load_download_queue_stats()
-    
+
     try:
         log_window_minutes = int(config.get('log_insights_window_minutes', 5) or 0)
     except Exception:
@@ -17364,8 +27105,8 @@ async def index():
     tg_log_insights = _build_log_insights(tg_monitor_mgr.log_buffer, window_seconds=log_window_seconds)
     bot_log_insights = _build_log_insights(bot_monitor_mgr.log_buffer, window_seconds=log_window_seconds)
     _ensure_emby_gap_fill_scheduler_started()
-    return render_template('index.html', 
-                                  config=config, 
+    return render_template('index.html',
+                                  config=config,
                                   auth_status=auth_status,
                                   monitor_status=get_monitor_status(),
                                   file_monitor_status=get_file_monitor_status(),
@@ -17415,7 +27156,16 @@ def update_log_insights_window():
     flash(f"主页概览统计窗口已更新为 {label}。", "success")
     return redirect(url_for('index'))
 
+
+@app.route('/api/version/check', methods=['GET'])
+@login_required
+def api_version_check():
+    force = str(request.args.get("force") or "").strip().lower() in {"1", "true", "yes", "on"}
+    return jsonify(_get_version_check_result(force=force))
+
+
 @app.route('/login', methods=['GET', 'POST'])
+@login_required
 async def login():
     global phone_number_for_auth, code_hash_for_auth
     config = load_config()
@@ -17451,17 +27201,17 @@ async def login():
 
             # Send code request
             send_code_result = await flask_telethon_client.send_code_request(phone)
-            
+
             phone_number_for_auth = phone
             code_hash_for_auth = send_code_result.phone_code_hash
-            
+
             flash(f"验证码已发送到 {phone}，请检查您的 Telegram 应用。", "info")
-            
+
             # Crucially, disconnect the client after sending code request.
             # The session file is already created.
             await flask_telethon_client.disconnect()
             flask_telethon_client = None # Clear global reference
-            
+
             return redirect(url_for('verify_code'))
 
         except Exception as e:
@@ -17470,10 +27220,11 @@ async def login():
                 await flask_telethon_client.disconnect()
             flask_telethon_client = None
             return redirect(url_for('login'))
-    
+
     return render_template('login.html', config=config, api_id_env=api_id_env, api_hash_env=api_hash_env)
 
 @app.route('/verify_code', methods=['GET', 'POST'])
+@login_required
 async def verify_code():
     global phone_number_for_auth, code_hash_for_auth # No longer need flask_telethon_client globally here
 
@@ -17491,7 +27242,7 @@ async def verify_code():
     else:
         api_id = config['telegram'].get('api_id')
         api_hash = config['telegram'].get('api_hash')
-    
+
     session_name = config['telegram'].get('session_name', TELEGRAM_SESSION_NAME)
 
     # Ensure API credentials are set
@@ -17506,7 +27257,7 @@ async def verify_code():
     if telethon_proxy:
         telethon_args["proxy"] = telethon_proxy
     client_for_verify = TelegramClient(session_file_path, api_id, api_hash, **telethon_args) # Updated session_name
-    
+
     if request.method == 'POST':
         code = request.form['code']
         password = request.form.get('password') # For 2FA
@@ -17518,10 +27269,10 @@ async def verify_code():
                 await client_for_verify.sign_in(password=password)
             else:
                 await client_for_verify.sign_in(phone=phone_number_for_auth, phone_code_hash=code_hash_for_auth, code=code)
-            
+
             # Authentication successful
             flash("Telegram 认证成功！", "success")
-            
+
             # Disconnect the client used for auth
             await client_for_verify.disconnect()
             # Clear global auth state variables
@@ -17555,11 +27306,11 @@ async def verify_code():
             phone_number_for_auth = None
             code_hash_for_auth = None
             return redirect(url_for('login'))
-    
+
     # Ensure client is disconnected if GET request without post
     if client_for_verify.is_connected():
         await client_for_verify.disconnect()
-    
+
     return render_template('verify_code.html')
 
 @app.route('/logout')
@@ -17571,7 +27322,7 @@ async def logout():
         flash("会话文件已清除，您已登出。", "info")
     else:
         flash("没有找到会话文件。", "warning")
-    
+
     # Also stop monitor process if running
     stop_monitor_process()
 
@@ -17590,7 +27341,7 @@ def manage_config():
             try:
                 source_channel_id = int(source_channel)
                 target_user_ids = [uid.strip() for uid in target_users.split(',') if uid.strip()]
-                
+
                 # Check if already exists
                 if any(entry['source_channel_id'] == source_channel_id for entry in config['channels_to_forward']):
                     flash(f"频道 {source_channel_id} 已存在。", "warning")
@@ -17603,16 +27354,16 @@ def manage_config():
                     flash("配置添加成功！", "success")
             except ValueError:
                 flash("频道 ID 必须是整数；用户 ID 可以是整数或用户名。", "error")
-            
+
         elif action == 'delete':
             channel_id_to_delete = int(request.form['channel_id'])
             config['channels_to_forward'] = [
-                entry for entry in config['channels_to_forward'] 
+                entry for entry in config['channels_to_forward']
                 if entry['source_channel_id'] != channel_id_to_delete
             ]
             save_config(config)
             flash("配置删除成功！", "success")
-        
+
         elif action == 'add_restricted':
             channel_id = request.form['restricted_channel_id']
             download_directory = request.form.get('download_directory', '').strip()
@@ -17624,7 +27375,7 @@ def manage_config():
             group_name = request.form.get('group_name', '默认分组').strip()
             channel_name = request.form.get('channel_name', '').strip()
             old_channel_id = request.form.get('old_restricted_channel_id', '').strip()
-            
+
             # 获取关键字和监控类型
             blacklist_keywords = [k.strip() for k in request.form.get('blacklist_keywords', '').split(',') if k.strip()]
             whitelist_keywords = [k.strip() for k in request.form.get('whitelist_keywords', '').split(',') if k.strip()]
@@ -17642,10 +27393,10 @@ def manage_config():
                 else:
                     monitor_types = ['text']
                     flash("未选择下载类型，已默认改为文本监控。", "info")
-            
+
             # 调试日志
             print(f"DEBUG: channel_id={channel_id}, old_channel_id='{old_channel_id}', keep_video_message={keep_video_message}")
-            
+
             try:
                 channel_id_int = int(channel_id)
                 target_user_ids_list = [uid.strip() for uid in target_user_ids_restricted.split(',') if uid.strip()]
@@ -17665,7 +27416,7 @@ def manage_config():
                         if any(entry['channel_id'] == channel_id_int for entry in config['restricted_channels']):
                             flash(f"受限频道 {channel_id_int} 已存在。", "warning")
                             return redirect(url_for('manage_config'))
-                    
+
                     # Update existing channel
                     found = False
                     for entry in config['restricted_channels']:
@@ -17688,7 +27439,7 @@ def manage_config():
                             entry['forward_only'] = forward_only
                             found = True
                             break
-                    
+
                     if found:
                         # Update group_order if new group
                         if group_name not in config.get('group_order', []):
@@ -17704,7 +27455,7 @@ def manage_config():
                     if any(entry['channel_id'] == channel_id_int for entry in config['restricted_channels']):
                         flash(f"受限频道 {channel_id_int} 已存在。", "warning")
                         return redirect(url_for('manage_config'))
-                    
+
                     config['restricted_channels'].append({
                         "channel_id": channel_id_int,
                         "download_directory": download_directory,
@@ -17735,12 +27486,12 @@ def manage_config():
         elif action == 'delete_restricted':
             channel_id_to_delete = int(request.form['restricted_channel_id'])
             config['restricted_channels'] = [
-                entry for entry in config['restricted_channels'] 
+                entry for entry in config['restricted_channels']
                 if entry['channel_id'] != channel_id_to_delete
             ]
             save_config(config)
             flash("受限频道配置删除成功！", "success")
-        
+
         elif action == 'update_proxy':
             proxy_scope = _normalize_proxy_scope(request.form.get('proxy_scope') or 'service')
             proxy_addr = (request.form.get('proxy_addr') or '').strip()
@@ -17765,7 +27516,40 @@ def manage_config():
             threshold_raw = (request.form.get('hdhive_auto_unlock_points_threshold') or '').strip()
             hdhive_base_url = (request.form.get('hdhive_base_url') or '').strip()
             hdhive_open_api_key = (request.form.get('hdhive_open_api_key') or '').strip()
+            hdhive_open_api_client_id = (request.form.get('hdhive_open_api_client_id') or '').strip()
+            hdhive_open_api_access_token = (request.form.get('hdhive_open_api_access_token') or '').strip()
+            hdhive_open_api_refresh_token = (request.form.get('hdhive_open_api_refresh_token') or '').strip()
+            hdhive_open_api_tokens_clear = request.form.get('hdhive_open_api_tokens_clear') == 'on'
             hdhive_open_api_direct_unlock = (request.form.get('hdhive_open_api_direct_unlock') or 'off').strip().lower() == 'on'
+            hdhive_open_api_relay_server_enabled = request.form.get('hdhive_open_api_relay_server_enabled') == 'on'
+            hdhive_open_api_relay_public_base_url = (request.form.get('hdhive_open_api_relay_public_base_url') or '').strip()
+            hdhive_open_api_relay_invite_key = (request.form.get('hdhive_open_api_relay_invite_key') or '').strip()
+            hdhive_open_api_relay_invite_key_clear = request.form.get('hdhive_open_api_relay_invite_key_clear') == 'on'
+            hdhive_open_api_relay_enabled = request.form.get('hdhive_open_api_relay_enabled') == 'on'
+            hdhive_open_api_relay_base_url = (request.form.get('hdhive_open_api_relay_base_url') or '').strip()
+            hdhive_open_api_relay_token = (request.form.get('hdhive_open_api_relay_token') or '').strip()
+            hdhive_open_api_relay_token_clear = request.form.get('hdhive_open_api_relay_token_clear') == 'on'
+            hdhive_open_api_relay_status_interval = _normalize_hdhive_open_api_relay_status_interval_minutes(
+                request.form.get('hdhive_open_api_relay_status_interval_minutes')
+            )
+            hdhive_symedia_bridge_enabled = request.form.get('hdhive_symedia_bridge_enabled') == 'on'
+            hdhive_symedia_bridge_base_url = (request.form.get('hdhive_symedia_bridge_base_url') or '').strip()
+            hdhive_symedia_bridge_username = (request.form.get('hdhive_symedia_bridge_username') or '').strip()
+            hdhive_symedia_bridge_password = request.form.get('hdhive_symedia_bridge_password') or ''
+            hdhive_symedia_bridge_password_clear = request.form.get('hdhive_symedia_bridge_password_clear') == 'on'
+            hdhive_symedia_bridge_cloud_type = _normalize_symedia_bridge_cloud_type(request.form.get('hdhive_symedia_bridge_cloud_type') or 'channel_115')
+            hdhive_symedia_bridge_transfer_mode = _normalize_symedia_bridge_transfer_mode(
+                request.form.get('hdhive_symedia_bridge_transfer_mode') or 'local_115'
+            )
+            hdhive_symedia_bridge_share_resolve_path = (request.form.get('hdhive_symedia_bridge_share_resolve_path') or '').strip()
+            hdhive_symedia_bridge_115_parent_id = (request.form.get('hdhive_symedia_bridge_115_parent_id') or '').strip()
+            hdhive_symedia_bridge_115_parent_name = (request.form.get('hdhive_symedia_bridge_115_parent_name') or '').strip()
+            hdhive_symedia_bridge_relay_server_enabled = request.form.get('hdhive_symedia_bridge_relay_server_enabled') == 'on'
+            hdhive_symedia_bridge_relay_public_base_url = (request.form.get('hdhive_symedia_bridge_relay_public_base_url') or '').strip()
+            hdhive_symedia_bridge_relay_enabled = request.form.get('hdhive_symedia_bridge_relay_enabled') == 'on'
+            hdhive_symedia_bridge_relay_base_url = (request.form.get('hdhive_symedia_bridge_relay_base_url') or '').strip()
+            hdhive_symedia_bridge_relay_token = (request.form.get('hdhive_symedia_bridge_relay_token') or '').strip()
+            hdhive_symedia_bridge_relay_token_clear = request.form.get('hdhive_symedia_bridge_relay_token_clear') == 'on'
             hdhive_auth_auto_login = request.form.get('hdhive_auth_auto_login') == 'on'
             hdhive_auth_username = (request.form.get('hdhive_auth_username') or '').strip()
             hdhive_auth_password = request.form.get('hdhive_auth_password') or ''
@@ -17780,8 +27564,6 @@ def manage_config():
             checkin_time = (request.form.get('hdhive_checkin_time') or '').strip()
             checkin_run_on_start = request.form.get('hdhive_checkin_run_on_start') == 'on'
             checkin_notify_ids = (request.form.get('hdhive_checkin_notify_user_ids') or '').strip()
-            checkin_normal_path = (request.form.get('hdhive_checkin_normal_path') or '').strip()
-            checkin_gamble_path = (request.form.get('hdhive_checkin_gamble_path') or '').strip()
             try:
                 threshold = int(threshold_raw) if threshold_raw != '' else 0
                 if threshold < 0:
@@ -17814,7 +27596,57 @@ def manage_config():
                 config['hdhive_base_url'] = hdhive_base_url
             if hdhive_open_api_key:
                 config['hdhive_open_api_key'] = hdhive_open_api_key
+            config['hdhive_open_api_client_id'] = hdhive_open_api_client_id
+            if hdhive_open_api_tokens_clear:
+                config['hdhive_open_api_access_token'] = ''
+                config['hdhive_open_api_refresh_token'] = ''
+                flash("HDHive Open API OAuth Token 已清除。", "info")
+            else:
+                if hdhive_open_api_access_token:
+                    config['hdhive_open_api_access_token'] = hdhive_open_api_access_token
+                if hdhive_open_api_refresh_token:
+                    config['hdhive_open_api_refresh_token'] = hdhive_open_api_refresh_token
             config['hdhive_open_api_direct_unlock'] = hdhive_open_api_direct_unlock
+            config['hdhive_open_api_relay_server_enabled'] = hdhive_open_api_relay_server_enabled
+            config['hdhive_open_api_relay_public_base_url'] = hdhive_open_api_relay_public_base_url.rstrip('/')
+            if hdhive_open_api_relay_invite_key_clear:
+                config['hdhive_open_api_relay_invite_key'] = ''
+                flash("Open API 中转站入口口令已清除。", "info")
+            elif hdhive_open_api_relay_invite_key:
+                config['hdhive_open_api_relay_invite_key'] = hdhive_open_api_relay_invite_key
+            config['hdhive_open_api_relay_enabled'] = hdhive_open_api_relay_enabled
+            config['hdhive_open_api_relay_base_url'] = hdhive_open_api_relay_base_url.rstrip('/')
+            config['hdhive_open_api_relay_status_interval_minutes'] = hdhive_open_api_relay_status_interval
+            if hdhive_open_api_relay_token_clear:
+                config['hdhive_open_api_relay_token'] = ''
+                flash("Open API 中转 Token 已清除。", "info")
+            elif hdhive_open_api_relay_token:
+                config['hdhive_open_api_relay_token'] = hdhive_open_api_relay_token
+            existing_symedia_password = str(config.get('hdhive_symedia_bridge_password') or '')
+            config['hdhive_symedia_bridge_enabled'] = hdhive_symedia_bridge_enabled
+            config['hdhive_symedia_bridge_base_url'] = hdhive_symedia_bridge_base_url.rstrip('/')
+            config['hdhive_symedia_bridge_username'] = hdhive_symedia_bridge_username
+            config['hdhive_symedia_bridge_cloud_type'] = hdhive_symedia_bridge_cloud_type
+            config['hdhive_symedia_bridge_transfer_mode'] = hdhive_symedia_bridge_transfer_mode
+            config['hdhive_symedia_bridge_share_resolve_path'] = hdhive_symedia_bridge_share_resolve_path
+            config['hdhive_symedia_bridge_115_parent_id'] = hdhive_symedia_bridge_115_parent_id
+            config['hdhive_symedia_bridge_115_parent_name'] = hdhive_symedia_bridge_115_parent_name
+            config['hdhive_symedia_bridge_relay_server_enabled'] = hdhive_symedia_bridge_relay_server_enabled
+            config['hdhive_symedia_bridge_relay_public_base_url'] = hdhive_symedia_bridge_relay_public_base_url.rstrip('/')
+            config['hdhive_symedia_bridge_relay_enabled'] = hdhive_symedia_bridge_relay_enabled
+            config['hdhive_symedia_bridge_relay_base_url'] = hdhive_symedia_bridge_relay_base_url.rstrip('/')
+            if hdhive_symedia_bridge_relay_token_clear:
+                config['hdhive_symedia_bridge_relay_token'] = ''
+                flash("Symedia 授权网关 Token 已清除。", "info")
+            elif hdhive_symedia_bridge_relay_token:
+                config['hdhive_symedia_bridge_relay_token'] = hdhive_symedia_bridge_relay_token
+            if hdhive_symedia_bridge_password_clear:
+                config['hdhive_symedia_bridge_password'] = ''
+                flash("Symedia 桥接密码已清除。", "info")
+            elif hdhive_symedia_bridge_password:
+                config['hdhive_symedia_bridge_password'] = hdhive_symedia_bridge_password
+            else:
+                config['hdhive_symedia_bridge_password'] = existing_symedia_password
             existing_hdhive_auth = config.get('hdhive_auth') if isinstance(config.get('hdhive_auth'), dict) else {}
             saved_hdhive_password = str((existing_hdhive_auth or {}).get('password') or '')
             config['hdhive_auth'] = {
@@ -17836,8 +27668,6 @@ def manage_config():
                 "schedule_time": checkin_time,
                 "run_on_start": checkin_run_on_start,
                 "notify_user_ids": checkin_notify_ids,
-                "normal_path": checkin_normal_path,
-                "gamble_path": checkin_gamble_path,
             }
             save_config(config)
 
@@ -18006,7 +27836,7 @@ def manage_config():
 
             if sub_action == 'delete':
                 config['restricted_channels'] = [
-                    entry for entry in config['restricted_channels'] 
+                    entry for entry in config['restricted_channels']
                     if entry['channel_id'] not in selected_ids
                 ]
                 save_config(config)
@@ -18016,7 +27846,7 @@ def manage_config():
                 if not target_group:
                     flash("请选择目标分组。", "warning")
                     return redirect(url_for('manage_config'))
-                
+
                 # Handle new group creation
                 if target_group == 'NEW_GROUP':
                     flash("请先在单个频道的编辑中手动创建新分组。", "info")
@@ -18027,7 +27857,7 @@ def manage_config():
                     if entry['channel_id'] in selected_ids:
                         entry['group_name'] = target_group
                         count += 1
-                
+
                 if count > 0:
                     save_config(config)
                     flash(f"已将 {count} 个频道移动到分组: {target_group}", "success")
@@ -18044,6 +27874,479 @@ def manage_config():
     return render_template(
         'config.html',
         config=config,
+        hdhive_cookie_monitor_state=get_hdhive_cookie_monitor_state(),
+        hdhive_open_api_relay_stats=_get_hdhive_open_api_relay_stats(),
+        symedia_relay_stats=_get_hdhive_symedia_bridge_relay_stats(),
+        hdhive_checkin_state=get_hdhive_checkin_state(),
+    )
+
+
+@app.route('/config/rules', methods=['GET', 'POST'])
+@login_required
+def telegram_rules():
+    config = load_config()
+    if request.method == 'POST':
+        action = (request.form.get('action') or '').strip()
+        if action == 'update_filename_blacklist':
+            blacklist_str = request.form.get('filename_blacklist_keywords', '')
+            blacklist = [k.strip() for k in blacklist_str.split(',') if k.strip()]
+            config['filename_blacklist'] = blacklist
+            save_config(config)
+            flash("文件名清理规则已更新！", "success")
+        elif action == 'update_global_blacklist':
+            global_blacklist_str = request.form.get('global_blacklist_keywords', '')
+            global_blacklist = [k.strip() for k in global_blacklist_str.split(',') if k.strip()]
+            config['global_blacklist_keywords'] = global_blacklist
+            save_config(config)
+            flash("全局黑名单关键词已更新！", "success")
+        else:
+            flash("未知的规则操作。", "warning")
+
+        if get_monitor_status() == "运行中":
+            stop_monitor_process()
+            start_monitor_process()
+        return redirect(url_for('telegram_rules'))
+
+    return render_template('telegram_rules.html', config=config)
+
+
+def _extension_config_redirect(anchor: str = ""):
+    target = url_for('extension_config')
+    if anchor:
+        target = f"{target}#{anchor}"
+    return redirect(target)
+
+
+@app.route('/extension_config', methods=['GET', 'POST'])
+@login_required
+def extension_config():
+    config = load_config()
+    _ensure_proxy_config_structure(config)
+    download_risk_stats = load_download_risk_stats()
+
+    if request.method == 'POST':
+        action = (request.form.get('action') or '').strip()
+        anchor = 'section-overview'
+        restart_monitor = False
+        restart_file_monitor = False
+
+        if action == 'update_monitor_settings':
+            anchor = 'section-startup'
+            raw_limit = (request.form.get('startup_tv_whitelist_scan_limit') or '').strip()
+            fallback_limit = int(config.get('startup_tv_whitelist_scan_limit', 20) or 20)
+            try:
+                limit = int(raw_limit) if raw_limit != '' else fallback_limit
+            except Exception:
+                limit = fallback_limit
+                flash("启动回溯条数必须是整数，已保留原值。", "warning")
+            limit = max(0, min(limit, 200))
+            config['startup_tv_whitelist_scan_limit'] = limit
+            save_config(config)
+            restart_monitor = True
+            flash("监控启动回溯设置已更新！", "success")
+
+        elif action == 'update_bot':
+            anchor = 'section-bot'
+            bot_token = (request.form.get('bot_token') or '').strip()
+            if 'bot' not in config:
+                config['bot'] = {}
+            config['bot']['token'] = bot_token
+            save_config(config)
+            if get_bot_monitor_status() == "运行中":
+                stop_bot_monitor_process()
+                start_bot_monitor_process()
+                flash("Bot Token 已更新，Bot 监控已自动重启并应用新配置。", "success")
+            else:
+                flash("Bot Token 已更新！启动 Bot 监控后将使用新配置。", "success")
+
+        elif action == 'update_guangya':
+            anchor = 'section-guangya'
+            config['guangya_access_token'] = (request.form.get('guangya_access_token') or '').strip()
+            config['guangya_refresh_token'] = (request.form.get('guangya_refresh_token') or '').strip()
+            config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
+            config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
+            save_config(config)
+            if get_bot_monitor_status() == "运行中":
+                stop_bot_monitor_process()
+                start_bot_monitor_process()
+                flash("光鸭云盘配置已更新，Bot 监控已自动重启并应用新配置。", "success")
+            else:
+                flash("光鸭云盘配置已更新！启动 Bot 监控后将使用新配置。", "success")
+
+        elif action == 'update_self_service':
+            anchor = 'section-self-service'
+            enabled = request.form.get('self_service_enabled') == 'on'
+            public_enabled = request.form.get('self_service_public_enabled') == 'on'
+            public_access_key = (request.form.get('self_service_public_access_key') or '').strip()
+            public_rate_enabled = request.form.get('self_service_public_rate_limit_enabled') == 'on'
+            public_rate_window_raw = (request.form.get('self_service_public_rate_limit_window_seconds') or '').strip()
+            public_rate_max_raw = (request.form.get('self_service_public_rate_limit_max_requests') or '').strip()
+            target_user_ids = (request.form.get('self_service_target_user_ids') or '').strip()
+            notify_user_ids = (request.form.get('self_service_notify_user_ids') or '').strip()
+            notify_sender = (request.form.get('self_service_notify_sender') or 'telegram_monitor').strip().lower()
+            storage_mode = _normalize_self_service_storage_mode(request.form.get('self_service_storage_mode') or 'any')
+            max_results_raw = (request.form.get('self_service_search_max_results') or '').strip()
+            cookie_check_mode = (request.form.get('self_service_cookie_check_mode') or 'warn').strip().lower()
+            use_open_api = (request.form.get('self_service_use_open_api') or 'off').strip().lower() == 'on'
+            resource_provider = _normalize_self_service_resource_provider(request.form.get('self_service_resource_provider') or 'hdhive')
+            open_api_rate_limit_raw = (request.form.get('self_service_open_api_rate_limit_per_minute') or '').strip()
+            open_api_no_site_fallback_raw = request.form.get('self_service_open_api_no_site_fallback')
+            pansou_enabled = request.form.get('pansou_enabled') == 'on'
+            pansou_base_url = (request.form.get('pansou_base_url') or '').strip().rstrip("/")
+            pansou_auth_token = (request.form.get('pansou_auth_token') or '').strip()
+            pansou_cloud_types = ",".join(_parse_csv_tokens(request.form.get('pansou_cloud_types') or '115'))
+            pansou_source_type = (request.form.get('pansou_source_type') or 'all').strip().lower()
+            pansou_plugins = ",".join(_parse_csv_tokens(request.form.get('pansou_plugins') or ''))
+            pansou_channels = ",".join(_parse_csv_tokens(request.form.get('pansou_channels') or DEFAULT_PANSOU_CHANNELS))
+            if pansou_source_type not in ("all", "tg", "plugin"):
+                pansou_source_type = "all"
+            if open_api_no_site_fallback_raw is None:
+                open_api_no_site_fallback = bool(config.get("self_service_open_api_no_site_fallback", True))
+            else:
+                open_api_no_site_fallback = str(open_api_no_site_fallback_raw).strip().lower() in ("1", "true", "on", "yes")
+            try:
+                max_results = int(max_results_raw) if max_results_raw != '' else 5
+            except Exception:
+                max_results = 5
+            max_results = max(1, min(max_results, 20))
+            open_api_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
+                open_api_rate_limit_raw,
+                default=config.get("self_service_open_api_rate_limit_per_minute", _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS) or _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
+            )
+            if cookie_check_mode not in ('strict', 'warn', 'off'):
+                cookie_check_mode = 'warn'
+            try:
+                public_rate_window = int(public_rate_window_raw) if public_rate_window_raw != '' else 300
+            except Exception:
+                public_rate_window = 300
+            try:
+                public_rate_max = int(public_rate_max_raw) if public_rate_max_raw != '' else 3
+            except Exception:
+                public_rate_max = 3
+            public_rate_window = max(10, min(public_rate_window, 24 * 60 * 60))
+            public_rate_max = max(1, min(public_rate_max, 100))
+
+            config['self_service_enabled'] = enabled
+            config['self_service_public_enabled'] = public_enabled
+            config['self_service_public_access_key'] = public_access_key
+            config['self_service_public_rate_limit'] = {
+                "enabled": public_rate_enabled,
+                "window_seconds": public_rate_window,
+                "max_requests": public_rate_max,
+            }
+            config['self_service_target_user_ids'] = target_user_ids
+            config['self_service_notify_user_ids'] = notify_user_ids
+            if notify_sender not in ('telegram_monitor', 'userbot', 'bot_monitor', 'bot'):
+                notify_sender = 'telegram_monitor'
+            config['self_service_notify_sender'] = notify_sender
+            config['self_service_storage_mode'] = storage_mode
+            config['self_service_search_max_results'] = max_results
+            config['self_service_cookie_check_mode'] = cookie_check_mode
+            config['self_service_use_open_api'] = use_open_api
+            config['self_service_resource_provider'] = resource_provider
+            config['self_service_open_api_rate_limit_per_minute'] = open_api_rate_limit
+            config['self_service_open_api_no_site_fallback'] = open_api_no_site_fallback
+            config['pansou_enabled'] = pansou_enabled
+            if pansou_base_url:
+                config['pansou_base_url'] = pansou_base_url
+            if pansou_auth_token:
+                config['pansou_auth_token'] = pansou_auth_token
+            config['pansou_cloud_types'] = pansou_cloud_types or '115'
+            config['pansou_source_type'] = pansou_source_type
+            config['pansou_plugins'] = pansou_plugins
+            config['pansou_channels'] = pansou_channels or DEFAULT_PANSOU_CHANNELS
+            save_config(config)
+            flash("自助观影申请配置已更新！", "success")
+
+        elif action == 'update_drama_linkage':
+            anchor = 'section-drama-linkage'
+            config['drama_calendar'] = _drama_linkage_cfg_from_form(
+                config.get('drama_calendar', {}),
+                request.form,
+            )
+            save_config(config)
+            flash("MP 联动 / TMDB 判定配置已更新！", "success")
+
+        elif action == 'update_hdhive_symedia_bridge':
+            anchor = 'section-hdhive'
+            hdhive_cookie = (request.form.get('hdhive_cookie') or '').strip()
+            hdhive_cookie_clear = request.form.get('hdhive_cookie_clear') == 'on'
+            hdhive_base_url = (
+                request.form.get('hdhive_base_url')
+                or config.get('hdhive_base_url')
+                or 'https://hdhive.com'
+            )
+            hdhive_base_url = str(hdhive_base_url or '').strip().rstrip('/')
+            hdhive_unlock_threshold_raw = (
+                request.form.get('hdhive_auto_unlock_points_threshold')
+                or config.get('hdhive_auto_unlock_points_threshold')
+                or 0
+            )
+            hdhive_auth_auto_login = request.form.get('hdhive_auth_auto_login') == 'on'
+            hdhive_auth_username = (request.form.get('hdhive_auth_username') or '').strip()
+            hdhive_auth_password = request.form.get('hdhive_auth_password') or ''
+            monitor_enabled = request.form.get('hdhive_cookie_monitor_enabled') == 'on'
+            monitor_interval_raw = (request.form.get('hdhive_cookie_monitor_interval_minutes') or '').strip()
+            monitor_notify_ids = (request.form.get('hdhive_cookie_monitor_notify_user_ids') or '').strip()
+            monitor_on_invalid = (request.form.get('hdhive_cookie_monitor_on_invalid') or 'notify').strip().lower()
+            monitor_force_cookie_test = request.form.get('hdhive_cookie_monitor_force_cookie_test') == 'on'
+            monitor_auto_refresh = request.form.get('hdhive_cookie_monitor_auto_refresh') == 'on'
+            checkin_enabled = request.form.get('hdhive_checkin_enabled') == 'on'
+            checkin_mode = (request.form.get('hdhive_checkin_mode') or 'normal').strip().lower()
+            checkin_time = (request.form.get('hdhive_checkin_time') or '').strip()
+            checkin_run_on_start = request.form.get('hdhive_checkin_run_on_start') == 'on'
+            checkin_notify_ids = (request.form.get('hdhive_checkin_notify_user_ids') or '').strip()
+            existing_symedia_password = str(config.get('hdhive_symedia_bridge_password') or '')
+            hdhive_symedia_bridge_password = request.form.get('hdhive_symedia_bridge_password') or ''
+            hdhive_symedia_bridge_password_clear = request.form.get('hdhive_symedia_bridge_password_clear') == 'on'
+            hdhive_symedia_bridge_relay_token = (request.form.get('hdhive_symedia_bridge_relay_token') or '').strip()
+            hdhive_symedia_bridge_relay_token_clear = request.form.get('hdhive_symedia_bridge_relay_token_clear') == 'on'
+            hdhive_open_api_relay_status_interval = _normalize_hdhive_open_api_relay_status_interval_minutes(
+                request.form.get('hdhive_open_api_relay_status_interval_minutes')
+            )
+            existing_hdhive_auth = config.get('hdhive_auth') if isinstance(config.get('hdhive_auth'), dict) else {}
+            saved_hdhive_password = str((existing_hdhive_auth or {}).get('password') or '')
+            try:
+                monitor_interval = max(1, int(monitor_interval_raw or 60))
+            except Exception:
+                monitor_interval = 60
+            if monitor_on_invalid not in ("notify", "switch_open_api", "clear_cookie"):
+                monitor_on_invalid = "notify"
+            if checkin_mode not in ("normal", "gamble"):
+                checkin_mode = "normal"
+            checkin_time = _format_hdhive_checkin_time(checkin_time or "09:00")
+
+            if hdhive_cookie_clear:
+                if 'hdhive_cookie' in config:
+                    config.pop('hdhive_cookie', None)
+                flash("HDHive Cookie 已清除。", "info")
+            elif hdhive_cookie:
+                config['hdhive_cookie'] = hdhive_cookie
+                flash("HDHive Cookie 已更新！", "success")
+            if hdhive_base_url:
+                config['hdhive_base_url'] = hdhive_base_url
+            try:
+                config['hdhive_auto_unlock_points_threshold'] = max(0, int(hdhive_unlock_threshold_raw))
+            except Exception:
+                flash("自动解锁阈值必须是整数，已保留原值。", "warning")
+            config['hdhive_auth'] = {
+                "auto_login": hdhive_auth_auto_login,
+                "username": hdhive_auth_username,
+                "password": hdhive_auth_password if hdhive_auth_password else saved_hdhive_password,
+            }
+            config['hdhive_cookie_monitor'] = {
+                "enabled": monitor_enabled,
+                "interval_minutes": monitor_interval,
+                "notify_user_ids": monitor_notify_ids,
+                "on_invalid": monitor_on_invalid,
+                "force_cookie_test": monitor_force_cookie_test,
+                "auto_refresh": monitor_auto_refresh,
+            }
+            config['hdhive_checkin'] = {
+                "enabled": checkin_enabled,
+                "mode": checkin_mode,
+                "schedule_time": checkin_time,
+                "run_on_start": checkin_run_on_start,
+                "notify_user_ids": checkin_notify_ids,
+            }
+
+            config['hdhive_symedia_bridge_enabled'] = request.form.get('hdhive_symedia_bridge_enabled') == 'on'
+            config['hdhive_symedia_bridge_base_url'] = (request.form.get('hdhive_symedia_bridge_base_url') or '').strip().rstrip('/')
+            config['hdhive_symedia_bridge_username'] = (request.form.get('hdhive_symedia_bridge_username') or '').strip()
+            config['hdhive_symedia_bridge_cloud_type'] = _normalize_symedia_bridge_cloud_type(
+                request.form.get('hdhive_symedia_bridge_cloud_type') or 'channel_115'
+            )
+            config['hdhive_symedia_bridge_transfer_mode'] = _normalize_symedia_bridge_transfer_mode(
+                request.form.get('hdhive_symedia_bridge_transfer_mode') or 'local_115'
+            )
+            config['hdhive_symedia_bridge_share_resolve_path'] = (
+                request.form.get('hdhive_symedia_bridge_share_resolve_path') or ''
+            ).strip()
+            config['hdhive_symedia_bridge_115_parent_id'] = (
+                request.form.get('hdhive_symedia_bridge_115_parent_id') or ''
+            ).strip()
+            config['hdhive_symedia_bridge_115_parent_name'] = (
+                request.form.get('hdhive_symedia_bridge_115_parent_name') or ''
+            ).strip()
+            config['hdhive_symedia_bridge_relay_server_enabled'] = (
+                request.form.get('hdhive_symedia_bridge_relay_server_enabled') == 'on'
+            )
+            config['hdhive_symedia_bridge_relay_public_base_url'] = (
+                request.form.get('hdhive_symedia_bridge_relay_public_base_url') or ''
+            ).strip().rstrip('/')
+            config['hdhive_symedia_bridge_relay_enabled'] = (
+                request.form.get('hdhive_symedia_bridge_relay_enabled') == 'on'
+            )
+            config['hdhive_symedia_bridge_relay_base_url'] = (
+                request.form.get('hdhive_symedia_bridge_relay_base_url') or ''
+            ).strip().rstrip('/')
+
+            if hdhive_symedia_bridge_password_clear:
+                config['hdhive_symedia_bridge_password'] = ''
+                flash("Symedia 桥接密码已清除。", "info")
+            elif hdhive_symedia_bridge_password:
+                config['hdhive_symedia_bridge_password'] = hdhive_symedia_bridge_password
+            else:
+                config['hdhive_symedia_bridge_password'] = existing_symedia_password
+
+            if hdhive_symedia_bridge_relay_token_clear:
+                config['hdhive_symedia_bridge_relay_token'] = ''
+                flash("Symedia 授权网关 Token 已清除。", "info")
+            elif hdhive_symedia_bridge_relay_token:
+                config['hdhive_symedia_bridge_relay_token'] = hdhive_symedia_bridge_relay_token
+
+            config['hdhive_open_api_relay_status_interval_minutes'] = hdhive_open_api_relay_status_interval
+
+            save_config(config)
+            flash("HDHive / Symedia 桥接配置已更新！", "success")
+
+        elif action == 'update_proxy':
+            anchor = 'section-proxy'
+            proxy_scope = _normalize_proxy_scope(request.form.get('proxy_scope') or 'service')
+            _set_proxy_scope(
+                config,
+                proxy_scope,
+                addr=(request.form.get('proxy_addr') or '').strip(),
+                port=(request.form.get('proxy_port') or '').strip(),
+                username=(request.form.get('proxy_username') or '').strip(),
+                password=(request.form.get('proxy_password') or '').strip(),
+            )
+            save_config(config)
+            flash(f"{_proxy_scope_label(proxy_scope)}已更新！", "success")
+
+        elif action == 'clear_proxy':
+            anchor = 'section-proxy'
+            proxy_scope = _normalize_proxy_scope(request.form.get('proxy_scope') or 'service')
+            _clear_proxy_scope(config, proxy_scope)
+            save_config(config)
+            flash(f"{_proxy_scope_label(proxy_scope)}已清除！", "info")
+
+        elif action == 'update_115':
+            anchor = 'section-storage'
+            cookie_115 = (request.form.get('cookie_115') or '').strip()
+            target_115_cid = (request.form.get('target_115_cid') or '').strip()
+            auto_cleanup_enabled = request.form.get('auto_cleanup_115_enabled') == 'on'
+            auto_cleanup_cid = (request.form.get('auto_cleanup_115_cid') or '').strip()
+            auto_cleanup_cid = auto_cleanup_cid.split('_')[-1] if auto_cleanup_cid.startswith('U_') else auto_cleanup_cid
+            auto_cleanup_include_dirs = request.form.get('auto_cleanup_115_include_dirs') == 'on'
+            interval_raw = (request.form.get('auto_cleanup_115_interval_minutes') or '').strip()
+            try:
+                auto_cleanup_interval_minutes = int(interval_raw or 1440)
+            except Exception:
+                auto_cleanup_interval_minutes = 1440
+                flash("115 定时清理间隔无效，已回退为 1440 分钟。", "warning")
+            auto_cleanup_interval_minutes = max(1, min(auto_cleanup_interval_minutes, 60 * 24 * 30))
+            _set_115_cookie(config, cookie_115)
+            config['115_target_cid'] = target_115_cid
+            config['115_auto_cleanup_enabled'] = auto_cleanup_enabled
+            config['115_auto_cleanup_cid'] = auto_cleanup_cid
+            config['115_auto_cleanup_interval_minutes'] = auto_cleanup_interval_minutes
+            config['115_auto_cleanup_include_dirs'] = auto_cleanup_include_dirs
+            save_config(config)
+            restart_file_monitor = True
+            if auto_cleanup_enabled and not (auto_cleanup_cid or target_115_cid):
+                flash("115 设置已更新；定时清理已开启但未配置清理目录 CID，任务不会执行。", "warning")
+            else:
+                flash("115 设置已更新！", "success")
+
+        elif action == 'update_download_risk_control':
+            anchor = 'section-risk'
+            try:
+                enabled = request.form.get('risk_enabled') == 'on'
+                per_channel_max = int(request.form.get('per_channel_max_downloads_per_minute', 6))
+                duplicate_cooldown_seconds = int(request.form.get('duplicate_cooldown_seconds', 300))
+                max_single_file_size_mb = int(request.form.get('max_single_file_size_mb', 4096))
+                min_free_space_gb = float(request.form.get('min_free_space_gb', 5))
+                queue_maxsize = int(request.form.get('download_queue_maxsize', config.get('download_queue_maxsize', 200)))
+                queue_alert_threshold = int(request.form.get('download_queue_alert_threshold', config.get('download_queue_alert', {}).get('threshold', 100)))
+                queue_alert_cooldown = int(request.form.get('download_queue_alert_cooldown_seconds', config.get('download_queue_alert', {}).get('cooldown_seconds', 600)))
+                queue_alert_enabled = request.form.get('download_queue_alert_enabled') == 'on'
+                queue_alert_notify = (request.form.get('download_queue_alert_notify_user_ids') or '').strip()
+                queue_throttle_enabled = request.form.get('download_queue_throttle_enabled') == 'on'
+                queue_throttle_threshold = int(
+                    request.form.get(
+                        'download_queue_throttle_threshold',
+                        config.get('download_queue_throttle', {}).get('threshold', queue_alert_threshold),
+                    )
+                )
+                queue_throttle_recover_threshold = int(
+                    request.form.get(
+                        'download_queue_throttle_recover_threshold',
+                        config.get('download_queue_throttle', {}).get('recover_threshold', 0),
+                    )
+                )
+                queue_throttle_min_concurrency = int(
+                    request.form.get(
+                        'download_queue_throttle_min_concurrency',
+                        config.get('download_queue_throttle', {}).get('min_concurrency', 1),
+                    )
+                )
+
+                if per_channel_max < 0 or duplicate_cooldown_seconds < 0 or max_single_file_size_mb < 0 or min_free_space_gb < 0:
+                    raise ValueError
+                if queue_maxsize < 10:
+                    raise ValueError
+                if queue_alert_threshold < 1 or queue_alert_cooldown < 30:
+                    raise ValueError
+                if queue_throttle_threshold < 1 or queue_throttle_min_concurrency < 1 or queue_throttle_recover_threshold < 0:
+                    raise ValueError
+                if queue_throttle_recover_threshold >= queue_throttle_threshold and queue_throttle_recover_threshold > 0:
+                    queue_throttle_recover_threshold = 0
+
+                config['download_risk_control'] = {
+                    'enabled': enabled,
+                    'per_channel_max_downloads_per_minute': per_channel_max,
+                    'duplicate_cooldown_seconds': duplicate_cooldown_seconds,
+                    'max_single_file_size_mb': max_single_file_size_mb,
+                    'min_free_space_gb': min_free_space_gb,
+                }
+                config['download_queue_maxsize'] = min(5000, max(10, queue_maxsize))
+                config['download_queue_alert'] = {
+                    'enabled': queue_alert_enabled,
+                    'threshold': max(1, queue_alert_threshold),
+                    'cooldown_seconds': max(30, queue_alert_cooldown),
+                    'notify_user_ids': queue_alert_notify,
+                }
+                config['download_queue_throttle'] = {
+                    'enabled': queue_throttle_enabled,
+                    'threshold': max(1, queue_throttle_threshold),
+                    'recover_threshold': max(0, queue_throttle_recover_threshold),
+                    'min_concurrency': max(1, queue_throttle_min_concurrency),
+                }
+                save_config(config)
+                restart_file_monitor = True
+                flash("下载风控设置已更新！", "success")
+            except ValueError:
+                flash("下载风控参数必须是大于等于 0 的数字。", "error")
+
+        elif action == 'clear_download_risk_stats':
+            anchor = 'section-risk'
+            if clear_download_risk_stats():
+                flash("下载风控统计已清零。", "success")
+            else:
+                flash("下载风控统计清零失败。", "error")
+
+        else:
+            flash("未知的扩展配置操作。", "warning")
+
+        if restart_monitor and get_monitor_status() == "运行中":
+            stop_monitor_process()
+            start_monitor_process()
+
+        if restart_file_monitor and get_file_monitor_status() == "运行中":
+            if _has_file_monitor_tasks(config):
+                stop_file_monitor_process()
+                start_file_monitor_process()
+            else:
+                stop_file_monitor_process()
+
+        return _extension_config_redirect(anchor)
+
+    return render_template(
+        'extension_config.html',
+        config=config,
+        download_risk_stats=download_risk_stats,
+        symedia_relay_stats=_get_hdhive_symedia_bridge_relay_stats(),
         hdhive_cookie_monitor_state=get_hdhive_cookie_monitor_state(),
         hdhive_checkin_state=get_hdhive_checkin_state(),
     )
@@ -18073,9 +28376,9 @@ def proxy_config():
             _clear_proxy_scope(config, proxy_scope)
             save_config(config)
             flash(f"{_proxy_scope_label(proxy_scope)}已清除！", "info")
-        return redirect(url_for('proxy_config'))
+        return _extension_config_redirect('section-proxy')
 
-    return render_template('proxy_config.html', config=config)
+    return _extension_config_redirect('section-proxy')
 
 
 @app.route('/drama_calendar', methods=['GET', 'POST'])
@@ -18162,10 +28465,12 @@ def drama_calendar_settings():
                 drama['remove_web_movie_after_days'] = int((request.form.get('drama_remove_web_movie_after_days') or '-1').strip() or -1)
             except Exception:
                 drama['remove_web_movie_after_days'] = -1
-            try:
-                drama['remove_finished_after_days'] = int((request.form.get('drama_remove_finished_after_days') or '-1').strip() or -1)
-            except Exception:
-                drama['remove_finished_after_days'] = -1
+            drama['remove_finished_after_days'] = _parse_drama_form_int(
+                request.form,
+                'drama_remove_finished_after_days',
+                drama.get('remove_finished_after_days', -1),
+                -1,
+            )
             drama['line_keywords'] = (request.form.get('drama_line_keywords') or '').strip() or '上线,开播'
             drama['title_alias_map'] = (request.form.get('drama_title_alias_map') or '').strip()
             drama['env_files'] = (request.form.get('drama_env_files') or '').strip()
@@ -18173,21 +28478,7 @@ def drama_calendar_settings():
             drama['backup_before_write'] = request.form.get('drama_backup_before_write') == 'on'
             drama['append_to_whitelist'] = request.form.get('drama_append_to_whitelist') == 'on'
             drama['managed_scope_source_only'] = request.form.get('drama_managed_scope_source_only') == 'on'
-            finish_mode = (request.form.get('drama_finish_detect_mode') or 'hybrid').strip().lower()
-            if finish_mode not in ('keyword', 'tmdb', 'hybrid'):
-                finish_mode = 'hybrid'
-            drama['finish_detect_mode'] = finish_mode
-            drama['tmdb_api_key'] = (request.form.get('drama_tmdb_api_key') or '').strip()
-            drama['tmdb_language'] = (request.form.get('drama_tmdb_language') or '').strip() or 'zh-CN'
-            drama['tmdb_region'] = (request.form.get('drama_tmdb_region') or '').strip() or 'CN'
-            try:
-                drama['tmdb_year_tolerance'] = max(0, int((request.form.get('drama_tmdb_year_tolerance') or '2').strip() or 2))
-            except Exception:
-                drama['tmdb_year_tolerance'] = 2
-            try:
-                drama['tmdb_min_score'] = max(1, int((request.form.get('drama_tmdb_min_score') or '70').strip() or 70))
-            except Exception:
-                drama['tmdb_min_score'] = 70
+            drama = _drama_linkage_cfg_from_form(drama, request.form)
             drama['auto_sync_enabled'] = request.form.get('drama_auto_sync_enabled') == 'on'
             try:
                 drama['auto_sync_interval_minutes'] = max(1, int((request.form.get('drama_auto_sync_interval_minutes') or '60').strip() or 60))
@@ -18198,19 +28489,6 @@ def drama_calendar_settings():
                 flash('Cron 表达式无效，已自动改为按分钟间隔执行。', 'warning')
                 cron_expr = ''
             drama['auto_sync_cron_expr'] = cron_expr
-
-            moviepilot_sync = dict(drama.get("moviepilot_sync") or {})
-            moviepilot_sync["enabled"] = request.form.get("drama_moviepilot_sync_enabled") == "on"
-            moviepilot_sync["base_url"] = (request.form.get("drama_moviepilot_base_url") or "").strip()
-            moviepilot_sync["api_token"] = (request.form.get("drama_moviepilot_api_token") or "").strip()
-            try:
-                moviepilot_sync["timeout_seconds"] = max(
-                    3,
-                    min(120, int((request.form.get("drama_moviepilot_timeout_seconds") or "15").strip() or 15)),
-                )
-            except Exception:
-                moviepilot_sync["timeout_seconds"] = 15
-            drama["moviepilot_sync"] = moviepilot_sync
             return drama
 
         if action == 'update_drama_calendar_settings':
@@ -18797,8 +29075,76 @@ def monitor_action():
         start_monitor_process()
     elif action == 'stop':
         stop_monitor_process()
-    
+
     return redirect(url_for('index'))
+
+@app.route('/logs')
+@login_required
+def logs():
+    cfg = load_config()
+    interval, auto_refresh, _, _ = _resolve_log_view_config(cfg)
+    log_cards = [
+        {
+            "title": "Emby 管理日志",
+            "icon": "bi-journal-code",
+            "tone": "teal",
+            "endpoint": "emby_manage_log",
+            "source": "Emby 管理",
+            "summary": "配置保存、查漏补缺、媒体扫描、删除认证与角色中文化记录。",
+            "meta": "操作日志",
+        },
+        {
+            "title": "Telegram 日志中心",
+            "icon": "bi-card-text",
+            "tone": "blue",
+            "endpoint": "monitor_log",
+            "source": "Telegram 监控",
+            "summary": "采集进程、下载队列、并发降速与实时运行输出。",
+            "meta": "运行日志",
+        },
+        {
+            "title": "文件同步日志中心",
+            "icon": "bi-journal-text",
+            "tone": "rose",
+            "endpoint": "file_monitor_log",
+            "source": "文件同步进程",
+            "summary": "目录监控、文件同步、转存流转和异常状态输出。",
+            "meta": "同步日志",
+        },
+        {
+            "title": "追剧日志中心",
+            "icon": "bi-journal-check",
+            "tone": "green",
+            "endpoint": "drama_calendar_log",
+            "source": "追剧调度",
+            "summary": "追剧白名单提取、定时调度、清理和联动执行记录。",
+            "meta": "调度日志",
+        },
+        {
+            "title": "转存日志",
+            "icon": "bi-cloud-arrow-down",
+            "tone": "cyan",
+            "endpoint": "transfer_log",
+            "source": "自助观影 / Bot / 中转桥接",
+            "summary": "按表格记录转存时间、内容、115 链接、来源、结果和目标目录。",
+            "meta": "表格日志",
+        },
+        {
+            "title": "中转桥接日志",
+            "icon": "bi-diagram-3",
+            "tone": "amber",
+            "endpoint": "relay_bridge_log",
+            "source": "OpenAPI / Symedia 中转",
+            "summary": "客户机调用状态、资源查询、解析、转存、解锁和撤销记录。",
+            "meta": "审计日志",
+        },
+    ]
+    return render_template(
+        'logs.html',
+        log_cards=log_cards,
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+    )
 
 @app.route('/monitor_log')
 @login_required
@@ -18876,6 +29222,152 @@ def drama_calendar_log_data():
     log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无追剧日志。"
     return jsonify({"changed": True, "key": current_key, "log_output": log_output})
 
+
+@app.route('/emby_manage_log')
+@login_required
+def emby_manage_log():
+    cfg = load_config()
+    interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    log_lines = _read_emby_manage_log_lines(max_lines=max_lines, max_bytes=max_bytes)
+    log_output = _render_emby_manage_log_output(log_lines)
+    return render_template(
+        'emby_manage_log.html',
+        log_output=log_output,
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+    )
+
+
+@app.route('/emby_manage_log_data')
+@login_required
+def emby_manage_log_data():
+    cfg = load_config()
+    _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    last_key = (request.args.get("last_key") or "").strip()
+    current_key = _emby_manage_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)
+    if last_key and last_key == current_key:
+        return jsonify({"changed": False, "key": current_key})
+    log_lines = _read_emby_manage_log_lines(max_lines=max_lines, max_bytes=max_bytes)
+    log_output = _render_emby_manage_log_output(log_lines)
+    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+
+
+@app.route('/transfer_log')
+@login_required
+def transfer_log():
+    view = _query_transfer_log_records(request.args)
+    return render_template('transfer_log.html', **view)
+
+
+@app.route('/relay_bridge_log')
+@login_required
+def relay_bridge_log():
+    cfg = load_config()
+    interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    log_lines = _read_relay_bridge_log_lines(max_lines=max_lines, max_bytes=max_bytes)
+    log_output = _render_relay_bridge_log_output(log_lines)
+    return render_template(
+        'relay_bridge_log.html',
+        log_output=log_output,
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+    )
+
+
+@app.route('/relay_bridge_log_data')
+@login_required
+def relay_bridge_log_data():
+    cfg = load_config()
+    _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    last_key = (request.args.get("last_key") or "").strip()
+    current_key = _relay_bridge_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)
+    if last_key and last_key == current_key:
+        return jsonify({"changed": False, "key": current_key})
+    log_lines = _read_relay_bridge_log_lines(max_lines=max_lines, max_bytes=max_bytes)
+    log_output = _render_relay_bridge_log_output(log_lines)
+    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+
+
+def _normalize_extension_whitelist(raw):
+    if raw is None:
+        return []
+
+    if isinstance(raw, (list, tuple, set)):
+        parts = []
+        for item in raw:
+            parts.extend(re.split(r"[\s,;，；、]+", str(item or "")))
+    else:
+        parts = re.split(r"[\s,;，；、]+", str(raw or ""))
+
+    normalized = []
+    seen = set()
+    allow_all = False
+    for part in parts:
+        ext = str(part or "").strip().lower()
+        if not ext:
+            continue
+        if ext in ("*", "*.*"):
+            allow_all = True
+            break
+        ext = ext.lstrip("*.").strip(".")
+        if not ext or "/" in ext or "\\" in ext:
+            continue
+        if ext not in seen:
+            normalized.append(ext)
+            seen.add(ext)
+
+    return [] if allow_all else normalized
+
+
+def _update_file_global_settings_from_request(config):
+    allowed_browse_path = (request.form.get('allowed_browse_path') or '').strip()
+    trace_media_detection = request.form.get('trace_media_detection') == 'on'
+    max_workers_raw = (request.form.get('file_monitor_max_workers') or '').strip()
+    try:
+        file_monitor_max_workers = int(max_workers_raw or config.get('file_monitor_max_workers', 1) or 1)
+    except Exception:
+        file_monitor_max_workers = 1
+        flash("文件同步并行任务数无效，已回退为 1。", "warning")
+    file_monitor_max_workers = max(1, min(file_monitor_max_workers, 16))
+    config['trace_media_detection'] = trace_media_detection
+    if os.path.isdir(allowed_browse_path):
+        config['allowed_browse_path'] = os.path.abspath(allowed_browse_path)
+        config['file_monitor_max_workers'] = file_monitor_max_workers
+        save_config(config)
+        flash(
+            f"浏览与追踪设置已更新！并行同步: {file_monitor_max_workers}；媒体追踪日志: {'[开启]' if trace_media_detection else '[关闭]'}",
+            "success"
+        )
+    else:
+        flash("无效的目录路径。", "error")
+
+
+def _restart_file_monitor_after_config_change(config):
+    if get_file_monitor_status() == "运行中":
+        if _has_file_monitor_tasks(config):
+            stop_file_monitor_process()
+            start_file_monitor_process()
+        else:
+            stop_file_monitor_process()
+
+
+@app.route('/file_config/global', methods=['GET', 'POST'])
+@login_required
+def file_global_config():
+    config = load_config()
+    download_risk_stats = load_download_risk_stats()
+    if request.method == 'POST':
+        action = request.form.get('action')
+        if action == 'update_global':
+            _update_file_global_settings_from_request(config)
+        else:
+            flash("未知的文件同步全局操作。", "warning")
+        _restart_file_monitor_after_config_change(config)
+        return redirect(url_for('file_global_config'))
+
+    return render_template('file_global.html', config=config, download_risk_stats=download_risk_stats)
+
+
 @app.route('/file_config', methods=['GET', 'POST'])
 @login_required
 def manage_file_config():
@@ -18894,7 +29386,10 @@ def manage_file_config():
             mid_copy_check_interval = request.form.get('mid_copy_check_interval', 30)
             mid_copy_chunk_size_mb = request.form.get('mid_copy_chunk_size_mb', 8)
             target_cid = (request.form.get('target_cid') or '').strip()
-            
+            extension_whitelist = _normalize_extension_whitelist(request.form.get('extension_whitelist'))
+            group_recordings_by_prefix = request.form.get('group_recordings_by_prefix') == 'on'
+            recursive_file_sync = request.form.get('recursive_file_sync') == 'on'
+
             if source_dir == destination_dir:
                 flash("源目录和目标目录不能相同。", "error")
                 return redirect(url_for('manage_file_config'))
@@ -18935,6 +29430,9 @@ def manage_file_config():
                                     "mid_copy_check_interval": mid_copy_check_interval,
                                     "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
                                     "target_cid": target_cid,
+                                    "extension_whitelist": extension_whitelist,
+                                    "group_recordings_by_prefix": group_recordings_by_prefix,
+                                    "recursive_file_sync": recursive_file_sync,
                                     "delete_source_after_transfer": delete_source_after_transfer
                                 })
                                 updated = True
@@ -18956,6 +29454,9 @@ def manage_file_config():
                                 "mid_copy_check_interval": mid_copy_check_interval,
                                 "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
                                 "target_cid": target_cid,
+                                "extension_whitelist": extension_whitelist,
+                                "group_recordings_by_prefix": group_recordings_by_prefix,
+                                "recursive_file_sync": recursive_file_sync,
                                 "delete_source_after_transfer": delete_source_after_transfer
                             })
                             save_config(config)
@@ -18977,43 +29478,53 @@ def manage_file_config():
                             "mid_copy_check_interval": mid_copy_check_interval,
                             "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
                             "target_cid": target_cid,
+                            "extension_whitelist": extension_whitelist,
+                            "group_recordings_by_prefix": group_recordings_by_prefix,
+                            "recursive_file_sync": recursive_file_sync,
                             "delete_source_after_transfer": delete_source_after_transfer
                         })
                         save_config(config)
                         flash("文件监控任务添加成功！", "success")
             except ValueError:
                     flash("稳定时间、目录稳定时间、检测间隔和块大小必须是整数，且大于等于 1。", "error")
-            
+
         elif action == 'delete':
             source_dir_to_delete = request.form['source_dir']
             config['file_monitoring_tasks'] = [
-                task for task in config['file_monitoring_tasks'] 
+                task for task in config['file_monitoring_tasks']
                 if task['source_dir'] != source_dir_to_delete
             ]
             save_config(config)
             flash("文件监控任务删除成功！", "success")
-        
+
         elif action == 'update_global':
-            allowed_browse_path = request.form.get('allowed_browse_path')
-            trace_media_detection = request.form.get('trace_media_detection') == 'on'
-            config['trace_media_detection'] = trace_media_detection
-            if os.path.isdir(allowed_browse_path):
-                config['allowed_browse_path'] = os.path.abspath(allowed_browse_path)
-                save_config(config)
-                flash(
-                    f"浏览与追踪设置已更新！媒体追踪日志: {'[开启]' if trace_media_detection else '[关闭]'}",
-                    "success"
-                )
-            else:
-                flash("无效的目录路径。", "error")
+            _update_file_global_settings_from_request(config)
 
         elif action == 'update_115':
             cookie_115 = (request.form.get('cookie_115') or '').strip()
             target_115_cid = (request.form.get('target_115_cid') or '').strip()
+            auto_cleanup_enabled = request.form.get('auto_cleanup_115_enabled') == 'on'
+            auto_cleanup_cid = (request.form.get('auto_cleanup_115_cid') or '').strip()
+            auto_cleanup_cid = auto_cleanup_cid.split('_')[-1] if auto_cleanup_cid.startswith('U_') else auto_cleanup_cid
+            auto_cleanup_include_dirs = request.form.get('auto_cleanup_115_include_dirs') == 'on'
+            interval_raw = (request.form.get('auto_cleanup_115_interval_minutes') or '').strip()
+            try:
+                auto_cleanup_interval_minutes = int(interval_raw or 1440)
+            except Exception:
+                auto_cleanup_interval_minutes = 1440
+                flash("115 定时清理间隔无效，已回退为 1440 分钟。", "warning")
+            auto_cleanup_interval_minutes = max(1, min(auto_cleanup_interval_minutes, 60 * 24 * 30))
             _set_115_cookie(config, cookie_115)
             config['115_target_cid'] = target_115_cid
+            config['115_auto_cleanup_enabled'] = auto_cleanup_enabled
+            config['115_auto_cleanup_cid'] = auto_cleanup_cid
+            config['115_auto_cleanup_interval_minutes'] = auto_cleanup_interval_minutes
+            config['115_auto_cleanup_include_dirs'] = auto_cleanup_include_dirs
             save_config(config)
-            flash("115 Cookie 已更新！", "success")
+            if auto_cleanup_enabled and not (auto_cleanup_cid or target_115_cid):
+                flash("115 设置已更新；定时清理已开启但未配置清理目录 CID，任务不会执行。", "warning")
+            else:
+                flash("115 设置已更新！", "success")
 
         elif action == 'update_guangya':
             config['guangya_access_token'] = (request.form.get('guangya_access_token') or '').strip()
@@ -19092,12 +29603,7 @@ def manage_file_config():
                 flash("下载风控参数必须是大于等于 0 的数字。", "error")
 
         # After config changes, restart monitor if it was running
-        if get_file_monitor_status() == "运行中":
-            if _has_file_monitor_tasks(config):
-                stop_file_monitor_process()
-                start_file_monitor_process()
-            else:
-                stop_file_monitor_process()
+        _restart_file_monitor_after_config_change(config)
 
         return redirect(url_for('manage_file_config'))
 
@@ -19114,7 +29620,7 @@ def file_monitor_action():
             start_file_monitor_process()
     elif action == 'stop':
         stop_file_monitor_process()
-    
+
     return redirect(url_for('index'))
 
 @app.route('/file_monitor_log')
@@ -19172,6 +29678,46 @@ def clear_drama_calendar_log():
         flash("追剧日志清除失败。", "error")
     return redirect(url_for('drama_calendar_log'))
 
+
+@app.route('/clear_emby_manage_log', methods=['POST'])
+@login_required
+def clear_emby_manage_log():
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(EMBY_MANAGE_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("Emby 管理日志已清除。", "info")
+    except Exception:
+        flash("Emby 管理日志清除失败。", "error")
+    return redirect(url_for('emby_manage_log'))
+
+
+@app.route('/clear_relay_bridge_log', methods=['POST'])
+@login_required
+def clear_relay_bridge_log():
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(HDHIVE_RELAY_BRIDGE_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("中转桥接日志已清除。", "info")
+    except Exception:
+        flash("中转桥接日志清除失败。", "error")
+    return redirect(url_for('relay_bridge_log'))
+
+
+@app.route('/clear_transfer_log', methods=['POST'])
+@login_required
+def clear_transfer_log():
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(TRANSFER_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("转存日志已清除。", "info")
+    except Exception:
+        flash("转存日志清除失败。", "error")
+    return redirect(url_for('transfer_log'))
+
+
 @app.route('/clear_file_monitor_log', methods=['POST'])
 @login_required
 def clear_file_monitor_log():
@@ -19216,6 +29762,49 @@ def download_drama_calendar_log():
         mimetype='text/plain'
     )
 
+
+@app.route('/download_emby_manage_log')
+@login_required
+def download_emby_manage_log():
+    if not os.path.exists(EMBY_MANAGE_LOG_FILE):
+        flash("暂无 Emby 管理日志可下载。", "warning")
+        return redirect(url_for('emby_manage_log'))
+    return send_file(
+        EMBY_MANAGE_LOG_FILE,
+        as_attachment=True,
+        download_name=f"emby_manage_{time.strftime('%Y%m%d_%H%M%S')}.log",
+        mimetype='text/plain'
+    )
+
+
+@app.route('/download_relay_bridge_log')
+@login_required
+def download_relay_bridge_log():
+    if not os.path.exists(HDHIVE_RELAY_BRIDGE_LOG_FILE):
+        flash("暂无中转桥接日志可下载。", "warning")
+        return redirect(url_for('relay_bridge_log'))
+    return send_file(
+        HDHIVE_RELAY_BRIDGE_LOG_FILE,
+        as_attachment=True,
+        download_name=f"hdhive_relay_bridge_{time.strftime('%Y%m%d_%H%M%S')}.log",
+        mimetype='text/plain'
+    )
+
+
+@app.route('/download_transfer_log')
+@login_required
+def download_transfer_log():
+    if not os.path.exists(TRANSFER_LOG_FILE):
+        flash("暂无转存日志可下载。", "warning")
+        return redirect(url_for('transfer_log'))
+    return send_file(
+        TRANSFER_LOG_FILE,
+        as_attachment=True,
+        download_name=f"transfer_records_{time.strftime('%Y%m%d_%H%M%S')}.jsonl",
+        mimetype='application/x-ndjson'
+    )
+
+
 @app.route('/download_file_monitor_log')
 @login_required
 def download_file_monitor_log():
@@ -19237,7 +29826,7 @@ def bot_monitor_action():
         start_bot_monitor_process()
     elif action == 'stop':
         stop_bot_monitor_process()
-    
+
     return redirect(url_for('index'))
 
 @app.route('/api/get_channel_info', methods=['POST'])
@@ -19247,19 +29836,19 @@ async def api_get_channel_info():
         data = request.get_json(silent=True)
         if not data:
             return jsonify({"error": "无效的 JSON 请求"}), 400
-            
+
         channel_id = data.get('channel_id')
         if not channel_id:
             return jsonify({"error": "缺少频道 ID"}), 400
-        
+
         config = load_config()
         # 兼容环境变量和配置文件
         api_id = os.environ.get('TELEGRAM_API_ID') or config['telegram'].get('api_id')
         api_hash = os.environ.get('TELEGRAM_API_HASH') or config['telegram'].get('api_hash')
-        
+
         if not api_id or not api_hash:
             return jsonify({"error": "未配置 API ID 或 API Hash"}), 400
-            
+
         session_name = config['telegram'].get('session_name', TELEGRAM_SESSION_NAME)
         # 确保路径正确，如果是相对路径，基于项目的 config 目录
         if not os.path.isabs(CONFIG_DIR):
@@ -19267,9 +29856,9 @@ async def api_get_channel_info():
             actual_config_dir = os.path.join(project_root, 'config')
         else:
             actual_config_dir = CONFIG_DIR
-            
+
         session_file_path = os.path.join(actual_config_dir, session_name)
-        
+
         # 检查会话文件是否存在
         if not os.path.exists(session_file_path + '.session'):
             return jsonify({"error": "Telegram 会话文件不存在，请先登录认证"}), 404
@@ -19282,11 +29871,11 @@ async def api_get_channel_info():
         try:
             # 尝试连接，设置等待时间以防卡死
             await asyncio.wait_for(client.connect(), timeout=10)
-            
+
             if not await client.is_user_authorized():
                 await client.disconnect()
                 return jsonify({"error": "Telegram 未认证，请重新登录"}), 401
-                
+
             try:
                 cid = int(channel_id)
                 entity = await client.get_entity(cid)
@@ -19336,7 +29925,7 @@ def emby_manage():
     config = load_config()
     scan_duplicates = request.args.get("scan") == "duplicates"
     active_tab = request.args.get("tab") or "dashboard"
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings") else "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
 
     if request.method == "POST":
         action = (request.form.get("action") or "").strip()
@@ -19346,18 +29935,77 @@ def emby_manage():
             config["drama_calendar"] = drama_cfg
             save_config(config)
             _ensure_emby_gap_fill_scheduler_started()
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "settings", "Emby 配置已保存")
+            ])
             flash("Emby 配置已保存。", "success")
             return redirect(url_for("emby_manage", tab="settings"))
+        if action == "update_danmu_auto_download_settings":
+            drama_cfg = config.setdefault("drama_calendar", {})
+            drama_cfg["danmu_auto_download"] = _danmu_auto_download_cfg_from_form(
+                drama_cfg.get("danmu_auto_download"),
+                drama_cfg.get("emby_gap_fill"),
+            )
+            config["drama_calendar"] = drama_cfg
+            save_config(config)
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "danmu_auto", "弹幕自动下载配置已保存")
+            ])
+            flash("弹幕自动下载配置已保存。", "success")
+            return redirect(url_for("emby_manage", tab="danmu"))
+        if action == "update_emby_subtitle_check_settings":
+            drama_cfg = config.setdefault("drama_calendar", {})
+            drama_cfg["emby_subtitle_check"] = _emby_subtitle_check_cfg_from_form(
+                drama_cfg.get("emby_subtitle_check"),
+            )
+            config["drama_calendar"] = drama_cfg
+            save_config(config)
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "subtitle_check", "电视剧字幕检查配置已保存")
+            ])
+            flash("电视剧字幕检查配置已保存。", "success")
+            return redirect(url_for("emby_manage", tab="subtitle"))
+        if action == "update_emby_gap_fill_settings":
+            drama_cfg = config.setdefault("drama_calendar", {})
+            drama_cfg["emby_gap_fill"] = _emby_gap_fill_cfg_from_form(drama_cfg.get("emby_gap_fill"))
+            config["drama_calendar"] = drama_cfg
+            save_config(config)
+            _ensure_emby_gap_fill_scheduler_started()
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "gap_fill", "查漏补缺配置已保存")
+            ])
+            flash("查漏补缺配置已保存。", "success")
+            return redirect(url_for("emby_manage", tab="gap_fill"))
+        if action == "update_emby_role_localization_settings":
+            drama_cfg = config.setdefault("drama_calendar", {})
+            drama_cfg["emby_role_localization"] = _emby_role_localization_cfg_from_form(
+                drama_cfg.get("emby_role_localization"),
+                drama_cfg.get("emby_gap_fill"),
+            )
+            config["drama_calendar"] = drama_cfg
+            save_config(config)
+            _ensure_emby_role_localization_auto_scheduler_started()
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "role_localization", "角色中文化配置已保存")
+            ])
+            flash("角色中文化配置已保存。", "success")
+            return redirect(url_for("emby_manage", tab="role_localization"))
         if action == "run_emby_gap_fill":
             _ensure_emby_gap_fill_scheduler_started()
             _start_emby_gap_fill_background_task(trigger="manual", preview_only=False)
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "gap_fill", "手动提交立即补缺")
+            ])
             flash("Emby 自动补缺任务已提交后台执行，请稍后查看状态区与日志。", "info")
-            return redirect(url_for("emby_manage", tab="settings"))
+            return redirect(url_for("emby_manage", tab="gap_fill"))
         if action == "list_emby_gap_fill":
             _ensure_emby_gap_fill_scheduler_started()
             _start_emby_gap_fill_background_task(trigger="manual_preview", preview_only=True)
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "gap_fill", "手动提交先查漏")
+            ])
             flash("Emby 查漏任务已提交后台执行，请稍后刷新页面查看缺失列表。", "info")
-            return redirect(url_for("emby_manage", tab="settings"))
+            return redirect(url_for("emby_manage", tab="gap_fill"))
         if action == "submit_emby_gap_item":
             series_id = (request.form.get("emby_series_id") or "").strip()
             title = (request.form.get("emby_title") or "").strip()
@@ -19381,6 +30029,9 @@ def emby_manage():
             if missing_episodes <= 0 and missing_episode_numbers:
                 missing_episodes = len(missing_episode_numbers)
             if not series_id or not title or season_num <= 0:
+                _append_emby_manage_log([
+                    _emby_manage_log_line("WARN", "gap_item", "单项补缺参数不足", title=title or "-", series_id=series_id or "-", season=season_num)
+                ])
                 flash("缺少提交参数（剧名/季/series_id）。", "danger")
             else:
                 _start_emby_gap_item_background_task(
@@ -19392,9 +30043,121 @@ def emby_manage():
                     year=year,
                     trigger="manual_emby_manage",
                 )
+                _append_emby_manage_log([
+                    _emby_manage_log_line("INFO", "gap_item", "手动提交单项补缺", title=title, series_id=series_id, season=f"S{season_num:02d}", missing=missing_episodes)
+                ])
                 flash(f"已提交后台补缺任务：{title} S{season_num:02d}，请稍后查看状态与日志。", "info")
-            return redirect(url_for("emby_manage", tab="settings"))
-        if action in ("scan_duplicates", "save_emby_delete_auth", "bulk_delete_emby_versions", "delete_emby_item", "delete_emby_alternate_sources"):
+            return redirect(url_for("emby_manage", tab="gap_fill"))
+        if action == "run_emby_role_localization":
+            if _form_has_emby_role_localization_settings(request.form):
+                drama_cfg = config.setdefault("drama_calendar", {})
+                drama_cfg["emby_role_localization"] = _emby_role_localization_cfg_from_form(
+                    drama_cfg.get("emby_role_localization"),
+                    drama_cfg.get("emby_gap_fill"),
+                )
+                config["drama_calendar"] = drama_cfg
+                save_config(config)
+                _ensure_emby_role_localization_auto_scheduler_started()
+            selected_role_library_ids = _parse_emby_library_ids(request.form.getlist("role_library_id"))
+            manual_mode = _normalize_emby_role_localization_mode(
+                request.form.get("role_localization_run_mode"),
+                default="incremental",
+            )
+            started = _start_emby_role_localization_background(
+                config,
+                selected_role_library_ids,
+                mode_override=manual_mode,
+            )
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO" if started else "WARN",
+                    "role_localization",
+                    "手动提交角色名中文化" if started else "角色名中文化已有任务运行",
+                    libraries=",".join(selected_role_library_ids) or "all",
+                    mode=manual_mode,
+                )
+            ])
+            if started:
+                mode_text = "全量模式" if manual_mode == "full" else "增量模式"
+                flash(f"Emby 角色名 AI 中文化任务已提交后台执行（{mode_text}），请稍后刷新查看状态。", "info")
+            else:
+                flash("当前已有角色名中文化任务正在运行。", "warning")
+            return redirect(url_for("emby_manage", tab="role_localization"))
+        if action == "run_emby_role_localization_failures":
+            failure_items = get_emby_role_localization_failure_items(limit=500)
+            candidate_items = [
+                {
+                    "Id": item.get("item_id"),
+                    "Name": item.get("title") or item.get("item_id"),
+                    "ProductionYear": item.get("year") or "",
+                    "Type": item.get("media_type") or "",
+                }
+                for item in failure_items
+                if str(item.get("item_id") or "").strip()
+            ]
+            if not candidate_items:
+                _append_emby_manage_log([
+                    _emby_manage_log_line("INFO", "role_localization", "失败列表为空，未提交重试")
+                ])
+                flash("角色中文化失败列表为空。", "info")
+                return redirect(url_for("emby_manage", tab="role_localization"))
+            started = _start_emby_role_localization_background(
+                config,
+                selected_library_ids=[],
+                candidate_items=candidate_items,
+                trigger="manual_failed_retry",
+                mode_override="full",
+            )
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO" if started else "WARN",
+                    "role_localization",
+                    "手动提交失败列表重试" if started else "失败列表重试已有任务运行",
+                    count=len(candidate_items),
+                    mode="full",
+                )
+            ])
+            if started:
+                flash(f"已提交 {len(candidate_items)} 个角色中文化失败条目重试，请稍后查看状态。", "info")
+            else:
+                flash("当前已有角色名中文化任务正在运行。", "warning")
+            return redirect(url_for("emby_manage", tab="role_localization"))
+        if action == "clear_emby_role_localization_failures":
+            cleared = _clear_emby_role_localization_failures()
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "role_localization", "已清空角色中文化失败列表", count=cleared)
+            ])
+            flash(f"已清空角色中文化失败列表（{cleared} 个）。", "success" if cleared else "info")
+            return redirect(url_for("emby_manage", tab="role_localization"))
+        if action == "stop_emby_role_localization":
+            stopped = _stop_emby_role_localization()
+            flash("已请求停止角色中文化任务。" if stopped else "当前没有正在运行的角色中文化任务。", "warning" if stopped else "info")
+            return redirect(url_for("emby_manage", tab="role_localization"))
+        if action == "run_emby_subtitle_check":
+            selected_library_ids = _parse_emby_library_ids(request.form.getlist("subtitle_library_id"))
+            started = _start_emby_subtitle_check_background(
+                config,
+                selected_library_ids=selected_library_ids,
+                trigger="manual",
+            )
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO" if started else "WARN",
+                    "subtitle_check",
+                    "手动提交电视剧字幕检查" if started else "电视剧字幕检查已有任务运行",
+                    libraries=",".join(selected_library_ids) or "all",
+                )
+            ])
+            if started:
+                flash("电视剧字幕检查任务已提交后台执行，请稍后刷新查看状态。", "info")
+            else:
+                flash("当前已有电视剧字幕检查任务正在运行。", "warning")
+            return redirect(url_for("emby_manage", tab="subtitle"))
+        if action == "stop_emby_subtitle_check":
+            stopped = _stop_emby_subtitle_check()
+            flash("已请求停止电视剧字幕检查任务。" if stopped else "当前没有正在运行的电视剧字幕检查任务。", "warning" if stopped else "info")
+            return redirect(url_for("emby_manage", tab="subtitle"))
+        if action in ("scan_duplicates", "stop_emby_scan", "save_emby_delete_auth", "bulk_delete_emby_versions", "delete_emby_item", "delete_emby_alternate_sources"):
             return _handle_emby_media_post(config, action)
     context = _build_emby_manage_context(config, scan_duplicates=scan_duplicates, active_tab=active_tab)
     context["active_tab"] = active_tab
@@ -19416,7 +30179,7 @@ def emby_scan_status():
     return jsonify({
         "found": bool(state.get("matches")),
         "status": status,
-        "done": status in ("success", "error"),
+        "done": status in ("success", "error", "stopped"),
         "message": state.get("message") or "",
         "error": state.get("error") or "",
         "scanned_count": int(state.get("scanned_count") or 0),
@@ -19427,6 +30190,26 @@ def emby_scan_status():
 
 
 def _handle_emby_media_post(config: dict, action: str):
+    if action == "stop_emby_scan":
+        selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id") or request.args.getlist("library_id"))
+        year_filter = _emby_duplicate_year_filter_from_form() if request.form else _emby_duplicate_year_filter_from_request_args()
+        organize_filter = _emby_organize_filter_from_form() if request.form else _emby_organize_filter_from_request_args()
+        active_tab = str(request.form.get("tab") or request.args.get("tab") or "duplicates").strip()
+        if active_tab not in ("duplicates", "organize"):
+            active_tab = "duplicates"
+        scan_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter, organize_filter if active_tab == "organize" else {})
+        stopped = _stop_emby_duplicate_scan(scan_key)
+        query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter if active_tab == "organize" else {})
+        if _wants_json_response():
+            return jsonify({
+                "success": True,
+                "stopped": stopped,
+                "message": "已请求停止扫描。" if stopped else "当前没有匹配的运行中扫描。",
+                "redirect_url": f"{url_for('emby_manage')}?{urlencode(query)}",
+            })
+        flash("已请求停止扫描。" if stopped else "当前没有匹配的运行中扫描。", "warning" if stopped else "info")
+        return redirect(f"{url_for('emby_manage')}?{urlencode(query)}")
+
     if action == "scan_duplicates":
         selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
         year_filter = _emby_duplicate_year_filter_from_form()
@@ -19439,6 +30222,15 @@ def _handle_emby_media_post(config: dict, action: str):
         redirect_url = f"{url_for('emby_manage')}?{urlencode(query)}"
         status_url = f"{url_for('emby_scan_status')}?{urlencode(query)}"
         message = "Emby 扫描已转入后台运行，切换页面不会中断。" if started else "当前已有 Emby 扫描正在后台运行，请稍后查看结果。"
+        _append_emby_manage_log([
+            _emby_manage_log_line(
+                "INFO" if started else "WARN",
+                "scan",
+                message,
+                tab=active_tab,
+                libraries=",".join(selected_library_ids or []) or "all",
+            )
+        ])
         if _wants_json_response():
             return jsonify({
                 "success": True,
@@ -19466,6 +30258,9 @@ def _handle_emby_media_post(config: dict, action: str):
         )
         access_token = str((binding or {}).get("access_token") or "").strip()
         if not binding or not access_token:
+            _append_emby_manage_log([
+                _emby_manage_log_line("WARN", "delete_auth", "Emby 删除认证失败", username=username or "-", err=err or "no_access_token")
+            ])
             flash(err or "Emby 登录失败，未获取到 AccessToken。", "danger")
         else:
             emby_cfg["delete_access_token"] = access_token
@@ -19474,6 +30269,9 @@ def _handle_emby_media_post(config: dict, action: str):
             drama_cfg["emby_gap_fill"] = emby_cfg
             config["drama_calendar"] = drama_cfg
             save_config(config)
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "delete_auth", "Emby 删除认证已保存", username=emby_cfg["delete_user_name"], user_id=emby_cfg["delete_user_id"])
+            ])
             flash(f"Emby 删除认证已保存：{emby_cfg['delete_user_name']}", "success")
         target_tab = str(request.form.get("tab") or "organize").strip()
         if target_tab not in ("duplicates", "organize"):
@@ -19487,10 +30285,29 @@ def _handle_emby_media_post(config: dict, action: str):
         _append_emby_gap_fill_log([
             f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 批量删除表单收到 count={len(version_payloads)}"
         ])
+        _append_emby_manage_log([
+            _emby_manage_log_line("INFO", "bulk_delete", "批量删除表单收到", count=len(version_payloads))
+        ])
         if not version_payloads:
+            _append_emby_manage_log([
+                _emby_manage_log_line("WARN", "bulk_delete", "未选择要删除的版本")
+            ])
             flash("请先勾选要删除的版本。", "warning")
             return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
-        success_count, errors = _emby_delete_selected_versions(config, version_payloads)
+        try:
+            success_count, errors = _emby_delete_selected_versions(config, version_payloads)
+        except Exception as exc:
+            error_response = _emby_media_delete_exception_response(
+                "bulk_delete",
+                exc,
+                count=len(version_payloads),
+            )
+            if error_response is not None:
+                return error_response
+            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+        _append_emby_manage_log([
+            _emby_manage_log_line("INFO" if success_count and not errors else "WARN", "bulk_delete", "批量删除完成", success=success_count, errors="；".join(errors[:3]) if errors else "")
+        ])
         if _wants_json_response():
             return jsonify({
                 "success": success_count > 0 and not errors,
@@ -19512,19 +30329,39 @@ def _handle_emby_media_post(config: dict, action: str):
         _append_emby_gap_fill_log([
             f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 单项删除表单收到 action=delete_emby_item item_id={item_id or '-'} name={item_name or '-'}"
         ])
-        ok, err = _delete_emby_version_via_emby(
-            config,
-            action="item",
-            item_id=item_id,
-        )
+        _append_emby_manage_log([
+            _emby_manage_log_line("INFO", "delete_item", "单项删除表单收到", item_id=item_id or "-", name=item_name or "-")
+        ])
+        try:
+            ok, err = _delete_emby_version_via_emby(
+                config,
+                action="item",
+                item_id=item_id,
+            )
+        except Exception as exc:
+            error_response = _emby_media_delete_exception_response(
+                "delete_item",
+                exc,
+                item_id=item_id or "-",
+                name=item_name or "-",
+            )
+            if error_response is not None:
+                return error_response
+            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
         if ok:
             msg = f"已处理删除：{item_name or item_id}。"
             if err:
                 msg += err
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "delete_item", "删除已处理", item_id=item_id or "-", name=item_name or "-", note=err or "")
+            ])
             if _wants_json_response():
                 return jsonify({"success": True, "message": msg, "item_id": item_id})
             flash(msg, "success")
         else:
+            _append_emby_manage_log([
+                _emby_manage_log_line("WARN", "delete_item", "删除失败", item_id=item_id or "-", err=err or "unknown")
+            ])
             if _wants_json_response():
                 return jsonify({"success": False, "message": err or "删除失败", "item_id": item_id}), 400
             flash(f"删除失败：{err}", "danger")
@@ -19539,20 +30376,41 @@ def _handle_emby_media_post(config: dict, action: str):
         _append_emby_gap_fill_log([
             f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 单项删除表单收到 action=delete_emby_alternate_sources item_id={item_id or '-'} source_id={source_id or '-'} name={item_name or '-'}"
         ])
-        ok, err = _delete_emby_version_via_emby(
-            config,
-            action="alternate",
-            item_id=item_id,
-            source_id=source_id,
-        )
+        _append_emby_manage_log([
+            _emby_manage_log_line("INFO", "delete_alternate", "拆分版本删除表单收到", item_id=item_id or "-", source_id=source_id or "-", name=item_name or "-")
+        ])
+        try:
+            ok, err = _delete_emby_version_via_emby(
+                config,
+                action="alternate",
+                item_id=item_id,
+                source_id=source_id,
+            )
+        except Exception as exc:
+            error_response = _emby_media_delete_exception_response(
+                "delete_alternate",
+                exc,
+                item_id=item_id or "-",
+                source_id=source_id or "-",
+                name=item_name or "-",
+            )
+            if error_response is not None:
+                return error_response
+            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
         if ok:
             msg = f"已处理删除：{item_name or source_id or item_id}。"
             if err:
                 msg += err
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO", "delete_alternate", "拆分版本删除已处理", item_id=item_id or "-", source_id=source_id or "-", name=item_name or "-", note=err or "")
+            ])
             if _wants_json_response():
                 return jsonify({"success": True, "message": msg, "item_id": item_id, "source_id": source_id})
             flash(msg, "success")
         else:
+            _append_emby_manage_log([
+                _emby_manage_log_line("WARN", "delete_alternate", "删除拆分版本失败", item_id=item_id or "-", source_id=source_id or "-", err=err or "unknown")
+            ])
             if _wants_json_response():
                 return jsonify({"success": False, "message": err or "删除失败", "item_id": item_id, "source_id": source_id}), 400
             flash(f"删除拆分版本失败：{err}", "danger")
@@ -19617,7 +30475,7 @@ def self_service_request():
         target_display=", ".join([str(t) for t in (runtime.get("effective_targets") or [])]) if runtime.get("effective_targets") else "未配置",
         max_results=runtime.get("max_results"),
         has_cookie=bool(runtime.get("hdhive_cookie")),
-        has_open_api_key=bool(runtime.get("hdhive_api_key")),
+        has_open_api_key=_runtime_hdhive_open_api_ready(runtime),
         use_open_api=runtime.get("use_open_api"),
         resource_provider=runtime.get("resource_provider"),
         pansou_enabled=bool(runtime.get("pansou_enabled")),
@@ -19670,7 +30528,16 @@ def self_service_transfer():
 
     config = load_config()
     open_api_key = (config.get("hdhive_open_api_key") or "").strip()
+    open_api_access_token, open_api_refresh_token = _get_hdhive_open_api_tokens(config)
+    open_api_relay = _hdhive_open_api_relay_client_config(config)
+    open_api_relay_ready = bool(open_api_relay.get("ready"))
+    open_api_direct_ready = bool(open_api_key and (open_api_access_token or open_api_refresh_token))
+    symedia_bridge = _symedia_bridge_client_config(config)
+    symedia_bridge_ready = bool(symedia_bridge.get("ready"))
+    self_service_open_api_enabled = _parse_config_bool(config.get("self_service_use_open_api"), default=False)
+    hdhive_cookie = (config.get("hdhive_cookie") or "").strip()
     base_url = (config.get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+    unlock_threshold = int(config.get("hdhive_auto_unlock_points_threshold", 0) or 0)
     local_open_api_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
         config.get("self_service_open_api_rate_limit_per_minute"),
         default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
@@ -19682,6 +30549,23 @@ def self_service_transfer():
     )
     storage_label = _storage_mode_label(storage_mode)
     title = str(interactive_meta.get("title") or selected.get("title") or "").strip()
+
+    def _manual_transfer_log_context(source_detail: str = "") -> dict:
+        selected_title = str(selected.get("title") or title or "").strip()
+        return {
+            "title": selected_title,
+            "content": str(selected_title or slug or requested_full_url or "").strip(),
+            "source": "self_service_manual",
+            "source_label": "自助观影手动转存",
+            "source_detail": source_detail or str(interactive_meta.get("source_label") or "").strip(),
+            "request_id": rid,
+            "cloud": "115",
+            "extra": {
+                "slug": slug,
+                "storage_mode": storage_mode,
+                "provider": interactive_meta.get("provider") or "",
+            },
+        }
 
     if interactive_meta.get("manual_transfer_supported") is False:
         return jsonify({"success": False, "message": "当前配置不支持手动转存。"}), 400
@@ -19695,48 +30579,265 @@ def self_service_transfer():
     full_url = ""
     transfer_payload = _build_115_transfer_payload(config)
     should_attempt_unlock = True
+    skip_symedia_candidate_retry = False
+    skip_symedia_bridge_retry = False
+    resolution_retry_requested = False
+    subscription_resolver_resolved = False
 
     existing_full_url = _build_hdhive_full_url(selected) if isinstance(selected, dict) else ""
+    hdhive_candidate_url = str(selected.get("hdhive_url") or "").strip() if isinstance(selected, dict) else ""
+    if not slug:
+        slug = _normalize_hdhive_test_slug(hdhive_candidate_url or existing_full_url or requested_full_url)
 
-    if existing_full_url:
-        full_url = existing_full_url
+    def _selected_hdhive_resource_url() -> str:
+        candidates = [
+            hdhive_candidate_url,
+            existing_full_url,
+            requested_full_url,
+        ]
+        if slug:
+            candidates.append(f"{base_url.rstrip('/')}/resource/115/{slug}")
+        for candidate in candidates:
+            text = str(candidate or "").strip()
+            if text and _is_hdhive_resource_url(text):
+                return text
+        return ""
+
+    def _resolve_selected_with_cookie() -> tuple[str, str]:
+        target_slug = slug or _normalize_hdhive_test_slug(hdhive_candidate_url or existing_full_url)
+        if not target_slug:
+            return "", "该资源没有影巢 slug，不能通过 Cookie 解析"
+        if not hdhive_cookie:
+            return "", "未配置 HDHive Cookie，无法通过 Cookie 解析"
+        try:
+            import telegram_monitor as tg_monitor
+            tg_config = tg_monitor.load_config()
+            if not isinstance(tg_config, dict):
+                tg_config = {}
+            tg_config["hdhive_cookie"] = hdhive_cookie
+            tg_config["hdhive_base_url"] = base_url
+            tg_config["hdhive_auto_unlock_points_threshold"] = unlock_threshold
+            # Manual self-service HDHive imports should use the same local
+            # Cookie resolver as Telegram subscription conversion, without
+            # detouring through OpenAPI relay or Symedia bridge unlock.
+            tg_config["hdhive_open_api_key"] = ""
+            tg_config["hdhive_open_api_access_token"] = ""
+            tg_config["hdhive_open_api_refresh_token"] = ""
+            tg_config["hdhive_open_api_direct_unlock"] = False
+            tg_config["hdhive_open_api_relay_enabled"] = False
+            tg_config["hdhive_open_api_relay_base_url"] = ""
+            tg_config["hdhive_open_api_relay_token"] = ""
+            tg_config["hdhive_symedia_bridge_enabled"] = False
+            tg_config["hdhive_symedia_bridge_relay_enabled"] = False
+            tg_config["hdhive_symedia_bridge_relay_base_url"] = ""
+            tg_config["hdhive_symedia_bridge_relay_token"] = ""
+            tg_monitor.current_config = tg_config
+            target_url = _selected_hdhive_resource_url() or f"{base_url.rstrip('/')}/resource/115/{target_slug}"
+            episode_hint = " ".join(
+                part
+                for part in (
+                    selected.get("title") if isinstance(selected, dict) else "",
+                    title,
+                    str(interactive_meta.get("season_label") or ""),
+                )
+                if str(part or "").strip()
+            )
+            resolved_url, resolved_note = tg_monitor._resolve_hdhive_115_url_with_note_sync(
+                target_url,
+                episode_hint_text=episode_hint,
+            )
+            return str(resolved_url or "").strip(), str(resolved_note or "").strip()
+        except Exception as e:
+            return "", f"Cookie 解析异常: {type(e).__name__}: {e}"
+
+    def _try_subscription_resolver_transfer(source_detail: str) -> bool:
+        nonlocal full_url, resolved, transfer_ok, note, should_attempt_unlock, subscription_resolver_resolved
+        cookie_full_url, cookie_note = _resolve_selected_with_cookie()
+        if not cookie_full_url:
+            if cookie_note:
+                note = f"{note}；订阅解析失败（{cookie_note}）" if note else f"订阅解析失败（{cookie_note}）"
+            return False
+        full_url = cookie_full_url
         resolved = True
+        subscription_resolver_resolved = True
         if not _match_storage_mode(full_url, storage_mode):
             note = f"解析结果不是所选网盘（当前要求 {storage_label}）"
+            should_attempt_unlock = False
+            return False
+        transfer_ok, transfer_note = _try_115_share_transfer(
+            full_url,
+            transfer_payload,
+            log_context=_manual_transfer_log_context(source_detail),
+        )
+        note = "转存成功" if transfer_note == "transfer_ok" else (transfer_note or cookie_note)
+        if note == "not_115_url":
+            note = "当前仅支持转存到 115"
+        elif note == "missing_115_config":
+            note = "缺少 115 Cookie 或目标目录配置"
+        elif note == "client_missing":
+            note = "115 转存组件不可用"
+        should_attempt_unlock = False
+        return bool(transfer_ok)
+
+    def _prefer_subscription_resolver_after_symedia_miss() -> bool:
+        return bool(
+            hdhive_cookie
+            and not (open_api_relay_ready or open_api_direct_ready)
+            and not bool(symedia_bridge.get("relay_ready"))
+        )
+
+    if _selected_hdhive_resource_url():
+        if _try_subscription_resolver_transfer("订阅解析链接"):
+            should_attempt_unlock = False
+        elif subscription_resolver_resolved:
+            should_attempt_unlock = False
+            skip_symedia_candidate_retry = True
+            skip_symedia_bridge_retry = True
         else:
-            transfer_ok, transfer_note = _try_115_share_transfer(full_url, transfer_payload)
+            resolution_retry_requested = True
+            if full_url:
+                skip_symedia_candidate_retry = True
+
+    if (not transfer_ok) and existing_full_url and not subscription_resolver_resolved:
+        full_url = existing_full_url
+        resolved = True
+        selected_hdhive_resource_transferable = bool(
+            _is_hdhive_resource_url(full_url)
+            and _storage_guess_matches_mode(
+                _symedia_bridge_storage_from_url(full_url) or _resource_guess_storage_mode(selected),
+                storage_mode,
+            )
+        )
+        if not _match_storage_mode(full_url, storage_mode) and not selected_hdhive_resource_transferable:
+            note = f"解析结果不是所选网盘（当前要求 {storage_label}）"
+        else:
+            transfer_ok, transfer_note = _try_115_share_transfer(
+                full_url,
+                transfer_payload,
+                log_context=_manual_transfer_log_context("候选资源已有链接"),
+            )
             if transfer_note == "transfer_ok":
                 note = "转存成功"
                 should_attempt_unlock = False
+            elif _is_hdhive_resource_url(full_url) and _hdhive_transfer_note_allows_resolution_retry(transfer_note):
+                note = transfer_note or ""
+                resolution_retry_requested = True
+                skip_symedia_candidate_retry = True
+                skip_symedia_bridge_retry = bool(open_api_relay_ready or open_api_direct_ready)
+                if _prefer_subscription_resolver_after_symedia_miss():
+                    skip_symedia_bridge_retry = True
+                    _try_subscription_resolver_transfer("订阅解析链接")
             else:
                 note = transfer_note or ""
                 # Transfer-side failures are usually not fixed by calling unlock repeatedly.
                 should_attempt_unlock = False
             if note == "not_115_url":
-                note = "当前仅支持转存到 115"
-                should_attempt_unlock = False
+                if _is_hdhive_resource_url(full_url):
+                    note = "影巢资源链接尚未解析为 115 分享链接，继续尝试解析"
+                else:
+                    note = "当前仅支持转存到 115"
+                    should_attempt_unlock = False
             elif note == "missing_115_config":
                 note = "缺少 115 Cookie 或目标目录配置"
             elif note == "client_missing":
                 note = "115 转存组件不可用"
 
     unlock_resp = None
+    if (not transfer_ok) and should_attempt_unlock and symedia_bridge_ready and slug and not skip_symedia_candidate_retry:
+        bridge_url = hdhive_candidate_url if _is_hdhive_resource_url(hdhive_candidate_url) else f"{base_url.rstrip('/')}/resource/115/{slug}"
+        bridge_storage = _symedia_bridge_storage_from_url(bridge_url) or "115"
+        if _storage_guess_matches_mode(bridge_storage, storage_mode):
+            full_url = bridge_url
+            resolved = True
+            transfer_ok, transfer_note = _try_115_share_transfer(
+                bridge_url,
+                transfer_payload,
+                log_context=_manual_transfer_log_context("Symedia 桥接候选"),
+            )
+            note = "转存成功" if transfer_note == "transfer_ok" else (transfer_note or note)
+            if transfer_ok:
+                should_attempt_unlock = False
+            elif _is_hdhive_resource_url(bridge_url) and _hdhive_transfer_note_allows_resolution_retry(transfer_note):
+                should_attempt_unlock = True
+                resolution_retry_requested = True
+                skip_symedia_bridge_retry = bool(open_api_relay_ready or open_api_direct_ready)
+                if _prefer_subscription_resolver_after_symedia_miss():
+                    skip_symedia_bridge_retry = True
+                    _try_subscription_resolver_transfer("订阅解析链接")
+            elif not open_api_direct_ready and not open_api_relay_ready and not symedia_bridge_ready:
+                should_attempt_unlock = False
+        elif not open_api_direct_ready and not open_api_relay_ready and not symedia_bridge_ready:
+            full_url = bridge_url
+            resolved = True
+            note = f"解析结果不是所选网盘（当前要求 {storage_label}）"
+            should_attempt_unlock = False
+
     if (not transfer_ok) and should_attempt_unlock:
         if not slug:
             note = note or "该资源没有影巢 slug，不能调用 HDHive 解锁"
             should_attempt_unlock = False
-        elif not open_api_key:
-            note = note or "未配置 HDHive Open API Key，无法手动解锁转存"
+        elif not self_service_open_api_enabled and not (open_api_direct_ready or open_api_relay_ready):
+            cookie_full_url, cookie_note = _resolve_selected_with_cookie()
+            if cookie_full_url:
+                full_url = cookie_full_url
+                resolved = True
+                if not _match_storage_mode(full_url, storage_mode):
+                    note = f"解析结果不是所选网盘（当前要求 {storage_label}）"
+                else:
+                    transfer_ok, transfer_note = _try_115_share_transfer(
+                        full_url,
+                        transfer_payload,
+                        log_context=_manual_transfer_log_context("Cookie 解析链接"),
+                    )
+                    note = "转存成功" if transfer_note == "transfer_ok" else (transfer_note or cookie_note)
+                    if note == "not_115_url":
+                        note = "当前仅支持转存到 115"
+                    elif note == "missing_115_config":
+                        note = "缺少 115 Cookie 或目标目录配置"
+                    elif note == "client_missing":
+                        note = "115 转存组件不可用"
+            else:
+                note = note or cookie_note or "自助观影 Open API 已关闭，无法手动解锁转存"
+            should_attempt_unlock = False
+        elif not open_api_direct_ready and not open_api_relay_ready and not symedia_bridge_ready:
+            if resolution_retry_requested:
+                note = "Symedia 桥接未提供 115 分享链接解析接口，且未配置可用的 HDHive OpenAPI 中转/OAuth"
+            else:
+                note = note or "未配置 Symedia 授权网关、HDHive OpenAPI 中转或 OAuth，无法手动解锁转存"
             should_attempt_unlock = False
 
     if (not transfer_ok) and should_attempt_unlock:
         try:
-            unlock_resp = _hdhive_open_api_unlock(
-                base_url,
-                open_api_key,
-                slug,
-                local_rate_limit_per_minute=local_open_api_rate_limit,
-            )
+            if open_api_relay_ready:
+                unlock_resp = _hdhive_open_api_relay_unlock(
+                    open_api_relay.get("base_url") or "",
+                    open_api_relay.get("token") or "",
+                    slug,
+                )
+            elif open_api_direct_ready:
+                unlock_resp = _hdhive_open_api_unlock(
+                    base_url,
+                    open_api_key,
+                    slug,
+                    local_rate_limit_per_minute=local_open_api_rate_limit,
+                    access_token=open_api_access_token,
+                    refresh_token=open_api_refresh_token,
+                )
+            elif symedia_bridge_ready and not skip_symedia_bridge_retry:
+                bridge_unlock_url = (
+                    hdhive_candidate_url
+                    if _is_hdhive_resource_url(hdhive_candidate_url)
+                    else (existing_full_url if _is_hdhive_resource_url(existing_full_url) else f"{base_url.rstrip('/')}/resource/115/{slug}")
+                )
+                unlock_resp = _symedia_bridge_resolve_115_share_response(
+                    bridge_unlock_url,
+                    transfer_payload,
+                )
+            else:
+                if resolution_retry_requested:
+                    unlock_resp = {"success": False, "code": "HDHIVE_RESOLVE_FAILED", "message": note or "订阅解析未返回可转存链接，且未配置可用的 HDHive OpenAPI 中转/OAuth"}
+                else:
+                    unlock_resp = {"success": False, "code": "OPENAPI_NOT_CONFIGURED", "message": "未配置 HDHive OpenAPI 中转或 OAuth Token"}
         except Exception as e:
             unlock_resp = {"success": False, "message": f"{type(e).__name__}: {e}"}
 
@@ -19758,7 +30859,11 @@ def self_service_transfer():
             elif not full_url:
                 note = "已解锁但未返回可转存链接"
             else:
-                transfer_ok, transfer_note = _try_115_share_transfer(full_url, transfer_payload)
+                transfer_ok, transfer_note = _try_115_share_transfer(
+                    full_url,
+                    transfer_payload,
+                    log_context=_manual_transfer_log_context("OpenAPI 解锁链接"),
+                )
                 if transfer_note == "transfer_ok":
                     note = "转存成功"
                 else:
@@ -19793,13 +30898,13 @@ def self_service_transfer():
     ], max_lines=10, max_line_len=220)
 
     now = time.time()
+    selected_match_url = existing_full_url or requested_full_url
     for item in copied_resources:
         item_slug = str(item.get("slug") or "").strip()
         item_full_url = _build_hdhive_full_url(item)
-        if slug:
-            if item_slug != slug:
-                continue
-        elif item_full_url != requested_full_url:
+        matches_slug = bool(slug and item_slug == slug)
+        matches_url = bool(selected_match_url and item_full_url == selected_match_url)
+        if not (matches_slug or matches_url):
             continue
         item["last_action_status"] = action_status
         item["last_action_note"] = note
@@ -19976,7 +31081,7 @@ def self_service_public():
         emby_binding_label=emby_binding_label,
         max_results=runtime.get("max_results"),
         has_cookie=bool(runtime.get("hdhive_cookie")),
-        has_open_api_key=bool(runtime.get("hdhive_api_key")),
+        has_open_api_key=_runtime_hdhive_open_api_ready(runtime),
         use_open_api=runtime.get("use_open_api"),
         resource_provider=runtime.get("resource_provider"),
         pansou_enabled=bool(runtime.get("pansou_enabled")),
@@ -19988,6 +31093,125 @@ def self_service_public():
         public_recent_results=public_recent_results,
     )
 
+
+@app.route('/api/danmu_webhook', methods=['POST'])
+@app.route('/api/danmu_webhook/<source>', methods=['POST'])
+def api_danmu_webhook(source: str = "emby"):
+    config = load_config()
+    drama_cfg = config.get("drama_calendar") if isinstance(config.get("drama_calendar"), dict) else {}
+    emby_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
+    danmu_cfg = _normalize_danmu_auto_download_config(
+        (drama_cfg or {}).get("danmu_auto_download"),
+        (drama_cfg or {}).get("emby_gap_fill"),
+    )
+
+    if not bool(danmu_cfg.get("danmu_api_enabled")):
+        return jsonify({"success": False, "message": "弹幕 API 自动触发未启用"}), 403
+
+    expected_key = str(danmu_cfg.get("danmu_webhook_api_key") or "").strip()
+    if not expected_key:
+        return jsonify({"success": False, "message": "未配置 Webhook 鉴权 Key"}), 400
+
+    provided_key = (
+        (request.args.get("api_key") or "").strip()
+        or (request.headers.get("X-Danmu-Webhook-Key") or "").strip()
+        or (request.headers.get("X-Webhook-Api-Key") or "").strip()
+    )
+    if not provided_key or not secrets.compare_digest(provided_key, expected_key):
+        return jsonify({"success": False, "message": "Webhook API Key 无效"}), 401
+
+    payload, payload_err = _parse_webhook_payload(request)
+    if payload_err:
+        _append_emby_manage_log([
+            _emby_manage_log_line("WARN", "danmu_auto", "Webhook 请求体解析失败", err=payload_err)
+        ])
+        return jsonify({"success": False, "message": payload_err}), 400
+
+    source_norm = str(source or "").strip().lower()
+    if source_norm not in ("emby", "jellyfin", "auto"):
+        source_norm = "auto"
+    if source_norm == "auto":
+        if "NotificationType" in payload or "ItemType" in payload:
+            source_norm = "jellyfin"
+        else:
+            source_norm = "emby"
+
+    media_info = _extract_danmu_media_info_from_webhook(payload, source_norm)
+    event_name = str(media_info.get("event_name") or "").strip()
+    trigger_kind = _classify_danmu_trigger_kind(event_name, danmu_cfg)
+    if not trigger_kind:
+        _append_emby_manage_log([
+            _emby_manage_log_line(
+                "INFO",
+                "danmu_auto",
+                "Webhook 事件未命中触发规则，已忽略",
+                event=event_name or "-",
+                source=source_norm,
+            )
+        ])
+        return jsonify({
+            "success": True,
+            "status": "ignored",
+            "message": "事件未命中触发规则",
+            "event": event_name,
+        }), 202
+
+    if source_norm == "emby" and str(media_info.get("item_id") or "").strip():
+        media_info, enrich_err = _enrich_danmu_media_info_with_emby_detail(emby_cfg, media_info)
+        if enrich_err:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN",
+                    "danmu_auto",
+                    "读取 Emby 条目详情失败，继续使用 webhook 原始字段",
+                    err=enrich_err,
+                    item_id=media_info.get("item_id") or "-",
+                )
+            ])
+
+    result = _trigger_danmu_auto_download(danmu_cfg, emby_cfg, media_info, trigger_kind)
+    result_message = str(result.get("message") or "").strip()
+    level = "INFO" if result.get("ok") else ("WARN" if result.get("status") == "ignored" else "ERROR")
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            level,
+            "danmu_auto",
+            result_message or "弹幕自动下载触发完成",
+            event=event_name or "-",
+            source=source_norm,
+            type=media_info.get("media_type") or "-",
+            title=media_info.get("title") or "-",
+            season=(f"S{int(media_info.get('season_number')):02d}" if _coerce_season_int(media_info.get("season_number")) else ""),
+            trigger=trigger_kind,
+            note="; ".join([
+                str(item.get("task_id") or "").strip() or str(item.get("message") or "").strip()
+                for item in (result.get("tasks") or [])[:3]
+                if isinstance(item, dict)
+            ]),
+            err="; ".join([str(v) for v in (result.get("errors") or [])[:2]]),
+        )
+    ])
+
+    status_code = 200 if result.get("ok") else 500
+    if result.get("status") in ("ignored", "skipped"):
+        status_code = 202
+    return jsonify({
+        "success": bool(result.get("ok")),
+        "status": result.get("status") or ("ok" if result.get("ok") else "error"),
+        "message": result_message or "",
+        "event": event_name,
+        "trigger": trigger_kind,
+        "media": {
+            "type": media_info.get("media_type") or "",
+            "title": media_info.get("title") or "",
+            "tmdb_id": media_info.get("tmdb_id") or "",
+            "season": media_info.get("season_number"),
+            "episode": media_info.get("episode_number"),
+        },
+        "tasks": result.get("tasks") or [],
+        "errors": result.get("errors") or [],
+    }), status_code
+
 @app.route('/api/download', methods=['POST'])
 @login_required
 async def api_download():
@@ -19998,7 +31222,7 @@ async def api_download():
     if quality_mode not in ('super_fast_720p', 'fast_compatible', 'balanced_hd', 'ultra_quality'):
         quality_mode = 'balanced_hd'
     cookie_file = request.files.get('cookie_file')
-    
+
     if not url or not output_dir:
         return jsonify({"error": "Missing parameters"}), 400
 
@@ -20014,14 +31238,14 @@ async def api_download():
         os.remove(write_test)
     except Exception as e:
         return jsonify({"error": f"保存目录不可写: {e}"}), 400
-        
+
     # Save cookie file if provided
     cookie_path = None
     if cookie_file:
         os.makedirs('temp_cookies', exist_ok=True)
         cookie_path = os.path.join('temp_cookies', f"cookie_{uuid.uuid4()}.txt")
         cookie_file.save(cookie_path)
-    
+
     config = load_config()
     downloader_cfg = config.setdefault('downloader', {})
     if downloader_cfg.get('default_path') != output_dir:
@@ -20032,9 +31256,19 @@ async def api_download():
 
     downloader_proxy_url = _build_proxy_url_from_config(config, "downloader")
 
-    # Run download in background
-    asyncio.create_task(downloader.download_task(url, output_dir, cookie_path, browser, downloader_proxy_url))
-    
+    async def _download_and_cleanup_cookie():
+        try:
+            await downloader.download_task(url, output_dir, cookie_path, browser, downloader_proxy_url)
+        finally:
+            if cookie_path and os.path.exists(cookie_path):
+                try:
+                    os.remove(cookie_path)
+                except Exception:
+                    pass
+
+    # Run download in background and remove any uploaded cookie file afterwards.
+    asyncio.create_task(_download_and_cleanup_cookie())
+
     return jsonify({"success": True})
 
 
@@ -20123,6 +31357,45 @@ def submit_resource_request():
 
 # 所有相关 API 端点已移除
 
+def _merge_hdhive_test_payload_config(config_obj: dict, payload: Optional[dict]) -> dict:
+    merged = dict(config_obj or {})
+    if not isinstance(payload, dict):
+        return merged
+
+    bool_fields = (
+        "hdhive_symedia_bridge_enabled",
+        "hdhive_symedia_bridge_relay_enabled",
+    )
+    text_fields = (
+        "hdhive_base_url",
+        "hdhive_symedia_bridge_relay_base_url",
+        "hdhive_symedia_bridge_base_url",
+        "hdhive_symedia_bridge_username",
+        "hdhive_symedia_bridge_cloud_type",
+        "hdhive_symedia_bridge_transfer_mode",
+        "hdhive_symedia_bridge_share_resolve_path",
+        "hdhive_symedia_bridge_115_parent_id",
+        "hdhive_symedia_bridge_115_parent_name",
+    )
+    secret_fields = (
+        "hdhive_cookie",
+        "hdhive_symedia_bridge_relay_token",
+        "hdhive_symedia_bridge_password",
+    )
+    for field in bool_fields:
+        if field in payload:
+            merged[field] = _parse_config_bool(payload.get(field), default=False)
+    for field in text_fields:
+        if field in payload:
+            merged[field] = str(payload.get(field) or "").strip()
+    for field in secret_fields:
+        if field in payload:
+            value = str(payload.get(field) or "").strip()
+            if value:
+                merged[field] = value
+    return merged
+
+
 # --- API Routes ---
 @app.route('/api/browse_dir', methods=['POST'])
 @login_required
@@ -20176,16 +31449,22 @@ def api_browse_dir():
 @login_required
 def api_hdhive_test_cookie():
     config = load_config()
-    base_url = (config.get('hdhive_base_url') or 'https://hdhive.com').strip()
-    api_key = (config.get('hdhive_open_api_key') or '').strip()
-    mode = ""
+    payload = {}
     try:
         payload = request.get_json(silent=True) or {}
-        mode = str(payload.get("mode") or "").strip().lower()
     except Exception:
-        mode = ""
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    config = _merge_hdhive_test_payload_config(config, payload)
+    base_url = (config.get('hdhive_base_url') or 'https://hdhive.com').strip()
+    api_key = (config.get('hdhive_open_api_key') or '').strip()
+    relay_cfg = _hdhive_open_api_relay_client_config(config)
+    symedia_bridge_cfg = _symedia_bridge_client_config(config)
+    mode = ""
+    mode = str(payload.get("mode") or "").strip().lower()
 
-    if mode not in ("cookie", "api", "auto", ""):
+    if mode not in ("cookie", "api", "auto", "bridge", ""):
         mode = ""
 
     monitor_cfg = config.get("hdhive_cookie_monitor") if isinstance(config, dict) else {}
@@ -20203,8 +31482,28 @@ def api_hdhive_test_cookie():
             last_message=message,
         )
 
-    if mode in ("", "auto", "api") and api_key:
-        ping = _hdhive_open_api_ping(base_url, api_key)
+    if mode in ("", "auto", "api", "bridge") and symedia_bridge_cfg.get("ready"):
+        bridge_test = _test_hdhive_symedia_bridge_api(config)
+        if bridge_test.get("success") is True:
+            _update_monitor_state(True, bridge_test.get("message") or "Symedia 桥接可用")
+            return jsonify(bridge_test)
+        msg = bridge_test.get("message") or "Symedia 桥接不可用"
+        _update_monitor_state(False, msg, bridge_test.get("status") or "invalid")
+        return jsonify(bridge_test)
+
+    if mode == "bridge":
+        bridge_test = _test_hdhive_symedia_bridge_api(config)
+        msg = bridge_test.get("message") or "Symedia 桥接不可用"
+        _update_monitor_state(False, msg, bridge_test.get("status") or "missing")
+        return jsonify(bridge_test)
+
+    if mode in ("", "auto", "api") and (relay_cfg.get("ready") or api_key):
+        use_relay = bool(relay_cfg.get("ready"))
+        ping = (
+            _hdhive_open_api_relay_status(relay_cfg.get("base_url") or "", relay_cfg.get("token") or "")
+            if use_relay else
+            _hdhive_open_api_ping(base_url, api_key)
+        )
         if isinstance(ping, dict) and ping.get("success") is True:
             details = []
             data = ping.get("data") if isinstance(ping.get("data"), dict) else {}
@@ -20213,9 +31512,13 @@ def api_hdhive_test_cookie():
                     details.append(f"api_key_id={data.get('api_key_id')}")
                 if data.get("name"):
                     details.append(f"name={data.get('name')}")
-            _update_monitor_state(True, "Open API Key 有效")
-            return jsonify({"success": True, "message": "Open API Key 有效", "details": details})
-        msg = (ping.get("message") if isinstance(ping, dict) else None) or "Open API Key 无效"
+            relay_info = ping.get("relay") if isinstance(ping.get("relay"), dict) else {}
+            if relay_info.get("label"):
+                details.append(f"relay={relay_info.get('label')}")
+            message = "Open API 中转可用" if use_relay else "Open API 应用 Secret 有效"
+            _update_monitor_state(True, message)
+            return jsonify({"success": True, "message": message, "details": details})
+        msg = (ping.get("message") if isinstance(ping, dict) else None) or ("Open API 中转不可用" if use_relay else "Open API 应用 Secret 无效")
         code = (ping.get("code") if isinstance(ping, dict) else None) or ""
         detail = f"code={code}" if code else "code=unknown"
         api_status = "site_error" if str(code) in ("NETWORK_ERROR", "429") or str(code).startswith("5") else "invalid"
@@ -20269,23 +31572,43 @@ def api_hdhive_checkin():
 def api_hdhive_login_refresh():
     config = load_config()
     auth_cfg = _get_hdhive_auth_config(config)
-    if not (auth_cfg.get("username") and auth_cfg.get("password")):
+    payload = request.get_json(silent=True) or {}
+    payload_username = str(payload.get("username") or "").strip() if isinstance(payload, dict) else ""
+    payload_password = str(payload.get("password") or "") if isinstance(payload, dict) else ""
+    payload_base_url = str(payload.get("base_url") or "").strip() if isinstance(payload, dict) else ""
+    username = payload_username or auth_cfg.get("username") or ""
+    password = payload_password or auth_cfg.get("password") or ""
+    if not (username and password):
         return jsonify({
             "success": False,
             "status": "missing",
             "message": "未配置 HDHive 账号或密码",
         }), 400
 
-    base_url = (config.get('hdhive_base_url') or 'https://hdhive.com').strip()
+    base_url = (payload_base_url or config.get('hdhive_base_url') or 'https://hdhive.com').strip().rstrip('/')
     result = _hdhive_login_with_credentials(
         base_url,
-        auth_cfg.get("username") or "",
-        auth_cfg.get("password") or "",
+        username,
+        password,
         config=config,
     )
     if isinstance(result, dict) and result.get("success") is True:
+        should_save_config = False
+        if payload_base_url:
+            config['hdhive_base_url'] = base_url
+            should_save_config = True
+        if payload_username or payload_password:
+            existing_hdhive_auth = config.get('hdhive_auth') if isinstance(config.get('hdhive_auth'), dict) else {}
+            config['hdhive_auth'] = {
+                "auto_login": bool((existing_hdhive_auth or {}).get("auto_login", False)),
+                "username": payload_username or str((existing_hdhive_auth or {}).get("username") or ""),
+                "password": payload_password or str((existing_hdhive_auth or {}).get("password") or ""),
+            }
+            should_save_config = True
         try:
-            _persist_hdhive_refreshed_cookie(config, result)
+            cookie_saved = _persist_hdhive_refreshed_cookie(config, result)
+            if should_save_config and not cookie_saved:
+                save_config(config)
         except Exception as e:
             result["message"] = f"{result.get('message') or '登录成功'}；写入配置失败: {e}"
         _set_hdhive_cookie_monitor_state(
@@ -20333,14 +31656,14 @@ def api_hdhive_points():
 async def web_login():
     config = load_config()
     web_auth = config.get('web_auth', {})
-    
+
     # If no password is set, allow setting it
     if not web_auth.get('password_hash'):
         if request.method == 'POST':
             username = request.form.get('username')
             password = request.form.get('password')
             # Use 'admin' as default username for initial setup if not configured
-            expected_username = web_auth.get('username', 'admin') 
+            expected_username = web_auth.get('username', 'admin')
             if username == expected_username and password:
                 web_auth['password_hash'] = generate_password_hash(password)
                 web_auth['username'] = expected_username # Ensure username is saved
@@ -20356,14 +31679,14 @@ async def web_login():
     if request.method == 'POST':
         username = request.form.get('username')
         password = request.form.get('password')
-        
+
         if username == web_auth.get('username') and check_password_hash(web_auth['password_hash'], password):
             session['logged_in'] = True
             flash('登录成功！', 'success')
             return redirect(url_for('index'))
         else:
             flash('用户名或密码错误。', 'error')
-    
+
     return render_template('web_login.html', username=web_auth.get('username', 'admin'))
 
 @app.route('/web_logout')
@@ -20396,6 +31719,7 @@ if __name__ == "__main__":
         start_bot_monitor_process()
         start_drama_scheduler()
         start_emby_gap_fill_scheduler()
+        start_emby_role_localization_auto_scheduler()
         start_hdhive_cookie_monitor()
         start_hdhive_checkin_scheduler()
 
