@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.11"
+VERSION = "0.7.12"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -10535,7 +10535,13 @@ def _format_resource_line(item: dict) -> str:
     unlocked = "已解锁" if item.get("is_unlocked") else (f"{points}积分" if points is not None else "未知积分")
     official = "官方" if item.get("is_official") else "普通"
     resolution = ",".join(item.get("video_resolution") or [])
-    return f"{title} | {unlocked} | {official} | {resolution}"
+    parts = [title, unlocked, official]
+    if resolution:
+        parts.append(resolution)
+    size_text = _resource_size_text(item)
+    if size_text:
+        parts.append(size_text)
+    return " | ".join(parts)
 
 
 def _resource_display_text(value, max_len: int = 160) -> str:
@@ -10553,6 +10559,156 @@ def _resource_display_text(value, max_len: int = 160) -> str:
     if max_len > 0 and len(text) > max_len:
         text = text[: max_len - 3] + "..."
     return text
+
+
+_RESOURCE_SIZE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*(KIB|KB|MIB|MB|GIB|GB|TIB|TB|PIB|PB|字节|兆|B|M|G|T)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_RESOURCE_SIZE_TEXT_KEYS = (
+    "title", "resource_title", "name", "resource_name", "release_name", "subtitle",
+    "description", "remark", "remarks", "summary", "overview", "content", "desc",
+    "intro", "introduction", "note", "notes", "resource_desc", "resource_description",
+    "tags", "video_tags",
+)
+_RESOURCE_SIZE_EXPLICIT_KEYS = (
+    "size_text", "file_size_text", "filesize_text", "resource_size_text", "total_size_text",
+    "size_label", "file_size_label", "filesize_label", "resource_size_label", "total_size_label",
+    "size", "file_size", "filesize", "fileSize", "file_size_bytes", "size_bytes",
+    "total_size", "totalSize", "total_size_bytes", "resource_size", "resourceSize",
+    "resource_size_bytes", "share_size", "shareSize", "bytes", "length",
+)
+
+
+def _format_resource_size_bytes(value) -> str:
+    try:
+        size = float(value or 0)
+    except Exception:
+        return ""
+    if size <= 0:
+        return ""
+    units = ("B", "KB", "MB", "GB", "TB", "PB")
+    idx = 0
+    while size >= 1024 and idx < len(units) - 1:
+        size /= 1024
+        idx += 1
+    if idx == 0:
+        return f"{int(size)} {units[idx]}"
+    if size >= 100:
+        number = f"{size:.0f}"
+    elif size >= 10:
+        number = f"{size:.1f}"
+    else:
+        number = f"{size:.2f}"
+    return f"{number.rstrip('0').rstrip('.')} {units[idx]}"
+
+
+def _format_resource_size_amount(number_text: str, unit_text: str) -> str:
+    try:
+        value = float(str(number_text or "").strip())
+    except Exception:
+        return ""
+    if value <= 0:
+        return ""
+    unit_norm = str(unit_text or "").strip().upper()
+    unit_map = {
+        "B": "B",
+        "字节": "B",
+        "KB": "KB",
+        "KIB": "KB",
+        "M": "MB",
+        "MB": "MB",
+        "MIB": "MB",
+        "兆": "MB",
+        "G": "GB",
+        "GB": "GB",
+        "GIB": "GB",
+        "T": "TB",
+        "TB": "TB",
+        "TIB": "TB",
+        "PB": "PB",
+        "PIB": "PB",
+    }
+    unit = unit_map.get(unit_norm)
+    if not unit:
+        return ""
+    number = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{number} {unit}"
+
+
+def _resource_find_size_token(text: str) -> str:
+    cleaned = html.unescape(str(text or "")).strip()
+    if not cleaned:
+        return ""
+    for match in _RESOURCE_SIZE_TOKEN_RE.finditer(cleaned):
+        size_text = _format_resource_size_amount(match.group(1), match.group(2))
+        if size_text:
+            return size_text
+    return ""
+
+
+def _resource_size_value_text(value, *, key_name: str = "", depth: int = 0) -> str:
+    if value is None or depth > 3:
+        return ""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return _format_resource_size_bytes(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ""
+        size_text = _resource_find_size_token(text)
+        if size_text:
+            return size_text
+        numeric_text = text.replace(",", "")
+        if re.fullmatch(r"\d+(?:\.\d+)?", numeric_text):
+            try:
+                numeric_value = float(numeric_text)
+            except Exception:
+                numeric_value = 0
+            if "byte" in str(key_name or "").lower() or numeric_value >= 1024:
+                return _format_resource_size_bytes(numeric_value)
+        return ""
+    if isinstance(value, (list, tuple, set)):
+        for item in value:
+            size_text = _resource_size_value_text(item, key_name=key_name, depth=depth + 1)
+            if size_text:
+                return size_text
+        return ""
+    if isinstance(value, dict):
+        return _resource_size_text(value, depth=depth + 1)
+    return _resource_find_size_token(str(value))
+
+
+def _resource_size_text(item, *, depth: int = 0) -> str:
+    if not isinstance(item, dict) or depth > 3:
+        return ""
+    for key in _RESOURCE_SIZE_EXPLICIT_KEYS:
+        if key not in item:
+            continue
+        size_text = _resource_size_value_text(item.get(key), key_name=key, depth=depth + 1)
+        if size_text:
+            return _resource_display_text(size_text, max_len=80)
+
+    for key, value in item.items():
+        key_lower = str(key or "").lower()
+        if "size" not in key_lower and key_lower not in {"file", "files", "resource", "resources", "detail", "details", "data"}:
+            continue
+        if not isinstance(value, (dict, list, tuple, set)):
+            continue
+        size_text = _resource_size_value_text(value, key_name=key_lower, depth=depth + 1)
+        if size_text:
+            return _resource_display_text(size_text, max_len=80)
+
+    for key in _RESOURCE_SIZE_TEXT_KEYS:
+        if key not in item:
+            continue
+        text = _resource_display_text(item.get(key), max_len=420)
+        size_text = _resource_find_size_token(text)
+        if size_text:
+            return _resource_display_text(size_text, max_len=80)
+    return ""
 
 
 def _resource_title(item: dict) -> str:
@@ -11597,10 +11753,12 @@ def _pansou_search_resources(
                 if url and not _is_115_url(url):
                     detail_title = _pansou_cached_detail_title(url) or _pansou_detail_title_from_url(url, fallback="")
                 title_text = detail_title or note or source_title or f"PanSou {current_cloud or '资源'}"
+                size_text = _resource_size_text(link)
                 resources.append({
                     "title": title_text,
                     "resource_title": title_text,
                     "release_name": title_text,
+                    "size_text": size_text,
                     "full_url": full_url,
                     "url": candidate_url,
                     "access_code": password,
@@ -11612,6 +11770,7 @@ def _pansou_search_resources(
                         f"来源: {source}" if source else "",
                         f"网盘: {current_cloud}" if current_cloud else "",
                         f"提取码: {password}" if password else "",
+                        f"体积: {size_text}" if size_text else "",
                         f"详情页: {url}" if candidate_url != url else "",
                         f"时间: {dt}" if dt else "",
                     ) if part),
@@ -11869,6 +12028,7 @@ def _build_self_service_interactive_resources(
         unlocked = bool(merged.get("already_owned") or merged.get("is_unlocked"))
         official = bool(merged.get("is_official"))
         resolution_text = _resource_display_text(merged.get("video_resolution"))
+        size_text = _resource_size_text(merged)
         tags_text = _resource_display_text(merged.get("tags") or merged.get("video_tags"))
         subtitle_text = _resource_display_text(merged.get("subtitle"))
         release_name = _resource_display_text(merged.get("release_name"))
@@ -11899,6 +12059,7 @@ def _build_self_service_interactive_resources(
             f"来源: {source_label}" if source_label else "",
             f"网盘: {_storage_guess_label(storage_guess)}",
             f"分辨率: {resolution_text}" if resolution_text else "",
+            f"体积: {size_text}" if size_text else "",
             f"标签: {tags_text}" if tags_text else "",
             f"季匹配: {_match_state_label(season_match, '匹配', '不匹配')}" if requested_seasons else "",
             f"分辨率匹配: {_match_state_label(resolution_match, '匹配', '不匹配')}" if resolution_preference else "",
@@ -11909,7 +12070,7 @@ def _build_self_service_interactive_resources(
             f"链接: {full_url}" if full_url else "",
             f"影巢: {hdhive_url}" if hdhive_url else "",
             f"Slug: {slug}" if slug else "",
-        ], max_lines=14, max_line_len=420)
+        ], max_lines=15, max_line_len=420)
 
         built.append({
             "slug": slug,
@@ -11921,6 +12082,7 @@ def _build_self_service_interactive_resources(
             "unlocked": unlocked,
             "unlock_points": points,
             "resolution_text": resolution_text,
+            "size_text": size_text,
             "tags_text": tags_text,
             "season_match": season_match,
             "resolution_match": resolution_match,

@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.11`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.12`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.11
+y1nf0x/tg-file-monitor:0.7.12
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -449,7 +449,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.11 (2026-06-05) - 当前版本
+### v0.7.12 (2026-06-06) - 当前版本
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.12`，并同步更新 `latest`
+- ✅ 自助观影搜索结果增加资源体积显示，兼容接口体积字段和标题中的 `48.66GB` / `1.2T` 等格式
+
+### v0.7.11 (2026-06-05)
 - ✅ 115 分享转存增加进程级隔离与接口硬超时保护，避免 p115client 底层调用卡死后只能靠重启容器恢复
 - ✅ 115 转存超时/异常后会主动丢弃旧客户端缓存，下次请求自动重建干净登录态
 

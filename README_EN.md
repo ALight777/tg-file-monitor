@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.11`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.12`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.11
+y1nf0x/tg-file-monitor:0.7.12
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.11 (2026-06-05) - Current Version
+### v0.7.12 (2026-06-06) - Current Version
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.12` and updated `latest`
+- ✅ Self-service search results now show resource size, including explicit size fields and title text such as `48.66GB` / `1.2T`
+
+### v0.7.11 (2026-06-05)
 - ✅ 115 share transfers now run with process-level isolation and hard API timeouts, preventing stuck p115client calls from requiring a container restart
 - ✅ Timed-out or failed 115 transfers now discard the cached client so the next request starts with a clean login/session state
 
