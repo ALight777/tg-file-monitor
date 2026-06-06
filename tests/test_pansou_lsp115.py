@@ -63,6 +63,22 @@ class PanSouLsp115TestCase(unittest.TestCase):
         self.assertEqual(len(result), 10)
         self.assertEqual(result[0], "https://telegra.ph/天地剑心-全36集-4K-HDR13125GB-11-09")
 
+    def test_public_search_caches_size_from_message_block(self):
+        detail_url = "https://telegra.ph/玫瑰的故事-218T-01-18"
+        html = f"""
+        <div class="tgme_widget_message_wrap">
+          <div class="tgme_widget_message_text">🎬 玫瑰的故事 2.18T (2024-06-08)</div>
+          <a class="tgme_widget_message_inline_button" href="{detail_url}">
+            <span>📎 查看资源</span>
+          </a>
+        </div>
+        """
+        with patch("app.app._requests_get", return_value=self._response("https://t.me/s/Lsp115?q=x", html)):
+            result = app_module._search_telegram_public_resource_button_urls("Lsp115", "玫瑰的故事")
+
+        self.assertEqual(result, [detail_url])
+        self.assertEqual(app_module._pansou_cached_detail_size(detail_url), "2.18 TB")
+
     def test_pansou_sort_prefers_complete_pack_over_updating_pack(self):
         update_item = {
             "title": "天地剑心 更新至21集 4K HDR 78.78GB",
@@ -124,6 +140,43 @@ class PanSouLsp115TestCase(unittest.TestCase):
                 expected_title="飞驰人生3",
             )
         self.assertEqual(result, ["https://115cdn.com/s/wrong?password=bad#"])
+
+    def test_lsp115_detail_size_flows_to_resource(self):
+        detail_url = "https://telegra.ph/玫瑰的故事-218T-01-18"
+        html = """
+        <h1>玫瑰的故事 2.18T</h1>
+        <p><a href="https://115cdn.com/s/rose?password=abcd#">🔗 查看链接</a></p>
+        """
+        with patch("app.app._requests_get", return_value=self._response(detail_url, html)):
+            nested_urls = app_module._resolve_pansou_nested_115_urls(detail_url, expected_title="玫瑰的故事")
+
+        resource = app_module._pansou_build_resource_from_url(
+            url=nested_urls[0],
+            source_url=detail_url,
+            title=app_module._pansou_cached_detail_title(detail_url),
+            source="Lsp115",
+        )
+        self.assertEqual(resource.get("size_text"), "2.18 TB")
+        self.assertIn("体积: 2.18 TB", resource.get("description"))
+
+    def test_lsp115_message_size_survives_detail_without_size(self):
+        detail_url = "https://telegra.ph/家业-2026-05-21-3"
+        app_module._pansou_remember_detail_meta(detail_url, title="家业 (2026)", size_text="152 GB")
+        html = """
+        <h1>家业 (2026)</h1>
+        <p>📂 家业 (1-36)</p>
+        <p><a href="https://115cdn.com/s/home?password=u598#">🔗 查看链接</a></p>
+        """
+        with patch("app.app._requests_get", return_value=self._response(detail_url, html)):
+            nested_urls = app_module._resolve_pansou_nested_115_urls(detail_url, expected_title="家业")
+
+        resource = app_module._pansou_build_resource_from_url(
+            url=nested_urls[0],
+            source_url=detail_url,
+            title=app_module._pansou_cached_detail_title(detail_url),
+            source="Lsp115",
+        )
+        self.assertEqual(resource.get("size_text"), "152 GB")
 
     def test_pansou_cloud_types_respect_storage_mode(self):
         # Do not apply strict cloud_types at the PanSou API layer. TG/Lsp115

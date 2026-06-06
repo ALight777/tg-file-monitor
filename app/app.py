@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.12"
+VERSION = "0.7.13"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -11060,17 +11060,54 @@ def _pansou_detail_title_from_html(html_text: str, fallback: str = "") -> str:
     return _pansou_detail_title_from_url(fallback, fallback=fallback) if fallback else ""
 
 
-def _pansou_cached_detail_title(url: str) -> str:
+def _pansou_cached_detail_meta(url: str) -> dict:
     key = str(url or "").strip()
     if not key:
-        return ""
+        return {}
     with _PANSOU_NESTED_115_CACHE_LOCK:
         cached = _PANSOU_NESTED_115_CACHE.get(key)
         if not isinstance(cached, dict):
-            return ""
+            return {}
         if (time.time() - float(cached.get("ts") or 0)) >= _PANSOU_NESTED_115_CACHE_TTL_SECONDS:
-            return ""
-        return str(cached.get("title") or "").strip()
+            return {}
+        return dict(cached)
+
+
+def _pansou_remember_detail_meta(url: str, *, title: str = "", size_text: str = "", urls=None) -> None:
+    key = str(url or "").strip()
+    if not key:
+        return
+    now = time.time()
+    title = str(title or "").strip()
+    size_text = _resource_display_text(size_text, max_len=80)
+    with _PANSOU_NESTED_115_CACHE_LOCK:
+        cached = _PANSOU_NESTED_115_CACHE.get(key)
+        if not isinstance(cached, dict):
+            cached = {}
+        merged = dict(cached)
+        merged["ts"] = now
+        if title:
+            merged["title"] = title
+        if size_text:
+            merged["size_text"] = size_text
+        if urls is not None:
+            merged["urls"] = list(urls or [])
+        _PANSOU_NESTED_115_CACHE[key] = merged
+        if len(_PANSOU_NESTED_115_CACHE) > 256:
+            oldest = sorted(
+                _PANSOU_NESTED_115_CACHE.items(),
+                key=lambda kv: float((kv[1] or {}).get("ts") or 0),
+            )[:64]
+            for old_key, _ in oldest:
+                _PANSOU_NESTED_115_CACHE.pop(old_key, None)
+
+
+def _pansou_cached_detail_title(url: str) -> str:
+    return str(_pansou_cached_detail_meta(url).get("title") or "").strip()
+
+
+def _pansou_cached_detail_size(url: str) -> str:
+    return str(_pansou_cached_detail_meta(url).get("size_text") or "").strip()
 
 
 def _pansou_pack_sort_key_from_text(text: str) -> tuple:
@@ -11410,14 +11447,25 @@ def _search_telegram_public_resource_button_urls(peer: str, keyword: str, *, tim
     if not search_blocks:
         search_blocks = [text]
     for block in search_blocks:
+        block_plain = _pansou_plain_text_from_html(block)
+        block_size = _resource_find_size_token(block_plain)
         for candidate in _pansou_detail_page_candidates(getattr(resp, "url", url) or url, block):
             if candidate in seen:
                 continue
             lower = candidate.lower()
             if _is_115_url(candidate) or "telegra.ph" in lower or "graph.org" in lower:
+                _pansou_remember_detail_meta(
+                    candidate,
+                    title=_pansou_detail_title_from_url(candidate, fallback=keyword),
+                    size_text=block_size,
+                )
                 seen.add(candidate)
                 result.append(candidate)
-    result.sort(key=lambda item: _pansou_pack_sort_key_from_text(_pansou_detail_title_from_url(item, fallback=keyword)))
+    result.sort(key=lambda item: _pansou_pack_sort_key_from_text(" ".join([
+        _pansou_cached_detail_title(item),
+        _pansou_cached_detail_size(item),
+        _pansou_detail_title_from_url(item, fallback=keyword),
+    ])))
     return result[:max_results]
 
 
@@ -11436,13 +11484,22 @@ def _pansou_build_resource_from_url(
         full_url = f"{full_url}{sep}password={quote_plus(password)}"
     norm_cloud = "115" if _is_115_url(full_url) else ""
     detail_title = ""
+    detail_size = ""
     if source_url and not _is_115_url(source_url):
-        detail_title = _pansou_cached_detail_title(source_url) or _pansou_detail_title_from_url(source_url, fallback="")
+        detail_meta = _pansou_cached_detail_meta(source_url)
+        detail_title = str(detail_meta.get("title") or "").strip() or _pansou_detail_title_from_url(source_url, fallback="")
+        detail_size = str(detail_meta.get("size_text") or "").strip()
     title_text = str(title or "").strip() or detail_title or f"PanSou {norm_cloud or '资源'}"
+    size_text = (
+        detail_size
+        or _resource_size_text({"title": title_text, "resource_title": detail_title, "source_url": source_url})
+        or _resource_size_text({"url": raw_url})
+    )
     return {
         "title": title_text,
         "resource_title": title_text,
         "release_name": title_text,
+        "size_text": size_text,
         "full_url": full_url,
         "url": raw_url,
         "access_code": password,
@@ -11453,6 +11510,7 @@ def _pansou_build_resource_from_url(
         "description": "\n".join(part for part in (
             f"来源: {source}" if source else "",
             f"网盘: {norm_cloud}" if norm_cloud else "",
+            f"体积: {size_text}" if size_text else "",
             f"详情页: {source_url}" if source_url and source_url != raw_url else "",
         ) if part),
         "already_owned": True,
@@ -11515,7 +11573,11 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_tit
     now = time.time()
     with _PANSOU_NESTED_115_CACHE_LOCK:
         cached = _PANSOU_NESTED_115_CACHE.get(cache_key)
-        if cached and (now - float(cached.get("ts") or 0)) < _PANSOU_NESTED_115_CACHE_TTL_SECONDS:
+        if (
+            cached
+            and (now - float(cached.get("ts") or 0)) < _PANSOU_NESTED_115_CACHE_TTL_SECONDS
+            and "urls" in cached
+        ):
             return list(cached.get("urls") or [])
 
     urls = []
@@ -11546,6 +11608,8 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_tit
         _remember(getattr(resp, "url", ""))
         text = getattr(resp, "text", "") or ""
         detail_title = _pansou_detail_title_from_html(text, fallback=target)
+        detail_plain = _pansou_plain_text_from_html(text)
+        detail_size = _resource_find_size_token(detail_title) or _resource_find_size_token(detail_plain)
         for found in _extract_pansou_115_urls_from_text(text):
             _remember(found)
         if not urls:
@@ -11565,22 +11629,22 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_tit
                     continue
                 _remember(getattr(nested, "url", ""))
                 nested_text = getattr(nested, "text", "") or ""
+                if not detail_size:
+                    detail_size = _resource_find_size_token(_pansou_plain_text_from_html(nested_text))
                 for found in _extract_pansou_115_urls_from_text(nested_text):
                     _remember(found)
                 if urls:
                     break
     else:
         detail_title = _pansou_detail_title_from_url(target)
+        detail_size = _resource_find_size_token(detail_title)
 
-    with _PANSOU_NESTED_115_CACHE_LOCK:
-        _PANSOU_NESTED_115_CACHE[cache_key] = {"ts": now, "urls": list(urls), "title": detail_title}
-        if len(_PANSOU_NESTED_115_CACHE) > 256:
-            oldest = sorted(
-                _PANSOU_NESTED_115_CACHE.items(),
-                key=lambda kv: float((kv[1] or {}).get("ts") or 0),
-            )[:64]
-            for key, _ in oldest:
-                _PANSOU_NESTED_115_CACHE.pop(key, None)
+    _pansou_remember_detail_meta(
+        cache_key,
+        title=detail_title,
+        size_text=detail_size,
+        urls=list(urls),
+    )
     return urls
 
 
@@ -11750,10 +11814,17 @@ def _pansou_search_resources(
                     continue
                 seen.add(key)
                 detail_title = ""
+                detail_size = ""
                 if url and not _is_115_url(url):
-                    detail_title = _pansou_cached_detail_title(url) or _pansou_detail_title_from_url(url, fallback="")
+                    detail_meta = _pansou_cached_detail_meta(url)
+                    detail_title = str(detail_meta.get("title") or "").strip() or _pansou_detail_title_from_url(url, fallback="")
+                    detail_size = str(detail_meta.get("size_text") or "").strip()
                 title_text = detail_title or note or source_title or f"PanSou {current_cloud or '资源'}"
-                size_text = _resource_size_text(link)
+                size_text = (
+                    _resource_size_text(link)
+                    or detail_size
+                    or _resource_size_text({"title": title_text, "source_title": source_title, "note": note})
+                )
                 resources.append({
                     "title": title_text,
                     "resource_title": title_text,
@@ -11820,7 +11891,11 @@ def _pansou_search_resources(
             for url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword, max_results=24):
                 if url not in public_urls:
                     public_urls.append(url)
-        public_urls.sort(key=lambda item: _pansou_pack_sort_key_from_text(_pansou_detail_title_from_url(item, fallback=kw)))
+        public_urls.sort(key=lambda item: _pansou_pack_sort_key_from_text(" ".join([
+            _pansou_cached_detail_title(item),
+            _pansou_cached_detail_size(item),
+            _pansou_detail_title_from_url(item, fallback=kw),
+        ])))
         for detail_url in public_urls[:24]:
             nested_urls = [detail_url] if _is_115_url(detail_url) else _resolve_pansou_nested_115_urls(detail_url, expected_title=kw)
             resource_title = _pansou_cached_detail_title(detail_url) or _pansou_detail_title_from_url(detail_url, fallback=kw)
