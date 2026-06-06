@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.13`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.14`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.13
+y1nf0x/tg-file-monitor:0.7.14
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -448,7 +448,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.13 (2026-06-06) - Current Version
+### v0.7.14 (2026-06-06) - Current Version
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.14` and updated `latest`
+- ✅ Emby newly added media can now notify multiple specified WeChat users through WxPusher, covering all Emby ingestion channels including 115, self-service requests, MoviePilot, and manual imports
+
+### v0.7.13 (2026-06-06)
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.13` and updated `latest`
 - ✅ PanSou/Lsp115 candidates now preserve size metadata from Telegram message blocks and telegra detail pages, so self-service results can show sizes such as `2.18 TB` and `48.66 GB`
 

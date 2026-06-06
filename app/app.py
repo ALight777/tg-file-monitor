@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.13"
+VERSION = "0.7.14"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -122,6 +122,7 @@ HDHIVE_RELAY_BRIDGE_LOG_FILE = os.path.join(LOG_DIR, 'hdhive_relay_bridge.log')
 TRANSFER_LOG_FILE = os.path.join(LOG_DIR, 'transfer_records.jsonl')
 EMBY_GAP_FILL_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_gap_fill_state.json')
 EMBY_DUPLICATE_SCAN_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_duplicate_scan_state.json')
+EMBY_LIBRARY_NOTIFY_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_library_notify_state.json')
 EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_auto_state.json')
 EMBY_ROLE_LOCALIZATION_FAILURES_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_failures.json')
 HDHIVE_OPEN_API_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_openapi_relay_state.json')
@@ -484,6 +485,29 @@ def _default_emby_subtitle_check_config() -> dict:
     }
 
 
+def _default_wxpusher_config() -> dict:
+    return {
+        "enabled": False,
+        "base_url": "https://wxpusher.zjiecode.com",
+        "app_token": "",
+        "uids": "",
+        "topic_ids": "",
+        "timeout_seconds": 10,
+    }
+
+
+def _default_emby_library_notify_config() -> dict:
+    return {
+        "enabled": False,
+        "interval_seconds": 60,
+        "recent_limit": 50,
+        "library_ids": "",
+        "item_types": "Movie,Episode",
+        "startup_baseline_only": True,
+        "summary_prefix": "Emby 新入库",
+    }
+
+
 def _default_moviepilot_sync_config() -> dict:
     return {
         "enabled": False,
@@ -505,6 +529,7 @@ def load_config():
             "username": "admin",
             "password_hash": None
         },
+        "wxpusher": _default_wxpusher_config(),
         "channels_to_forward": [],
         "file_monitoring_tasks": [],
         "file_monitor_scan_interval": 5,
@@ -692,6 +717,7 @@ def load_config():
             "danmu_auto_download": _default_danmu_auto_download_config(),
             "emby_role_localization": _default_emby_role_localization_config(),
             "emby_subtitle_check": _default_emby_subtitle_check_config(),
+            "emby_library_notify": _default_emby_library_notify_config(),
         }
     }
     if not os.path.exists(CONFIG_FILE):
@@ -826,6 +852,10 @@ def load_config():
                     merged_public_rate = default_config["self_service_public_rate_limit"].copy()
                     merged_public_rate.update(config.get("self_service_public_rate_limit") or {})
                     config["self_service_public_rate_limit"] = merged_public_rate
+                if "wxpusher" not in config or not isinstance(config.get("wxpusher"), dict):
+                    config["wxpusher"] = default_config["wxpusher"].copy()
+                else:
+                    config["wxpusher"] = _normalize_wxpusher_config(config.get("wxpusher"))
                 if "hdhive_base_url" not in config:
                     config["hdhive_base_url"] = default_config["hdhive_base_url"]
                 if "hdhive_open_api_key" not in config:
@@ -1020,6 +1050,14 @@ def load_config():
                     else:
                         merged_subtitle_check_cfg = default_subtitle_check_cfg.copy()
                     merged_drama["emby_subtitle_check"] = merged_subtitle_check_cfg
+                    default_library_notify_cfg = _default_emby_library_notify_config()
+                    raw_library_notify_cfg = raw_drama.get("emby_library_notify")
+                    if isinstance(raw_library_notify_cfg, dict):
+                        merged_library_notify_cfg = default_library_notify_cfg.copy()
+                        merged_library_notify_cfg.update(raw_library_notify_cfg)
+                        merged_drama["emby_library_notify"] = merged_library_notify_cfg
+                    else:
+                        merged_drama["emby_library_notify"] = default_library_notify_cfg
                     default_moviepilot_sync_cfg = _default_moviepilot_sync_config()
                     raw_moviepilot_sync_cfg = raw_drama.get("moviepilot_sync")
                     if isinstance(raw_moviepilot_sync_cfg, dict):
@@ -4822,6 +4860,10 @@ _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT = threading.Event()
 _EMBY_ROLE_LOCALIZATION_AUTO_THREAD = None
 _EMBY_ROLE_LOCALIZATION_AUTO_LOCK = threading.Lock()
 _EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK = threading.Lock()
+_EMBY_LIBRARY_NOTIFY_STOP_EVENT = threading.Event()
+_EMBY_LIBRARY_NOTIFY_THREAD = None
+_EMBY_LIBRARY_NOTIFY_LOCK = threading.Lock()
+_EMBY_LIBRARY_NOTIFY_STATE_LOCK = threading.Lock()
 _HDHIVE_COOKIE_MONITOR_STOP_EVENT = threading.Event()
 _HDHIVE_COOKIE_MONITOR_THREAD = None
 _HDHIVE_COOKIE_MONITOR_LOCK = threading.Lock()
@@ -4904,6 +4946,17 @@ _EMBY_ROLE_LOCALIZATION_AUTO_STATE = {
     'last_detected_count': 0,
     'last_item_titles': [],
 }
+_EMBY_LIBRARY_NOTIFY_SCHEDULER_STATE = {
+    'enabled': False,
+    'running': False,
+    'next_check_at': '未启用',
+    'last_check_at': '',
+    'last_status': '',
+    'last_message': '',
+    'last_detected_count': 0,
+    'last_notified_count': 0,
+    'last_item_titles': [],
+}
 
 
 def _format_scheduler_ts(ts: float) -> str:
@@ -4943,6 +4996,17 @@ def get_emby_role_localization_auto_state() -> dict:
     _ensure_emby_role_localization_auto_scheduler_started()
     with _EMBY_ROLE_LOCALIZATION_AUTO_LOCK:
         return copy.deepcopy(_EMBY_ROLE_LOCALIZATION_AUTO_STATE)
+
+
+def _set_emby_library_notify_scheduler_state(**kwargs):
+    with _EMBY_LIBRARY_NOTIFY_LOCK:
+        _EMBY_LIBRARY_NOTIFY_SCHEDULER_STATE.update(kwargs)
+
+
+def get_emby_library_notify_scheduler_state() -> dict:
+    _ensure_emby_library_notify_scheduler_started()
+    with _EMBY_LIBRARY_NOTIFY_LOCK:
+        return copy.deepcopy(_EMBY_LIBRARY_NOTIFY_SCHEDULER_STATE)
 
 
 def _set_hdhive_cookie_monitor_state(**kwargs):
@@ -5976,6 +6040,32 @@ def _ensure_emby_role_localization_auto_scheduler_started():
             )
         else:
             _set_emby_role_localization_auto_state(
+                enabled=False,
+                running=False,
+                next_check_at="未启用",
+            )
+    except Exception:
+        pass
+
+
+def _ensure_emby_library_notify_scheduler_started():
+    if _EMBY_LIBRARY_NOTIFY_THREAD and _EMBY_LIBRARY_NOTIFY_THREAD.is_alive():
+        return
+    try:
+        config = load_config()
+        drama_cfg = config.get("drama_calendar", {}) if isinstance(config, dict) else {}
+        if not isinstance(drama_cfg, dict):
+            drama_cfg = {}
+        notify_cfg = _normalize_emby_library_notify_config(drama_cfg.get("emby_library_notify"))
+        if bool(notify_cfg.get("enabled", False)):
+            start_emby_library_notify_scheduler()
+            _set_emby_library_notify_scheduler_state(
+                enabled=True,
+                running=False,
+                next_check_at="即将启动",
+            )
+        else:
+            _set_emby_library_notify_scheduler_state(
                 enabled=False,
                 running=False,
                 next_check_at="未启用",
@@ -16367,6 +16457,73 @@ def _normalize_emby_subtitle_check_config(raw_cfg: Optional[dict]) -> dict:
     return cfg
 
 
+def _parse_wxpusher_topic_ids(raw) -> list:
+    result = []
+    seen = set()
+    for token in _parse_csv_tokens(raw):
+        try:
+            topic_id = int(str(token or "").strip())
+        except Exception:
+            continue
+        if topic_id <= 0 or topic_id in seen:
+            continue
+        seen.add(topic_id)
+        result.append(topic_id)
+    return result
+
+
+def _normalize_wxpusher_config(raw_cfg: Optional[dict]) -> dict:
+    cfg = _default_wxpusher_config()
+    if isinstance(raw_cfg, dict):
+        cfg.update(raw_cfg)
+    cfg["enabled"] = _parse_config_bool(cfg.get("enabled"), default=False)
+    cfg["base_url"] = str(cfg.get("base_url") or "https://wxpusher.zjiecode.com").strip().rstrip("/")
+    if not cfg["base_url"]:
+        cfg["base_url"] = "https://wxpusher.zjiecode.com"
+    cfg["app_token"] = str(cfg.get("app_token") or "").strip()
+    cfg["uids"] = ",".join(_parse_csv_tokens(cfg.get("uids")))
+    cfg["topic_ids"] = ",".join(str(v) for v in _parse_wxpusher_topic_ids(cfg.get("topic_ids")))
+    try:
+        timeout_seconds = int(cfg.get("timeout_seconds", 10) or 10)
+    except Exception:
+        timeout_seconds = 10
+    cfg["timeout_seconds"] = max(3, min(timeout_seconds, 60))
+    return cfg
+
+
+def _normalize_emby_library_notify_config(raw_cfg: Optional[dict]) -> dict:
+    cfg = _default_emby_library_notify_config()
+    if isinstance(raw_cfg, dict):
+        cfg.update(raw_cfg)
+    cfg["enabled"] = _parse_config_bool(cfg.get("enabled"), default=False)
+    cfg["startup_baseline_only"] = _parse_config_bool(cfg.get("startup_baseline_only"), default=True)
+    try:
+        interval_seconds = int(cfg.get("interval_seconds", 60) or 60)
+    except Exception:
+        interval_seconds = 60
+    cfg["interval_seconds"] = max(15, min(interval_seconds, 3600))
+    try:
+        recent_limit = int(cfg.get("recent_limit", 50) or 50)
+    except Exception:
+        recent_limit = 50
+    cfg["recent_limit"] = max(5, min(recent_limit, 200))
+    cfg["library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("library_ids")))
+    allowed_types = {"Movie", "Episode", "Series"}
+    normalized_types = []
+    seen_types = set()
+    for raw_type in _parse_csv_tokens(cfg.get("item_types") or "Movie,Episode"):
+        item_type = str(raw_type or "").strip()
+        canonical = next((candidate for candidate in allowed_types if candidate.lower() == item_type.lower()), "")
+        if canonical and canonical not in seen_types:
+            seen_types.add(canonical)
+            normalized_types.append(canonical)
+    if not normalized_types:
+        normalized_types = ["Movie", "Episode"]
+    cfg["item_types"] = ",".join(normalized_types)
+    cfg["summary_prefix"] = str(cfg.get("summary_prefix") or "Emby 新入库").strip() or "Emby 新入库"
+    return cfg
+
+
 def _normalize_emby_role_localization_mode(mode_value, default: str = "incremental") -> str:
     fallback = str(default or "incremental").strip().lower()
     if fallback not in ("incremental", "full"):
@@ -18091,6 +18248,540 @@ def _save_emby_role_localization_auto_state_data(data: dict) -> None:
             json.dump(payload, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
+
+def _load_emby_library_notify_state_data() -> dict:
+    default = {
+        "initialized": False,
+        "seen_item_ids": [],
+        "last_seen_date_created": "",
+        "last_notified_items": [],
+        "updated_at": 0,
+    }
+    try:
+        if not os.path.exists(EMBY_LIBRARY_NOTIFY_STATE_FILE):
+            return default
+        with open(EMBY_LIBRARY_NOTIFY_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return default
+        seen = []
+        seen_set = set()
+        for raw in data.get("seen_item_ids") or []:
+            item_id = str(raw or "").strip()
+            if item_id and item_id not in seen_set:
+                seen.append(item_id)
+                seen_set.add(item_id)
+        notified_items = []
+        for raw in data.get("last_notified_items") or []:
+            if not isinstance(raw, dict):
+                continue
+            item_id = str(raw.get("item_id") or "").strip()
+            title = str(raw.get("title") or "").strip()
+            if not item_id and not title:
+                continue
+            notified_items.append({
+                "item_id": item_id,
+                "title": title,
+                "notified_at": str(raw.get("notified_at") or "").strip(),
+            })
+        return {
+            "initialized": _parse_config_bool(data.get("initialized"), default=False),
+            "seen_item_ids": seen[:3000],
+            "last_seen_date_created": str(data.get("last_seen_date_created") or "").strip(),
+            "last_notified_items": notified_items[:50],
+            "updated_at": float(data.get("updated_at") or 0),
+        }
+    except Exception:
+        return default
+
+
+def _save_emby_library_notify_state_data(data: dict) -> None:
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        seen = []
+        seen_set = set()
+        for raw in (data or {}).get("seen_item_ids") or []:
+            item_id = str(raw or "").strip()
+            if item_id and item_id not in seen_set:
+                seen.append(item_id)
+                seen_set.add(item_id)
+        notified_items = []
+        for raw in (data or {}).get("last_notified_items") or []:
+            if not isinstance(raw, dict):
+                continue
+            item_id = str(raw.get("item_id") or "").strip()
+            title = str(raw.get("title") or "").strip()
+            if not item_id and not title:
+                continue
+            notified_items.append({
+                "item_id": item_id,
+                "title": title,
+                "notified_at": str(raw.get("notified_at") or "").strip(),
+            })
+        payload = {
+            "initialized": _parse_config_bool((data or {}).get("initialized"), default=True),
+            "seen_item_ids": seen[:3000],
+            "last_seen_date_created": str((data or {}).get("last_seen_date_created") or "").strip(),
+            "last_notified_items": notified_items[:50],
+            "updated_at": time.time(),
+        }
+        _atomic_write_json(EMBY_LIBRARY_NOTIFY_STATE_FILE, payload, indent=2)
+    except Exception:
+        pass
+
+
+def _build_wxpusher_message_payload(wxpusher_cfg: dict, content: str, summary: str) -> Tuple[Optional[dict], str]:
+    cfg = _normalize_wxpusher_config(wxpusher_cfg)
+    app_token = str(cfg.get("app_token") or "").strip()
+    if not app_token:
+        return None, "WxPusher AppToken 为空"
+    uids = _parse_csv_tokens(cfg.get("uids"))
+    topic_ids = _parse_wxpusher_topic_ids(cfg.get("topic_ids"))
+    if not uids and not topic_ids:
+        return None, "WxPusher UID/Topic 为空"
+    payload = {
+        "appToken": app_token,
+        "content": str(content or "").strip(),
+        "summary": str(summary or "").strip()[:96],
+        "contentType": 1,
+    }
+    if uids:
+        payload["uids"] = uids
+    if topic_ids:
+        payload["topicIds"] = topic_ids
+    return payload, ""
+
+
+def _wxpusher_send_message(wxpusher_cfg: dict, content: str, summary: str, *, config: Optional[dict] = None) -> Tuple[bool, str]:
+    cfg = _normalize_wxpusher_config(wxpusher_cfg)
+    if not cfg.get("enabled"):
+        return False, "WxPusher 未启用"
+    payload, payload_err = _build_wxpusher_message_payload(cfg, content, summary)
+    if not payload:
+        return False, payload_err or "WxPusher 推送参数不完整"
+    base_url = str(cfg.get("base_url") or "https://wxpusher.zjiecode.com").strip().rstrip("/")
+    url = f"{base_url}/api/send/message"
+    try:
+        resp = _requests_post(
+            url,
+            config=config,
+            proxy_scope="service",
+            json=payload,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            timeout=int(cfg.get("timeout_seconds") or 10),
+        )
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+    status = int(getattr(resp, "status_code", 0) or 0)
+    text = (getattr(resp, "text", "") or "").strip()
+    if status >= 400:
+        snippet = re.sub(r"\s+", " ", text)[:160]
+        return False, f"HTTP {status}" + (f": {snippet}" if snippet else "")
+    try:
+        data = resp.json()
+    except Exception:
+        return False, "WxPusher 响应不是 JSON"
+    if not isinstance(data, dict):
+        return False, "WxPusher 响应格式异常"
+    code = data.get("code")
+    if str(code) == "1000" or data.get("success") is True:
+        return True, str(data.get("msg") or data.get("message") or "ok")
+    message = str(data.get("msg") or data.get("message") or data.get("error") or "推送失败")
+    return False, f"WxPusher code={code}: {message}"
+
+
+def _emby_library_notify_item_key(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    item_id = str(item.get("Id") or "").strip()
+    if item_id:
+        return item_id
+    item_type = str(item.get("Type") or "").strip()
+    name = str(item.get("Name") or "").strip()
+    created = str(item.get("DateCreated") or "").strip()
+    return f"{item_type}:{name}:{created}" if name else ""
+
+
+def _emby_library_notify_item_title(item: dict) -> str:
+    if not isinstance(item, dict):
+        return "未命名媒体"
+    item_type = str(item.get("Type") or "").strip()
+    name = str(item.get("Name") or "").strip() or "未命名媒体"
+    if item_type == "Episode":
+        series_name = str(item.get("SeriesName") or "").strip()
+        season = _coerce_season_int(item.get("ParentIndexNumber")) or 0
+        episode = _coerce_episode_int(item.get("IndexNumber")) or 0
+        prefix = series_name or name
+        if season > 0 and episode > 0:
+            return f"{prefix} S{season:02d}E{episode:02d}" + (f" {name}" if series_name else "")
+        return f"{series_name} {name}".strip() if series_name else name
+    year = str(item.get("ProductionYear") or "").strip()
+    if item_type == "Movie" and year and year not in name:
+        return f"{name} ({year})"
+    return name
+
+
+def _emby_library_notify_item_type_label(item: dict) -> str:
+    item_type = str((item or {}).get("Type") or "").strip()
+    return {
+        "Movie": "电影",
+        "Episode": "剧集",
+        "Series": "剧集合集",
+    }.get(item_type, item_type or "媒体")
+
+
+def _emby_library_notify_resolution_label(raw_value: str) -> str:
+    text = str(raw_value or "").strip()
+    if not text:
+        return ""
+    lowered = text.lower()
+    match = re.search(r"(\d{3,5})\s*[x*]\s*(\d{3,5})", lowered)
+    if match:
+        try:
+            width = int(match.group(1))
+            height = int(match.group(2))
+        except Exception:
+            width = 0
+            height = 0
+        if width >= 3800 or height >= 2000:
+            return "4K"
+        if height >= 1080:
+            return "1080p"
+        if height >= 720:
+            return "720p"
+    if "2160" in lowered or "4k" in lowered:
+        return "4K"
+    if "1080" in lowered:
+        return "1080p"
+    if "720" in lowered:
+        return "720p"
+    return text
+
+
+def _emby_library_notify_size_text(item: dict) -> str:
+    total_size = 0.0
+    sources = item.get("MediaSources") if isinstance(item, dict) else None
+    if isinstance(sources, list):
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            try:
+                size_value = float(source.get("Size") or 0)
+            except Exception:
+                size_value = 0
+            if size_value > 0:
+                total_size += size_value
+    if total_size > 0:
+        return _format_bytes_human(total_size)
+    details = _emby_media_source_details(item)
+    if details:
+        return str((details[0] or {}).get("size") or "").strip()
+    return ""
+
+
+def _emby_library_notify_media_summary(item: dict) -> str:
+    details = _emby_media_source_details(item)
+    if not details:
+        return ""
+    primary = details[0] if isinstance(details[0], dict) else {}
+    parts = []
+    for value in (
+        _emby_library_notify_resolution_label(primary.get("resolution")),
+        primary.get("video_codec"),
+        primary.get("audio_codec"),
+        primary.get("container"),
+    ):
+        text = str(value or "").strip()
+        if text and text not in parts:
+            parts.append(text)
+    flags = primary.get("flags") if isinstance(primary.get("flags"), list) else []
+    for value in flags:
+        text = str(value or "").strip()
+        if text and text not in parts:
+            parts.append(text)
+    return " / ".join(parts)
+
+
+def _emby_library_notify_date_text(item: dict) -> str:
+    raw = str((item or {}).get("DateCreated") or "").strip()
+    parsed = _parse_emby_datetime(raw)
+    if parsed:
+        return _format_scheduler_ts(parsed.timestamp())
+    return raw
+
+
+def _format_emby_library_notify_message(item: dict, *, prefix: str = "Emby 新入库") -> Tuple[str, str]:
+    title = _emby_library_notify_item_title(item)
+    lines = [
+        str(prefix or "Emby 新入库").strip() or "Emby 新入库",
+        f"标题: {title}",
+        f"类型: {_emby_library_notify_item_type_label(item)}",
+    ]
+    library_name = str((item or {}).get("__library_name") or "").strip()
+    if library_name:
+        lines.append(f"媒体库: {library_name}")
+    date_text = _emby_library_notify_date_text(item)
+    if date_text:
+        lines.append(f"入库时间: {date_text}")
+    size_text = _emby_library_notify_size_text(item)
+    if size_text:
+        lines.append(f"体积: {size_text}")
+    media_summary = _emby_library_notify_media_summary(item)
+    if media_summary:
+        lines.append(f"规格: {media_summary}")
+    overview = re.sub(r"\s+", " ", str((item or {}).get("Overview") or "")).strip()
+    if overview:
+        lines.append(f"简介: {overview[:120]}")
+    summary = f"{str(prefix or 'Emby 新入库').strip() or 'Emby 新入库'}: {title}"
+    return "\n".join(lines), summary[:96]
+
+
+def _emby_fetch_recent_library_notify_items(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    library_ids: list,
+    limit: int,
+    item_types: str,
+    *,
+    library_map: Optional[dict] = None,
+) -> Tuple[list, str]:
+    uid = str(user_id or "").strip()
+    if not uid:
+        return [], "缺少 Emby 用户 ID"
+    try:
+        fetch_limit = int(limit or 50)
+    except Exception:
+        fetch_limit = 50
+    fetch_limit = max(5, min(fetch_limit, 200))
+    include_types = ",".join(_parse_csv_tokens(item_types or "Movie,Episode")) or "Movie,Episode"
+    parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
+    user_path = f"/Users/{quote(uid, safe='')}/Items"
+    items_out = []
+    seen_ids = set()
+    errors = []
+    fields = (
+        "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,MediaStreams,"
+        "Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,CommunityRating,OfficialRating,Genres"
+    )
+    for parent_id in parent_ids:
+        params = {
+            "Recursive": "true",
+            "IncludeItemTypes": include_types,
+            "Fields": fields,
+            "SortBy": "DateCreated",
+            "SortOrder": "Descending",
+            "Limit": str(fetch_limit),
+            "StartIndex": "0",
+        }
+        if parent_id:
+            params["ParentId"] = parent_id
+        ok, payload, err = _emby_request_json(base_url, api_key, user_path, params=params, timeout=30)
+        if not ok or not isinstance(payload, dict):
+            errors.append(err or "最近入库媒体查询失败")
+            continue
+        for item in payload.get("Items") or []:
+            if not isinstance(item, dict):
+                continue
+            item_id = _emby_library_notify_item_key(item)
+            if not item_id or item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            if parent_id:
+                item = dict(item)
+                item["__library_id"] = parent_id
+                if isinstance(library_map, dict):
+                    item["__library_name"] = str(library_map.get(parent_id) or "").strip()
+            items_out.append(item)
+    items_out.sort(key=lambda item: str((item or {}).get("DateCreated") or ""), reverse=True)
+    return items_out[:fetch_limit], "；".join(errors[:5])
+
+
+def _emby_library_notify_effective_library_ids(notify_cfg: dict, emby_cfg: dict) -> list:
+    explicit_ids = _parse_emby_library_ids((notify_cfg or {}).get("library_ids"))
+    if explicit_ids:
+        return explicit_ids
+    return _parse_emby_library_ids((emby_cfg or {}).get("library_ids"))
+
+
+def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> dict:
+    cfg = config if isinstance(config, dict) else {}
+    drama_cfg = cfg.get("drama_calendar", {}) if isinstance(cfg.get("drama_calendar"), dict) else {}
+    emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    notify_cfg = _normalize_emby_library_notify_config(drama_cfg.get("emby_library_notify"))
+    wxpusher_cfg = _normalize_wxpusher_config(cfg.get("wxpusher"))
+    summary = {
+        "fetched": 0,
+        "new": 0,
+        "notified": 0,
+        "failed": 0,
+    }
+    if not notify_cfg.get("enabled"):
+        return {
+            "ok": True,
+            "status": "disabled",
+            "message": "Emby 入库通知未启用",
+            "summary": summary,
+            "items": [],
+        }
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    if not base_url or not api_key:
+        return {
+            "ok": False,
+            "status": "error",
+            "message": "未配置 Emby 地址或 API Key",
+            "summary": summary,
+            "items": [],
+        }
+    wx_payload, wx_payload_err = _build_wxpusher_message_payload(wxpusher_cfg, "test", "test")
+    if not wxpusher_cfg.get("enabled") or not wx_payload:
+        message = "WxPusher 未启用" if not wxpusher_cfg.get("enabled") else wx_payload_err
+        return {
+            "ok": False,
+            "status": "error",
+            "message": message or "WxPusher 配置不完整",
+            "summary": summary,
+            "items": [],
+        }
+    user_id, user_err = _emby_resolve_user_id(base_url, api_key, emby_cfg.get("user_id") or "", timeout=10)
+    if not user_id:
+        return {
+            "ok": False,
+            "status": "error",
+            "message": user_err or "未找到 Emby 用户 ID",
+            "summary": summary,
+            "items": [],
+        }
+
+    library_ids = _emby_library_notify_effective_library_ids(notify_cfg, emby_cfg)
+    library_map = {}
+    if library_ids:
+        libraries, _library_err = _emby_fetch_library_items(base_url, api_key, user_id, timeout=8)
+        library_map = {
+            str((library or {}).get("id") or "").strip(): str((library or {}).get("name") or "").strip()
+            for library in libraries
+            if isinstance(library, dict)
+        }
+    recent_items, fetch_err = _emby_fetch_recent_library_notify_items(
+        base_url,
+        api_key,
+        user_id,
+        library_ids,
+        int(notify_cfg.get("recent_limit") or 50),
+        str(notify_cfg.get("item_types") or "Movie,Episode"),
+        library_map=library_map,
+    )
+    summary["fetched"] = len(recent_items)
+    recent_ids = [_emby_library_notify_item_key(item) for item in recent_items]
+    recent_ids = [item_id for item_id in recent_ids if item_id]
+
+    with _EMBY_LIBRARY_NOTIFY_STATE_LOCK:
+        state_data = _load_emby_library_notify_state_data()
+        seen_ids = [str(v or "").strip() for v in state_data.get("seen_item_ids") or [] if str(v or "").strip()]
+        seen_set = set(seen_ids)
+        if not state_data.get("initialized") and bool(notify_cfg.get("startup_baseline_only", True)):
+            state_data["initialized"] = True
+            state_data["seen_item_ids"] = recent_ids
+            state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else ""
+            _save_emby_library_notify_state_data(state_data)
+            message = f"已建立入库通知基线：{len(recent_ids)} 个最近条目"
+            if fetch_err:
+                message = f"{message}；{fetch_err}"
+            return {
+                "ok": True,
+                "status": "success" if not fetch_err else "warning",
+                "message": message,
+                "summary": summary,
+                "items": [],
+            }
+
+        new_items = [
+            item for item in recent_items
+            if _emby_library_notify_item_key(item) and _emby_library_notify_item_key(item) not in seen_set
+        ]
+        new_items.sort(key=lambda item: str((item or {}).get("DateCreated") or ""))
+        summary["new"] = len(new_items)
+        notified_records = []
+        successful_ids = []
+        failed_ids = []
+        failed_messages = []
+        for item in new_items:
+            item_id = _emby_library_notify_item_key(item)
+            title = _emby_library_notify_item_title(item)
+            content, wx_summary = _format_emby_library_notify_message(
+                item,
+                prefix=str(notify_cfg.get("summary_prefix") or "Emby 新入库"),
+            )
+            ok, send_msg = _wxpusher_send_message(wxpusher_cfg, content, wx_summary, config=cfg)
+            if ok:
+                successful_ids.append(item_id)
+                notified_records.insert(0, {
+                    "item_id": item_id,
+                    "title": title,
+                    "notified_at": _format_scheduler_ts(time.time()),
+                })
+                _append_emby_manage_log([
+                    _emby_manage_log_line(
+                        "INFO",
+                        "library_notify",
+                        "Emby 入库微信通知成功",
+                        title=title,
+                        item_id=item_id,
+                    )
+                ])
+            else:
+                failed_ids.append(item_id)
+                failed_messages.append(f"{title}: {send_msg}")
+                _append_emby_manage_log([
+                    _emby_manage_log_line(
+                        "ERROR",
+                        "library_notify",
+                        "Emby 入库微信通知失败",
+                        title=title,
+                        item_id=item_id,
+                        err=send_msg,
+                    )
+                ])
+        summary["notified"] = len(successful_ids)
+        summary["failed"] = len(failed_ids)
+        next_seen = []
+        next_seen_set = set()
+        failed_set = set(failed_ids)
+        for raw_id in successful_ids + recent_ids + seen_ids:
+            item_id = str(raw_id or "").strip()
+            if not item_id or item_id in failed_set or item_id in next_seen_set:
+                continue
+            next_seen.append(item_id)
+            next_seen_set.add(item_id)
+        state_data["initialized"] = True
+        state_data["seen_item_ids"] = next_seen[:3000]
+        state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else str(state_data.get("last_seen_date_created") or "")
+        previous_notified = state_data.get("last_notified_items") if isinstance(state_data.get("last_notified_items"), list) else []
+        state_data["last_notified_items"] = (notified_records + previous_notified)[:50]
+        _save_emby_library_notify_state_data(state_data)
+
+    item_titles = [_emby_library_notify_item_title(item) for item in new_items[:10]]
+    if failed_messages and successful_ids:
+        status = "warning"
+        message = f"发现 {len(new_items)} 个新入库，已通知 {len(successful_ids)} 个，失败 {len(failed_ids)} 个"
+    elif failed_messages:
+        status = "error"
+        message = f"发现 {len(new_items)} 个新入库，但通知失败：{failed_messages[0]}"
+    elif successful_ids:
+        status = "success"
+        message = f"发现 {len(new_items)} 个新入库，已通知 {len(successful_ids)} 个"
+    else:
+        status = "success" if not fetch_err else "warning"
+        message = "未发现新入库条目" + (f"；{fetch_err}" if fetch_err else "")
+    return {
+        "ok": status != "error",
+        "status": status,
+        "message": message,
+        "summary": summary,
+        "items": item_titles,
+    }
 
 
 def _normalize_emby_role_localization_failure_entry(raw: dict) -> Optional[dict]:
@@ -23595,6 +24286,55 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
     return emby_gap_fill
 
 
+def _wxpusher_cfg_from_form(base: dict) -> dict:
+    wxpusher_cfg = _normalize_wxpusher_config(base)
+    wxpusher_cfg["enabled"] = request.form.get("wxpusher_enabled") == "on"
+    wxpusher_cfg["base_url"] = (
+        request.form.get("wxpusher_base_url")
+        or wxpusher_cfg.get("base_url")
+        or "https://wxpusher.zjiecode.com"
+    ).strip().rstrip("/")
+    wxpusher_cfg["app_token"] = (request.form.get("wxpusher_app_token") or "").strip()
+    wxpusher_cfg["uids"] = ",".join(_parse_csv_tokens(request.form.get("wxpusher_uids") or ""))
+    wxpusher_cfg["topic_ids"] = ",".join(str(v) for v in _parse_wxpusher_topic_ids(request.form.get("wxpusher_topic_ids") or ""))
+    try:
+        timeout_raw = (request.form.get("wxpusher_timeout_seconds") or "").strip()
+        timeout_seconds = int(timeout_raw) if timeout_raw else int(wxpusher_cfg.get("timeout_seconds", 10) or 10)
+    except Exception:
+        timeout_seconds = 10
+    wxpusher_cfg["timeout_seconds"] = max(3, min(timeout_seconds, 60))
+    return wxpusher_cfg
+
+
+def _emby_library_notify_cfg_from_form(base: dict) -> dict:
+    notify_cfg = _normalize_emby_library_notify_config(base)
+    notify_cfg["enabled"] = request.form.get("drama_emby_library_notify_enabled") == "on"
+    notify_cfg["startup_baseline_only"] = request.form.get("drama_emby_library_notify_startup_baseline_only") == "on"
+    notify_cfg["library_ids"] = ",".join(_parse_emby_library_ids(request.form.get("drama_emby_library_notify_library_ids") or ""))
+    selected_types = request.form.getlist("drama_emby_library_notify_item_type")
+    notify_cfg["item_types"] = _normalize_emby_library_notify_config({
+        "item_types": selected_types or notify_cfg.get("item_types")
+    }).get("item_types", "Movie,Episode")
+    notify_cfg["summary_prefix"] = (
+        request.form.get("drama_emby_library_notify_summary_prefix")
+        or notify_cfg.get("summary_prefix")
+        or "Emby 新入库"
+    ).strip()
+    try:
+        interval_raw = (request.form.get("drama_emby_library_notify_interval_seconds") or "").strip()
+        interval_seconds = int(interval_raw) if interval_raw else int(notify_cfg.get("interval_seconds", 60) or 60)
+    except Exception:
+        interval_seconds = 60
+    notify_cfg["interval_seconds"] = max(15, min(interval_seconds, 3600))
+    try:
+        limit_raw = (request.form.get("drama_emby_library_notify_recent_limit") or "").strip()
+        recent_limit = int(limit_raw) if limit_raw else int(notify_cfg.get("recent_limit", 50) or 50)
+    except Exception:
+        recent_limit = 50
+    notify_cfg["recent_limit"] = max(5, min(recent_limit, 200))
+    return notify_cfg
+
+
 def _danmu_auto_download_cfg_from_form(base: dict, legacy_gap_cfg: Optional[dict] = None) -> dict:
     danmu_cfg = _normalize_danmu_auto_download_config(base, legacy_gap_cfg)
     danmu_cfg["danmu_api_enabled"] = request.form.get("drama_danmu_api_enabled") == "on"
@@ -24109,6 +24849,10 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         drama_cfg.get("emby_role_localization"),
         drama_cfg.get("emby_gap_fill"),
     )
+    library_notify_cfg = _normalize_emby_library_notify_config(
+        drama_cfg.get("emby_library_notify"),
+    )
+    wxpusher_cfg = _normalize_wxpusher_config(config.get("wxpusher"))
     base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
     api_key = str(emby_cfg.get("api_key") or "").strip()
     library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids"))
@@ -24238,6 +24982,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     scheduler_state = get_emby_gap_fill_scheduler_state()
     role_localization_state = get_emby_role_localization_state()
     role_localization_auto_state = get_emby_role_localization_auto_state()
+    library_notify_state = get_emby_library_notify_scheduler_state()
     role_localization_failures = get_emby_role_localization_failure_items(limit=100)
     subtitle_state = get_emby_subtitle_check_state()
     missing_items = scheduler_state.get("last_missing_items") if isinstance(scheduler_state.get("last_missing_items"), list) else []
@@ -24249,6 +24994,10 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "danmu_cfg": danmu_cfg,
         "subtitle_cfg": subtitle_cfg,
         "role_localization_cfg": role_localization_cfg,
+        "library_notify_cfg": library_notify_cfg,
+        "library_notify_item_types": _parse_csv_tokens(library_notify_cfg.get("item_types")),
+        "library_notify_library_ids": _parse_emby_library_ids(library_notify_cfg.get("library_ids")),
+        "wxpusher_cfg": wxpusher_cfg,
         "base_url": base_url,
         "has_api_key": bool(api_key),
         "user_id": user_id,
@@ -24273,6 +25022,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "scheduler_state": scheduler_state,
         "role_localization_state": role_localization_state,
         "role_localization_auto_state": role_localization_auto_state,
+        "library_notify_state": library_notify_state,
         "role_localization_failures": role_localization_failures,
         "subtitle_state": subtitle_state,
         "emby_summary": emby_summary,
@@ -26634,6 +27384,116 @@ def start_emby_role_localization_auto_scheduler():
         daemon=True,
     )
     _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.start()
+
+
+def _emby_library_notify_scheduler_loop():
+    last_signature = None
+    next_check_ts = 0.0
+
+    while not _EMBY_LIBRARY_NOTIFY_STOP_EVENT.is_set():
+        config = load_config()
+        drama_cfg = config.get("drama_calendar", {}) if isinstance(config, dict) else {}
+        if not isinstance(drama_cfg, dict):
+            drama_cfg = {}
+        emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+        notify_cfg = _normalize_emby_library_notify_config(drama_cfg.get("emby_library_notify"))
+        wxpusher_cfg = _normalize_wxpusher_config(config.get("wxpusher"))
+        enabled = bool(notify_cfg.get("enabled", False))
+        interval_seconds = int(notify_cfg.get("interval_seconds") or 60)
+        interval_seconds = max(15, min(interval_seconds, 3600))
+        library_ids = _emby_library_notify_effective_library_ids(notify_cfg, emby_cfg)
+        signature = (
+            enabled,
+            interval_seconds,
+            int(notify_cfg.get("recent_limit") or 50),
+            str(notify_cfg.get("item_types") or ""),
+            ",".join(library_ids),
+            str(emby_cfg.get("base_url") or ""),
+            bool(emby_cfg.get("api_key")),
+            str(emby_cfg.get("user_id") or ""),
+            bool(wxpusher_cfg.get("enabled")),
+            bool(wxpusher_cfg.get("app_token")),
+            str(wxpusher_cfg.get("uids") or ""),
+            str(wxpusher_cfg.get("topic_ids") or ""),
+        )
+        if signature != last_signature:
+            last_signature = signature
+            next_check_ts = time.time() + 5 if enabled else 0
+
+        if not enabled:
+            _set_emby_library_notify_scheduler_state(
+                enabled=False,
+                running=False,
+                next_check_at="未启用",
+            )
+            _EMBY_LIBRARY_NOTIFY_STOP_EVENT.wait(2)
+            continue
+
+        now = time.time()
+        if next_check_ts <= 0:
+            next_check_ts = now + 5
+        if now < next_check_ts:
+            _set_emby_library_notify_scheduler_state(
+                enabled=True,
+                running=False,
+                next_check_at=_format_scheduler_ts(next_check_ts),
+            )
+            _EMBY_LIBRARY_NOTIFY_STOP_EVENT.wait(min(5, max(1, int(next_check_ts - now))))
+            continue
+
+        next_check_ts = time.time() + interval_seconds
+        now_str = _format_scheduler_ts(time.time())
+        _set_emby_library_notify_scheduler_state(
+            enabled=True,
+            running=True,
+            last_check_at=now_str,
+            next_check_at=_format_scheduler_ts(next_check_ts),
+        )
+        try:
+            result = _run_emby_library_notify_once(config, trigger="scheduler")
+        except Exception as e:
+            result = {
+                "ok": False,
+                "status": "error",
+                "message": f"入库通知调度异常：{type(e).__name__}: {e}",
+                "summary": {"fetched": 0, "new": 0, "notified": 0, "failed": 0},
+                "items": [],
+            }
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "ERROR",
+                    "library_notify",
+                    "入库通知调度异常",
+                    err=f"{type(e).__name__}: {e}",
+                )
+            ])
+        summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+        _set_emby_library_notify_scheduler_state(
+            enabled=True,
+            running=False,
+            last_check_at=now_str,
+            last_status=str(result.get("status") or ("success" if result.get("ok") else "error")),
+            last_message=str(result.get("message") or ""),
+            last_detected_count=int(summary.get("new") or 0),
+            last_notified_count=int(summary.get("notified") or 0),
+            last_item_titles=result.get("items") if isinstance(result.get("items"), list) else [],
+            next_check_at=_format_scheduler_ts(next_check_ts),
+        )
+
+    _set_emby_library_notify_scheduler_state(running=False, next_check_at="已停止")
+
+
+def start_emby_library_notify_scheduler():
+    global _EMBY_LIBRARY_NOTIFY_THREAD
+    if _EMBY_LIBRARY_NOTIFY_THREAD and _EMBY_LIBRARY_NOTIFY_THREAD.is_alive():
+        return
+    _EMBY_LIBRARY_NOTIFY_STOP_EVENT.clear()
+    _EMBY_LIBRARY_NOTIFY_THREAD = threading.Thread(
+        target=_emby_library_notify_scheduler_loop,
+        name="emby-library-notify",
+        daemon=True,
+    )
+    _EMBY_LIBRARY_NOTIFY_THREAD.start()
 
 
 def load_download_risk_stats():
@@ -30169,9 +31029,14 @@ def emby_manage():
         if action == "update_emby_settings":
             drama_cfg = config.setdefault("drama_calendar", {})
             drama_cfg["emby_gap_fill"] = _emby_gap_cfg_from_form(drama_cfg.get("emby_gap_fill"))
+            drama_cfg["emby_library_notify"] = _emby_library_notify_cfg_from_form(
+                drama_cfg.get("emby_library_notify")
+            )
             config["drama_calendar"] = drama_cfg
+            config["wxpusher"] = _wxpusher_cfg_from_form(config.get("wxpusher"))
             save_config(config)
             _ensure_emby_gap_fill_scheduler_started()
+            _ensure_emby_library_notify_scheduler_started()
             _append_emby_manage_log([
                 _emby_manage_log_line("INFO", "settings", "Emby 配置已保存")
             ])
@@ -31957,6 +32822,7 @@ if __name__ == "__main__":
         start_drama_scheduler()
         start_emby_gap_fill_scheduler()
         start_emby_role_localization_auto_scheduler()
+        start_emby_library_notify_scheduler()
         start_hdhive_cookie_monitor()
         start_hdhive_checkin_scheduler()
 

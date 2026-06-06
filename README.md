@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.13`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.14`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.13
+y1nf0x/tg-file-monitor:0.7.14
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -449,7 +449,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.13 (2026-06-06) - 当前版本
+### v0.7.14 (2026-06-06) - 当前版本
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.14`，并同步更新 `latest`
+- ✅ Emby 新入库影片支持通过 WxPusher 实时通知多个指定微信用户，覆盖 115、自助观影、MoviePilot、手动拷贝等所有进入 Emby 的渠道
+
+### v0.7.13 (2026-06-06)
 - ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.13`，并同步更新 `latest`
 - ✅ PanSou/Lsp115 候选会保留 Telegram 消息块和 telegra 详情页里的体积信息，自助观影列表可显示 `2.18 TB`、`48.66 GB` 等体积
 

@@ -11,6 +11,14 @@
     "username": "admin",
     "password_hash": null
   },
+  "wxpusher": {
+    "enabled": false,
+    "base_url": "https://wxpusher.zjiecode.com",
+    "app_token": "",
+    "uids": "",
+    "topic_ids": "",
+    "timeout_seconds": 10
+  },
   "channels_to_forward": [],
   "file_monitoring_tasks": [],
   "file_monitor_scan_interval": 5,
@@ -178,6 +186,15 @@
           "path": "/CloudNAS/guangya/"
         }
       ]
+    },
+    "emby_library_notify": {
+      "enabled": false,
+      "interval_seconds": 60,
+      "recent_limit": 50,
+      "library_ids": "",
+      "item_types": "Movie,Episode",
+      "startup_baseline_only": true,
+      "summary_prefix": "Emby 新入库"
     },
     "danmu_auto_download": {
       "danmu_api_enabled": false,
