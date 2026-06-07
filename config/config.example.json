@@ -193,6 +193,9 @@
       "recent_limit": 50,
       "library_ids": "",
       "item_types": "Movie,Episode",
+      "episode_group_delay_seconds": 300,
+      "include_cover": true,
+      "image_base_url": "",
       "startup_baseline_only": true,
       "summary_prefix": "Emby 新入库"
     },

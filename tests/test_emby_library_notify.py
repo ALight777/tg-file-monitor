@@ -28,6 +28,9 @@ class EmbyLibraryNotifyTestCase(unittest.TestCase):
                     "recent_limit": 50,
                     "library_ids": "",
                     "item_types": "Movie,Episode",
+                    "episode_group_delay_seconds": 300,
+                    "include_cover": True,
+                    "image_base_url": "",
                     "startup_baseline_only": True,
                     "summary_prefix": "Emby 新入库",
                 },
@@ -50,7 +53,22 @@ class EmbyLibraryNotifyTestCase(unittest.TestCase):
         self.assertEqual(payload["appToken"], "token")
         self.assertEqual(payload["uids"], ["UID_1", "UID_2"])
         self.assertEqual(payload["topicIds"], [12, 13])
+        self.assertEqual(payload["contentType"], 1)
         self.assertLessEqual(len(payload["summary"]), 96)
+
+        html_payload, html_err = app_module._build_wxpusher_message_payload(
+            {
+                "enabled": True,
+                "app_token": "token",
+                "uids": "UID_1",
+            },
+            "<div>hello</div>",
+            "summary",
+            content_type=2,
+        )
+
+        self.assertEqual(html_err, "")
+        self.assertEqual(html_payload["contentType"], 2)
 
     def test_first_run_builds_baseline_without_sending(self):
         item = {
@@ -125,12 +143,150 @@ class EmbyLibraryNotifyTestCase(unittest.TestCase):
         self.assertEqual(result["summary"]["new"], 1)
         self.assertEqual(result["summary"]["notified"], 1)
         content = send_message.call_args.args[1]
+        self.assertEqual(send_message.call_args.kwargs.get("content_type"), 2)
+        self.assertIn('<img src="http://emby/Items/movie-new/Images/Primary?api_key=emby-key', content)
         self.assertIn("标题: 家业 (2026)", content)
+        self.assertIn("年份: 2026", content)
         self.assertIn("体积: 1.0 GB", content)
         self.assertIn("规格: 4K", content)
         saved = save_state.call_args.args[0]
         self.assertIn("movie-new", saved["seen_item_ids"])
         self.assertIn("movie-old", saved["seen_item_ids"])
+
+    def test_episode_items_are_grouped_by_series_and_season(self):
+        config = self._base_config()
+        config["drama_calendar"]["emby_library_notify"]["episode_group_delay_seconds"] = 0
+        episodes = [
+            {
+                "Id": f"episode-{idx}",
+                "Type": "Episode",
+                "Name": name,
+                "ProductionYear": 2026,
+                "SeriesId": "series-1",
+                "SeriesName": "艾米丽在巴黎",
+                "ParentIndexNumber": 5,
+                "IndexNumber": idx,
+                "DateCreated": f"2026-06-07T08:03:{10 + idx:02d}Z",
+                "MediaSources": [
+                    {
+                        "Id": f"source-{idx}",
+                        "Size": 1073741824,
+                        "Container": "mkv",
+                        "MediaStreams": [
+                            {"Type": "Video", "Width": 1920, "Height": 1080, "Codec": "h264"},
+                            {"Type": "Audio", "Codec": "aac"},
+                        ],
+                    }
+                ],
+            }
+            for idx, name in (
+                (2, "真真假假"),
+                (3, "性事不顺"),
+                (4, "第 4 集"),
+            )
+        ]
+
+        with patch.object(app_module, "_emby_resolve_user_id", return_value=("emby-user", "")), \
+             patch.object(app_module, "_emby_fetch_recent_library_notify_items", return_value=(list(reversed(episodes)), "")), \
+             patch.object(app_module, "_load_emby_library_notify_state_data", return_value={
+                 "initialized": True,
+                 "seen_item_ids": [],
+                 "last_seen_date_created": "",
+                 "last_notified_items": [],
+                 "updated_at": 0,
+             }), \
+             patch.object(app_module, "_save_emby_library_notify_state_data") as save_state, \
+             patch.object(app_module, "_append_emby_manage_log"), \
+             patch.object(app_module, "_wxpusher_send_message", return_value=(True, "ok")) as send_message:
+            result = app_module._run_emby_library_notify_once(config)
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["summary"]["new"], 3)
+        self.assertEqual(result["summary"]["notified"], 1)
+        self.assertEqual(result["summary"]["notified_items"], 3)
+        send_message.assert_called_once()
+        content = send_message.call_args.args[1]
+        wx_summary = send_message.call_args.args[2]
+        self.assertEqual(send_message.call_args.kwargs.get("content_type"), 2)
+        self.assertIn('<img src="http://emby/Items/series-1/Images/Primary?api_key=emby-key', content)
+        self.assertIn("标题: 艾米丽在巴黎 (2026) S05 E02-E04 共3集", content)
+        self.assertIn("年份: 2026", content)
+        self.assertIn("总体积: 3.0 GB", content)
+        self.assertIn("分集: E02 真真假假；E03 性事不顺；E04 第 4 集", content)
+        self.assertIn("艾米丽在巴黎 (2026) S05 E02-E04 共3集", wx_summary)
+        saved = save_state.call_args.args[0]
+        self.assertEqual(set(saved["seen_item_ids"]), {"episode-2", "episode-3", "episode-4"})
+
+    def test_episode_group_waits_until_delay_after_last_new_episode(self):
+        episodes = [
+            {
+                "Id": f"episode-{idx}",
+                "Type": "Episode",
+                "Name": name,
+                "ProductionYear": 2026,
+                "SeriesId": "series-1",
+                "SeriesName": "艾米丽在巴黎",
+                "ParentIndexNumber": 5,
+                "IndexNumber": idx,
+                "DateCreated": f"2026-06-07T08:03:{10 + idx:02d}Z",
+                "MediaSources": [{"Id": f"source-{idx}", "Size": 1073741824}],
+            }
+            for idx, name in ((2, "真真假假"), (3, "性事不顺"))
+        ]
+        pending_key = app_module._emby_library_notify_episode_group_key(episodes[0])
+
+        with patch.object(app_module, "_emby_resolve_user_id", return_value=("emby-user", "")), \
+             patch.object(app_module, "_emby_fetch_recent_library_notify_items", return_value=(list(reversed(episodes)), "")), \
+             patch.object(app_module, "_load_emby_library_notify_state_data", return_value={
+                 "initialized": True,
+                 "seen_item_ids": [],
+                 "last_seen_date_created": "",
+                 "last_notified_items": [],
+                 "pending_episode_groups": {},
+                 "updated_at": 0,
+             }), \
+             patch.object(app_module, "_save_emby_library_notify_state_data") as save_state, \
+             patch.object(app_module, "_wxpusher_send_message") as send_message, \
+             patch.object(app_module.time, "time", return_value=1000.0):
+            result = app_module._run_emby_library_notify_once(self._base_config())
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["summary"]["new"], 2)
+        self.assertEqual(result["summary"]["pending_items"], 2)
+        self.assertEqual(result["summary"]["notified"], 0)
+        send_message.assert_not_called()
+        saved = save_state.call_args.args[0]
+        self.assertEqual(saved["seen_item_ids"], [])
+        self.assertIn(pending_key, saved["pending_episode_groups"])
+
+        pending_state = saved["pending_episode_groups"]
+        with patch.object(app_module, "_emby_resolve_user_id", return_value=("emby-user", "")), \
+             patch.object(app_module, "_emby_fetch_recent_library_notify_items", return_value=(list(reversed(episodes)), "")), \
+             patch.object(app_module, "_load_emby_library_notify_state_data", return_value={
+                 "initialized": True,
+                 "seen_item_ids": [],
+                 "last_seen_date_created": "",
+                 "last_notified_items": [],
+                 "pending_episode_groups": pending_state,
+                 "updated_at": 0,
+             }), \
+             patch.object(app_module, "_save_emby_library_notify_state_data") as save_state_ready, \
+             patch.object(app_module, "_append_emby_manage_log"), \
+             patch.object(app_module, "_wxpusher_send_message", return_value=(True, "ok")) as send_message_ready, \
+             patch.object(app_module.time, "time", return_value=1301.0):
+            ready_result = app_module._run_emby_library_notify_once(self._base_config())
+
+        self.assertEqual(ready_result["status"], "success")
+        self.assertEqual(ready_result["summary"]["new"], 0)
+        self.assertEqual(ready_result["summary"]["notified"], 1)
+        self.assertEqual(ready_result["summary"]["notified_items"], 2)
+        send_message_ready.assert_called_once()
+        content = send_message_ready.call_args.args[1]
+        self.assertEqual(send_message_ready.call_args.kwargs.get("content_type"), 2)
+        self.assertIn("标题: 艾米丽在巴黎 (2026) S05 E02-E03 共2集", content)
+        saved_ready = save_state_ready.call_args.args[0]
+        self.assertEqual(set(saved_ready["seen_item_ids"]), {"episode-2", "episode-3"})
+        self.assertEqual(saved_ready["pending_episode_groups"], {})
 
 
 if __name__ == "__main__":

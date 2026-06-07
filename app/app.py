@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.14"
+VERSION = "0.7.15"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -503,6 +503,9 @@ def _default_emby_library_notify_config() -> dict:
         "recent_limit": 50,
         "library_ids": "",
         "item_types": "Movie,Episode",
+        "episode_group_delay_seconds": 300,
+        "include_cover": True,
+        "image_base_url": "",
         "startup_baseline_only": True,
         "summary_prefix": "Emby 新入库",
     }
@@ -16507,6 +16510,13 @@ def _normalize_emby_library_notify_config(raw_cfg: Optional[dict]) -> dict:
     except Exception:
         recent_limit = 50
     cfg["recent_limit"] = max(5, min(recent_limit, 200))
+    try:
+        group_delay = int(cfg.get("episode_group_delay_seconds", 300) or 0)
+    except Exception:
+        group_delay = 300
+    cfg["episode_group_delay_seconds"] = max(0, min(group_delay, 3600))
+    cfg["include_cover"] = _parse_config_bool(cfg.get("include_cover"), default=True)
+    cfg["image_base_url"] = str(cfg.get("image_base_url") or "").strip().rstrip("/")
     cfg["library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("library_ids")))
     allowed_types = {"Movie", "Episode", "Series"}
     normalized_types = []
@@ -18256,6 +18266,7 @@ def _load_emby_library_notify_state_data() -> dict:
         "seen_item_ids": [],
         "last_seen_date_created": "",
         "last_notified_items": [],
+        "pending_episode_groups": {},
         "updated_at": 0,
     }
     try:
@@ -18290,6 +18301,9 @@ def _load_emby_library_notify_state_data() -> dict:
             "seen_item_ids": seen[:3000],
             "last_seen_date_created": str(data.get("last_seen_date_created") or "").strip(),
             "last_notified_items": notified_items[:50],
+            "pending_episode_groups": _normalize_emby_library_notify_pending_groups(
+                data.get("pending_episode_groups")
+            ),
             "updated_at": float(data.get("updated_at") or 0),
         }
     except Exception:
@@ -18324,6 +18338,9 @@ def _save_emby_library_notify_state_data(data: dict) -> None:
             "seen_item_ids": seen[:3000],
             "last_seen_date_created": str((data or {}).get("last_seen_date_created") or "").strip(),
             "last_notified_items": notified_items[:50],
+            "pending_episode_groups": _normalize_emby_library_notify_pending_groups(
+                (data or {}).get("pending_episode_groups")
+            ),
             "updated_at": time.time(),
         }
         _atomic_write_json(EMBY_LIBRARY_NOTIFY_STATE_FILE, payload, indent=2)
@@ -18331,7 +18348,85 @@ def _save_emby_library_notify_state_data(data: dict) -> None:
         pass
 
 
-def _build_wxpusher_message_payload(wxpusher_cfg: dict, content: str, summary: str) -> Tuple[Optional[dict], str]:
+def _normalize_emby_library_notify_pending_groups(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    groups = {}
+    for raw_key, raw_group in raw.items():
+        if not isinstance(raw_group, dict):
+            continue
+        key = str(raw_key or raw_group.get("key") or "").strip()
+        if not key:
+            continue
+        items = []
+        item_ids = []
+        seen_ids = set()
+        for item in raw_group.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            item_id = _emby_library_notify_item_key(item)
+            if not item_id or item_id in seen_ids:
+                continue
+            items.append(item)
+            item_ids.append(item_id)
+            seen_ids.add(item_id)
+        if not items:
+            for raw_id in raw_group.get("item_ids") or []:
+                item_id = str(raw_id or "").strip()
+                if item_id and item_id not in seen_ids:
+                    item_ids.append(item_id)
+                    seen_ids.add(item_id)
+        if not item_ids:
+            continue
+        try:
+            first_seen_at = float(raw_group.get("first_seen_at") or 0)
+        except Exception:
+            first_seen_at = 0
+        try:
+            last_seen_at = float(raw_group.get("last_seen_at") or first_seen_at or 0)
+        except Exception:
+            last_seen_at = first_seen_at
+        groups[key] = {
+            "kind": "episode_group",
+            "key": key,
+            "items": items[:200],
+            "item_ids": item_ids[:200],
+            "first_seen_at": first_seen_at,
+            "last_seen_at": last_seen_at,
+        }
+    if len(groups) > 200:
+        kept_items = sorted(
+            groups.items(),
+            key=lambda item: float((item[1] or {}).get("last_seen_at") or 0),
+            reverse=True,
+        )[:200]
+        groups = dict(kept_items)
+    return groups
+
+
+def _emby_library_notify_pending_item_ids(pending_groups: dict) -> set:
+    ids = set()
+    for group in (pending_groups or {}).values():
+        if not isinstance(group, dict):
+            continue
+        for item_id in group.get("item_ids") or []:
+            token = str(item_id or "").strip()
+            if token:
+                ids.add(token)
+        for item in group.get("items") or []:
+            item_id = _emby_library_notify_item_key(item)
+            if item_id:
+                ids.add(item_id)
+    return ids
+
+
+def _build_wxpusher_message_payload(
+    wxpusher_cfg: dict,
+    content: str,
+    summary: str,
+    *,
+    content_type: int = 1,
+) -> Tuple[Optional[dict], str]:
     cfg = _normalize_wxpusher_config(wxpusher_cfg)
     app_token = str(cfg.get("app_token") or "").strip()
     if not app_token:
@@ -18340,11 +18435,17 @@ def _build_wxpusher_message_payload(wxpusher_cfg: dict, content: str, summary: s
     topic_ids = _parse_wxpusher_topic_ids(cfg.get("topic_ids"))
     if not uids and not topic_ids:
         return None, "WxPusher UID/Topic 为空"
+    try:
+        normalized_content_type = int(content_type or 1)
+    except Exception:
+        normalized_content_type = 1
+    if normalized_content_type not in (1, 2, 3):
+        normalized_content_type = 1
     payload = {
         "appToken": app_token,
         "content": str(content or "").strip(),
         "summary": str(summary or "").strip()[:96],
-        "contentType": 1,
+        "contentType": normalized_content_type,
     }
     if uids:
         payload["uids"] = uids
@@ -18353,11 +18454,18 @@ def _build_wxpusher_message_payload(wxpusher_cfg: dict, content: str, summary: s
     return payload, ""
 
 
-def _wxpusher_send_message(wxpusher_cfg: dict, content: str, summary: str, *, config: Optional[dict] = None) -> Tuple[bool, str]:
+def _wxpusher_send_message(
+    wxpusher_cfg: dict,
+    content: str,
+    summary: str,
+    *,
+    config: Optional[dict] = None,
+    content_type: int = 1,
+) -> Tuple[bool, str]:
     cfg = _normalize_wxpusher_config(wxpusher_cfg)
     if not cfg.get("enabled"):
         return False, "WxPusher 未启用"
-    payload, payload_err = _build_wxpusher_message_payload(cfg, content, summary)
+    payload, payload_err = _build_wxpusher_message_payload(cfg, content, summary, content_type=content_type)
     if not payload:
         return False, payload_err or "WxPusher 推送参数不完整"
     base_url = str(cfg.get("base_url") or "https://wxpusher.zjiecode.com").strip().rstrip("/")
@@ -18403,22 +18511,58 @@ def _emby_library_notify_item_key(item: dict) -> str:
     return f"{item_type}:{name}:{created}" if name else ""
 
 
+def _emby_library_notify_year_text(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    for key in ("SeriesProductionYear", "ProductionYear", "Year"):
+        raw_value = item.get(key)
+        if isinstance(raw_value, (int, float)):
+            year = int(raw_value)
+            if 1800 <= year <= 2200:
+                return str(year)
+        text = str(raw_value or "").strip()
+        match = re.search(r"(18|19|20|21)\d{2}", text)
+        if match:
+            return match.group(0)
+    for key in ("PremiereDate",):
+        raw_date = str(item.get(key) or "").strip()
+        if not raw_date:
+            continue
+        parsed = _parse_emby_datetime(raw_date)
+        if parsed and 1800 <= parsed.year <= 2200:
+            return str(parsed.year)
+        match = re.search(r"(18|19|20|21)\d{2}", raw_date)
+        if match:
+            return match.group(0)
+    return ""
+
+
+def _emby_library_notify_add_year_to_title(title: str, year: str) -> str:
+    title_text = str(title or "").strip() or "未命名媒体"
+    year_text = str(year or "").strip()
+    if not year_text:
+        return title_text
+    if re.search(rf"(^|[^\d]){re.escape(year_text)}([^\d]|$)", title_text):
+        return title_text
+    return f"{title_text} ({year_text})"
+
+
 def _emby_library_notify_item_title(item: dict) -> str:
     if not isinstance(item, dict):
         return "未命名媒体"
     item_type = str(item.get("Type") or "").strip()
     name = str(item.get("Name") or "").strip() or "未命名媒体"
+    year = _emby_library_notify_year_text(item)
     if item_type == "Episode":
         series_name = str(item.get("SeriesName") or "").strip()
         season = _coerce_season_int(item.get("ParentIndexNumber")) or 0
         episode = _coerce_episode_int(item.get("IndexNumber")) or 0
-        prefix = series_name or name
+        prefix = _emby_library_notify_add_year_to_title(series_name or name, year)
         if season > 0 and episode > 0:
             return f"{prefix} S{season:02d}E{episode:02d}" + (f" {name}" if series_name else "")
-        return f"{series_name} {name}".strip() if series_name else name
-    year = str(item.get("ProductionYear") or "").strip()
-    if item_type == "Movie" and year and year not in name:
-        return f"{name} ({year})"
+        return f"{prefix} {name}".strip() if series_name else prefix
+    if item_type in ("Movie", "Series"):
+        return _emby_library_notify_add_year_to_title(name, year)
     return name
 
 
@@ -18460,6 +18604,16 @@ def _emby_library_notify_resolution_label(raw_value: str) -> str:
 
 
 def _emby_library_notify_size_text(item: dict) -> str:
+    total_size = _emby_library_notify_size_bytes(item)
+    if total_size > 0:
+        return _format_bytes_human(total_size)
+    details = _emby_media_source_details(item)
+    if details:
+        return str((details[0] or {}).get("size") or "").strip()
+    return ""
+
+
+def _emby_library_notify_size_bytes(item: dict) -> float:
     total_size = 0.0
     sources = item.get("MediaSources") if isinstance(item, dict) else None
     if isinstance(sources, list):
@@ -18472,12 +18626,7 @@ def _emby_library_notify_size_text(item: dict) -> str:
                 size_value = 0
             if size_value > 0:
                 total_size += size_value
-    if total_size > 0:
-        return _format_bytes_human(total_size)
-    details = _emby_media_source_details(item)
-    if details:
-        return str((details[0] or {}).get("size") or "").strip()
-    return ""
+    return total_size
 
 
 def _emby_library_notify_media_summary(item: dict) -> str:
@@ -18511,13 +18660,82 @@ def _emby_library_notify_date_text(item: dict) -> str:
     return raw
 
 
-def _format_emby_library_notify_message(item: dict, *, prefix: str = "Emby 新入库") -> Tuple[str, str]:
+def _emby_library_notify_cover_item_id(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    item_type = str(item.get("Type") or "").strip()
+    if item_type == "Episode":
+        for key in ("SeriesId", "ParentId", "Id"):
+            item_id = str(item.get(key) or "").strip()
+            if item_id:
+                return item_id
+        return ""
+    return str(item.get("Id") or "").strip()
+
+
+def _emby_library_notify_cover_url(
+    item: dict,
+    *,
+    emby_cfg: Optional[dict] = None,
+    notify_cfg: Optional[dict] = None,
+) -> str:
+    normalized_notify = _normalize_emby_library_notify_config(notify_cfg)
+    if not normalized_notify.get("include_cover", True):
+        return ""
+    normalized_emby = _normalize_emby_gap_fill_config(emby_cfg)
+    base_url = str(
+        normalized_notify.get("image_base_url")
+        or normalized_emby.get("base_url")
+        or ""
+    ).strip().rstrip("/")
+    api_key = str(normalized_emby.get("api_key") or "").strip()
+    item_id = _emby_library_notify_cover_item_id(item)
+    if not base_url or not api_key or not item_id:
+        return ""
+    params = urlencode({
+        "api_key": api_key,
+        "maxHeight": "720",
+        "quality": "90",
+    })
+    return f"{base_url}/Items/{quote(item_id, safe='')}/Images/Primary?{params}"
+
+
+def _emby_library_notify_html_from_lines(lines: list, *, cover_url: str = "") -> str:
+    clean_lines = [str(line or "").strip() for line in (lines or []) if str(line or "").strip()]
+    parts = ['<div style="font-size:15px;line-height:1.7;color:#111827;">']
+    image_url = str(cover_url or "").strip()
+    if image_url:
+        parts.append(
+            '<img src="{}" style="width:100%;max-width:420px;border-radius:8px;display:block;margin:0 0 12px 0;" />'.format(
+                html.escape(image_url, quote=True)
+            )
+        )
+    for idx, line in enumerate(clean_lines):
+        escaped_line = html.escape(line)
+        if idx == 0:
+            parts.append(f'<div style="font-size:16px;font-weight:600;margin-bottom:8px;">{escaped_line}</div>')
+        else:
+            parts.append(f"<div>{escaped_line}</div>")
+    parts.append("</div>")
+    return "\n".join(parts)
+
+
+def _format_emby_library_notify_message(
+    item: dict,
+    *,
+    prefix: str = "Emby 新入库",
+    emby_cfg: Optional[dict] = None,
+    notify_cfg: Optional[dict] = None,
+) -> Tuple[str, str]:
     title = _emby_library_notify_item_title(item)
     lines = [
         str(prefix or "Emby 新入库").strip() or "Emby 新入库",
         f"标题: {title}",
         f"类型: {_emby_library_notify_item_type_label(item)}",
     ]
+    year_text = _emby_library_notify_year_text(item)
+    if year_text:
+        lines.append(f"年份: {year_text}")
     library_name = str((item or {}).get("__library_name") or "").strip()
     if library_name:
         lines.append(f"媒体库: {library_name}")
@@ -18534,7 +18752,221 @@ def _format_emby_library_notify_message(item: dict, *, prefix: str = "Emby 新�
     if overview:
         lines.append(f"简介: {overview[:120]}")
     summary = f"{str(prefix or 'Emby 新入库').strip() or 'Emby 新入库'}: {title}"
-    return "\n".join(lines), summary[:96]
+    return _emby_library_notify_html_from_lines(
+        lines,
+        cover_url=_emby_library_notify_cover_url(item, emby_cfg=emby_cfg, notify_cfg=notify_cfg),
+    ), summary[:96]
+
+
+def _emby_library_notify_episode_group_key(item: dict) -> str:
+    if not isinstance(item, dict) or str(item.get("Type") or "").strip() != "Episode":
+        return ""
+    series_id = str(item.get("SeriesId") or "").strip()
+    series_name = str(item.get("SeriesName") or "").strip()
+    if not series_id and not series_name:
+        return ""
+    season = _coerce_season_int(item.get("ParentIndexNumber")) or 0
+    library_id = str(item.get("__library_id") or "").strip()
+    title_key = _normalize_title_for_match(series_name) if series_name else ""
+    return f"episode:{library_id}:{series_id or title_key}:S{season:02d}"
+
+
+def _emby_library_notify_episode_number(item: dict) -> int:
+    return _coerce_episode_int((item or {}).get("IndexNumber")) or 0
+
+
+def _emby_library_notify_episode_range_label(episodes: list) -> str:
+    nums = sorted({
+        _emby_library_notify_episode_number(item)
+        for item in episodes or []
+        if _emby_library_notify_episode_number(item) > 0
+    })
+    if not nums:
+        return f"{len(episodes or [])}集"
+    ranges = []
+    start = nums[0]
+    prev = nums[0]
+    for num in nums[1:]:
+        if num == prev + 1:
+            prev = num
+            continue
+        ranges.append((start, prev))
+        start = prev = num
+    ranges.append((start, prev))
+    parts = [
+        f"E{start:02d}" if start == end else f"E{start:02d}-E{end:02d}"
+        for start, end in ranges
+    ]
+    return ",".join(parts)
+
+
+def _emby_library_notify_group_title(group: dict) -> str:
+    items = group.get("items") if isinstance(group, dict) else []
+    items = [item for item in (items or []) if isinstance(item, dict)]
+    if str(group.get("kind") or "") == "episode_group":
+        items.sort(
+            key=lambda item: (
+                _emby_library_notify_episode_number(item) or 999999,
+                str((item or {}).get("DateCreated") or ""),
+            )
+        )
+    if not items:
+        return "未命名媒体"
+    if str(group.get("kind") or "") != "episode_group":
+        return _emby_library_notify_item_title(items[0])
+    first = items[0]
+    series_name = str(first.get("SeriesName") or first.get("Name") or "").strip() or "未命名剧集"
+    series_name = _emby_library_notify_add_year_to_title(
+        series_name,
+        _emby_library_notify_year_text(first),
+    )
+    season = _coerce_season_int(first.get("ParentIndexNumber")) or 0
+    episode_range = _emby_library_notify_episode_range_label(items)
+    season_label = f"S{season:02d}" if season > 0 else ""
+    count = len(items)
+    title_parts = [series_name]
+    if season_label:
+        title_parts.append(season_label)
+    if episode_range:
+        title_parts.append(episode_range)
+    title = " ".join(title_parts).strip()
+    return f"{title} 共{count}集" if count > 1 else title
+
+
+def _emby_library_notify_group_items(items: list) -> list:
+    groups = []
+    episode_groups = {}
+    episode_order = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        group_key = _emby_library_notify_episode_group_key(item)
+        if group_key:
+            if group_key not in episode_groups:
+                episode_groups[group_key] = {
+                    "kind": "episode_group",
+                    "key": group_key,
+                    "items": [],
+                    "first_date": str(item.get("DateCreated") or ""),
+                }
+                episode_order.append(group_key)
+            episode_groups[group_key]["items"].append(item)
+            if str(item.get("DateCreated") or "") < str(episode_groups[group_key].get("first_date") or ""):
+                episode_groups[group_key]["first_date"] = str(item.get("DateCreated") or "")
+            continue
+        groups.append({
+            "kind": "item",
+            "key": _emby_library_notify_item_key(item),
+            "items": [item],
+            "first_date": str(item.get("DateCreated") or ""),
+        })
+    groups.extend(episode_groups[key] for key in episode_order)
+    for group in groups:
+        if str(group.get("kind") or "") == "episode_group":
+            group["items"].sort(
+                key=lambda item: (
+                    _emby_library_notify_episode_number(item) or 999999,
+                    str((item or {}).get("DateCreated") or ""),
+                )
+            )
+    groups.sort(key=lambda group: str(group.get("first_date") or ""))
+    return groups
+
+
+def _emby_library_notify_group_date_text(items: list) -> str:
+    parsed_dates = []
+    raw_dates = []
+    for item in items or []:
+        raw = str((item or {}).get("DateCreated") or "").strip()
+        if raw:
+            raw_dates.append(raw)
+        parsed = _parse_emby_datetime(raw)
+        if parsed:
+            parsed_dates.append(parsed)
+    if not parsed_dates:
+        return raw_dates[0] if raw_dates else ""
+    parsed_dates.sort()
+    start = parsed_dates[0]
+    end = parsed_dates[-1]
+    start_text = _format_scheduler_ts(start.timestamp())
+    end_text = _format_scheduler_ts(end.timestamp())
+    if start_text == end_text:
+        return start_text
+    if start.date() == end.date():
+        return f"{start_text} - {end.strftime('%H:%M:%S')}"
+    return f"{start_text} - {end_text}"
+
+
+def _format_emby_library_notify_group_message(
+    group: dict,
+    *,
+    prefix: str = "Emby 新入库",
+    emby_cfg: Optional[dict] = None,
+    notify_cfg: Optional[dict] = None,
+) -> Tuple[str, str]:
+    items = [item for item in ((group or {}).get("items") or []) if isinstance(item, dict)]
+    if str((group or {}).get("kind") or "") == "episode_group":
+        items.sort(
+            key=lambda item: (
+                _emby_library_notify_episode_number(item) or 999999,
+                str((item or {}).get("DateCreated") or ""),
+            )
+        )
+    if len(items) == 1 and str((group or {}).get("kind") or "") != "episode_group":
+        return _format_emby_library_notify_message(
+            items[0],
+            prefix=prefix,
+            emby_cfg=emby_cfg,
+            notify_cfg=notify_cfg,
+        )
+    if not items:
+        title = "未命名媒体"
+        summary = f"{str(prefix or 'Emby 新入库').strip() or 'Emby 新入库'}: {title}"
+        return summary, summary[:96]
+
+    title = _emby_library_notify_group_title(group)
+    first = items[0]
+    lines = [
+        str(prefix or "Emby 新入库").strip() or "Emby 新入库",
+        f"标题: {title}",
+        f"类型: {_emby_library_notify_item_type_label(first)}",
+    ]
+    year_text = _emby_library_notify_year_text(first)
+    if year_text:
+        lines.append(f"年份: {year_text}")
+    library_name = str(first.get("__library_name") or "").strip()
+    if library_name:
+        lines.append(f"媒体库: {library_name}")
+    date_text = _emby_library_notify_group_date_text(items)
+    if date_text:
+        lines.append(f"入库时间: {date_text}")
+    total_size = sum(_emby_library_notify_size_bytes(item) for item in items)
+    if total_size > 0:
+        lines.append(f"总体积: {_format_bytes_human(total_size)}")
+    media_summaries = []
+    for item in items:
+        media_summary = _emby_library_notify_media_summary(item)
+        if media_summary and media_summary not in media_summaries:
+            media_summaries.append(media_summary)
+        if len(media_summaries) >= 3:
+            break
+    if media_summaries:
+        lines.append(f"规格: {'；'.join(media_summaries)}")
+    if str(group.get("kind") or "") == "episode_group":
+        episode_lines = []
+        for item in items[:20]:
+            episode_num = _emby_library_notify_episode_number(item)
+            episode_name = str(item.get("Name") or "").strip()
+            label = f"E{episode_num:02d}" if episode_num > 0 else "EP"
+            episode_lines.append(f"{label} {episode_name}".strip())
+        if episode_lines:
+            suffix = "" if len(items) <= 20 else f" 等{len(items)}集"
+            lines.append(f"分集: {'；'.join(episode_lines)}{suffix}")
+    summary = f"{str(prefix or 'Emby 新入库').strip() or 'Emby 新入库'}: {title}"
+    return _emby_library_notify_html_from_lines(
+        lines,
+        cover_url=_emby_library_notify_cover_url(first, emby_cfg=emby_cfg, notify_cfg=notify_cfg),
+    ), summary[:96]
 
 
 def _emby_fetch_recent_library_notify_items(
@@ -18563,7 +18995,8 @@ def _emby_fetch_recent_library_notify_items(
     errors = []
     fields = (
         "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,MediaStreams,"
-        "Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,CommunityRating,OfficialRating,Genres"
+        "Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,CommunityRating,OfficialRating,Genres,"
+        "ImageTags,PrimaryImageAspectRatio"
     )
     for parent_id in parent_ids:
         params = {
@@ -18681,10 +19114,15 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         state_data = _load_emby_library_notify_state_data()
         seen_ids = [str(v or "").strip() for v in state_data.get("seen_item_ids") or [] if str(v or "").strip()]
         seen_set = set(seen_ids)
+        pending_groups = _normalize_emby_library_notify_pending_groups(
+            state_data.get("pending_episode_groups")
+        )
+        pending_ids = _emby_library_notify_pending_item_ids(pending_groups)
         if not state_data.get("initialized") and bool(notify_cfg.get("startup_baseline_only", True)):
             state_data["initialized"] = True
             state_data["seen_item_ids"] = recent_ids
             state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else ""
+            state_data["pending_episode_groups"] = {}
             _save_emby_library_notify_state_data(state_data)
             message = f"已建立入库通知基线：{len(recent_ids)} 个最近条目"
             if fetch_err:
@@ -18697,28 +19135,103 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 "items": [],
             }
 
-        new_items = [
-            item for item in recent_items
-            if _emby_library_notify_item_key(item) and _emby_library_notify_item_key(item) not in seen_set
-        ]
+        now_ts = time.time()
+        group_delay_seconds = int(notify_cfg.get("episode_group_delay_seconds") or 0)
+        new_items = []
+        immediate_items = []
+        for item in recent_items:
+            item_id = _emby_library_notify_item_key(item)
+            if not item_id or item_id in seen_set:
+                continue
+            group_key = _emby_library_notify_episode_group_key(item)
+            if group_key:
+                group = pending_groups.get(group_key)
+                if not isinstance(group, dict):
+                    group = {
+                        "kind": "episode_group",
+                        "key": group_key,
+                        "items": [],
+                        "item_ids": [],
+                        "first_seen_at": now_ts,
+                        "last_seen_at": now_ts,
+                    }
+                    pending_groups[group_key] = group
+                group_item_ids = {
+                    str(raw_id or "").strip()
+                    for raw_id in group.get("item_ids") or []
+                    if str(raw_id or "").strip()
+                }
+                if item_id in group_item_ids:
+                    continue
+                group.setdefault("items", []).append(item)
+                group.setdefault("item_ids", []).append(item_id)
+                if not float(group.get("first_seen_at") or 0):
+                    group["first_seen_at"] = now_ts
+                group["last_seen_at"] = now_ts
+                pending_ids.add(item_id)
+                new_items.append(item)
+                continue
+            if item_id in pending_ids:
+                continue
+            immediate_items.append(item)
+            new_items.append(item)
+
         new_items.sort(key=lambda item: str((item or {}).get("DateCreated") or ""))
+        immediate_items.sort(key=lambda item: str((item or {}).get("DateCreated") or ""))
+        ready_pending_groups = []
+        remaining_pending_groups = {}
+        for group_key, group in pending_groups.items():
+            if not isinstance(group, dict):
+                continue
+            group_items = [item for item in group.get("items") or [] if isinstance(item, dict)]
+            if not group_items:
+                continue
+            try:
+                last_seen_at = float(group.get("last_seen_at") or group.get("first_seen_at") or now_ts)
+            except Exception:
+                last_seen_at = now_ts
+            if group_delay_seconds <= 0 or (now_ts - last_seen_at) >= group_delay_seconds:
+                group["items"] = group_items
+                ready_pending_groups.append(group)
+            else:
+                remaining_pending_groups[group_key] = group
+
+        notification_groups = _emby_library_notify_group_items(immediate_items) + ready_pending_groups
         summary["new"] = len(new_items)
+        summary["pending_groups"] = len(remaining_pending_groups)
+        summary["pending_items"] = len(_emby_library_notify_pending_item_ids(remaining_pending_groups))
+        summary["notifications"] = len(notification_groups)
         notified_records = []
         successful_ids = []
         failed_ids = []
         failed_messages = []
-        for item in new_items:
-            item_id = _emby_library_notify_item_key(item)
-            title = _emby_library_notify_item_title(item)
-            content, wx_summary = _format_emby_library_notify_message(
-                item,
+        for group in notification_groups:
+            group_items = [item for item in (group.get("items") or []) if isinstance(item, dict)]
+            group_ids = [
+                _emby_library_notify_item_key(item)
+                for item in group_items
+                if _emby_library_notify_item_key(item)
+            ]
+            if not group_ids:
+                continue
+            title = _emby_library_notify_group_title(group)
+            content, wx_summary = _format_emby_library_notify_group_message(
+                group,
                 prefix=str(notify_cfg.get("summary_prefix") or "Emby 新入库"),
+                emby_cfg=emby_cfg,
+                notify_cfg=notify_cfg,
             )
-            ok, send_msg = _wxpusher_send_message(wxpusher_cfg, content, wx_summary, config=cfg)
+            ok, send_msg = _wxpusher_send_message(
+                wxpusher_cfg,
+                content,
+                wx_summary,
+                config=cfg,
+                content_type=2,
+            )
             if ok:
-                successful_ids.append(item_id)
+                successful_ids.extend(group_ids)
                 notified_records.insert(0, {
-                    "item_id": item_id,
+                    "item_id": ",".join(group_ids[:20]),
                     "title": title,
                     "notified_at": _format_scheduler_ts(time.time()),
                 })
@@ -18728,11 +19241,14 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                         "library_notify",
                         "Emby 入库微信通知成功",
                         title=title,
-                        item_id=item_id,
+                        count=len(group_ids),
                     )
                 ])
             else:
-                failed_ids.append(item_id)
+                failed_ids.extend(group_ids)
+                group_key = str(group.get("key") or "").strip()
+                if group_key and str(group.get("kind") or "") == "episode_group":
+                    remaining_pending_groups[group_key] = group
                 failed_messages.append(f"{title}: {send_msg}")
                 _append_emby_manage_log([
                     _emby_manage_log_line(
@@ -18740,18 +19256,33 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                         "library_notify",
                         "Emby 入库微信通知失败",
                         title=title,
-                        item_id=item_id,
+                        count=len(group_ids),
                         err=send_msg,
                     )
                 ])
-        summary["notified"] = len(successful_ids)
-        summary["failed"] = len(failed_ids)
+        successful_set = set(successful_ids)
+        failed_set = set(failed_ids)
+        summary["notified"] = sum(
+            1 for group in notification_groups
+            if any(_emby_library_notify_item_key(item) in successful_set for item in (group.get("items") or []))
+        )
+        summary["notified_items"] = len(successful_ids)
+        summary["failed"] = sum(
+            1 for group in notification_groups
+            if any(_emby_library_notify_item_key(item) in failed_set for item in (group.get("items") or []))
+        )
+        summary["failed_items"] = len(failed_ids)
         next_seen = []
         next_seen_set = set()
-        failed_set = set(failed_ids)
+        pending_ids_after = _emby_library_notify_pending_item_ids(remaining_pending_groups)
         for raw_id in successful_ids + recent_ids + seen_ids:
             item_id = str(raw_id or "").strip()
-            if not item_id or item_id in failed_set or item_id in next_seen_set:
+            if (
+                not item_id
+                or item_id in failed_set
+                or item_id in pending_ids_after
+                or item_id in next_seen_set
+            ):
                 continue
             next_seen.append(item_id)
             next_seen_set.add(item_id)
@@ -18760,18 +19291,35 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else str(state_data.get("last_seen_date_created") or "")
         previous_notified = state_data.get("last_notified_items") if isinstance(state_data.get("last_notified_items"), list) else []
         state_data["last_notified_items"] = (notified_records + previous_notified)[:50]
+        state_data["pending_episode_groups"] = remaining_pending_groups
         _save_emby_library_notify_state_data(state_data)
 
-    item_titles = [_emby_library_notify_item_title(item) for item in new_items[:10]]
+    item_titles = [_emby_library_notify_group_title(group) for group in notification_groups[:10]]
     if failed_messages and successful_ids:
         status = "warning"
-        message = f"发现 {len(new_items)} 个新入库，已通知 {len(successful_ids)} 个，失败 {len(failed_ids)} 个"
+        message = (
+            f"发现 {len(new_items)} 个新入库，已发送 {summary.get('notified', 0)} 条通知"
+            f"（覆盖 {len(successful_ids)} 个条目），失败 {summary.get('failed', 0)} 条"
+        )
     elif failed_messages:
         status = "error"
         message = f"发现 {len(new_items)} 个新入库，但通知失败：{failed_messages[0]}"
     elif successful_ids:
         status = "success"
-        message = f"发现 {len(new_items)} 个新入库，已通知 {len(successful_ids)} 个"
+        message = (
+            f"已发送 {summary.get('notified', 0)} 条入库通知"
+            f"（覆盖 {len(successful_ids)} 个条目）"
+        )
+        if new_items:
+            message = f"发现 {len(new_items)} 个新入库，{message}"
+    elif new_items or summary.get("pending_items"):
+        status = "success" if not fetch_err else "warning"
+        message = (
+            f"已暂存 {summary.get('pending_items', 0)} 个剧集分集，等待"
+            f"{group_delay_seconds} 秒聚合窗口"
+        )
+        if fetch_err:
+            message = f"{message}；{fetch_err}"
     else:
         status = "success" if not fetch_err else "warning"
         message = "未发现新入库条目" + (f"；{fetch_err}" if fetch_err else "")
@@ -24310,6 +24858,11 @@ def _emby_library_notify_cfg_from_form(base: dict) -> dict:
     notify_cfg = _normalize_emby_library_notify_config(base)
     notify_cfg["enabled"] = request.form.get("drama_emby_library_notify_enabled") == "on"
     notify_cfg["startup_baseline_only"] = request.form.get("drama_emby_library_notify_startup_baseline_only") == "on"
+    notify_cfg["include_cover"] = request.form.get("drama_emby_library_notify_include_cover") == "on"
+    notify_cfg["image_base_url"] = (
+        request.form.get("drama_emby_library_notify_image_base_url")
+        or ""
+    ).strip().rstrip("/")
     notify_cfg["library_ids"] = ",".join(_parse_emby_library_ids(request.form.get("drama_emby_library_notify_library_ids") or ""))
     selected_types = request.form.getlist("drama_emby_library_notify_item_type")
     notify_cfg["item_types"] = _normalize_emby_library_notify_config({
@@ -24332,6 +24885,12 @@ def _emby_library_notify_cfg_from_form(base: dict) -> dict:
     except Exception:
         recent_limit = 50
     notify_cfg["recent_limit"] = max(5, min(recent_limit, 200))
+    try:
+        group_delay_raw = (request.form.get("drama_emby_library_notify_episode_group_delay_seconds") or "").strip()
+        group_delay = int(group_delay_raw) if group_delay_raw else int(notify_cfg.get("episode_group_delay_seconds", 300) or 0)
+    except Exception:
+        group_delay = 300
+    notify_cfg["episode_group_delay_seconds"] = max(0, min(group_delay, 3600))
     return notify_cfg
 
 

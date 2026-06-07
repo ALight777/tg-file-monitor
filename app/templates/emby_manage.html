@@ -1255,6 +1255,13 @@
                                     <label class="form-check-label small" for="drama_emby_library_notify_startup_baseline_only">首次启用只建立基线</label>
                                 </div>
                             </div>
+                            <div class="col-md-6">
+                                <div class="form-check mt-1">
+                                    <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_include_cover" name="drama_emby_library_notify_include_cover"
+                                        {% if library_notify_cfg.get('include_cover', True) %}checked{% endif %}>
+                                    <label class="form-check-label small" for="drama_emby_library_notify_include_cover">推送封面图</label>
+                                </div>
+                            </div>
                             <div class="col-md-6 col-xl-3">
                                 <label class="form-label small" for="drama_emby_library_notify_interval_seconds">入库扫描间隔秒数</label>
                                 <input type="number" min="15" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_interval_seconds" name="drama_emby_library_notify_interval_seconds"
@@ -1266,6 +1273,11 @@
                                     value="{{ library_notify_cfg.get('recent_limit', 50) }}">
                             </div>
                             <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_library_notify_episode_group_delay_seconds">剧集聚合等待秒数</label>
+                                <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_episode_group_delay_seconds" name="drama_emby_library_notify_episode_group_delay_seconds"
+                                    value="{{ library_notify_cfg.get('episode_group_delay_seconds', 300) }}">
+                            </div>
+                            <div class="col-md-6 col-xl-3">
                                 <label class="form-label small" for="drama_emby_library_notify_library_ids">通知媒体库 ID</label>
                                 <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_library_ids" name="drama_emby_library_notify_library_ids"
                                     value="{{ library_notify_cfg.get('library_ids', '') }}" placeholder="留空跟随上方媒体库 ID">
@@ -1274,6 +1286,11 @@
                                 <label class="form-label small" for="drama_emby_library_notify_summary_prefix">微信摘要前缀</label>
                                 <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_summary_prefix" name="drama_emby_library_notify_summary_prefix"
                                     value="{{ library_notify_cfg.get('summary_prefix', 'Emby 新入库') }}">
+                            </div>
+                            <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_library_notify_image_base_url">封面访问地址</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_image_base_url" name="drama_emby_library_notify_image_base_url"
+                                    value="{{ library_notify_cfg.get('image_base_url', '') }}" placeholder="留空跟随 Emby 地址">
                             </div>
                             <div class="col-12">
                                 <div class="d-flex flex-wrap gap-3">
