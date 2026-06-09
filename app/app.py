@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.21"
+VERSION = "0.7.22"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
