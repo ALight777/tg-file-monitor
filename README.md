@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.20-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.21-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.20`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.21`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.20
+y1nf0x/tg-file-monitor:0.7.21
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.20 (2026-06-08) - 当前版本
+### v0.7.21 (2026-06-09) - 当前版本
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.21`，并同步更新 `latest`
+- ✅ Emby 入库微信通知新增剧集逻辑去重，同一集洗版替换后即使 Emby 生成新 ID 也不会重复推送
+
+### v0.7.20 (2026-06-08)
 - ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.20`，并同步更新 `latest`
 - ✅ Instagram / Threads 等视频上传 Telegram 前会修正全范围色彩为 BT.709 limited range，减少上传后画面被错误解释导致偏暗的问题
 

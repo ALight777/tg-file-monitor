@@ -231,6 +231,92 @@ class EmbyLibraryNotifyTestCase(unittest.TestCase):
         self.assertIn("艾米丽在巴黎 (2026) S05 E02-E04 共3集", wx_summary)
         saved = save_state.call_args.args[0]
         self.assertEqual(set(saved["seen_item_ids"]), {"episode-2", "episode-3", "episode-4"})
+        self.assertEqual(len(saved["seen_logical_keys"]), 3)
+
+    def test_episode_repack_with_new_emby_id_is_skipped_by_logical_key(self):
+        config = self._base_config()
+        config["drama_calendar"]["emby_library_notify"]["episode_group_delay_seconds"] = 0
+        old_item = {
+            "Id": "episode-old",
+            "Type": "Episode",
+            "Name": "第 24 集",
+            "ProductionYear": 2026,
+            "SeriesId": "series-yaoyan",
+            "SeriesName": "耀眼",
+            "ParentIndexNumber": 1,
+            "IndexNumber": 24,
+            "DateCreated": "2026-06-09T04:12:48Z",
+        }
+        replacement_item = dict(old_item)
+        replacement_item["Id"] = "episode-new"
+        replacement_item["DateCreated"] = "2026-06-09T04:57:02Z"
+        logical_key = app_module._emby_library_notify_logical_key(old_item)
+
+        with patch.object(app_module, "_emby_resolve_user_id", return_value=("emby-user", "")), \
+             patch.object(app_module, "_emby_fetch_recent_library_notify_items", return_value=([replacement_item], "")), \
+             patch.object(app_module, "_load_emby_library_notify_state_data", return_value={
+                 "initialized": True,
+                 "seen_item_ids": ["episode-old"],
+                 "seen_logical_keys": [logical_key],
+                 "last_seen_date_created": "2026-06-09T04:12:48Z",
+                 "last_notified_items": [],
+                 "pending_episode_groups": {},
+                 "updated_at": 0,
+             }), \
+             patch.object(app_module, "_save_emby_library_notify_state_data") as save_state, \
+             patch.object(app_module, "_wxpusher_send_message") as send_message:
+            result = app_module._run_emby_library_notify_once(config)
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["summary"]["new"], 0)
+        self.assertEqual(result["summary"].get("pending_items"), 0)
+        send_message.assert_not_called()
+        saved = save_state.call_args.args[0]
+        self.assertEqual(set(saved["seen_item_ids"]), {"episode-old", "episode-new"})
+        self.assertIn(logical_key, saved["seen_logical_keys"])
+
+    def test_episode_repack_is_skipped_by_legacy_notified_title(self):
+        config = self._base_config()
+        config["drama_calendar"]["emby_library_notify"]["episode_group_delay_seconds"] = 0
+        replacement_item = {
+            "Id": "episode-new",
+            "Type": "Episode",
+            "Name": "第 24 集",
+            "ProductionYear": 2026,
+            "SeriesId": "series-yaoyan",
+            "SeriesName": "耀眼",
+            "ParentIndexNumber": 1,
+            "IndexNumber": 24,
+            "DateCreated": "2026-06-09T04:57:02Z",
+        }
+
+        with patch.object(app_module, "_emby_resolve_user_id", return_value=("emby-user", "")), \
+             patch.object(app_module, "_emby_fetch_recent_library_notify_items", return_value=([replacement_item], "")), \
+             patch.object(app_module, "_load_emby_library_notify_state_data", return_value={
+                 "initialized": True,
+                 "seen_item_ids": ["episode-old"],
+                 "last_seen_date_created": "2026-06-09T04:12:48Z",
+                 "last_notified_items": [{
+                     "item_id": "episode-old",
+                     "title": "耀眼 (2026) S01 E24",
+                     "notified_at": "2026-06-09 12:12:48",
+                 }],
+                 "pending_episode_groups": {},
+                 "updated_at": 0,
+             }), \
+             patch.object(app_module, "_save_emby_library_notify_state_data") as save_state, \
+             patch.object(app_module, "_wxpusher_send_message") as send_message:
+            result = app_module._run_emby_library_notify_once(config)
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["summary"]["new"], 0)
+        send_message.assert_not_called()
+        saved = save_state.call_args.args[0]
+        self.assertEqual(set(saved["seen_item_ids"]), {"episode-old", "episode-new"})
+        self.assertIn(
+            app_module._emby_library_notify_logical_key(replacement_item),
+            saved["seen_logical_keys"],
+        )
 
     def test_episode_group_waits_until_delay_after_last_new_episode(self):
         episodes = [

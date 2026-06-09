@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.20"
+VERSION = "0.7.21"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -18264,6 +18264,7 @@ def _load_emby_library_notify_state_data() -> dict:
     default = {
         "initialized": False,
         "seen_item_ids": [],
+        "seen_logical_keys": [],
         "last_seen_date_created": "",
         "last_notified_items": [],
         "pending_episode_groups": {},
@@ -18276,13 +18277,8 @@ def _load_emby_library_notify_state_data() -> dict:
             data = json.load(f)
         if not isinstance(data, dict):
             return default
-        seen = []
-        seen_set = set()
-        for raw in data.get("seen_item_ids") or []:
-            item_id = str(raw or "").strip()
-            if item_id and item_id not in seen_set:
-                seen.append(item_id)
-                seen_set.add(item_id)
+        seen = _dedupe_string_list(data.get("seen_item_ids"), limit=3000)
+        seen_logical = _dedupe_string_list(data.get("seen_logical_keys"), limit=3000)
         notified_items = []
         for raw in data.get("last_notified_items") or []:
             if not isinstance(raw, dict):
@@ -18299,6 +18295,7 @@ def _load_emby_library_notify_state_data() -> dict:
         return {
             "initialized": _parse_config_bool(data.get("initialized"), default=False),
             "seen_item_ids": seen[:3000],
+            "seen_logical_keys": seen_logical[:3000],
             "last_seen_date_created": str(data.get("last_seen_date_created") or "").strip(),
             "last_notified_items": notified_items[:50],
             "pending_episode_groups": _normalize_emby_library_notify_pending_groups(
@@ -18313,13 +18310,8 @@ def _load_emby_library_notify_state_data() -> dict:
 def _save_emby_library_notify_state_data(data: dict) -> None:
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
-        seen = []
-        seen_set = set()
-        for raw in (data or {}).get("seen_item_ids") or []:
-            item_id = str(raw or "").strip()
-            if item_id and item_id not in seen_set:
-                seen.append(item_id)
-                seen_set.add(item_id)
+        seen = _dedupe_string_list((data or {}).get("seen_item_ids"), limit=3000)
+        seen_logical = _dedupe_string_list((data or {}).get("seen_logical_keys"), limit=3000)
         notified_items = []
         for raw in (data or {}).get("last_notified_items") or []:
             if not isinstance(raw, dict):
@@ -18336,6 +18328,7 @@ def _save_emby_library_notify_state_data(data: dict) -> None:
         payload = {
             "initialized": _parse_config_bool((data or {}).get("initialized"), default=True),
             "seen_item_ids": seen[:3000],
+            "seen_logical_keys": seen_logical[:3000],
             "last_seen_date_created": str((data or {}).get("last_seen_date_created") or "").strip(),
             "last_notified_items": notified_items[:50],
             "pending_episode_groups": _normalize_emby_library_notify_pending_groups(
@@ -18360,7 +18353,9 @@ def _normalize_emby_library_notify_pending_groups(raw) -> dict:
             continue
         items = []
         item_ids = []
+        logical_keys = []
         seen_ids = set()
+        seen_logical = set()
         for item in raw_group.get("items") or []:
             if not isinstance(item, dict):
                 continue
@@ -18370,12 +18365,21 @@ def _normalize_emby_library_notify_pending_groups(raw) -> dict:
             items.append(item)
             item_ids.append(item_id)
             seen_ids.add(item_id)
+            logical_key = _emby_library_notify_logical_key(item)
+            if logical_key and logical_key not in seen_logical:
+                logical_keys.append(logical_key)
+                seen_logical.add(logical_key)
         if not items:
             for raw_id in raw_group.get("item_ids") or []:
                 item_id = str(raw_id or "").strip()
                 if item_id and item_id not in seen_ids:
                     item_ids.append(item_id)
                     seen_ids.add(item_id)
+            for raw_key in raw_group.get("logical_keys") or []:
+                logical_key = str(raw_key or "").strip()
+                if logical_key and logical_key not in seen_logical:
+                    logical_keys.append(logical_key)
+                    seen_logical.add(logical_key)
         if not item_ids:
             continue
         try:
@@ -18391,6 +18395,7 @@ def _normalize_emby_library_notify_pending_groups(raw) -> dict:
             "key": key,
             "items": items[:200],
             "item_ids": item_ids[:200],
+            "logical_keys": logical_keys[:200],
             "first_seen_at": first_seen_at,
             "last_seen_at": last_seen_at,
         }
@@ -18418,6 +18423,22 @@ def _emby_library_notify_pending_item_ids(pending_groups: dict) -> set:
             if item_id:
                 ids.add(item_id)
     return ids
+
+
+def _emby_library_notify_pending_logical_keys(pending_groups: dict) -> set:
+    keys = set()
+    for group in (pending_groups or {}).values():
+        if not isinstance(group, dict):
+            continue
+        for raw_key in group.get("logical_keys") or []:
+            token = str(raw_key or "").strip()
+            if token:
+                keys.add(token)
+        for item in group.get("items") or []:
+            logical_key = _emby_library_notify_logical_key(item)
+            if logical_key:
+                keys.add(logical_key)
+    return keys
 
 
 def _build_wxpusher_message_payload(
@@ -18509,6 +18530,103 @@ def _emby_library_notify_item_key(item: dict) -> str:
     name = str(item.get("Name") or "").strip()
     created = str(item.get("DateCreated") or "").strip()
     return f"{item_type}:{name}:{created}" if name else ""
+
+
+def _dedupe_string_list(values, limit: int = 3000) -> list:
+    result = []
+    seen = set()
+    try:
+        max_items = int(limit or 3000)
+    except Exception:
+        max_items = 3000
+    max_items = max(1, max_items)
+    for raw in values or []:
+        token = str(raw or "").strip()
+        if not token or token in seen:
+            continue
+        result.append(token)
+        seen.add(token)
+        if len(result) >= max_items:
+            break
+    return result
+
+
+def _emby_library_notify_logical_key(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    item_type = str(item.get("Type") or "").strip()
+    if item_type != "Episode":
+        return ""
+    group_key = _emby_library_notify_episode_group_key(item)
+    episode = _emby_library_notify_episode_number(item)
+    if not group_key or episode <= 0:
+        return ""
+    return f"{group_key}:E{episode:04d}"
+
+
+def _emby_library_notify_logical_keys_for_items(items: list) -> list:
+    return _dedupe_string_list(
+        _emby_library_notify_logical_key(item)
+        for item in (items or [])
+        if isinstance(item, dict)
+    )
+
+
+def _emby_library_notify_legacy_episode_title_keys_from_title(title: str) -> set:
+    text = re.sub(r"\s+", " ", str(title or "")).strip()
+    if not text:
+        return set()
+    if ":" in text:
+        left, right = text.split(":", 1)
+        if re.search(r"(?:emby|新入库|通知)", left, re.IGNORECASE) and re.search(r"S\s*0*\d{1,3}\s*E", right, re.IGNORECASE):
+            text = right.strip()
+    match = re.search(r"(?P<prefix>.+?)\s*S\s*0*(?P<season>\d{1,3})\s*(?P<tail>.*)$", text, re.IGNORECASE)
+    if not match:
+        return set()
+    prefix_key = _normalize_title_for_match(match.group("prefix"))
+    try:
+        season = int(match.group("season") or 0)
+    except Exception:
+        season = 0
+    if not prefix_key or season <= 0:
+        return set()
+    keys = set()
+    tail = match.group("tail") or ""
+    for ep_match in re.finditer(
+        r"E\s*0*(\d{1,4})(?:\s*[-~–—〜～至到]\s*E?\s*0*(\d{1,4}))?",
+        tail,
+        re.IGNORECASE,
+    ):
+        try:
+            start = int(ep_match.group(1) or 0)
+            end = int(ep_match.group(2) or start)
+        except Exception:
+            continue
+        if start <= 0 or end <= 0:
+            continue
+        if end < start:
+            start, end = end, start
+        for episode in range(start, min(end, start + 200) + 1):
+            keys.add(f"episode-title:{prefix_key}:S{season:02d}:E{episode:04d}")
+    return keys
+
+
+def _emby_library_notify_legacy_episode_title_key(item: dict) -> str:
+    if not isinstance(item, dict) or str(item.get("Type") or "").strip() != "Episode":
+        return ""
+    keys = _emby_library_notify_legacy_episode_title_keys_from_title(
+        _emby_library_notify_item_title(item)
+    )
+    return next(iter(keys), "") if keys else ""
+
+
+def _emby_library_notify_notified_title_keys(notified_items: list) -> set:
+    keys = set()
+    for raw in notified_items or []:
+        if not isinstance(raw, dict):
+            continue
+        keys.update(_emby_library_notify_legacy_episode_title_keys_from_title(raw.get("title") or ""))
+    return keys
 
 
 def _emby_library_notify_year_text(item: dict) -> str:
@@ -19120,18 +19238,30 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
     summary["fetched"] = len(recent_items)
     recent_ids = [_emby_library_notify_item_key(item) for item in recent_items]
     recent_ids = [item_id for item_id in recent_ids if item_id]
+    recent_logical_keys = _emby_library_notify_logical_keys_for_items(recent_items)
 
     with _EMBY_LIBRARY_NOTIFY_STATE_LOCK:
         state_data = _load_emby_library_notify_state_data()
         seen_ids = [str(v or "").strip() for v in state_data.get("seen_item_ids") or [] if str(v or "").strip()]
         seen_set = set(seen_ids)
+        seen_logical_keys = [
+            str(v or "").strip()
+            for v in state_data.get("seen_logical_keys") or []
+            if str(v or "").strip()
+        ]
+        seen_logical_set = set(seen_logical_keys)
+        notified_title_keys = _emby_library_notify_notified_title_keys(
+            state_data.get("last_notified_items") or []
+        )
         pending_groups = _normalize_emby_library_notify_pending_groups(
             state_data.get("pending_episode_groups")
         )
         pending_ids = _emby_library_notify_pending_item_ids(pending_groups)
+        pending_logical_keys = _emby_library_notify_pending_logical_keys(pending_groups)
         if not state_data.get("initialized") and bool(notify_cfg.get("startup_baseline_only", True)):
             state_data["initialized"] = True
             state_data["seen_item_ids"] = recent_ids
+            state_data["seen_logical_keys"] = recent_logical_keys
             state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else ""
             state_data["pending_episode_groups"] = {}
             _save_emby_library_notify_state_data(state_data)
@@ -19152,7 +19282,17 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         immediate_items = []
         for item in recent_items:
             item_id = _emby_library_notify_item_key(item)
-            if not item_id or item_id in seen_set:
+            logical_key = _emby_library_notify_logical_key(item)
+            legacy_title_key = _emby_library_notify_legacy_episode_title_key(item)
+            if not item_id:
+                continue
+            if (
+                item_id in seen_set
+                or (logical_key and logical_key in seen_logical_set)
+                or (legacy_title_key and legacy_title_key in notified_title_keys)
+            ):
+                if logical_key:
+                    seen_logical_set.add(logical_key)
                 continue
             group_key = _emby_library_notify_episode_group_key(item)
             if group_key:
@@ -19163,6 +19303,7 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                         "key": group_key,
                         "items": [],
                         "item_ids": [],
+                        "logical_keys": [],
                         "first_seen_at": now_ts,
                         "last_seen_at": now_ts,
                     }
@@ -19172,17 +19313,26 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                     for raw_id in group.get("item_ids") or []
                     if str(raw_id or "").strip()
                 }
-                if item_id in group_item_ids:
+                group_logical_keys = {
+                    str(raw_key or "").strip()
+                    for raw_key in group.get("logical_keys") or []
+                    if str(raw_key or "").strip()
+                }
+                if item_id in group_item_ids or (logical_key and logical_key in group_logical_keys):
                     continue
                 group.setdefault("items", []).append(item)
                 group.setdefault("item_ids", []).append(item_id)
+                if logical_key:
+                    group.setdefault("logical_keys", []).append(logical_key)
                 if not float(group.get("first_seen_at") or 0):
                     group["first_seen_at"] = now_ts
                 group["last_seen_at"] = now_ts
                 pending_ids.add(item_id)
+                if logical_key:
+                    pending_logical_keys.add(logical_key)
                 new_items.append(item)
                 continue
-            if item_id in pending_ids:
+            if item_id in pending_ids or (logical_key and logical_key in pending_logical_keys):
                 continue
             immediate_items.append(item)
             new_items.append(item)
@@ -19214,7 +19364,9 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         summary["notifications"] = len(notification_groups)
         notified_records = []
         successful_ids = []
+        successful_logical_keys = []
         failed_ids = []
+        failed_logical_keys = []
         failed_messages = []
         for group in notification_groups:
             group_items = [item for item in (group.get("items") or []) if isinstance(item, dict)]
@@ -19223,6 +19375,7 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 for item in group_items
                 if _emby_library_notify_item_key(item)
             ]
+            group_logical_keys = _emby_library_notify_logical_keys_for_items(group_items)
             if not group_ids:
                 continue
             title = _emby_library_notify_group_title(group)
@@ -19241,6 +19394,7 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
             )
             if ok:
                 successful_ids.extend(group_ids)
+                successful_logical_keys.extend(group_logical_keys)
                 notified_records.insert(0, {
                     "item_id": ",".join(group_ids[:20]),
                     "title": title,
@@ -19257,6 +19411,7 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 ])
             else:
                 failed_ids.extend(group_ids)
+                failed_logical_keys.extend(group_logical_keys)
                 group_key = str(group.get("key") or "").strip()
                 if group_key and str(group.get("kind") or "") == "episode_group":
                     remaining_pending_groups[group_key] = group
@@ -19273,6 +19428,7 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 ])
         successful_set = set(successful_ids)
         failed_set = set(failed_ids)
+        failed_logical_set = set(failed_logical_keys)
         summary["notified"] = sum(
             1 for group in notification_groups
             if any(_emby_library_notify_item_key(item) in successful_set for item in (group.get("items") or []))
@@ -19285,7 +19441,10 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         summary["failed_items"] = len(failed_ids)
         next_seen = []
         next_seen_set = set()
+        next_seen_logical = []
+        next_seen_logical_set = set()
         pending_ids_after = _emby_library_notify_pending_item_ids(remaining_pending_groups)
+        pending_logical_after = _emby_library_notify_pending_logical_keys(remaining_pending_groups)
         for raw_id in successful_ids + recent_ids + seen_ids:
             item_id = str(raw_id or "").strip()
             if (
@@ -19297,8 +19456,20 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 continue
             next_seen.append(item_id)
             next_seen_set.add(item_id)
+        for raw_key in successful_logical_keys + recent_logical_keys + list(seen_logical_set):
+            logical_key = str(raw_key or "").strip()
+            if (
+                not logical_key
+                or logical_key in failed_logical_set
+                or logical_key in pending_logical_after
+                or logical_key in next_seen_logical_set
+            ):
+                continue
+            next_seen_logical.append(logical_key)
+            next_seen_logical_set.add(logical_key)
         state_data["initialized"] = True
         state_data["seen_item_ids"] = next_seen[:3000]
+        state_data["seen_logical_keys"] = next_seen_logical[:3000]
         state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else str(state_data.get("last_seen_date_created") or "")
         previous_notified = state_data.get("last_notified_items") if isinstance(state_data.get("last_notified_items"), list) else []
         state_data["last_notified_items"] = (notified_records + previous_notified)[:50]

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.20-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.21-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.20`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.21`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.20
+y1nf0x/tg-file-monitor:0.7.21
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.20 (2026-06-08) - Current Version
+### v0.7.21 (2026-06-09) - Current Version
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.21` and updated `latest`
+- ✅ Emby library WxPusher notifications now dedupe episodes by logical series/season/episode key, preventing repeated pushes when a repack replaces the same episode with a new Emby ID
+
+### v0.7.20 (2026-06-08)
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.20` and updated `latest`
 - ✅ Instagram / Threads videos are normalized to BT.709 limited range before Telegram upload, reducing darkened playback caused by misinterpreted full-range color metadata
 
