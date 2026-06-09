@@ -91,6 +91,7 @@ CLIENT_115_COOKIE = None
 CLIENT_GUANGYA = None
 CLIENT_GUANGYA_TOKEN = None
 CLIENT_GUANGYA_REFRESH_TOKEN = None
+COOKIE_HTTPONLY_PREFIX = "#HttpOnly_"
 
 
 def _transfer_log_clean_text(value, limit: int = 1200) -> str:
@@ -445,6 +446,80 @@ def _normalize_threads_url(url: str) -> str:
     new_netloc = 'www.threads.net'
     new_path = parsed.path or ''
     return urlunparse((parsed.scheme or 'https', new_netloc, new_path, '', '', ''))
+
+
+def _download_platform_from_url(url: str) -> str:
+    try:
+        host = (urlparse(str(url or '')).netloc or '').lower()
+    except Exception:
+        host = ''
+    if 'youtube.com' in host or 'youtu.be' in host:
+        return 'youtube'
+    if 'instagram.com' in host or 'cdninstagram.com' in host:
+        return 'instagram'
+    if 'threads.com' in host or 'threads.net' in host:
+        return 'threads'
+    if 'tiktok.com' in host:
+        return 'tiktok'
+    if 'douyin.com' in host:
+        return 'douyin'
+    if host in {'x.com', 'twitter.com', 't.co'} or host.endswith('.twitter.com'):
+        return 'twitter'
+    if 'facebook.com' in host or 'fb.watch' in host or host == 'fb.com' or host.endswith('.fb.com'):
+        return 'facebook'
+    if 'bilibili.com' in host or host == 'b23.tv':
+        return 'bilibili'
+    return 'generic'
+
+
+def _download_platform_label(platform: str) -> str:
+    return {
+        'youtube': 'YouTube',
+        'instagram': 'Instagram',
+        'threads': 'Threads',
+        'tiktok': 'TikTok',
+        'douyin': '抖音',
+        'twitter': 'X/Twitter',
+        'facebook': 'Facebook',
+        'bilibili': 'Bilibili',
+    }.get(str(platform or '').strip().lower(), '该平台')
+
+
+def _format_cookies_required_download_reply(platform: str) -> str:
+    label = _download_platform_label(platform)
+    cookie_scope = f"{label} 登录态" if platform != 'generic' else "目标平台登录态"
+    return (
+        f"❌ **下载失败（{label} 需要登录态）**\n"
+        "请先更新 Cookies：\n"
+        "1. 发送 `/start`\n"
+        "2. 点击 `🍪 更新 Cookies`\n"
+        f"3. 上传可用的 `cookies.txt`（含 {cookie_scope}）\n"
+        "4. 重新发送链接"
+    )
+
+
+def _format_restricted_content_download_reply(platform: str) -> str:
+    label = _download_platform_label(platform)
+    return (
+        f"❌ **下载失败（{label} 内容受限）**\n"
+        "该内容被平台标记为敏感/不适合部分受众，当前下载器没有拿到可下载视频流。\n"
+        "建议：\n"
+        f"1. 用导出 Cookies 的同一个账号在浏览器打开该链接并确认可以观看\n"
+        f"2. 重新导出包含 {label} 登录态的 `cookies.txt`\n"
+        "3. 避免短时间反复请求同一链接，防止触发平台风控"
+    )
+
+
+def _is_netscape_cookie_data_line(line: str) -> bool:
+    text = str(line or '').strip()
+    return bool(text and (not text.startswith('#') or text.startswith(COOKIE_HTTPONLY_PREFIX)))
+
+
+def _normalize_cookie_domain_for_merge(domain: str) -> str:
+    text = str(domain or '').strip()
+    if text.startswith(COOKIE_HTTPONLY_PREFIX):
+        text = text[len(COOKIE_HTTPONLY_PREFIX):]
+    return text.lower()
 
 
 def _extract_115_target_cid(text: str, config: dict) -> str:
@@ -2038,12 +2113,15 @@ def is_streaming_compatible_media(probe: Optional[dict]) -> bool:
 
     vcodec = (probe.get('vcodec') or '').lower()
     pix_fmt = (probe.get('pix_fmt') or '').lower()
+    color_range = (probe.get('color_range') or '').lower()
     rotation = int(probe.get('rotation') or 0) % 360
     sar = str(probe.get('sar') or '').strip()
 
     if vcodec != 'h264':
         return False
-    if pix_fmt not in ('yuv420p', 'yuvj420p'):
+    if pix_fmt != 'yuv420p':
+        return False
+    if color_range in ('pc', 'jpeg', 'full'):
         return False
     if rotation != 0:
         return False
@@ -2074,6 +2152,7 @@ def merge_cookies_logic(existing_path, new_path):
     - Standardizes both files to Netscape format using downloader._prepare_cookies.
     - If a domain exists in new cookies, all cookies for that domain in existing file are removed.
     - Appends new cookies.
+    - Preserves Netscape HttpOnly cookie rows whose domain starts with #HttpOnly_.
     """
     # 1. Standardize new cookies
     validated_new_path = downloader._prepare_cookies(new_path)
@@ -2085,11 +2164,12 @@ def merge_cookies_logic(existing_path, new_path):
         with open(validated_new_path, 'r', encoding='utf-8') as f:
             for line in f:
                 line = line.strip()
-                if not line or line.startswith('#'): continue
+                if not _is_netscape_cookie_data_line(line):
+                    continue
                 parts = line.split('\t')
                 # Netscape: domain flag path secure expiration name value (7 fields)
                 if len(parts) >= 6: 
-                    domain = parts[0]
+                    domain = _normalize_cookie_domain_for_merge(parts[0])
                     new_domains.add(domain)
                     new_cookies_lines.append(line)
     except Exception as e:
@@ -2105,19 +2185,20 @@ def merge_cookies_logic(existing_path, new_path):
     if os.path.exists(existing_path):
         validated_existing_path = downloader._prepare_cookies(existing_path)
         try:
-             with open(validated_existing_path, 'r', encoding='utf-8') as f:
+            with open(validated_existing_path, 'r', encoding='utf-8') as f:
                 for line in f:
                     line = line.strip()
-                    if not line or line.startswith('#'): continue
+                    if not _is_netscape_cookie_data_line(line):
+                        continue
                     parts = line.split('\t')
                     if len(parts) >= 6:
-                        domain = parts[0]
+                        domain = _normalize_cookie_domain_for_merge(parts[0])
                         if domain in new_domains:
                             continue # Skip old cookie if domain is in new update
                         existing_cookies_lines.append(line)
         except Exception as e:
-             downloader.log(f"Error parsing existing cookies: {e}", "warning")
-             # Proceed with empty existing if corrupt
+            downloader.log(f"Error parsing existing cookies: {e}", "warning")
+            # Proceed with empty existing if corrupt
         
         # Clean up temp existing if created
         if validated_existing_path != existing_path and os.path.exists(validated_existing_path):
@@ -2324,7 +2405,7 @@ async def main():
         with open(path, 'r', encoding='utf-8', errors='ignore') as f:
             for raw in f:
                 line = (raw or '').strip()
-                if not line or line.startswith('#'):
+                if not _is_netscape_cookie_data_line(line):
                     continue
 
                 total_lines += 1
@@ -2334,7 +2415,7 @@ async def main():
                     continue
 
                 valid_lines += 1
-                domain = (parts[0] or '').strip().lower()
+                domain = _normalize_cookie_domain_for_merge(parts[0])
                 name = (parts[5] or '').strip()
                 expires = (parts[4] or '').strip()
 
@@ -2883,7 +2964,7 @@ async def main():
                 sanitized_lines = []
                 for line in lines:
                     line = line.strip()
-                    if not line or line.startswith('#'):
+                    if not _is_netscape_cookie_data_line(line):
                         sanitized_lines.append(line)
                         continue
                     
@@ -3864,9 +3945,26 @@ async def main():
                         )
                         return
 
-                    cookies_required = downloader.is_youtube_cookies_required_error()
-                    ip_or_client_limited = downloader.is_youtube_client_or_ip_limited_error()
-                    strong_cookies = has_strong_youtube_cookies(config)
+                    platform_key = ""
+                    try:
+                        platform_key = downloader.get_last_source_platform()
+                    except Exception:
+                        platform_key = ""
+                    platform_key = platform_key or _download_platform_from_url(url)
+                    is_youtube_platform = platform_key == "youtube"
+                    if hasattr(downloader, "is_cookies_required_error"):
+                        cookies_required = downloader.is_cookies_required_error()
+                    else:
+                        cookies_required = downloader.is_youtube_cookies_required_error()
+                    restricted_content = (
+                        hasattr(downloader, "is_platform_content_restricted_error")
+                        and downloader.is_platform_content_restricted_error()
+                    )
+                    ip_or_client_limited = (
+                        is_youtube_platform
+                        and downloader.is_youtube_client_or_ip_limited_error()
+                    )
+                    strong_cookies = is_youtube_platform and has_strong_youtube_cookies(config)
 
                     # If we already have strong cookies but still hit Sign-in style failures,
                     # it is commonly an IP/client risk-control issue rather than missing cookies.
@@ -3885,15 +3983,12 @@ async def main():
                         )
                         return
 
+                    if restricted_content:
+                        await msg.edit(_format_restricted_content_download_reply(platform_key))
+                        return
+
                     if cookies_required:
-                        await msg.edit(
-                            "❌ **下载失败（YouTube 需要登录态）**\n"
-                            "请先更新 Cookies：\n"
-                            "1. 发送 `/start`\n"
-                            "2. 点击 `🍪 更新 Cookies`\n"
-                            "3. 上传可用的 `cookies.txt`（含 YouTube 登录态）\n"
-                            "4. 重新发送链接"
-                        )
+                        await msg.edit(_format_cookies_required_download_reply(platform_key))
                         return
 
                     reason = downloader.get_last_error() or "未拿到可下载的视频流，可能需要代理或有效 Cookies。"

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.6-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.20-orange.svg)](.)
 
 </div>
 
@@ -16,7 +16,7 @@
 - 🔄 **频道消息监控** - 实时监控多个 Telegram 频道
 - 📤 **自动转发** - 智能转发消息给指定用户
 - 📥 **文件下载** - 自动下载频道文件和视频
-- 🤖 **机器人链接下载** - 给 Bot 发送视频平台链接，支持 YouTube、Bilibili、Instagram、TikTok、Threads 等自动下载并回传上传到 TG
+- 🤖 **机器人链接下载** - 给 Bot 发送视频平台链接，支持 YouTube、Bilibili、Instagram、TikTok、Threads 等自动下载并回传上传到 TG，含平台化 Cookies 提示与 Telegram 兼容转码
 - ☁️ **115 分享链接转存** - Bot 私聊接收 115 分享链接并转存到指定目录
 - 🖼️ **TG 表情转 GIF** - Bot 私聊支持贴纸/自定义表情自动转 GIF 并回传下载
 - 🎯 **关键词过滤** - 正则表达式内容过滤
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.15`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.20`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.15
+y1nf0x/tg-file-monitor:0.7.20
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -238,6 +238,11 @@ docker compose up -d --build
 → Bot 自动解析并下载
 → 完成后回传到当前 TG 会话（并输出下载进度/超时日志）
 ```
+
+说明：
+- 可通过 `/start` → `🍪 更新 Cookies` 上传或粘贴 `cookies.txt`；合并时会保留 Netscape `#HttpOnly_` 行，避免 Instagram / Threads 等登录态 Cookie 丢失
+- YouTube、Instagram、Threads 等平台需要登录态时会按来源平台提示；敏感/不适合部分受众内容会显示内容受限提示，避免误导为 Cookies 缺失
+- 上传 Telegram 前会检查视频流兼容性；全范围色彩视频会修正为 BT.709 limited range，减少上传后画面偏暗或只有声音无画面的问题
 
 ### TG 表情转 GIF（Bot）
 
@@ -449,7 +454,27 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.15 (2026-06-07) - 当前版本
+### v0.7.20 (2026-06-08) - 当前版本
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.20`，并同步更新 `latest`
+- ✅ Instagram / Threads 等视频上传 Telegram 前会修正全范围色彩为 BT.709 limited range，减少上传后画面被错误解释导致偏暗的问题
+
+### v0.7.19 (2026-06-08)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.19`，并同步更新 `latest`
+- ✅ Instagram 敏感/不适合部分受众内容会显示平台内容受限提示，避免误导为 Cookies 缺失
+
+### v0.7.18 (2026-06-08)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.18`，并同步更新 `latest`
+- ✅ Cookies 合并会保留 Netscape `#HttpOnly_` 行，避免 Instagram `sessionid` 等登录态被误当注释丢弃
+
+### v0.7.17 (2026-06-08)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.17`，并同步更新 `latest`
+- ✅ 修复 Instagram / Threads 等非 YouTube 下载需要登录态时，Bot 误提示“YouTube 需要登录态”的问题
+
+### v0.7.16 (2026-06-08)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.16`，并同步更新 `latest`
+- ✅ WxPusher HTML 推送补齐深色模式兜底样式，避免微信深色模式下正文文字不可见
+
+### v0.7.15 (2026-06-07)
 - ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.15`，并同步更新 `latest`
 - ✅ Emby 新入库微信通知支持剧集按季聚合等待，减少连续分集刷屏
 - ✅ Emby 入库消息升级为带封面的 HTML 推送，并在电影/剧集标题与正文中显示年份

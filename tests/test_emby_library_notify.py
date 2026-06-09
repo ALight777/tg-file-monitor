@@ -70,6 +70,21 @@ class EmbyLibraryNotifyTestCase(unittest.TestCase):
         self.assertEqual(html_err, "")
         self.assertEqual(html_payload["contentType"], 2)
 
+    def test_wxpusher_html_uses_dark_mode_safe_inline_styles(self):
+        content = app_module._emby_library_notify_html_from_lines(
+            ["Emby 新入库", "标题: 家业"],
+            cover_url="https://example.test/cover.jpg?a=1&b=2",
+        )
+
+        self.assertIn("background-color:#ffffff !important;", content)
+        self.assertIn("color:#111827 !important;", content)
+        self.assertIn(
+            'style="font-size:16px;font-weight:600;margin:0 0 8px 0;color:#111827 !important;"',
+            content,
+        )
+        self.assertIn('<span style="color:#111827 !important;">标题: 家业</span>', content)
+        self.assertIn("https://example.test/cover.jpg?a=1&amp;b=2", content)
+
     def test_first_run_builds_baseline_without_sending(self):
         item = {
             "Id": "movie-1",

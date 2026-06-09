@@ -32,6 +32,19 @@ _DEBUG_MODE_LAST_CHECK = 0.0
 _DEBUG_MODE_CHECK_INTERVAL = 2.0
 
 ANSI_ESCAPE_RE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+COOKIE_HTTPONLY_PREFIX = "#HttpOnly_"
+
+
+def _is_netscape_cookie_data_line(line: str) -> bool:
+    text = str(line or '').strip()
+    return bool(text and (not text.startswith('#') or text.startswith(COOKIE_HTTPONLY_PREFIX)))
+
+
+def _normalize_cookie_domain(domain: str) -> str:
+    text = str(domain or '').strip()
+    if text.startswith(COOKIE_HTTPONLY_PREFIX):
+        text = text[len(COOKIE_HTTPONLY_PREFIX):]
+    return text.lower()
 
 def load_debug_mode():
     """从配置文件加载 debug_mode 设置"""
@@ -71,6 +84,7 @@ class Downloader:
         self.ffprobe_path = None
         self.last_download_metadata = {}
         self.last_download_path = ""
+        self.last_source_platform = ""
         self._last_summary_cache = {}
         self._source_platform_override = None
         self._assume_streaming_compatible = False
@@ -265,12 +279,12 @@ class Downloader:
             with open(prepared, 'r', encoding='utf-8') as f:
                 for line in f:
                     line = line.strip()
-                    if not line or line.startswith('#'):
+                    if not _is_netscape_cookie_data_line(line):
                         continue
                     parts = line.split('\t')
                     if len(parts) < 7:
                         continue
-                    domain = parts[0].lstrip('.').lower()
+                    domain = _normalize_cookie_domain(parts[0]).lstrip('.')
                     name = parts[5].strip()
                     value = parts[6].strip()
                     if not name:
@@ -380,6 +394,7 @@ class Downloader:
         self.last_cookies_supplied = False
         self.last_download_metadata = {}
         self.last_download_path = ""
+        self.last_source_platform = ""
         self._last_summary_cache = {}
 
     def get_last_download_metadata(self):
@@ -430,14 +445,79 @@ class Downloader:
     def get_last_error(self):
         return self.last_error_message
 
-    def is_youtube_cookies_required_error(self):
-        msg = (self.last_error_message or '').lower()
+    def get_last_source_platform(self):
+        return self._source_platform_override or self.last_source_platform or "generic"
+
+    @staticmethod
+    def source_platform_label(platform: str) -> str:
+        return {
+            "youtube": "YouTube",
+            "instagram": "Instagram",
+            "threads": "Threads",
+            "tiktok": "TikTok",
+            "douyin": "抖音",
+            "twitter": "X/Twitter",
+            "facebook": "Facebook",
+            "bilibili": "Bilibili",
+        }.get(str(platform or "").strip().lower(), "该平台")
+
+    def get_last_source_platform_label(self):
+        return self.source_platform_label(self.get_last_source_platform())
+
+    def _detect_source_platform(self, url: str) -> str:
+        try:
+            parsed = urlparse(str(url or "").strip())
+        except Exception:
+            return "generic"
+        host = (parsed.netloc or "").lower()
+        if "youtube.com" in host or "youtu.be" in host:
+            return "youtube"
+        if "instagram.com" in host or "cdninstagram.com" in host:
+            return "instagram"
+        if "threads.net" in host or "threads.com" in host:
+            return "threads"
+        if "tiktok.com" in host:
+            return "tiktok"
+        if "douyin.com" in host:
+            return "douyin"
+        if host in {"x.com", "twitter.com", "t.co"} or host.endswith(".twitter.com"):
+            return "twitter"
+        if "facebook.com" in host or "fb.watch" in host or host == "fb.com" or host.endswith(".fb.com"):
+            return "facebook"
+        if "bilibili.com" in host or host == "b23.tv":
+            return "bilibili"
+        return "generic"
+
+    def is_cookies_required_error(self):
+        msg = (self.last_error_message or "").lower()
         return (
             'sign in to confirm you\'re not a bot' in msg
             or 'use --cookies-from-browser or --cookies' in msg
             or 'cookies for the authentication' in msg
             or 'cookies 可能已失效' in msg
             or 'cookies may be expired' in msg
+            or '需要登录态 cookies' in msg
+            or 'still requires login' in msg
+            or 'login required' in msg
+            or 'requires authentication' in msg
+            or 'not logged in' in msg
+            or 'please login' in msg
+            or 'please log in' in msg
+        )
+
+    def is_youtube_cookies_required_error(self):
+        return self.is_cookies_required_error()
+
+    def is_platform_content_restricted_error(self):
+        msg = (self.last_error_message or "").lower()
+        return (
+            "此内容可能为不当内容" in msg
+            or "不适用于部分受众" in msg
+            or "content may be inappropriate" in msg
+            or "not suitable for some audiences" in msg
+            or "sensitive content" in msg
+            or "age-restricted" in msg
+            or "age restricted" in msg
         )
 
     def is_youtube_client_or_ip_limited_error(self):
@@ -679,6 +759,7 @@ class Downloader:
         self.last_error_message = ""
         self.js_runtime_missing = False
         self.last_cookies_supplied = False
+        self.last_source_platform = self._detect_source_platform(url)
         self._source_platform_override = None
         self._assume_streaming_compatible = False
         
@@ -1130,16 +1211,26 @@ class Downloader:
             if (
                 "Sign in to confirm you're not a bot" in str(e)
                 or "Use --cookies-from-browser or --cookies" in str(e)
+                or "login required" in str(e).lower()
+                or "requires authentication" in str(e).lower()
             ):
+                platform = self.get_last_source_platform()
+                platform_label = self.source_platform_label(platform)
                 if self.last_cookies_supplied:
-                    self.log(
-                        "YouTube 仍要求登录验证：已检测到 Cookies，但 Cookies 可能已失效或当前出口/IP 被风控。"
-                        "请重新导出最新 Cookies 后重试，必要时更换网络出口。",
-                        "error"
-                    )
+                    if platform == "youtube":
+                        message = (
+                            "YouTube 仍要求登录验证：已检测到 Cookies，但 Cookies 可能已失效或当前出口/IP 被风控。"
+                            "请重新导出最新 Cookies 后重试，必要时更换网络出口。"
+                        )
+                    else:
+                        message = (
+                            f"{platform_label} 仍要求登录验证：已检测到 Cookies，但 Cookies 可能已失效"
+                            "或当前出口/IP 被限制。请重新导出该平台最新 Cookies 后重试。"
+                        )
+                    self.log(message, "error")
                 else:
                     self.log(
-                        "YouTube 需要登录态 Cookies 才能继续下载。请先更新 cookies.txt 后重试。",
+                        f"{platform_label} 需要登录态 Cookies 才能继续下载。请先更新 cookies.txt 后重试。",
                         "error"
                     )
             else:
@@ -1274,6 +1365,10 @@ class Downloader:
                 'audio_stream': audio_stream,
                 'vcodec': (video_stream or {}).get('codec_name'),
                 'pix_fmt': (video_stream or {}).get('pix_fmt'),
+                'color_range': (video_stream or {}).get('color_range'),
+                'color_space': (video_stream or {}).get('color_space'),
+                'color_transfer': (video_stream or {}).get('color_transfer'),
+                'color_primaries': (video_stream or {}).get('color_primaries'),
                 'sar': (video_stream or {}).get('sample_aspect_ratio'),
                 'dar': (video_stream or {}).get('display_aspect_ratio'),
                 'width': (video_stream or {}).get('width'),
@@ -1380,6 +1475,7 @@ class Downloader:
             audio_stream = None
             vcodec = ''
             pix_fmt = ''
+            color_range = ''
             sar = ''
             dar = ''
             width = 0
@@ -1390,6 +1486,7 @@ class Downloader:
             audio_stream = probe.get('audio_stream')
             vcodec = (probe.get('vcodec') or '').lower()
             pix_fmt = (probe.get('pix_fmt') or '').lower()
+            color_range = (probe.get('color_range') or '').lower()
             sar = str(probe.get('sar') or '').strip()
             dar = str(probe.get('dar') or '').strip()
             width = int(probe.get('width') or 0)
@@ -1474,13 +1571,19 @@ class Downloader:
             scale_ratio = float(max_long_side) / float(long_side)
             return _round_even(float(w) * scale_ratio), _round_even(float(h) * scale_ratio)
 
+        source_is_full_range = pix_fmt.startswith('yuvj') or color_range in ('pc', 'jpeg', 'full')
+        scale_range_options = ':in_range=pc:out_range=tv' if source_is_full_range else ':out_range=tv'
+
+        def _scale_filter(width_expr, height_expr):
+            return f"scale={width_expr}:{height_expr}{scale_range_options}"
+
         def _build_ratio_locked_filter(target_ratio, fallback_w, fallback_h):
             safe_w = _round_even(fallback_w or width or 1280)
             safe_h = _round_even(fallback_h or height or 720)
             safe_w, safe_h = _cap_dimensions_for_telegram(safe_w, safe_h)
 
             if not _is_reasonable_ratio(target_ratio, low=0.2, high=5.0):
-                return f"scale={safe_w}:{safe_h},setsar=1", safe_w, safe_h
+                return f"{_scale_filter(safe_w, safe_h)},setsar=1", safe_w, safe_h
 
             by_width_h = _round_even(float(safe_w) / float(target_ratio))
             by_height_w = _round_even(float(safe_h) * float(target_ratio))
@@ -1497,7 +1600,7 @@ class Downloader:
                 target_w_local, target_h_local = cand2_w, cand2_h
 
             return (
-                f"scale={target_w_local}:{target_h_local},setsar=1",
+                f"{_scale_filter(target_w_local, target_h_local)},setsar=1",
                 target_w_local,
                 target_h_local,
             )
@@ -1510,7 +1613,7 @@ class Downloader:
                 filter_parts.append(rotate_filter)
 
             if src_w <= 0 or src_h <= 0:
-                filter_parts.append("scale='trunc(iw/2)*2':'trunc(ih/2)*2'")
+                filter_parts.append(_scale_filter("'trunc(iw/2)*2'", "'trunc(ih/2)*2'"))
                 filter_parts.append('setsar=1')
                 return ','.join(filter_parts), None, None
 
@@ -1524,7 +1627,7 @@ class Downloader:
             target_w = _round_even(display_w)
             target_h = _round_even(display_h)
             target_w, target_h = _cap_dimensions_for_telegram(target_w, target_h)
-            filter_parts.append(f"scale={target_w}:{target_h}")
+            filter_parts.append(_scale_filter(target_w, target_h))
             filter_parts.append('setsar=1')
             filt = ','.join(filter_parts)
             return filt, target_w, target_h
@@ -1544,7 +1647,7 @@ class Downloader:
             filter_parts = []
             if rotate_filter:
                 filter_parts.append(rotate_filter)
-            filter_parts.append(f"scale={target_w_local}:{target_h_local}")
+            filter_parts.append(_scale_filter(target_w_local, target_h_local))
             filter_parts.append('setsar=1')
             return ','.join(filter_parts), target_w_local, target_h_local
 
@@ -1565,7 +1668,8 @@ class Downloader:
 
         needs_transcode = (
             (vcodec != 'h264')
-            or (pix_fmt not in ('yuv420p', 'yuvj420p'))
+            or (pix_fmt != 'yuv420p')
+            or source_is_full_range
             or sar_is_non_square
             or dar_mismatch_coded
             or (_normalized_rotation_deg(rotation_degrees) != 0)
@@ -1594,6 +1698,11 @@ class Downloader:
                 '-vf', vf_filter,
                 '-pix_fmt', 'yuv420p',
                 '-profile:v', 'high',
+                '-colorspace', 'bt709',
+                '-color_primaries', 'bt709',
+                '-color_trc', 'bt709',
+                '-color_range', 'tv',
+                '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv',
                 '-metadata:s:v:0', 'rotate=0',
                 '-movflags', '+faststart',
             ]

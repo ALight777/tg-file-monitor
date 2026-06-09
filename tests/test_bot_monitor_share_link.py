@@ -1,6 +1,7 @@
 import unittest
 import asyncio
 import os
+import tempfile
 import requests
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -25,6 +26,69 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
     def test_non_115_url_with_hyphenated_query_is_not_detected_as_115_share_code(self):
         text = "https://youtu.be/dQw4w9WgXcQ?si=abcdefgh-ijkl"
         self.assertEqual(bot_monitor._extract_115_share_link(text), "")
+
+    def test_instagram_cookies_required_reply_is_not_youtube_specific(self):
+        self.assertEqual(
+            bot_monitor._download_platform_from_url("https://www.instagram.com/reel/DYu3_Z_sl9C/"),
+            "instagram",
+        )
+
+        reply = bot_monitor._format_cookies_required_download_reply("instagram")
+
+        self.assertIn("Instagram 需要登录态", reply)
+        self.assertIn("含 Instagram 登录态", reply)
+        self.assertNotIn("YouTube", reply)
+
+    def test_instagram_restricted_content_reply_is_specific(self):
+        reply = bot_monitor._format_restricted_content_download_reply("instagram")
+
+        self.assertIn("Instagram 内容受限", reply)
+        self.assertIn("敏感/不适合部分受众", reply)
+        self.assertIn("确认可以观看", reply)
+        self.assertNotIn("YouTube", reply)
+
+    def test_full_range_video_is_not_streaming_compatible(self):
+        self.assertFalse(bot_monitor.is_streaming_compatible_media({
+            "video_stream": {},
+            "vcodec": "h264",
+            "pix_fmt": "yuv420p",
+            "color_range": "pc",
+            "rotation": 0,
+            "sar": "1:1",
+        }))
+        self.assertFalse(bot_monitor.is_streaming_compatible_media({
+            "video_stream": {},
+            "vcodec": "h264",
+            "pix_fmt": "yuvj420p",
+            "color_range": "pc",
+            "rotation": 0,
+            "sar": "1:1",
+        }))
+
+    def test_merge_cookies_preserves_httponly_instagram_session(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            existing_path = os.path.join(tmpdir, "cookies.txt")
+            new_path = os.path.join(tmpdir, "new_cookies.txt")
+            with open(existing_path, "w", encoding="utf-8") as f:
+                f.write("# Netscape HTTP Cookie File\n")
+                f.write(".youtube.com\tTRUE\t/\tTRUE\t1815479847\tSID\tyoutube-value\n")
+                f.write("#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t1815487215\tsessionid\told-session\n")
+                f.write(".instagram.com\tTRUE\t/\tTRUE\t1781532067\tds_user_id\told-user\n")
+            with open(new_path, "w", encoding="utf-8") as f:
+                f.write("# Netscape HTTP Cookie File\n")
+                f.write("#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t1815487215\tsessionid\tnew-session\n")
+                f.write(".instagram.com\tTRUE\t/\tTRUE\t1815487215\tcsrftoken\tnew-csrf\n")
+
+            success, msg = bot_monitor.merge_cookies_logic(existing_path, new_path)
+
+            self.assertTrue(success, msg)
+            with open(existing_path, "r", encoding="utf-8") as f:
+                merged = f.read()
+            self.assertIn(".youtube.com\tTRUE\t/\tTRUE\t1815479847\tSID\tyoutube-value", merged)
+            self.assertIn("#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t1815487215\tsessionid\tnew-session", merged)
+            self.assertIn(".instagram.com\tTRUE\t/\tTRUE\t1815487215\tcsrftoken\tnew-csrf", merged)
+            self.assertNotIn("old-session", merged)
+            self.assertNotIn("old-user", merged)
 
     def test_guangya_share_link_is_detected_without_confusing_115(self):
         text = "光鸭 https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM cid=123"
@@ -117,7 +181,9 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
 
         event = FakeEvent()
         client = FakeClient()
-        with patch.object(bot_monitor, "_convert_telegram_emoji_to_gif", side_effect=fake_convert):
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(bot_monitor, "BOT_EMOJI_GIF_DIR", tmpdir), \
+             patch.object(bot_monitor, "_convert_telegram_emoji_to_gif", side_effect=fake_convert):
             handled = asyncio.run(bot_monitor._handle_telegram_gif_to_gif_file_request(client, event))
 
         self.assertTrue(handled)

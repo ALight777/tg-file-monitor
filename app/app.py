@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.15"
+VERSION = "0.7.20"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -18702,20 +18702,31 @@ def _emby_library_notify_cover_url(
 
 def _emby_library_notify_html_from_lines(lines: list, *, cover_url: str = "") -> str:
     clean_lines = [str(line or "").strip() for line in (lines or []) if str(line or "").strip()]
-    parts = ['<div style="font-size:15px;line-height:1.7;color:#111827;">']
+    container_style = (
+        "background-color:#ffffff !important;"
+        "color:#111827 !important;"
+        "font-size:15px;"
+        "line-height:1.7;"
+        "padding:12px;"
+        "border-radius:8px;"
+    )
+    line_style = "margin:0 0 4px 0;color:#111827 !important;"
+    title_style = "font-size:16px;font-weight:600;margin:0 0 8px 0;color:#111827 !important;"
+    text_style = "color:#111827 !important;"
+    parts = [f'<div style="{container_style}">']
     image_url = str(cover_url or "").strip()
     if image_url:
         parts.append(
-            '<img src="{}" style="width:100%;max-width:420px;border-radius:8px;display:block;margin:0 0 12px 0;" />'.format(
+            '<img src="{}" style="width:100%;max-width:420px;border-radius:8px;display:block;margin:0 0 12px 0;background-color:#f3f4f6;" />'.format(
                 html.escape(image_url, quote=True)
             )
         )
     for idx, line in enumerate(clean_lines):
         escaped_line = html.escape(line)
         if idx == 0:
-            parts.append(f'<div style="font-size:16px;font-weight:600;margin-bottom:8px;">{escaped_line}</div>')
+            parts.append(f'<div style="{title_style}"><span style="{text_style}">{escaped_line}</span></div>')
         else:
-            parts.append(f"<div>{escaped_line}</div>")
+            parts.append(f'<div style="{line_style}"><span style="{text_style}">{escaped_line}</span></div>')
     parts.append("</div>")
     return "\n".join(parts)
 
