@@ -12,9 +12,16 @@ def _install_telegram_monitor_import_stubs():
         telethon = types.ModuleType("telethon")
         telethon.sync = types.ModuleType("telethon.sync")
         telethon.sync.TelegramClient = object
+        telethon.functions = types.ModuleType("telethon.functions")
         telethon.events = types.ModuleType("telethon.events")
         telethon.events.NewMessage = lambda *args, **kwargs: None
         telethon.errors = types.ModuleType("telethon.errors")
+
+        class PingRequest:
+            def __init__(self, ping_id=0):
+                self.ping_id = ping_id
+
+        telethon.functions.PingRequest = PingRequest
 
         class FloodWaitError(Exception):
             def __init__(self, seconds=0):
@@ -39,6 +46,7 @@ def _install_telegram_monitor_import_stubs():
         telethon.tl.types.MessageMediaWebPage = MessageMediaWebPage
         sys.modules["telethon"] = telethon
         sys.modules["telethon.sync"] = telethon.sync
+        sys.modules["telethon.functions"] = telethon.functions
         sys.modules["telethon.events"] = telethon.events
         sys.modules["telethon.errors"] = telethon.errors
         sys.modules["telethon.tl"] = telethon.tl
@@ -65,6 +73,7 @@ class _FakeClient:
         self.connect_calls = 0
         self.disconnect_calls = 0
         self.run_calls = 0
+        self.requests = []
 
     def is_connected(self):
         return self.connected
@@ -85,6 +94,10 @@ class _FakeClient:
         if self.run_error is not None:
             self.connected = False
             raise self.run_error
+
+    async def __call__(self, request):
+        self.requests.append(request)
+        return None
 
 
 class _DummySqliteConn:
@@ -121,7 +134,7 @@ class TelegramMonitorReconnectTestCase(unittest.IsolatedAsyncioTestCase):
         with patch.dict(
             "os.environ",
             {"TELEGRAM_API_ID": "12345", "TELEGRAM_API_HASH": "hash-value"},
-            clear=False,
+            clear=True,
         ), patch.object(
             telegram_monitor,
             "TelegramClient",
@@ -167,6 +180,46 @@ class TelegramMonitorReconnectTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(fake_client.run_calls, 1)
 
+    async def test_keep_client_connected_uses_short_delay_for_transient_disconnect_error(self):
+        fake_client = _FakeClient(
+            connected=True,
+            authorized=True,
+            run_error=RuntimeError("Server closed the connection: 0 bytes read on a total of 8 expected bytes"),
+        )
+        telegram_monitor.client = fake_client
+        sleep_delays = []
+
+        async def fake_sleep(seconds):
+            sleep_delays.append(seconds)
+            raise asyncio.CancelledError()
+
+        with patch.object(
+            telegram_monitor,
+            "ensure_client_connected",
+            AsyncMock(return_value=True),
+        ), patch.object(
+            telegram_monitor,
+            "_register_event_handlers",
+            lambda: None,
+        ), patch.object(
+            telegram_monitor,
+            "_resolve_telegram_heartbeat_interval_seconds",
+            lambda _cfg=None: 0,
+        ), patch.object(
+            telegram_monitor,
+            "_resolve_telegram_transient_reconnect_delay_seconds",
+            lambda _cfg=None: 7,
+        ), patch.object(
+            telegram_monitor.asyncio,
+            "sleep",
+            fake_sleep,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await telegram_monitor.keep_client_connected()
+
+        self.assertEqual(fake_client.run_calls, 1)
+        self.assertEqual(sleep_delays, [7])
+
     async def test_ensure_client_connected_creates_client_with_controlled_reconnect_policy(self):
         telegram_monitor.client = None
         telegram_monitor.current_config = {
@@ -183,7 +236,7 @@ class TelegramMonitorReconnectTestCase(unittest.IsolatedAsyncioTestCase):
         with patch.dict(
             "os.environ",
             {"TELEGRAM_API_ID": "12345", "TELEGRAM_API_HASH": "hash-value"},
-            clear=False,
+            clear=True,
         ), patch.object(
             telegram_monitor,
             "TelegramClient",
@@ -200,6 +253,82 @@ class TelegramMonitorReconnectTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(captured_kwargs["auto_reconnect"])
         self.assertEqual(captured_kwargs.get("connection_retries"), 1)
         self.assertEqual(captured_kwargs.get("retry_delay"), 1)
+
+    async def test_ensure_client_connected_accepts_env_reconnect_tuning(self):
+        telegram_monitor.client = None
+        telegram_monitor.current_config = {
+            "telegram": {"session_name": "telegram_monitor"},
+            "proxy": {},
+        }
+        telegram_monitor._CLIENT_CONNECT_LOCK = None
+        captured_kwargs = {}
+
+        def fake_client_factory(**kwargs):
+            captured_kwargs.update(kwargs)
+            return _FakeClient(connected=False, authorized=True)
+
+        with patch.dict(
+            "os.environ",
+            {
+                "TELEGRAM_API_ID": "12345",
+                "TELEGRAM_API_HASH": "hash-value",
+                "TELEGRAM_AUTO_RECONNECT": "1",
+                "TELEGRAM_CONNECTION_RETRIES": "7",
+                "TELEGRAM_RETRY_DELAY": "3",
+                "TELEGRAM_CONNECT_TIMEOUT": "45",
+            },
+            clear=True,
+        ), patch.object(
+            telegram_monitor,
+            "TelegramClient",
+            side_effect=fake_client_factory,
+        ), patch.object(
+            telegram_monitor.sqlite3,
+            "connect",
+            return_value=_DummySqliteConn(),
+        ):
+            ok = await telegram_monitor.ensure_client_connected()
+
+        self.assertTrue(ok)
+        self.assertTrue(captured_kwargs["auto_reconnect"])
+        self.assertEqual(captured_kwargs.get("connection_retries"), 7)
+        self.assertEqual(captured_kwargs.get("retry_delay"), 3)
+        self.assertEqual(captured_kwargs.get("timeout"), 45)
+
+    async def test_telegram_connection_heartbeat_sends_ping(self):
+        fake_client = _FakeClient(connected=True, authorized=True)
+        sleep_calls = 0
+
+        async def fake_sleep(_seconds):
+            nonlocal sleep_calls
+            sleep_calls += 1
+            if sleep_calls > 1:
+                raise asyncio.CancelledError()
+
+        with patch.object(telegram_monitor.asyncio, "sleep", fake_sleep):
+            with self.assertRaises(asyncio.CancelledError):
+                await telegram_monitor._telegram_connection_heartbeat_loop(fake_client, 30)
+
+        self.assertEqual(len(fake_client.requests), 1)
+        self.assertIsInstance(fake_client.requests[0], telegram_monitor.functions.PingRequest)
+
+    def test_resolve_telegram_heartbeat_interval_prefers_env(self):
+        with patch.dict("os.environ", {"TELEGRAM_HEARTBEAT_INTERVAL_SECONDS": "15"}, clear=True):
+            self.assertEqual(
+                telegram_monitor._resolve_telegram_heartbeat_interval_seconds(
+                    {"telegram": {"heartbeat_interval_seconds": 45}}
+                ),
+                15,
+            )
+
+    def test_resolve_telegram_transient_reconnect_delay_prefers_env(self):
+        with patch.dict("os.environ", {"TELEGRAM_TRANSIENT_RECONNECT_DELAY_SECONDS": "8"}, clear=True):
+            self.assertEqual(
+                telegram_monitor._resolve_telegram_transient_reconnect_delay_seconds(
+                    {"telegram": {"transient_reconnect_delay_seconds": 30}}
+                ),
+                8,
+            )
 
     def test_compute_reconnect_backoff_seconds_uses_exponential_growth_with_cap(self):
         self.assertEqual(

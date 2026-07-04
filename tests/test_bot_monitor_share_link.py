@@ -436,6 +436,62 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertIsNone(cached_after)
         self.assertIsNone(cookie_after)
 
+    def test_115_share_405_rebuilds_cached_client_and_retries_once(self):
+        class FakeClient:
+            def __init__(self, name):
+                self.name = name
+                self.closed = False
+                self.calls = []
+
+            def receive_share_link(self, link, **kwargs):
+                self.calls.append((link, dict(kwargs)))
+                if self.name == "old":
+                    return {
+                        "success": False,
+                        "message": "读取分享列表失败: HTTP Error 405: Method Not Allowed for url: https://webapi.115.com/share/snap",
+                        "error": "SHARE_SNAP_FAILED",
+                    }
+                return {"success": True, "message": "ok"}
+
+            def close(self):
+                self.closed = True
+
+        old_client = FakeClient("old")
+        new_client = FakeClient("new")
+        previous_client = bot_monitor.CLIENT_115
+        previous_cookie = bot_monitor.CLIENT_115_COOKIE
+        bot_monitor.CLIENT_115 = old_client
+        bot_monitor.CLIENT_115_COOKIE = "UID=1"
+
+        def fake_client_factory(cookie):
+            self.assertEqual(cookie, "UID=1")
+            return new_client
+
+        try:
+            with patch.object(bot_monitor, "Client115", side_effect=fake_client_factory):
+                result = asyncio.run(bot_monitor._receive_115_share_link_with_timeout(
+                    old_client,
+                    {
+                        "115_cookie": "UID=1",
+                        "115_transfer_timeout_seconds": 20,
+                        "115_transfer_process_isolation": "0",
+                    },
+                    "https://115.com/s/share?password=abcd",
+                    target_cid="target",
+                ))
+        finally:
+            cached_after = bot_monitor.CLIENT_115
+            cookie_after = bot_monitor.CLIENT_115_COOKIE
+            bot_monitor.CLIENT_115 = previous_client
+            bot_monitor.CLIENT_115_COOKIE = previous_cookie
+
+        self.assertTrue(result.get("success"))
+        self.assertTrue(old_client.closed)
+        self.assertIs(cached_after, new_client)
+        self.assertEqual(cookie_after, "UID=1")
+        self.assertEqual(len(old_client.calls), 1)
+        self.assertEqual(len(new_client.calls), 1)
+
     def test_115_real_client_uses_process_isolation_when_fork_is_available(self):
         if not bot_monitor.Client115:
             self.skipTest("Client115 unavailable")

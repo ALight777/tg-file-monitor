@@ -2088,11 +2088,11 @@
                                     </div>
 
                                     <div>
-                                        <label class="form-label small" for="drama_douban_top_n">豆瓣前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n" name="drama_douban_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('douban_top_n', 0) }}"
-                                            placeholder="0 表示不限制">
-                                        <div class="form-text">0 表示提取全部；20 表示每个豆瓣来源取前 20 个。</div>
+	                                        <label class="form-label small" for="drama_douban_top_n">豆瓣前N名</label>
+	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n" name="drama_douban_top_n"
+	                                            value="{{ config.get('drama_calendar', {}).get('douban_top_n', 0) }}"
+	                                            placeholder="0 表示默认20">
+	                                        <div class="form-text">0 表示按网页首批取 20 个；填 50/100 可主动扩大范围。</div>
                                     </div>
 
                                     <div class="full form-text">其他豆瓣来源使用固定地址，请切换对应标签查看。</div>
@@ -2130,11 +2130,11 @@
                                         <div class="form-text">固定地址：韩剧 https://m.douban.com/subject_collection/tv_korean ，日剧 https://m.douban.com/subject_collection/tv_japanese</div>
                                     </div>
                                     <div>
-                                        <label class="form-label small" for="drama_douban_top_n_asia">豆瓣前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_asia" name="drama_douban_asia_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('douban_asia_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-                                            placeholder="0 表示不限制">
-                                        <div class="form-text">日韩来源合并去重后应用前 N。</div>
+	                                        <label class="form-label small" for="drama_douban_top_n_asia">豆瓣前N名</label>
+	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_asia" name="drama_douban_asia_top_n"
+	                                            value="{{ config.get('drama_calendar', {}).get('douban_asia_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
+	                                            placeholder="0 表示默认20">
+	                                        <div class="form-text">日韩来源合并去重后应用前 N。</div>
                                     </div>
                                     {% set douban_asia_whitelist = config.get('drama_calendar', {}).get('douban_asia_whitelist_keywords', '') %}
                                     {% set douban_asia_blacklist = config.get('drama_calendar', {}).get('douban_asia_blacklist_keywords', '') %}
@@ -2169,10 +2169,10 @@
                                         <div class="form-text">固定地址：https://m.douban.com/subject_collection/tv_domestic</div>
                                     </div>
                                     <div>
-                                        <label class="form-label small" for="drama_douban_top_n_domestic">豆瓣前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_domestic" name="drama_douban_domestic_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('douban_domestic_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-                                            placeholder="0 表示不限制">
+	                                        <label class="form-label small" for="drama_douban_top_n_domestic">豆瓣前N名</label>
+	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_domestic" name="drama_douban_domestic_top_n"
+	                                            value="{{ config.get('drama_calendar', {}).get('douban_domestic_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
+	                                            placeholder="0 表示默认20">
                                     </div>
                                     {% set douban_domestic_whitelist = config.get('drama_calendar', {}).get('douban_domestic_whitelist_keywords', '') %}
                                     {% set douban_domestic_blacklist = config.get('drama_calendar', {}).get('douban_domestic_blacklist_keywords', '') %}
@@ -2207,10 +2207,10 @@
                                         <div class="form-text">固定地址：https://m.douban.com/subject_collection/tv_variety_show</div>
                                     </div>
                                     <div>
-                                        <label class="form-label small" for="drama_douban_top_n_variety">豆瓣前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_variety" name="drama_douban_variety_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('douban_variety_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-                                            placeholder="0 表示不限制">
+	                                        <label class="form-label small" for="drama_douban_top_n_variety">豆瓣前N名</label>
+	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_variety" name="drama_douban_variety_top_n"
+	                                            value="{{ config.get('drama_calendar', {}).get('douban_variety_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
+	                                            placeholder="0 表示默认20">
                                     </div>
                                     {% set douban_variety_whitelist = config.get('drama_calendar', {}).get('douban_variety_whitelist_keywords', '') %}
                                     {% set douban_variety_blacklist = config.get('drama_calendar', {}).get('douban_variety_blacklist_keywords', '') %}
@@ -2245,10 +2245,10 @@
                                         <div class="form-text">固定地址：https://m.douban.com/subject_collection/tv_animation</div>
                                     </div>
                                     <div>
-                                        <label class="form-label small" for="drama_douban_top_n_animation">豆瓣前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_animation" name="drama_douban_animation_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('douban_animation_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-                                            placeholder="0 表示不限制">
+	                                        <label class="form-label small" for="drama_douban_top_n_animation">豆瓣前N名</label>
+	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_animation" name="drama_douban_animation_top_n"
+	                                            value="{{ config.get('drama_calendar', {}).get('douban_animation_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
+	                                            placeholder="0 表示默认20">
                                     </div>
                                     {% set douban_animation_whitelist = config.get('drama_calendar', {}).get('douban_animation_whitelist_keywords', '') %}
                                     {% set douban_animation_blacklist = config.get('drama_calendar', {}).get('douban_animation_blacklist_keywords', '') %}

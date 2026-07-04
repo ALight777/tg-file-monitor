@@ -1,7 +1,11 @@
 import unittest
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+from urllib.error import HTTPError
 from unittest.mock import patch
 
+import requests
+
+from app import api_115 as api115
 from app.api_115 import Client115
 
 
@@ -12,6 +16,21 @@ class _OfflineP115Client:
     def offline_add_url(self, payload):
         self.calls.append(dict(payload))
         return {"state": True, "errno": 0}
+
+
+class _UploadInit405P115Client:
+    def __init__(self):
+        self.upload_init_calls = []
+
+    def upload_init(self, payload):
+        self.upload_init_calls.append(dict(payload))
+        raise HTTPError(
+            "https://uplb.115.com/4.0/initupload.php",
+            405,
+            "Method Not Allowed",
+            hdrs=None,
+            fp=None,
+        )
 
 
 class _CleanupP115Client:
@@ -54,7 +73,68 @@ class _ShareP115Client:
         return {"state": True, "errno": 0}
 
 
+class _FakeShareResponse:
+    def __init__(self, payload):
+        self.payload = payload
+        self.text = ""
+        self.status_code = 200
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+class _FakeShare405Response:
+    status_code = 405
+    text = ""
+
+    def raise_for_status(self):
+        raise requests.HTTPError("405 Client Error: Method Not Allowed", response=self)
+
+
 class Client115OfflineTestCase(unittest.TestCase):
+    def test_create_p115_client_falls_back_for_new_signature_without_check_for_relogin(self):
+        calls = []
+
+        class NewSignatureP115Client:
+            def __init__(self, cookie, **kwargs):
+                calls.append((cookie, dict(kwargs)))
+                if "check_for_relogin" in kwargs:
+                    raise TypeError("__init__() got an unexpected keyword argument 'check_for_relogin'")
+
+        with patch.object(api115, "P115CLIENT_AVAILABLE", True), patch.object(
+            api115,
+            "P115Client",
+            NewSignatureP115Client,
+        ):
+            client = api115._create_p115_client("UID=1")
+
+        self.assertIsInstance(client, NewSignatureP115Client)
+        self.assertEqual(
+            calls,
+            [
+                ("UID=1", {"check_for_relogin": False}),
+                ("UID=1", {}),
+            ],
+        )
+
+    def test_upload_chain_reports_p115_client_init_error(self):
+        with patch.object(api115, "P115CLIENT_AVAILABLE", True), patch.object(
+            api115,
+            "P115Client",
+            side_effect=RuntimeError("constructor failed"),
+        ):
+            client = Client115(cookie="UID=1")
+
+        result = client.test_upload_chain()
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "P115CLIENT_NOT_AVAILABLE")
+        self.assertIn("constructor failed", result.get("message", ""))
+        self.assertEqual(result.get("init_error"), "constructor failed")
+
     def test_receive_offline_link_adds_ed2k_to_target_cid(self):
         client = Client115(cookie="")
         fake = _OfflineP115Client()
@@ -100,6 +180,133 @@ class Client115OfflineTestCase(unittest.TestCase):
         self.assertTrue(result.get("already_exists"))
         self.assertEqual(result.get("credential_warning"), "upload_key timeout after 30s")
         self.assertEqual(init_mock.call_args.kwargs["user_key"], "")
+
+    def test_check_file_exists_retries_legacy_upload_init_when_upload_init_returns_405(self):
+        client = Client115(cookie="UID=1")
+        fake = _UploadInit405P115Client()
+        client.p115_client = fake
+
+        with patch.object(
+            client,
+            "_resolve_upload_credentials",
+            return_value={
+                "user_id": "1",
+                "user_key": "user-key",
+                "credential_source": "upload_key",
+                "last_credential_error": {"state": True},
+            },
+        ), patch.object(
+            client,
+            "_call_p115_legacy_upload_init",
+            return_value={"status": 2, "state": True, "reuse": True, "data": {"file_id": "fid-1"}},
+        ) as legacy_mock:
+            result = client.check_file_exists(
+                "abcdef1234567890abcdef1234567890abcdef12",
+                123,
+                "example.mkv",
+                target="U_1_123",
+                file_path="/tmp/example.mkv",
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertTrue(result.get("already_exists"))
+        self.assertEqual(fake.upload_init_calls[0]["userkey"], "user-key")
+        legacy_mock.assert_called_once()
+
+    def test_check_file_exists_reports_upload_init_restricted_when_upload_init_405_persists(self):
+        client = Client115(cookie="UID=1")
+        client.p115_client = _UploadInit405P115Client()
+
+        with patch.object(
+            client,
+            "_resolve_upload_credentials",
+            return_value={
+                "user_id": "1",
+                "user_key": "user-key",
+                "credential_source": "upload_key",
+                "last_credential_error": {"state": True},
+            },
+        ), patch.object(
+            client,
+            "_call_p115_legacy_upload_init",
+            side_effect=HTTPError(
+                "https://uplb.115.com/3.0/initupload.php",
+                405,
+                "Method Not Allowed",
+                hdrs=None,
+                fp=None,
+            ),
+        ):
+            result = client.check_file_exists(
+                "abcdef1234567890abcdef1234567890abcdef12",
+                123,
+                "example.mkv",
+                target="U_1_123",
+                file_path="/tmp/example.mkv",
+            )
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "UPLOAD_INIT_RESTRICTED")
+        self.assertIn("405", result.get("message", ""))
+        self.assertIn("上传凭证", result.get("message", ""))
+
+    def test_upload_chain_retries_legacy_upload_init_when_upload_init_returns_405(self):
+        client = Client115(cookie="UID=1")
+        fake = _UploadInit405P115Client()
+        client.p115_client = fake
+
+        with patch.object(
+            client,
+            "_resolve_upload_credentials",
+            return_value={
+                "user_id": "1",
+                "user_key": "user-key",
+                "credential_source": "upload_key",
+                "last_credential_error": {"state": True},
+            },
+        ), patch.object(
+            client,
+            "_call_p115_legacy_upload_init",
+            return_value={"status": 1, "state": True, "reuse": False, "data": {}},
+        ) as legacy_mock:
+            result = client.test_upload_chain(target="U_1_123")
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(result.get("credential_source"), "upload_key")
+        self.assertEqual(result.get("init_status"), 1)
+        self.assertEqual(fake.upload_init_calls[0]["userkey"], "user-key")
+        legacy_mock.assert_called_once()
+
+    def test_upload_chain_reports_upload_init_restricted_when_upload_init_405_persists(self):
+        client = Client115(cookie="UID=1")
+        client.p115_client = _UploadInit405P115Client()
+
+        with patch.object(
+            client,
+            "_resolve_upload_credentials",
+            return_value={
+                "user_id": "1",
+                "user_key": "user-key",
+                "credential_source": "upload_key",
+                "last_credential_error": {"state": True},
+            },
+        ), patch.object(
+            client,
+            "_call_p115_legacy_upload_init",
+            side_effect=HTTPError(
+                "https://uplb.115.com/3.0/initupload.php",
+                405,
+                "Method Not Allowed",
+                hdrs=None,
+                fp=None,
+            ),
+        ):
+            result = client.test_upload_chain(target="U_1_123")
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "UPLOAD_INIT_RESTRICTED")
+        self.assertIn("405", result.get("message", ""))
+        self.assertIn("上传凭证", result.get("message", ""))
 
     def test_cleanup_folder_deletes_only_files_by_default(self):
         client = Client115(cookie="")
@@ -194,6 +401,116 @@ class Client115OfflineTestCase(unittest.TestCase):
         self.assertFalse(result.get("success"))
         self.assertEqual(result.get("error"), "SHARE_RECEIVE_TIMEOUT")
         self.assertEqual(calls, [12, 12])
+
+    def test_receive_share_link_retries_direct_webapi_when_share_snap_returns_405(self):
+        class ShareSnap405Client(_ShareP115Client):
+            def share_snap(self, payload, **kwargs):
+                self.share_snap_calls.append((dict(payload), dict(kwargs)))
+                raise HTTPError(
+                    "https://webapi.115.com/share/snap",
+                    405,
+                    "Method Not Allowed",
+                    hdrs=None,
+                    fp=None,
+                )
+
+        class FakeSession:
+            def __init__(self):
+                self.calls = []
+
+            def request(self, method, url, **kwargs):
+                self.calls.append((method, url, dict(kwargs)))
+                return _FakeShareResponse({
+                    "state": True,
+                    "data": {
+                        "list": [
+                            {"cid": "dir-1", "n": "Season 1", "file_size": 123},
+                        ],
+                    },
+                })
+
+        client = Client115(cookie="")
+        fake = ShareSnap405Client()
+        session = FakeSession()
+        client.p115_client = fake
+        client.session = session
+
+        with patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ):
+            result = client.receive_share_link(
+                "https://115cdn.com/s/share-code?password=abcd",
+                target_cid="123",
+                accept_all=True,
+                api_timeout_seconds=12,
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(len(session.calls), 1)
+        self.assertEqual(session.calls[0][0], "GET")
+        self.assertEqual(session.calls[0][2]["params"]["share_code"], "share-code")
+        self.assertEqual(session.calls[0][2]["timeout"], 12)
+        self.assertEqual(fake.share_receive_calls[0][0].get("file_id"), "dir-1")
+
+    def test_receive_share_link_resets_session_when_direct_webapi_also_returns_405_once(self):
+        class ShareSnap405Client(_ShareP115Client):
+            def share_snap(self, payload, **kwargs):
+                self.share_snap_calls.append((dict(payload), dict(kwargs)))
+                raise HTTPError(
+                    "https://webapi.115.com/share/snap",
+                    405,
+                    "Method Not Allowed",
+                    hdrs=None,
+                    fp=None,
+                )
+
+        class FakeSession:
+            def __init__(self, response):
+                self.response = response
+                self.calls = []
+                self.closed = False
+
+            def request(self, method, url, **kwargs):
+                self.calls.append((method, url, dict(kwargs)))
+                return self.response
+
+            def close(self):
+                self.closed = True
+
+        old_session = FakeSession(_FakeShare405Response())
+        new_session = FakeSession(_FakeShareResponse({
+            "state": True,
+            "data": {
+                "list": [
+                    {"cid": "dir-1", "n": "Season 1", "file_size": 123},
+                ],
+            },
+        }))
+
+        client = Client115(cookie="UID=1")
+        fake = ShareSnap405Client()
+        client.p115_client = fake
+        client.session = old_session
+
+        with patch.object(client, "_make_requests_session", return_value=new_session), patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ):
+            result = client.receive_share_link(
+                "https://115cdn.com/s/share-code?password=abcd",
+                target_cid="123",
+                accept_all=True,
+                api_timeout_seconds=12,
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertTrue(old_session.closed)
+        self.assertIs(client.session, new_session)
+        self.assertEqual(len(old_session.calls), 1)
+        self.assertEqual(len(new_session.calls), 1)
+        self.assertEqual(new_session.calls[0][2]["params"]["share_code"], "share-code")
+        self.assertEqual(fake.share_receive_calls[0][0].get("file_id"), "dir-1")
 
 
 if __name__ == "__main__":

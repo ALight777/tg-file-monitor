@@ -25,8 +25,10 @@ DOUBAN_JAPANESE_TV_URL = "https://m.douban.com/subject_collection/tv_japanese"
 DOUBAN_DOMESTIC_TV_URL = "https://m.douban.com/subject_collection/tv_domestic"
 DOUBAN_VARIETY_SHOW_URL = "https://m.douban.com/subject_collection/tv_variety_show"
 DOUBAN_ANIMATION_URL = "https://m.douban.com/subject_collection/tv_animation"
+DOUBAN_DEFAULT_TOP_N = 20
 DEFAULT_STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "drama_calendar_state.json")
 TV_FILTERS_STATE_KEY = "tvchannel_filters.json"
+TV_FILTERS_HISTORY_SOURCE_TAG = "source_history"
 DEFAULT_TMDB_CACHE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "tmdb_tv_status_cache.json")
 FINISH_KEYWORDS = ("完结", "收官", "大结局")
 FINISH_EXCLUDE_KEYWORDS = (
@@ -868,12 +870,47 @@ def _clean_extracted_title(title: str) -> str:
     s = html.unescape(s)
     s = s.replace("\u3000", " ")
     # 统一去掉尾部季数后缀：例如“极乐凶间 第二季” -> “极乐凶间”。
-    s = re.sub(r"\s+第[一二三四五六七八九十百零两0-9]+季$", "", s).strip()
+    s = re.sub(r"\s*第[一二三四五六七八九十百零两0-9]+季$", "", s).strip()
     # 去掉常见装饰性括号和特殊符号，只保留中英文、数字与空格。
     s = re.sub(r"[`~!@#$%^&*=|\\\\/;\"'<>,.?•…\-—_]", "", s)
     s = re.sub(r"[！＠＃￥％……＆＊［\[\]］【】｛{}｝「」『』《》〈〉〔〕〖〗“”‘’、，。；？～｜×✕]", "", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
+
+def _strip_trailing_series_season_suffix(title: str) -> str:
+    s = _clean_extracted_title(title)
+    if not s:
+        return ""
+
+    # 兼容清洗符号后形成的“剧名第2季”。
+    s = re.sub(r"第[一二三四五六七八九十百零两0-9]+季$", "", s).strip()
+
+    m = re.match(r"^(.+?)\s*([0-9]{1,2})$", s)
+    if not m:
+        return s
+
+    base = m.group(1).strip()
+    # 仅把中文标题末尾的 1-2 位数字视为季数，避开 1988/2024 等年份型标题。
+    if len(re.findall(r"[\u4e00-\u9fff]", base)) >= 2 and re.search(r"[\u4e00-\u9fff]$", base):
+        return base
+    return s
+
+
+def _normalize_series_season_suffix_titles(items: Sequence[str]) -> Tuple[List[str], int]:
+    result: List[str] = []
+    changed = 0
+    for item in items or []:
+        original = str(item or "").strip()
+        if not original:
+            continue
+        normalized = _strip_trailing_series_season_suffix(original)
+        if not normalized:
+            continue
+        if normalized != original:
+            changed += 1
+        result.append(normalized)
+    return dedupe_titles_normalized(result), changed
 
 
 def parse_date_from_post_url(post_url: str) -> Optional[datetime.date]:
@@ -1539,12 +1576,30 @@ def extract_calendar_title_states(
     finish_keywords: Sequence[str],
     finish_exclude_keywords: Sequence[str],
 ) -> Tuple[List[str], List[str], Dict[str, Dict[str, object]]]:
+    titles, target_lines, title_states, _short_drama_titles = _extract_calendar_title_states_with_short_drama_skips(
+        text,
+        include_keywords,
+        post_date,
+        finish_keywords,
+        finish_exclude_keywords,
+    )
+    return titles, target_lines, title_states
+
+
+def _extract_calendar_title_states_with_short_drama_skips(
+    text: str,
+    include_keywords: Sequence[str],
+    post_date: Optional[datetime.date],
+    finish_keywords: Sequence[str],
+    finish_exclude_keywords: Sequence[str],
+) -> Tuple[List[str], List[str], Dict[str, Dict[str, object]], List[str]]:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     target_lines: List[str] = []
     title_states: Dict[str, Dict[str, object]] = {}
     active_section = ""
     short_drama_skipped_lines = 0
     short_drama_skipped_titles: Set[str] = set()
+    short_drama_skipped_ordered_titles: List[str] = []
 
     fallback_year = (post_date.year if post_date else datetime.date.today().year)
     fallback_finish_date = post_date
@@ -1571,17 +1626,29 @@ def extract_calendar_title_states(
         # "【网络短剧追更日历】..." / "【近期待播或待定档的新剧】"
         if re.match(r"^【[^】]{2,80}】", text_line):
             return True
+        if any(keyword in text_line for keyword in SHORT_DRAMA_SECTION_KEYWORDS):
+            if ("更新" in text_line) or ("情况" in text_line) or ("整理" in text_line):
+                return True
         if ("日历" in text_line) or ("追更" in text_line):
             return True
         return False
 
     def _is_short_drama_section(line_text: str) -> bool:
-        text_line = str(line_text or "")
+        text_line = str(line_text or "").strip()
         if not text_line:
             return False
-        if ("追更" not in text_line) and ("日历" not in text_line):
+        if not any(keyword in text_line for keyword in SHORT_DRAMA_SECTION_KEYWORDS):
             return False
-        return any(keyword in text_line for keyword in SHORT_DRAMA_SECTION_KEYWORDS)
+        if re.search(r"《[^》]+》", text_line):
+            return False
+        return bool(
+            re.match(r"^【[^】]{2,80}】", text_line)
+            or ("追更" in text_line)
+            or ("日历" in text_line)
+            or ("更新" in text_line)
+            or ("情况" in text_line)
+            or ("整理" in text_line)
+        )
 
     for line in lines:
         if _looks_like_section_header(line):
@@ -1607,7 +1674,11 @@ def extract_calendar_title_states(
         )
         if line_in_short_drama_section:
             short_drama_skipped_lines += 1
-            short_drama_skipped_titles.update(line_titles)
+            for title in line_titles:
+                if title in short_drama_skipped_titles:
+                    continue
+                short_drama_skipped_titles.add(title)
+                short_drama_skipped_ordered_titles.append(title)
             continue
 
         if has_include_kw:
@@ -1666,7 +1737,7 @@ def extract_calendar_title_states(
             f"skipped_titles={len(short_drama_skipped_titles)}"
         )
 
-    return ordered_titles, target_lines, title_states
+    return ordered_titles, target_lines, title_states, short_drama_skipped_ordered_titles
 
 
 def extract_maoyan_movie_names(raw_html: str) -> List[str]:
@@ -1915,6 +1986,26 @@ def extract_douban_collection_titles(raw_html: str) -> List[str]:
     return names
 
 
+def _resolve_douban_fetch_count(top_n: Optional[int]) -> int:
+    try:
+        value = int(top_n or 0)
+    except Exception:
+        value = 0
+    if value > 0:
+        return min(200, value)
+    return DOUBAN_DEFAULT_TOP_N
+
+
+def _format_douban_top_n_label(top_n: Optional[int]) -> str:
+    try:
+        value = int(top_n or 0)
+    except Exception:
+        value = 0
+    if value > 0:
+        return str(value)
+    return f"默认{DOUBAN_DEFAULT_TOP_N}"
+
+
 def fetch_douban_collection_titles(douban_url: str, *, count: int, timeout: int = 20) -> List[str]:
     douban_url = _normalize_douban_collection_url(douban_url or "", fallback_url=DOUBAN_AMERICAN_TV_URL)
     m = re.search(r"/subject_collection/([^,\s/?#]+)", douban_url or "")
@@ -1924,11 +2015,11 @@ def fetch_douban_collection_titles(douban_url: str, *, count: int, timeout: int 
     slug = m.group(1).strip()
     api_url = f"https://m.douban.com/rexxar/api/v2/subject_collection/{slug}/items"
     headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; drama-calendar-bot/1.0)",
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
         "Referer": (douban_url or f"https://m.douban.com/subject_collection/{slug}"),
         "Accept": "application/json",
     }
-    req_count = max(1, min(200, int(count or 50)))
+    req_count = _resolve_douban_fetch_count(count)
     resp = requests.get(
         api_url,
         params={"start": 0, "count": req_count},
@@ -1980,6 +2071,32 @@ def dedupe_titles_normalized(items: Sequence[str]) -> List[str]:
         seen_norm.add(norm)
         result.append(s)
     return result
+
+
+def _remove_titles_by_normalized_match(
+    titles: Sequence[str],
+    remove_titles: Sequence[str],
+) -> Tuple[List[str], List[str]]:
+    remove_norms = {
+        _normalize_title_for_match(title)
+        for title in (remove_titles or [])
+        if _normalize_title_for_match(title)
+    }
+    if not remove_norms:
+        return list(titles or []), []
+
+    kept: List[str] = []
+    removed: List[str] = []
+    removed_norms: Set[str] = set()
+    for title in titles or []:
+        norm = _normalize_title_for_match(title)
+        if norm and norm in remove_norms:
+            if norm not in removed_norms:
+                removed.append(str(title or "").strip())
+                removed_norms.add(norm)
+            continue
+        kept.append(title)
+    return kept, removed
 
 
 def _extract_env_value_by_key(env_content: str, key: str) -> str:
@@ -2257,6 +2374,8 @@ def _update_state_source_titles(
     env_files: Sequence[str],
     env_key: str,
     source_title_map: Dict[str, Sequence[str]],
+    retained_titles: Optional[Sequence[str]] = None,
+    replace_sources: Optional[Sequence[str]] = None,
 ) -> None:
     if not state_file:
         return
@@ -2273,13 +2392,135 @@ def _update_state_source_titles(
         key_entry = env_entry.get(env_key)
         if not isinstance(key_entry, dict):
             key_entry = {}
-        for source, titles in (source_title_map or {}).items():
-            key_entry[source] = list(titles or [])
+        if retained_titles is not None:
+            key_entry = _merge_retained_source_title_map(
+                key_entry,
+                source_title_map,
+                retained_titles,
+                replace_sources=replace_sources,
+            )
+        else:
+            for source, titles in (source_title_map or {}).items():
+                key_entry[source] = list(titles or [])
         env_entry[env_key] = key_entry
         source_titles[abs_env] = env_entry
 
     state["source_titles"] = source_titles
     _save_state(state_file, state)
+
+
+def _merge_retained_source_title_map(
+    existing_key_entry: Dict[str, Sequence[str]],
+    source_title_map: Dict[str, Sequence[str]],
+    retained_titles: Sequence[str],
+    replace_sources: Optional[Sequence[str]] = None,
+) -> Dict[str, List[str]]:
+    retained_by_norm: Dict[str, str] = {}
+    retained_order: List[str] = []
+    for title in retained_titles or []:
+        value = str(title or "").strip()
+        if not value:
+            continue
+        norm = _normalize_title_for_match(value)
+        if not norm or norm in retained_by_norm:
+            continue
+        retained_by_norm[norm] = value
+        retained_order.append(norm)
+
+    merged: Dict[str, List[str]] = {}
+    assigned_norms: Set[str] = set()
+    seen_by_tag: Dict[str, Set[str]] = {}
+    replace_source_set = {
+        str(item or "").strip()
+        for item in (replace_sources or [])
+        if str(item or "").strip()
+    }
+
+    def add_title(tag: str, title: str) -> None:
+        tag_name = str(tag or "").strip() or TV_FILTERS_HISTORY_SOURCE_TAG
+        value = str(title or "").strip()
+        if not value:
+            return
+        norm = _normalize_title_for_match(value)
+        if not norm:
+            return
+        if retained_by_norm and norm not in retained_by_norm:
+            return
+        display = retained_by_norm.get(norm, value)
+        tag_seen = seen_by_tag.setdefault(tag_name, set())
+        if norm in tag_seen:
+            return
+        tag_seen.add(norm)
+        merged.setdefault(tag_name, []).append(display)
+        assigned_norms.add(norm)
+
+    for source, titles in (source_title_map or {}).items():
+        if not isinstance(titles, (list, tuple)):
+            continue
+        for title in titles:
+            add_title(str(source or "").strip(), str(title or ""))
+
+    existing_items = list((existing_key_entry or {}).items())
+    existing_items.sort(
+        key=lambda item: 1 if str(item[0] or "").strip() == TV_FILTERS_HISTORY_SOURCE_TAG else 0
+    )
+    for source, titles in existing_items:
+        tag_name = str(source or "").strip() or TV_FILTERS_HISTORY_SOURCE_TAG
+        if tag_name in replace_source_set or tag_name in {"manual", "unknown", "key"}:
+            continue
+        if not isinstance(titles, list):
+            continue
+        for title in titles:
+            norm = _normalize_title_for_match(str(title or ""))
+            if not norm or norm in assigned_norms:
+                continue
+            add_title(tag_name, str(title or ""))
+
+    for norm in retained_order:
+        if norm in assigned_norms:
+            continue
+        add_title(TV_FILTERS_HISTORY_SOURCE_TAG, retained_by_norm[norm])
+
+    return merged
+
+
+def _collect_tv_filter_state_source_norms(
+    state_file: str,
+    tv_filters_file: str,
+    source_tags: Sequence[str],
+) -> Set[str]:
+    wanted_tags = {
+        str(item or "").strip()
+        for item in (source_tags or [])
+        if str(item or "").strip()
+    }
+    if not wanted_tags:
+        return set()
+
+    state = _load_state(state_file)
+    source_titles = state.get("source_titles") if isinstance(state, dict) else None
+    if not isinstance(source_titles, dict):
+        return set()
+
+    tv_abs = os.path.abspath(tv_filters_file)
+    env_entry = source_titles.get(tv_abs)
+    if not isinstance(env_entry, dict):
+        return set()
+
+    key_entry = env_entry.get(TV_FILTERS_STATE_KEY)
+    if not isinstance(key_entry, dict):
+        return set()
+
+    norms: Set[str] = set()
+    for source_tag in wanted_tags:
+        titles = key_entry.get(source_tag)
+        if not isinstance(titles, list):
+            continue
+        for title in titles:
+            norm = _normalize_title_for_match(str(title or ""))
+            if norm:
+                norms.add(norm)
+    return norms
 
 
 def _remove_value_from_csv(existing: str, value: str) -> str:
@@ -2522,7 +2763,7 @@ def _update_tv_filters_drama_whitelist(
     else:
         combined = list(titles)
 
-    combined = dedupe_titles_normalized(combined)
+    combined, _season_suffix_changes = _normalize_series_season_suffix_titles(combined)
     regex = build_regex_from_titles(combined) if combined else ""
 
     new_list = list(kept_entries)
@@ -2754,7 +2995,7 @@ def main() -> int:
     parser.add_argument("--maoyan-whitelist-keywords", default="", help="猫眼来源白名单关键词，逗号或换行分隔")
     parser.add_argument("--maoyan-blacklist-keywords", default="", help="猫眼来源黑名单关键词，逗号或换行分隔")
     parser.add_argument("--douban-url", default=DOUBAN_AMERICAN_TV_URL, help="豆瓣热播美剧 URL")
-    parser.add_argument("--douban-top-n", type=int, default=0, help="豆瓣热播美剧仅提取前N名，0表示不限制")
+    parser.add_argument("--douban-top-n", type=int, default=0, help=f"豆瓣热播美剧仅提取前N名，0表示默认抓取首批{DOUBAN_DEFAULT_TOP_N}条")
     parser.add_argument("--douban-asia-top-n", type=int, default=None, help="豆瓣日韩剧仅提取前N名，默认跟随 douban-top-n")
     parser.add_argument("--douban-domestic-top-n", type=int, default=None, help="豆瓣国产剧仅提取前N名，默认跟随 douban-top-n")
     parser.add_argument("--douban-variety-top-n", type=int, default=None, help="豆瓣综艺仅提取前N名，默认跟随 douban-top-n")
@@ -2871,6 +3112,7 @@ def main() -> int:
         removed_finished_titles: List[Tuple[str, int]] = []
         tmdb_marked_finished_titles: List[str] = []
         calendar_titles: List[str] = []
+        calendar_short_drama_titles: List[str] = []
         maoyan_titles: List[str] = []
         maoyan_web_movie_titles: List[str] = []
         douban_titles: List[str] = []
@@ -2927,7 +3169,7 @@ def main() -> int:
 
             text = strip_html(post_html)
             post_date = parse_date_from_post_url(post_url)
-            titles, target_lines, title_states = extract_calendar_title_states(
+            titles, target_lines, title_states, calendar_short_drama_titles = _extract_calendar_title_states_with_short_drama_skips(
                 text,
                 include_keywords,
                 post_date,
@@ -3170,9 +3412,7 @@ def main() -> int:
 
         if "douban" in selected_sources or include_all_sources:
             douban_url = _normalize_douban_collection_url((args.douban_url or DOUBAN_AMERICAN_TV_URL).strip(), fallback_url=DOUBAN_AMERICAN_TV_URL)
-            req_count = int(args.douban_top_n or 0)
-            if req_count <= 0:
-                req_count = 100
+            req_count = _resolve_douban_fetch_count(args.douban_top_n)
             titles = fetch_douban_collection_titles(douban_url, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(args.douban_top_n or 0))
 
@@ -3217,9 +3457,7 @@ def main() -> int:
 
         if "douban_asia" in selected_sources or include_all_sources:
             top_n_asia = args.douban_asia_top_n if args.douban_asia_top_n is not None else args.douban_top_n
-            req_count = int(top_n_asia or 0)
-            if req_count <= 0:
-                req_count = 100
+            req_count = _resolve_douban_fetch_count(top_n_asia)
             korean_titles = fetch_douban_collection_titles(DOUBAN_KOREAN_TV_URL, count=req_count, timeout=20)
             japanese_titles = fetch_douban_collection_titles(DOUBAN_JAPANESE_TV_URL, count=req_count, timeout=20)
             titles = merge_unique(korean_titles, japanese_titles)
@@ -3266,9 +3504,7 @@ def main() -> int:
 
         if "douban_domestic" in selected_sources or include_all_sources:
             top_n_domestic = args.douban_domestic_top_n if args.douban_domestic_top_n is not None else args.douban_top_n
-            req_count = int(top_n_domestic or 0)
-            if req_count <= 0:
-                req_count = 100
+            req_count = _resolve_douban_fetch_count(top_n_domestic)
             titles = fetch_douban_collection_titles(DOUBAN_DOMESTIC_TV_URL, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(top_n_domestic or 0))
 
@@ -3313,9 +3549,7 @@ def main() -> int:
 
         if "douban_variety" in selected_sources or include_all_sources:
             top_n_variety = args.douban_variety_top_n if args.douban_variety_top_n is not None else args.douban_top_n
-            req_count = int(top_n_variety or 0)
-            if req_count <= 0:
-                req_count = 100
+            req_count = _resolve_douban_fetch_count(top_n_variety)
             titles = fetch_douban_collection_titles(DOUBAN_VARIETY_SHOW_URL, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(top_n_variety or 0))
 
@@ -3360,9 +3594,7 @@ def main() -> int:
 
         if "douban_animation" in selected_sources or include_all_sources:
             top_n_animation = args.douban_animation_top_n if args.douban_animation_top_n is not None else args.douban_top_n
-            req_count = int(top_n_animation or 0)
-            if req_count <= 0:
-                req_count = 100
+            req_count = _resolve_douban_fetch_count(top_n_animation)
             titles = fetch_douban_collection_titles(DOUBAN_ANIMATION_URL, count=req_count, timeout=20)
             titles = apply_top_n(titles, int(top_n_animation or 0))
 
@@ -3438,8 +3670,13 @@ def main() -> int:
         # Keep all selected sources in the map so the UI can show empty groups if needed.
         # Do not de-duplicate across sources here; we only dedupe within each source.
         source_title_map: Dict[str, List[str]] = {}
+        source_season_suffix_normalized_count = 0
         for name in merge_order:
-            source_title_map[name] = dedupe_titles_normalized(source_results[name][0])
+            source_titles = source_results[name][0]
+            if tv_filters_file:
+                source_titles, source_season_changes = _normalize_series_season_suffix_titles(source_titles)
+                source_season_suffix_normalized_count += source_season_changes
+            source_title_map[name] = dedupe_titles_normalized(source_titles)
 
         dump_path = (args.dump_source_titles or "").strip()
         if dump_path:
@@ -3483,8 +3720,31 @@ def main() -> int:
         write_titles = list(titles)
         write_append_mode = bool(args.append)
         if tv_filters_file and bool(args.append):
-            write_titles = dedupe_titles_normalized(list(before_tv_titles_for_write) + list(titles))
+            replace_norms = _collect_tv_filter_state_source_norms(
+                args.state_file or DEFAULT_STATE_FILE,
+                tv_filters_file,
+                merge_order,
+            )
+            preserved_titles = []
+            for title in before_tv_titles_for_write:
+                norm = _normalize_title_for_match(title)
+                if norm and norm in replace_norms:
+                    continue
+                preserved_titles.append(title)
+            write_titles = dedupe_titles_normalized(list(preserved_titles) + list(titles))
             write_append_mode = False
+
+        season_suffix_normalized_count = source_season_suffix_normalized_count
+        if tv_filters_file and write_titles:
+            write_titles, write_season_suffix_changes = _normalize_series_season_suffix_titles(write_titles)
+            season_suffix_normalized_count += write_season_suffix_changes
+
+        removed_short_drama_from_write: List[str] = []
+        if write_titles and calendar_short_drama_titles:
+            write_titles, removed_short_drama_from_write = _remove_titles_by_normalized_match(
+                write_titles,
+                calendar_short_drama_titles,
+            )
 
         final_remove_days = remove_finished_after_days
         if tv_filters_file and write_titles and final_remove_days >= 0 and tmdb_enabled:
@@ -3536,6 +3796,8 @@ def main() -> int:
                     [tv_filters_file],
                     TV_FILTERS_STATE_KEY,
                     source_title_map,
+                    retained_titles=write_titles,
+                    replace_sources=merge_order,
                 )
             else:
                 for env_key in env_keys:
@@ -3572,26 +3834,32 @@ def main() -> int:
             print(f"[INFO] 网络电影上线超期移除天数: {int(args.remove_web_movie_after_days if args.remove_web_movie_after_days is not None else -1)}")
         if "douban" in selected_sources or include_all_sources:
             print(f"[INFO] 豆瓣链接: {(args.douban_url or DOUBAN_AMERICAN_TV_URL).strip()}")
-            print(f"[INFO] 豆瓣前N: {int(args.douban_top_n or 0) if int(args.douban_top_n or 0) > 0 else '不限制'}")
+            print(f"[INFO] 豆瓣前N: {_format_douban_top_n_label(args.douban_top_n)}")
         if "douban_asia" in selected_sources or include_all_sources:
             top_n_asia = args.douban_asia_top_n if args.douban_asia_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣日韩链接: {DOUBAN_KOREAN_TV_URL},{DOUBAN_JAPANESE_TV_URL}")
-            print(f"[INFO] 豆瓣日韩前N: {int(top_n_asia or 0) if int(top_n_asia or 0) > 0 else '不限制'}")
+            print(f"[INFO] 豆瓣日韩前N: {_format_douban_top_n_label(top_n_asia)}")
         if "douban_domestic" in selected_sources or include_all_sources:
             top_n_domestic = args.douban_domestic_top_n if args.douban_domestic_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣国产剧链接: {DOUBAN_DOMESTIC_TV_URL}")
-            print(f"[INFO] 豆瓣国产剧前N: {int(top_n_domestic or 0) if int(top_n_domestic or 0) > 0 else '不限制'}")
+            print(f"[INFO] 豆瓣国产剧前N: {_format_douban_top_n_label(top_n_domestic)}")
         if "douban_variety" in selected_sources or include_all_sources:
             top_n_variety = args.douban_variety_top_n if args.douban_variety_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣综艺链接: {DOUBAN_VARIETY_SHOW_URL}")
-            print(f"[INFO] 豆瓣综艺前N: {int(top_n_variety or 0) if int(top_n_variety or 0) > 0 else '不限制'}")
+            print(f"[INFO] 豆瓣综艺前N: {_format_douban_top_n_label(top_n_variety)}")
         if "douban_animation" in selected_sources or include_all_sources:
             top_n_animation = args.douban_animation_top_n if args.douban_animation_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣动漫链接: {DOUBAN_ANIMATION_URL}")
-            print(f"[INFO] 豆瓣动漫前N: {int(top_n_animation or 0) if int(top_n_animation or 0) > 0 else '不限制'}")
+            print(f"[INFO] 豆瓣动漫前N: {_format_douban_top_n_label(top_n_animation)}")
         print(f"[INFO] 提取剧名数: {len(titles)}")
         if len(write_titles) != len(titles):
             print(f"[INFO] 最终写入剧名数: {len(write_titles)}")
+        if season_suffix_normalized_count:
+            print(f"[INFO] 已去掉白名单季数后缀: {season_suffix_normalized_count}")
+        if removed_short_drama_from_write:
+            print(f"[INFO] 已从白名单剔除短剧: {len(removed_short_drama_from_write)}")
+            for item in removed_short_drama_from_write[:20]:
+                print(f"  - {item}")
         if skipped_existing_titles:
             print(f"[INFO] 已跳过历史已监控剧名: {len(skipped_existing_titles)}")
             for item in skipped_existing_titles[:20]:

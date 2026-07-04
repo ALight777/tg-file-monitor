@@ -25,6 +25,34 @@ class _HitClient:
         return dict(self.copy_result)
 
 
+class _ReloginRequiredClient:
+    def __init__(self):
+        self.calls = 0
+
+    def check_file_exists(self, *args, **kwargs):
+        self.calls += 1
+        return {
+            "success": False,
+            "can_transfer": False,
+            "error": "COOKIE_RELOGIN_REQUIRED",
+            "message": "115 上传初始化返回 405，请重新登录 115 后更新 Cookie。",
+        }
+
+
+class _UploadInitRestrictedClient:
+    def __init__(self):
+        self.calls = 0
+
+    def check_file_exists(self, *args, **kwargs):
+        self.calls += 1
+        return {
+            "success": False,
+            "can_transfer": False,
+            "error": "UPLOAD_INIT_RESTRICTED",
+            "message": "115 上传初始化接口返回 HTTP 405（upload_init 与 legacy /3.0 均失败）。",
+        }
+
+
 class FileMonitorSecondTransferTestCase(unittest.TestCase):
     def _make_file(self, directory: str, name: str, content: bytes) -> str:
         path = os.path.join(directory, name)
@@ -176,6 +204,81 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             self.assertTrue(os.path.exists(src))
             with open(existing, "rb") as f:
                 self.assertEqual(f.read(), b"existing-target")
+
+    def test_initial_relogin_required_disables_mid_copy_recheck_and_logs_message(self):
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
+            content = b"episode-content"
+            src = self._make_file(src_dir, "episode.mkv", content)
+            client = _ReloginRequiredClient()
+            task = {
+                "enable_second_transfer": True,
+                "enable_mid_copy_check": True,
+                "mid_copy_check_interval": 0,
+                "mid_copy_chunk_size": 1,
+                "second_transfer_cooldown": 0,
+                "target_cid": "123",
+                "delete_source_after_transfer": False,
+            }
+
+            with patch.object(file_monitor, "log_message") as log_mock:
+                result = file_monitor.process_stable_item(
+                    src,
+                    "episode.mkv",
+                    dst_dir,
+                    "copy",
+                    "rename",
+                    task,
+                    True,
+                    False,
+                    {"size": len(content), "mtime": os.path.getmtime(src)},
+                    client,
+                    0.0,
+                )
+
+            self.assertTrue(result.get("success"))
+            self.assertEqual(client.calls, 1)
+            copied = os.path.join(dst_dir, "episode.mkv")
+            self.assertTrue(os.path.exists(copied))
+            joined_logs = "\n".join(str(call.args[0]) for call in log_mock.call_args_list if call.args)
+            self.assertIn("请重新登录 115", joined_logs)
+            self.assertIn("COOKIE_RELOGIN_REQUIRED", joined_logs)
+
+    def test_initial_upload_init_restricted_disables_mid_copy_recheck(self):
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
+            content = b"episode-content"
+            src = self._make_file(src_dir, "episode.mkv", content)
+            client = _UploadInitRestrictedClient()
+            task = {
+                "enable_second_transfer": True,
+                "enable_mid_copy_check": True,
+                "mid_copy_check_interval": 0,
+                "mid_copy_chunk_size": 1,
+                "second_transfer_cooldown": 0,
+                "target_cid": "123",
+                "delete_source_after_transfer": False,
+            }
+
+            with patch.object(file_monitor, "log_message") as log_mock:
+                result = file_monitor.process_stable_item(
+                    src,
+                    "episode.mkv",
+                    dst_dir,
+                    "copy",
+                    "rename",
+                    task,
+                    True,
+                    False,
+                    {"size": len(content), "mtime": os.path.getmtime(src)},
+                    client,
+                    0.0,
+                )
+
+            self.assertTrue(result.get("success"))
+            self.assertEqual(client.calls, 1)
+            copied = os.path.join(dst_dir, "episode.mkv")
+            self.assertTrue(os.path.exists(copied))
+            joined_logs = "\n".join(str(call.args[0]) for call in log_mock.call_args_list if call.args)
+            self.assertIn("UPLOAD_INIT_RESTRICTED", joined_logs)
 
 
 if __name__ == "__main__":

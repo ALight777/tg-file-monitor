@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.22-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.34-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.22`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.34`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.22
+y1nf0x/tg-file-monitor:0.7.34
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,25 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.22 (2026-06-09) - 当前版本
+### v0.7.34 (2026-07-04) - 当前版本
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.34`，并同步更新 `latest`
+- ✅ 115 分享转存遇到上游 HTTP 405 时会自动重建请求会话和缓存客户端后重试，减少必须手动重启服务的情况
+- ✅ 升级 115 相关依赖版本，适配 115 上游接口变更后的分享转存与秒传检测链路
+- ✅ 追剧日历优化豆瓣来源默认抓取范围、季数后缀归一化和历史订阅源保留逻辑
+
+### v0.7.32 (2026-07-04)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.32`，并同步更新 `latest`
+- ✅ 追剧日历自动剔除 `blog.922928.de` 短剧专区和待播段内标记为短剧的条目，避免写入白名单订阅
+
+### v0.7.30 (2026-06-26)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.30`，并同步更新 `latest`
+- ✅ 115 分享转存读取列表遇到偶发 HTTP 405 时，会自动回退到直接 Web API 请求后继续转存
+
+### v0.7.23 (2026-06-10)
+- ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.23`，并同步更新 `latest`
+- ✅ 修复 Gunicorn/Docker 启动时未自动启动 Emby 入库通知调度器的问题，重启后新入库推送会随后台任务一起恢复
+
+### v0.7.22 (2026-06-09)
 - ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.22`，并同步更新 `latest`
 - ✅ Emby 入库微信通知新增剧集逻辑去重，同一集洗版替换后即使 Emby 生成新 ID 也不会重复推送
 

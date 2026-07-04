@@ -16,6 +16,8 @@ PLATFORM=""
 DO_PUSH="0"
 DO_SAVE="0"
 AUTO_BUMP_ON_DUP="1"
+REMOTE_CACHE="1"
+CACHE_REF=""
 
 usage() {
   cat <<'EOF'
@@ -31,6 +33,8 @@ Options:
   --platform <platform> Build platform, e.g. linux/amd64
   --push                Push image to registry
   --save                Export image tar.gz to dist/
+  --cache-ref <ref>     Registry cache ref (default: <image>:buildcache)
+  --no-cache            Disable registry build cache
   --allow-duplicate-tag Allow using an existing tag without auto-bump
   -h, --help            Show this help
 
@@ -38,6 +42,7 @@ Notes:
   - Always tags both <tag> and latest.
   - If --push is set, script uses buildx --push.
   - If --push is not set, script builds to local daemon.
+  - In --push mode, registry cache is enabled by default so future sessions can reuse heavy dependency layers.
   - By default, if <tag> already exists (git tag or registry tag), auto-bumps patch version.
 EOF
 }
@@ -189,6 +194,14 @@ while [[ $# -gt 0 ]]; do
       DO_SAVE="1"
       shift
       ;;
+    --cache-ref)
+      CACHE_REF="${2:-}"
+      shift 2
+      ;;
+    --no-cache)
+      REMOTE_CACHE="0"
+      shift
+      ;;
     --allow-duplicate-tag)
       AUTO_BUMP_ON_DUP="0"
       shift
@@ -236,6 +249,9 @@ fi
 
 TAG_IMAGE="$IMAGE_REPO:$IMAGE_TAG"
 LATEST_IMAGE="$IMAGE_REPO:latest"
+if [[ -z "$CACHE_REF" ]]; then
+  CACHE_REF="$IMAGE_REPO:buildcache"
+fi
 
 log "Repository: $ROOT_DIR"
 log "Build image: $TAG_IMAGE"
@@ -251,6 +267,10 @@ if [[ "$DO_PUSH" == "1" ]]; then
   build_args=(buildx build "$ROOT_DIR" -f "$ROOT_DIR/Dockerfile" -t "$TAG_IMAGE" -t "$LATEST_IMAGE" --push)
   if [[ -n "$PLATFORM" ]]; then
     build_args+=(--platform "$PLATFORM")
+  fi
+  if [[ "$REMOTE_CACHE" == "1" ]]; then
+    build_args+=(--cache-from "type=registry,ref=$CACHE_REF" --cache-to "type=registry,ref=$CACHE_REF,mode=max")
+    log "Registry cache: $CACHE_REF"
   fi
 
   log "Running: docker ${build_args[*]}"

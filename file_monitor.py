@@ -456,6 +456,26 @@ def _delete_source_after_second_transfer(filepath, filename, action_type, delete
         log_message(f"⚠️  根据策略删除源文件失败: {filename}, 原因: {e}", level="ERROR")
 
 
+def _is_second_transfer_relogin_required(check):
+    return str((check or {}).get("error") or "").strip() == "COOKIE_RELOGIN_REQUIRED"
+
+
+def _should_disable_mid_second_transfer_check(check):
+    return str((check or {}).get("error") or "").strip() in {
+        "COOKIE_RELOGIN_REQUIRED",
+        "UPLOAD_INIT_RESTRICTED",
+    }
+
+
+def _format_second_transfer_failure(check):
+    check = check or {}
+    error = str(check.get("error") or "").strip()
+    message = str(check.get("message") or "").strip()
+    if error == "COOKIE_RELOGIN_REQUIRED" and message:
+        return f"{message} [{error}]"
+    return message or error
+
+
 def _complete_second_transfer_hit(check, filepath, filename, action_type, delete_source_after_transfer, client_115, target):
     if not (check and check.get('success') and check.get('can_transfer') and check.get('already_exists')):
         return False
@@ -500,6 +520,7 @@ def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, c
 
     temp_path = _temporary_target_path(target_path)
     last_check = time.monotonic()
+    mid_check_disabled = False
 
     try:
         _ensure_parent_dir(target_path)
@@ -511,7 +532,7 @@ def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, c
                 dst.write(data)
 
                 now = time.monotonic()
-                if now - last_check >= check_interval:
+                if not mid_check_disabled and now - last_check >= check_interval:
                     last_check = now
                     try:
                         check = client_115.check_file_exists(
@@ -532,6 +553,13 @@ def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, c
                         except Exception:
                             pass
                         return {"stopped": True, "check": check}
+                    if _should_disable_mid_second_transfer_check(check):
+                        reason = _format_second_transfer_failure(check)
+                        log_message(
+                            f"⚠️  复制中秒传检测提示 115 上传链路不可用，本次复制不再重复检查: {filename}\n原因: {reason}",
+                            level="ERROR",
+                        )
+                        mid_check_disabled = True
 
         os.replace(temp_path, target_path)
         return {"stopped": False, "target_path": target_path}
@@ -805,7 +833,8 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             )
             return {"success": success, "last_check": now_check}
 
-        check_error = check.get('error') or check.get('message') or ''
+        check_error = _format_second_transfer_failure(check)
+        disable_mid_check = _should_disable_mid_second_transfer_check(check)
         if check.get('need_upload'):
             log_message(f"⚠️  秒传未命中，执行本地 {action_type} 操作: {filename}")
         elif check_error:
@@ -819,7 +848,7 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             destination_dir,
             action_type,
             handle_duplicate,
-            enable_mid_copy_check=enable_mid_copy_check,
+            enable_mid_copy_check=(enable_mid_copy_check and not disable_mid_check),
             client_115=client_115,
             file_sha1=sha1,
             file_size=file_size,

@@ -17,10 +17,13 @@ try:
     from p115client import P115Client
     from p115client.util import share_extract_payload
     P115CLIENT_AVAILABLE = True
-except ImportError:
+    P115CLIENT_IMPORT_ERROR = ""
+except Exception as e:
     P115CLIENT_AVAILABLE = False
+    P115CLIENT_IMPORT_ERROR = str(e)
+    P115Client = None
     share_extract_payload = None
-    print("[警告] p115client未安装，文件复制功能不可用")
+    print(f"[警告] p115client不可用，文件复制功能不可用: {e}")
 
 
 _P115_OPERATION_LOCK = threading.Lock()
@@ -29,11 +32,59 @@ _P115_OPERATION_LOCK_WAIT_SECONDS = max(1, int(os.environ.get("P115_OPERATION_LO
 _P115_API_CALL_TIMEOUT_SECONDS = max(5, int(os.environ.get("P115_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
 _P115_SHARE_API_CALL_TIMEOUT_SECONDS = max(10, int(os.environ.get("P115_SHARE_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
 _P115_SHARE_USE_OPERATION_LOCK = os.environ.get("P115_SHARE_USE_OPERATION_LOCK", "").lower() in ("1", "true", "yes", "on")
+_P115_UPLOAD_INIT_RESTRICTED = "UPLOAD_INIT_RESTRICTED"
+_P115_DEFAULT_APP_VERSION = "36.2.28"
+
+
+class P115UploadInitRestricted(RuntimeError):
+    """Raised when upload credentials work but initupload is rejected by 115 upstream."""
+
+    error_code = _P115_UPLOAD_INIT_RESTRICTED
+
+
+def _create_p115_client(cookie: str):
+    if not P115CLIENT_AVAILABLE:
+        raise RuntimeError(P115CLIENT_IMPORT_ERROR or "p115client is not available")
+    try:
+        return P115Client(cookie, check_for_relogin=False)
+    except TypeError as e:
+        if "check_for_relogin" not in str(e):
+            raise
+        return P115Client(cookie)
 
 
 def _p115_looks_like_timeout(exc: Exception) -> bool:
     text = f"{type(exc).__name__}: {exc}".lower()
     return isinstance(exc, (TimeoutError, FuturesTimeoutError)) or "timeout" in text or "timed out" in text
+
+
+def _p115_looks_like_http_status(exc: Exception, status_code: int) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status", None) or getattr(exc, "status_code", None)
+    if code is None:
+        response = getattr(exc, "response", None)
+        code = getattr(response, "status_code", None)
+    try:
+        if int(code) == int(status_code):
+            return True
+    except Exception:
+        pass
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return (
+        f"http error {status_code}" in text
+        or f"http {status_code}" in text
+        or f"status code {status_code}" in text
+        or f"{status_code} client error" in text
+    )
+
+
+def _p115_looks_like_relogin_required(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return (
+        _p115_looks_like_http_status(exc, 405)
+        or "请重新登录" in text
+        or "重新登陆" in text
+        or ("login" in text and "expired" in text)
+    )
 
 
 class _P115SerializedOperation:
@@ -89,6 +140,27 @@ class _P115SerializedOperation:
 
 class Client115:
     """115网盘API客户端"""
+
+    def _make_requests_session(self):
+        session = requests.Session()
+        session.headers.update({
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        })
+        if self.cookie:
+            session.headers.update({
+                'Cookie': self.cookie
+            })
+        return session
+
+    def _reset_requests_session(self):
+        old_session = getattr(self, 'session', None)
+        self.session = self._make_requests_session()
+        close = getattr(old_session, 'close', None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
     
     def __init__(self, cookie: str = None):
         """
@@ -99,38 +171,39 @@ class Client115:
         """
         self.base_url = 'https://api.115.com'
         self.cookie = cookie
-        self.session = requests.Session()
-        self.session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        })
-        if cookie:
-            self.session.headers.update({
-                'Cookie': cookie
-            })
+        self.session = self._make_requests_session()
         
         # 初始化p115client用于文件复制
         self.p115_client = None
+        self.p115_client_init_error = ""
+        if not P115CLIENT_AVAILABLE:
+            self.p115_client_init_error = P115CLIENT_IMPORT_ERROR or "p115client 不可用"
         if P115CLIENT_AVAILABLE and cookie:
             try:
-                self.p115_client = P115Client(cookie, check_for_relogin=False)
+                self.p115_client = _create_p115_client(cookie)
                 print("[P115Client] 初始化成功，文件复制功能已启用")
             except Exception as e:
+                self.p115_client_init_error = str(e)
                 print(f"[P115Client] 初始化失败: {e}")
     
     def set_cookie(self, cookie: str):
         """设置Cookie"""
         self.cookie = cookie
-        self.session.headers.update({
-            'Cookie': cookie
-        })
+        self._reset_requests_session()
         
         # 更新p115client的cookie
+        self.p115_client_init_error = ""
         if P115CLIENT_AVAILABLE:
             try:
-                self.p115_client = P115Client(cookie, check_for_relogin=False)
+                self.p115_client = _create_p115_client(cookie)
                 print("[P115Client] Cookie已更新")
             except Exception as e:
+                self.p115_client = None
+                self.p115_client_init_error = str(e)
                 print(f"[P115Client] Cookie更新失败: {e}")
+        else:
+            self.p115_client = None
+            self.p115_client_init_error = P115CLIENT_IMPORT_ERROR or "p115client 不可用"
     
     def _extract_userid_from_cookie(self) -> Optional[str]:
         """从Cookie中提取用户ID"""
@@ -206,11 +279,14 @@ class Client115:
                 'exception_type': 'TimeoutError',
             }
         except Exception as e:
-            return {
+            result = {
                 'state': False,
                 'error': f'{api_name} exception: {e}',
                 'exception_type': type(e).__name__,
             }
+            if _p115_looks_like_http_status(e, 405):
+                result['http_status'] = 405
+            return result
 
         if isinstance(resp, dict):
             return resp
@@ -268,14 +344,13 @@ class Client115:
             'info_result': info_result,
         }
 
-    def _run_upload_init_with_credentials(
+    def _build_upload_init_payload(
         self,
         *,
         file_name: str,
         file_size: int,
         file_sha1: str,
         target: str,
-        file_path: str,
         user_id: str = "",
         user_key: str = "",
     ) -> Dict[str, Any]:
@@ -289,9 +364,22 @@ class Client115:
             payload['userid'] = user_id
         if user_key:
             payload['userkey'] = user_key
+        return payload
 
+    def _upload_range_sha1_for_sign_check(self, file_path: str, sign_check: str) -> str:
+        chunk = self._read_range_bytes_for_upload_init(file_path, sign_check)
+        return hashlib.sha1(chunk).hexdigest().upper()
+
+    def _finalize_upload_init_response(self, resp: Dict[str, Any], status: Any) -> Dict[str, Any]:
+        if isinstance(resp, dict):
+            resp['reuse'] = status == 2
+            resp['state'] = status in (1, 2)
+        return resp
+
+    def _call_upload_init_payload(self, caller, payload: Dict[str, Any], file_path: str) -> Dict[str, Any]:
+        payload = dict(payload)
         resp = self._call_p115_with_timeout(
-            self.p115_client.upload_init,
+            caller,
             _P115_API_CALL_TIMEOUT_SECONDS,
             payload,
         )
@@ -304,20 +392,123 @@ class Client115:
             sign_check = str(resp.get('sign_check') or '').strip()
             if not sign_key or not sign_check:
                 raise ValueError(f"二次校验信息缺失: {resp}")
-            chunk = self._read_range_bytes_for_upload_init(file_path, sign_check)
             payload['sign_key'] = sign_key
-            payload['sign_val'] = hashlib.sha1(chunk).hexdigest().upper()
+            payload['sign_val'] = self._upload_range_sha1_for_sign_check(file_path, sign_check)
             resp = self._call_p115_with_timeout(
-                self.p115_client.upload_init,
+                caller,
                 _P115_API_CALL_TIMEOUT_SECONDS,
                 payload,
             )
             status = resp.get('status') if isinstance(resp, dict) else None
 
-        if isinstance(resp, dict):
-            resp['reuse'] = status == 2
-            resp['state'] = status in (1, 2)
-        return resp
+        return self._finalize_upload_init_response(resp, status)
+
+    def _call_p115_legacy_upload_init(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        备用调用旧版上传初始化接口。
+
+        p115client 0.0.9.x 默认走 /4.0/initupload.php；115 上游偶发改动时，
+        这个接口可能返回 HTTP 405。保留 /3.0/initupload.php 作为兼容兜底。
+        """
+        if not self.p115_client or not callable(getattr(self.p115_client, "request", None)):
+            raise RuntimeError("p115client request is not available for legacy upload_init fallback")
+
+        try:
+            from p115client.client import ecdh_aes_decrypt, json_loads, make_upload_payload
+        except Exception as e:
+            raise RuntimeError(f"legacy upload_init fallback unavailable: {e}") from e
+        try:
+            from p115client.client import _app_version as p115_app_version
+        except Exception:
+            p115_app_version = _P115_DEFAULT_APP_VERSION
+        appversion = str(p115_app_version or _P115_DEFAULT_APP_VERSION).strip() or _P115_DEFAULT_APP_VERSION
+
+        fallback_payload = {
+            "appid": 0,
+            "target": "U_1_0",
+            "sign_key": "",
+            "sign_val": "",
+            "topupload": "true",
+            **dict(payload or {}),
+            "appversion": appversion,
+        }
+        if "userid" not in fallback_payload:
+            try:
+                user_id = getattr(self.p115_client, "user_id", "")
+            except Exception:
+                user_id = ""
+            if user_id:
+                fallback_payload["userid"] = user_id
+        if "userkey" not in fallback_payload:
+            try:
+                user_key = getattr(self.p115_client, "user_key", "")
+            except Exception:
+                user_key = ""
+            if user_key:
+                fallback_payload["userkey"] = user_key
+
+        request_kwargs = {
+            "headers": {
+                "content-type": "application/x-www-form-urlencoded",
+                "user-agent": f"Mozilla/5.0 115disk/{appversion} 115Browser/{appversion} 115wangpan_android/{appversion}",
+            },
+        }
+        request_kwargs.update(make_upload_payload(fallback_payload))
+
+        def parse_upload_init_response(_, content: bytes, /) -> dict:
+            return json_loads(ecdh_aes_decrypt(content))
+
+        request_kwargs.setdefault("parse", parse_upload_init_response)
+        return self.p115_client.request(
+            url="https://uplb.115.com/3.0/initupload.php",
+            method="POST",
+            **request_kwargs,
+        )
+
+    def _run_upload_init_with_credentials(
+        self,
+        *,
+        file_name: str,
+        file_size: int,
+        file_sha1: str,
+        target: str,
+        file_path: str,
+        user_id: str = "",
+        user_key: str = "",
+    ) -> Dict[str, Any]:
+        payload = self._build_upload_init_payload(
+            file_name=file_name,
+            file_size=file_size,
+            file_sha1=file_sha1,
+            target=target,
+            user_id=user_id,
+            user_key=user_key,
+        )
+
+        try:
+            return self._call_upload_init_payload(
+                self.p115_client.upload_init,
+                payload,
+                file_path,
+            )
+        except Exception as e:
+            if not _p115_looks_like_http_status(e, 405):
+                raise
+            print("[P115Client] upload_init returned HTTP 405, retrying with legacy /3.0/initupload.php")
+            try:
+                return self._call_upload_init_payload(
+                    self._call_p115_legacy_upload_init,
+                    payload,
+                    file_path,
+                )
+            except Exception as fallback_error:
+                if _p115_looks_like_http_status(fallback_error, 405):
+                    raise P115UploadInitRestricted(
+                        "115 上传初始化接口返回 HTTP 405（upload_init 与 legacy /3.0 均失败）。"
+                        "当前 Cookie 已能获取上传凭证，通常不是继续更换 Cookie 能解决，"
+                        "更可能是 115 上游限制或客户端协议兼容问题。"
+                    ) from fallback_error
+                raise
     
     def check_file_exists(self, file_sha1: str, file_size: int, file_name: str, target: str = 'U_1_0', file_path: str = None) -> Dict[str, Any]:
         """
@@ -371,10 +562,11 @@ class Client115:
             if not user_key:
                 errno = last_credential_error.get('errno') if isinstance(last_credential_error, dict) else ''
                 raw_error = str((last_credential_error or {}).get('error') or (last_credential_error or {}).get('message') or '').strip() if isinstance(last_credential_error, dict) else ''
-                if str(errno) == '99' or '重新登录' in raw_error:
+                http_status = last_credential_error.get('http_status') if isinstance(last_credential_error, dict) else ''
+                if str(errno) == '99' or str(http_status) == '405' or '重新登录' in raw_error or '重新登陆' in raw_error:
                     return {
                         'success': False,
-                        'message': f"115 登录态已失效，请重新登录 115 后更新 Cookie。{f'（接口返回：{raw_error}）' if raw_error else ''}",
+                        'message': f"115 登录态已失效或上传凭证接口返回 405，请重新登录 115 后更新 Cookie。{f'（接口返回：{raw_error}）' if raw_error else ''}",
                         'can_transfer': False,
                         'error': 'COOKIE_RELOGIN_REQUIRED',
                         'errno': errno,
@@ -462,7 +654,23 @@ class Client115:
                 'response': init_result
             }
             
+        except P115UploadInitRestricted as e:
+            print(f"[115上传初始化受限] {str(e)}")
+            return {
+                'success': False,
+                'message': str(e),
+                'can_transfer': False,
+                'error': _P115_UPLOAD_INIT_RESTRICTED,
+            }
         except Exception as e:
+            if _p115_looks_like_relogin_required(e):
+                print(f"[115上传初始化失败] {str(e)}")
+                return {
+                    'success': False,
+                    'message': '115 上传初始化返回 405，通常表示当前 Cookie/登录设备已失效或被上游限制；请重新登录 115 后更新 Cookie。',
+                    'can_transfer': False,
+                    'error': 'COOKIE_RELOGIN_REQUIRED'
+                }
             print(f"[异常] {str(e)}")
             import traceback
             traceback.print_exc()
@@ -493,10 +701,12 @@ class Client115:
             }
 
         if not self.p115_client:
+            init_error = str(getattr(self, 'p115_client_init_error', '') or '').strip()
             return {
                 'success': False,
-                'message': 'p115client 未初始化，无法检测上传链路',
+                'message': 'p115client 未初始化，无法检测上传链路' + (f': {init_error}' if init_error else ''),
                 'error': 'P115CLIENT_NOT_AVAILABLE',
+                'init_error': init_error,
             }
 
         probe_content = b'codex-upload-chain-probe'
@@ -519,10 +729,11 @@ class Client115:
             if not user_key:
                 errno = last_credential_error.get('errno') if isinstance(last_credential_error, dict) else ''
                 raw_error = str((last_credential_error or {}).get('error') or (last_credential_error or {}).get('message') or '').strip() if isinstance(last_credential_error, dict) else ''
-                if str(errno) == '99' or '重新登录' in raw_error:
+                http_status = last_credential_error.get('http_status') if isinstance(last_credential_error, dict) else ''
+                if str(errno) == '99' or str(http_status) == '405' or '重新登录' in raw_error or '重新登陆' in raw_error:
                     return {
                         'success': False,
-                        'message': f"115 登录态已失效，请重新登录 115 后更新 Cookie。{f'（接口返回：{raw_error}）' if raw_error else ''}",
+                        'message': f"115 登录态已失效或上传凭证接口返回 405，请重新登录 115 后更新 Cookie。{f'（接口返回：{raw_error}）' if raw_error else ''}",
                         'error': 'COOKIE_RELOGIN_REQUIRED',
                         'errno': errno,
                         'credential_source': credential_source,
@@ -571,7 +782,19 @@ class Client115:
                 'target': target_value,
                 'response': init_result,
             }
+        except P115UploadInitRestricted as e:
+            return {
+                'success': False,
+                'message': str(e),
+                'error': _P115_UPLOAD_INIT_RESTRICTED,
+            }
         except Exception as e:
+            if _p115_looks_like_relogin_required(e):
+                return {
+                    'success': False,
+                    'message': '115 上传初始化返回 405，通常表示当前 Cookie/登录设备已失效或被上游限制；请重新登录 115 后更新 Cookie。',
+                    'error': 'COOKIE_RELOGIN_REQUIRED',
+                }
             return {
                 'success': False,
                 'message': f'上传链路检测异常: {e}',
@@ -1002,13 +1225,54 @@ class Client115:
             def _invoke():
                 return method(payload, timeout=api_timeout)
 
-            if _P115_SHARE_USE_OPERATION_LOCK:
-                with _P115SerializedOperation(name, wait_seconds=api_timeout):
-                    return self._call_p115_with_timeout(_invoke, timeout_seconds=api_timeout)
-            return self._call_p115_with_timeout(_invoke, timeout_seconds=api_timeout)
+            try:
+                if _P115_SHARE_USE_OPERATION_LOCK:
+                    with _P115SerializedOperation(name, wait_seconds=api_timeout):
+                        return self._call_p115_with_timeout(_invoke, timeout_seconds=api_timeout)
+                return self._call_p115_with_timeout(_invoke, timeout_seconds=api_timeout)
+            except Exception as e:
+                if not _p115_looks_like_http_status(e, 405):
+                    raise
+                print(f"[P115Client] {name} returned HTTP 405, retrying with direct webapi request")
+                try:
+                    return self._call_share_api_direct(name, payload, api_timeout)
+                except Exception as direct_error:
+                    if not _p115_looks_like_http_status(direct_error, 405):
+                        raise
+                    print(f"[P115Client] {name} direct webapi returned HTTP 405, resetting session and retrying once")
+                    self._reset_requests_session()
+                    return self._call_share_api_direct(name, payload, api_timeout)
         finally:
             elapsed = time.monotonic() - started
             print(f"[P115Client] {name} finished in {elapsed:.1f}s (timeout={api_timeout}s)")
+
+    def _call_share_api_direct(self, name: str, payload: dict, timeout_seconds: int):
+        endpoints = {
+            "share_snap": ("GET", "https://webapi.115.com/share/snap"),
+            "share_receive": ("POST", "https://webapi.115.com/share/receive"),
+        }
+        method, url = endpoints.get(name, ("", ""))
+        if not method:
+            raise RuntimeError(f"{name} direct fallback is not supported")
+        headers = {
+            "Referer": "https://115.com/",
+        }
+        if method == "POST":
+            headers["Origin"] = "https://115.com"
+        request_kwargs = {
+            "headers": headers,
+            "timeout": self._coerce_share_api_timeout(timeout_seconds),
+        }
+        if method == "GET":
+            request_kwargs["params"] = payload
+        else:
+            request_kwargs["data"] = payload
+        resp = self.session.request(method, url, **request_kwargs)
+        resp.raise_for_status()
+        try:
+            return resp.json()
+        except Exception:
+            return json.loads(resp.text)
 
     def receive_share_link(
         self,

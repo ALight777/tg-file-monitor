@@ -23,6 +23,7 @@ class GunicornBackgroundStartupTestCase(unittest.TestCase):
              patch.object(app_module, "start_drama_scheduler") as drama_scheduler, \
              patch.object(app_module, "start_emby_gap_fill_scheduler") as emby_gap_scheduler, \
              patch.object(app_module, "start_emby_role_localization_auto_scheduler") as role_scheduler, \
+             patch.object(app_module, "start_emby_library_notify_scheduler") as library_notify_scheduler, \
              patch.object(app_module, "start_hdhive_cookie_monitor") as cookie_monitor, \
              patch.object(app_module, "start_hdhive_checkin_scheduler") as checkin_scheduler:
             gunicorn_conf.post_worker_init(worker)
@@ -33,6 +34,7 @@ class GunicornBackgroundStartupTestCase(unittest.TestCase):
         drama_scheduler.assert_called_once_with()
         emby_gap_scheduler.assert_called_once_with()
         role_scheduler.assert_called_once_with()
+        library_notify_scheduler.assert_called_once_with()
         cookie_monitor.assert_called_once_with()
         checkin_scheduler.assert_called_once_with()
 
@@ -42,6 +44,7 @@ class GunicornBackgroundStartupTestCase(unittest.TestCase):
             "_DRAMA_SCHEDULER_STOP_EVENT": Mock(),
             "_EMBY_GAP_FILL_SCHEDULER_STOP_EVENT": Mock(),
             "_EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT": Mock(),
+            "_EMBY_LIBRARY_NOTIFY_STOP_EVENT": Mock(),
             "_HDHIVE_COOKIE_MONITOR_STOP_EVENT": Mock(),
             "_HDHIVE_CHECKIN_STOP_EVENT": Mock(),
         }
@@ -52,6 +55,7 @@ class GunicornBackgroundStartupTestCase(unittest.TestCase):
              patch.object(app_module, "_DRAMA_SCHEDULER_STOP_EVENT", events["_DRAMA_SCHEDULER_STOP_EVENT"]), \
              patch.object(app_module, "_EMBY_GAP_FILL_SCHEDULER_STOP_EVENT", events["_EMBY_GAP_FILL_SCHEDULER_STOP_EVENT"]), \
              patch.object(app_module, "_EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT", events["_EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT"]), \
+             patch.object(app_module, "_EMBY_LIBRARY_NOTIFY_STOP_EVENT", events["_EMBY_LIBRARY_NOTIFY_STOP_EVENT"]), \
              patch.object(app_module, "_HDHIVE_COOKIE_MONITOR_STOP_EVENT", events["_HDHIVE_COOKIE_MONITOR_STOP_EVENT"]), \
              patch.object(app_module, "_HDHIVE_CHECKIN_STOP_EVENT", events["_HDHIVE_CHECKIN_STOP_EVENT"]):
             gunicorn_conf.worker_exit(None, worker)

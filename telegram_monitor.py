@@ -22,7 +22,7 @@ from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 import requests
 from telethon.sync import TelegramClient
-from telethon import events
+from telethon import events, functions
 from telethon.tl.types import MessageMediaPhoto, MessageMediaDocument, MessageMediaWebPage
 from telethon.errors import FloodWaitError
 from dotenv import load_dotenv
@@ -4555,6 +4555,160 @@ client = None
 current_config = load_config()
 _CLIENT_CONNECT_LOCK = None
 
+_TELEGRAM_CLIENT_TUNING_ENV = {
+    "auto_reconnect": ("TELEGRAM_AUTO_RECONNECT", "TG_TELEGRAM_AUTO_RECONNECT"),
+    "connection_retries": ("TELEGRAM_CONNECTION_RETRIES", "TG_TELEGRAM_CONNECTION_RETRIES"),
+    "retry_delay": ("TELEGRAM_RETRY_DELAY", "TG_TELEGRAM_RETRY_DELAY"),
+    "timeout": ("TELEGRAM_CONNECT_TIMEOUT", "TG_TELEGRAM_CONNECT_TIMEOUT"),
+}
+_TELEGRAM_HEARTBEAT_INTERVAL_ENV = (
+    "TELEGRAM_HEARTBEAT_INTERVAL_SECONDS",
+    "TG_TELEGRAM_HEARTBEAT_INTERVAL_SECONDS",
+)
+
+
+def _parse_bool_value(value, *, default: bool = False) -> bool:
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on", "enable", "enabled"):
+        return True
+    if text in ("0", "false", "no", "off", "disable", "disabled"):
+        return False
+    return default
+
+
+def _first_env_value(names: Tuple[str, ...]) -> Optional[str]:
+    for name in names:
+        value = os.environ.get(name)
+        if value is not None and str(value).strip() != "":
+            return str(value).strip()
+    return None
+
+
+def _telegram_config_value(cfg: Optional[dict], key: str):
+    if not isinstance(cfg, dict):
+        return None
+    telegram_cfg = cfg.get("telegram")
+    if isinstance(telegram_cfg, dict) and key in telegram_cfg:
+        return telegram_cfg.get(key)
+    top_level_key = f"telegram_{key}"
+    if top_level_key in cfg:
+        return cfg.get(top_level_key)
+    return None
+
+
+def _resolve_int_setting(
+    value,
+    *,
+    default: Optional[int],
+    min_value: Optional[int] = None,
+    max_value: Optional[int] = None,
+) -> Optional[int]:
+    if value is None or str(value).strip() == "":
+        return default
+    try:
+        resolved = int(value)
+    except Exception:
+        return default
+    if min_value is not None:
+        resolved = max(min_value, resolved)
+    if max_value is not None:
+        resolved = min(max_value, resolved)
+    return resolved
+
+
+def _resolve_telegram_client_tuning(cfg: Optional[dict] = None) -> dict:
+    cfg = cfg if isinstance(cfg, dict) else current_config
+    auto_reconnect_value = _first_env_value(_TELEGRAM_CLIENT_TUNING_ENV["auto_reconnect"])
+    if auto_reconnect_value is None:
+        auto_reconnect_value = _telegram_config_value(cfg, "auto_reconnect")
+
+    retries_value = _first_env_value(_TELEGRAM_CLIENT_TUNING_ENV["connection_retries"])
+    if retries_value is None:
+        retries_value = _telegram_config_value(cfg, "connection_retries")
+
+    delay_value = _first_env_value(_TELEGRAM_CLIENT_TUNING_ENV["retry_delay"])
+    if delay_value is None:
+        delay_value = _telegram_config_value(cfg, "retry_delay")
+
+    timeout_value = _first_env_value(_TELEGRAM_CLIENT_TUNING_ENV["timeout"])
+    if timeout_value is None:
+        timeout_value = _telegram_config_value(cfg, "connect_timeout")
+
+    tuning = {
+        # Keep the historical default unless the deployment explicitly opts in.
+        "auto_reconnect": _parse_bool_value(auto_reconnect_value, default=False),
+        "connection_retries": _resolve_int_setting(
+            retries_value,
+            default=1,
+            min_value=-1,
+            max_value=100,
+        ),
+        "retry_delay": _resolve_int_setting(
+            delay_value,
+            default=1,
+            min_value=1,
+            max_value=300,
+        ),
+    }
+    timeout = _resolve_int_setting(
+        timeout_value,
+        default=None,
+        min_value=5,
+        max_value=300,
+    )
+    if timeout is not None:
+        tuning["timeout"] = timeout
+    return tuning
+
+
+def _resolve_telegram_heartbeat_interval_seconds(cfg: Optional[dict] = None) -> int:
+    cfg = cfg if isinstance(cfg, dict) else current_config
+    value = _first_env_value(_TELEGRAM_HEARTBEAT_INTERVAL_ENV)
+    if value is None:
+        value = _telegram_config_value(cfg, "heartbeat_interval_seconds")
+    resolved = _resolve_int_setting(value, default=30, min_value=0, max_value=3600)
+    return int(resolved if resolved is not None else 30)
+
+
+def _resolve_telegram_transient_reconnect_delay_seconds(cfg: Optional[dict] = None) -> int:
+    cfg = cfg if isinstance(cfg, dict) else current_config
+    value = _first_env_value((
+        "TELEGRAM_TRANSIENT_RECONNECT_DELAY_SECONDS",
+        "TG_TELEGRAM_TRANSIENT_RECONNECT_DELAY_SECONDS",
+    ))
+    if value is None:
+        value = _telegram_config_value(cfg, "transient_reconnect_delay_seconds")
+    resolved = _resolve_int_setting(value, default=5, min_value=1, max_value=300)
+    return int(resolved if resolved is not None else 5)
+
+
+def _build_telegram_ping_request():
+    ping_id = (time.time_ns() // 1000) & 0x7FFFFFFFFFFFFFFF
+    return functions.PingRequest(ping_id=ping_id)
+
+
+async def _telegram_connection_heartbeat_loop(target_client, interval_seconds: int) -> None:
+    if not target_client or interval_seconds <= 0:
+        return
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            if not target_client.is_connected():
+                return
+        except Exception:
+            return
+        try:
+            await target_client(_build_telegram_ping_request())
+            debug_log(f"Telegram 心跳保活成功，间隔 {interval_seconds} 秒")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log_message(f"Telegram 心跳保活失败，准备重连: {e}")
+            await _disconnect_client_safely(target_client)
+            return
+
 
 def _get_client_connect_lock() -> asyncio.Lock:
     global _CLIENT_CONNECT_LOCK
@@ -4874,12 +5028,8 @@ async def ensure_client_connected():
             'session': session_file_path,
             'api_id': api_id,
             'api_hash': api_hash,
-            # Keep reconnection policy under our own keep_client_connected() loop.
-            # This avoids Telethon internal tight reconnect loops that can spam stderr.
-            'auto_reconnect': False,
-            'connection_retries': 1,
-            'retry_delay': 1,
         }
+        client_args.update(_resolve_telegram_client_tuning(current_config))
 
         telethon_proxy = _build_telethon_proxy_from_config(current_config)
         if telethon_proxy:
@@ -4957,35 +5107,42 @@ async def keep_client_connected():
             _register_event_handlers()
             active_client = client
             started_at = time.monotonic()
+            heartbeat_task = None
+            heartbeat_interval = _resolve_telegram_heartbeat_interval_seconds(current_config)
+            if heartbeat_interval > 0:
+                log_message(f"Telegram 长连接心跳保活已启用，每 {heartbeat_interval} 秒发送一次 ping。")
+                heartbeat_task = asyncio.create_task(
+                    _telegram_connection_heartbeat_loop(active_client, heartbeat_interval)
+                )
             try:
                 await active_client.run_until_disconnected()
                 online_seconds = int(max(0.0, time.monotonic() - started_at))
-                # If connection stayed healthy for a while, reset backoff.
-                if online_seconds >= 120:
-                    consecutive_failures = 0
-                else:
-                    consecutive_failures += 1
-                sleep_seconds = _compute_reconnect_backoff_seconds(
-                    consecutive_failures,
-                    base_delay=base_reconnect_delay,
-                    max_delay=max_reconnect_delay,
-                )
+                consecutive_failures = 0
+                sleep_seconds = _resolve_telegram_transient_reconnect_delay_seconds(current_config)
                 log_message(f"Telegram 长连接已断开（在线 {online_seconds} 秒），{sleep_seconds} 秒后重连...")
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                consecutive_failures += 1
-                sleep_seconds = _compute_reconnect_backoff_seconds(
-                    consecutive_failures,
-                    base_delay=base_reconnect_delay,
-                    max_delay=max_reconnect_delay,
-                )
                 if _is_likely_transient_disconnect_error(e):
+                    consecutive_failures = 0
+                    sleep_seconds = _resolve_telegram_transient_reconnect_delay_seconds(current_config)
                     log_message(f"Telegram 网络连接中断，将在 {sleep_seconds} 秒后重连: {e}")
                 else:
+                    consecutive_failures += 1
+                    sleep_seconds = _compute_reconnect_backoff_seconds(
+                        consecutive_failures,
+                        base_delay=base_reconnect_delay,
+                        max_delay=max_reconnect_delay,
+                    )
                     log_message(f"Telegram 长连接异常断开，将在 {sleep_seconds} 秒后重连: {e}")
                     traceback.print_exc()
             finally:
+                if heartbeat_task is not None:
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except asyncio.CancelledError:
+                        pass
                 if active_client is not None and active_client.is_connected():
                     await _disconnect_client_safely(active_client)
         except Exception as e:

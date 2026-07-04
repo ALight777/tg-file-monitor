@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.22-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.34-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.22`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.34`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.22
+y1nf0x/tg-file-monitor:0.7.34
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,25 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.22 (2026-06-09) - Current Version
+### v0.7.34 (2026-07-04) - Current Version
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.34` and updated `latest`
+- ✅ 115 share transfers now rebuild the request session and cached client before retrying upstream HTTP 405 failures, reducing cases that require a manual service restart
+- ✅ Updated 115-related dependencies for upstream API changes affecting share transfers and instant-upload checks
+- ✅ Improved drama calendar Douban defaults, season suffix normalization, and retained historical subscription source tracking
+
+### v0.7.32 (2026-07-04)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.32` and updated `latest`
+- ✅ Drama calendar sync now excludes short-drama sections and upcoming short-drama lines from `blog.922928.de` before writing the whitelist
+
+### v0.7.30 (2026-06-26)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.30` and updated `latest`
+- ✅ 115 share transfers now retry direct Web API requests when reading the share list hits an intermittent HTTP 405
+
+### v0.7.23 (2026-06-10)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.23` and updated `latest`
+- ✅ Fixed Emby library notification scheduler startup under Gunicorn/Docker so library pushes resume automatically after service restarts
+
+### v0.7.22 (2026-06-09)
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.22` and updated `latest`
 - ✅ Emby library WxPusher notifications now dedupe episodes by logical series/season/episode key, preventing repeated pushes when a repack replaces the same episode with a new Emby ID
 

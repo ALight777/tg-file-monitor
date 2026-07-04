@@ -1614,6 +1614,26 @@ def _115_transfer_result_is_timeout(result: dict) -> bool:
     return error in timeout_errors or "timeout" in message or "timed out" in message or "超时" in message
 
 
+def _115_transfer_result_is_retriable_405(result: dict) -> bool:
+    if not isinstance(result, dict) or result.get("success"):
+        return False
+    error = str(result.get("error") or "").upper()
+    message = str(result.get("message") or "").lower()
+    if "405" not in message and "method not allowed" not in message:
+        return False
+    retriable_errors = {
+        "SHARE_SNAP_FAILED",
+        "SHARE_RECEIVE_FAILED",
+        "SHARE_RECEIVE_EXCEPTION",
+        "TRANSFER_EXCEPTION",
+    }
+    return (
+        error in retriable_errors
+        or "webapi.115.com/share/" in message
+        or "method not allowed" in message
+    )
+
+
 def _should_process_isolate_115_share(client_115, config: dict) -> bool:
     if not Client115 or not _get_115_cookie(config):
         return False
@@ -1845,21 +1865,24 @@ def _get_guangya_transfer_timeout(config: dict) -> int:
 async def _receive_115_share_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
     timeout_seconds = _get_115_transfer_timeout(config)
     kwargs.setdefault("api_timeout_seconds", _get_115_share_api_timeout(config, timeout_seconds))
-    try:
-        if _should_process_isolate_115_share(client_115, config):
-            result = await _receive_115_share_link_process_isolated(
+
+    async def _receive_once(active_client):
+        if _should_process_isolate_115_share(active_client, config):
+            return await _receive_115_share_link_process_isolated(
                 config,
                 link,
                 timeout_seconds,
                 **kwargs,
             )
-        else:
-            result = await _receive_115_share_link_threaded(
-                client_115,
-                link,
-                timeout_seconds,
-                **kwargs,
-            )
+        return await _receive_115_share_link_threaded(
+            active_client,
+            link,
+            timeout_seconds,
+            **kwargs,
+        )
+
+    try:
+        result = await _receive_once(client_115)
         if _115_transfer_result_is_timeout(result):
             _reset_115_client_cache(client_115)
             logger.warning(
@@ -1867,6 +1890,20 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
                 result.get("error") if isinstance(result, dict) else "",
                 link,
             )
+        elif _115_transfer_result_is_retriable_405(result):
+            _reset_115_client_cache(client_115)
+            logger.warning(
+                "115 share receive returned HTTP 405; resetting cached client and retrying once error=%s link=%s",
+                result.get("error") if isinstance(result, dict) else "",
+                link,
+            )
+            retry_client, retry_error = get_115_client(config)
+            if retry_client is not None:
+                result = await _receive_once(retry_client)
+                if _115_transfer_result_is_timeout(result) or _115_transfer_result_is_retriable_405(result):
+                    _reset_115_client_cache(retry_client)
+            elif retry_error:
+                logger.warning("115 share receive retry skipped: %s", retry_error)
         return result
     except asyncio.TimeoutError:
         _reset_115_client_cache(client_115)

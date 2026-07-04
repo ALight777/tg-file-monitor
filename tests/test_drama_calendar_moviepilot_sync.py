@@ -286,6 +286,142 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         self.assertEqual(first_put.kwargs.get("params"), {"token": "abc123", "state": "P"})
         self.assertEqual(second_put.kwargs.get("params"), {"token": "abc123", "state": "R"})
 
+    def test_series_season_suffix_normalizer_strips_chinese_numeric_suffix(self):
+        normalized, changed = drama_env._normalize_series_season_suffix_titles(
+            ["问心2", "庆余年 2", "白夜追凶第二季", "请回答1988", "歌手2024", "3体"]
+        )
+
+        self.assertEqual(normalized, ["问心", "庆余年", "白夜追凶", "请回答1988", "歌手2024", "3体"])
+        self.assertEqual(changed, 3)
+
+    def test_tv_filters_moviepilot_sync_uses_title_without_numeric_season_suffix(self):
+        with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as tmp:
+            json.dump(
+                {
+                    "global": {"whitelist": [], "blacklist": []},
+                    "drama": {"whitelist": []},
+                    "channels": {},
+                },
+                tmp,
+                ensure_ascii=False,
+            )
+            tmp.flush()
+
+            argv = [
+                "update_drama_calendar_env.py",
+                "--source",
+                "douban_domestic",
+                "--tv-filters-file",
+                tmp.name,
+                "--append",
+                "--moviepilot-sync",
+                "--moviepilot-url",
+                "http://moviepilot",
+                "--moviepilot-token",
+                "token",
+            ]
+
+            with patch.object(sys, "argv", argv), \
+                 patch.object(drama_env, "fetch_douban_collection_titles", return_value=["问心2"]), \
+                 patch.object(drama_env, "_sync_moviepilot_subscriptions", return_value={"skipped": True, "message": "ok"}) as sync_mock, \
+                 patch.object(drama_env, "_remove_moviepilot_subscriptions_by_titles", return_value={"skipped": True, "message": "ok"}), \
+                 patch.object(drama_env, "_guard_moviepilot_tv_subscription_states", return_value={"skipped": True, "message": "ok"}):
+                exit_code = drama_env.main()
+
+            self.assertEqual(exit_code, 0)
+            tmp.seek(0)
+            data = json.load(tmp)
+            whitelist = data.get("drama", {}).get("whitelist", [])
+            self.assertEqual(whitelist, ["^(?=.*问心).*$"])
+            self.assertEqual(list(sync_mock.call_args.args[0]), ["问心"])
+
+    def test_douban_zero_top_n_fetches_default_first_page_count(self):
+        with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as tmp:
+            json.dump(
+                {
+                    "global": {"whitelist": [], "blacklist": []},
+                    "drama": {"whitelist": []},
+                    "channels": {},
+                },
+                tmp,
+                ensure_ascii=False,
+            )
+            tmp.flush()
+
+            argv = [
+                "update_drama_calendar_env.py",
+                "--source",
+                "douban_domestic",
+                "--tv-filters-file",
+                tmp.name,
+                "--append",
+                "--douban-domestic-top-n",
+                "0",
+            ]
+
+            with patch.object(sys, "argv", argv), \
+                 patch.object(drama_env, "fetch_douban_collection_titles", return_value=["前排剧"]) as fetch_mock:
+                exit_code = drama_env.main()
+
+            self.assertEqual(exit_code, 0)
+            fetch_mock.assert_called_once()
+            self.assertEqual(fetch_mock.call_args.kwargs.get("count"), drama_env.DOUBAN_DEFAULT_TOP_N)
+
+    def test_tv_filters_append_replaces_previous_titles_from_same_source(self):
+        with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as tv_file, \
+             tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as state_file:
+            json.dump(
+                {
+                    "global": {"whitelist": [], "blacklist": []},
+                    "drama": {"whitelist": ["^(?=.*闪闪的儿科医生).*$|^(?=.*保留剧).*$"]},
+                    "channels": {},
+                },
+                tv_file,
+                ensure_ascii=False,
+            )
+            tv_file.flush()
+
+            json.dump(
+                {
+                    "records": [],
+                    "source_titles": {
+                        tv_file.name: {
+                            drama_env.TV_FILTERS_STATE_KEY: {
+                                "douban_domestic": ["闪闪的儿科医生"],
+                                "custom:个人": ["保留剧"],
+                            }
+                        }
+                    },
+                },
+                state_file,
+                ensure_ascii=False,
+            )
+            state_file.flush()
+
+            argv = [
+                "update_drama_calendar_env.py",
+                "--source",
+                "douban_domestic",
+                "--tv-filters-file",
+                tv_file.name,
+                "--state-file",
+                state_file.name,
+                "--append",
+            ]
+
+            with patch.object(sys, "argv", argv), \
+                 patch.object(drama_env, "fetch_douban_collection_titles", return_value=["前排剧"]):
+                exit_code = drama_env.main()
+
+            self.assertEqual(exit_code, 0)
+            tv_file.seek(0)
+            data = json.load(tv_file)
+            whitelist = data.get("drama", {}).get("whitelist", [])
+            combined = "\n".join(whitelist)
+            self.assertIn("前排剧", combined)
+            self.assertIn("保留剧", combined)
+            self.assertNotIn("闪闪的儿科医生", combined)
+
     def test_tv_filters_append_prunes_existing_finished_before_moviepilot_sync(self):
         with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as tmp:
             json.dump(
@@ -342,6 +478,46 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
             self.assertEqual(sync_titles, ["新剧"])
             self.assertEqual(remove_titles, ["钟馗"])
             self.assertEqual(guard_titles, ["新剧"])
+
+    def test_tv_filters_source_state_rebuild_keeps_history_out_of_manual(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = f"{tmpdir}/state.json"
+            tv_path = f"{tmpdir}/tvchannel_filters.json"
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "records": [],
+                        "source_titles": {
+                            tv_path: {
+                                drama_env.TV_FILTERS_STATE_KEY: {
+                                    "douban_domestic": ["旧剧"],
+                                    "manual": ["旧剧", "手填剧"],
+                                    "douban": ["已移除"],
+                                }
+                            }
+                        },
+                    },
+                    f,
+                    ensure_ascii=False,
+                )
+
+            drama_env._update_state_source_titles(
+                state_path,
+                [tv_path],
+                drama_env.TV_FILTERS_STATE_KEY,
+                {"calendar": ["新剧"]},
+                retained_titles=["新剧", "旧剧", "手填剧"],
+            )
+
+            with open(state_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            source_map = payload["source_titles"][tv_path][drama_env.TV_FILTERS_STATE_KEY]
+
+            self.assertEqual(source_map.get("calendar"), ["新剧"])
+            self.assertEqual(source_map.get("douban_domestic"), ["旧剧"])
+            self.assertEqual(source_map.get(drama_env.TV_FILTERS_HISTORY_SOURCE_TAG), ["手填剧"])
+            self.assertNotIn("manual", source_map)
+            self.assertNotIn("douban", source_map)
 
 
 if __name__ == "__main__":

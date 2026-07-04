@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.22"
+VERSION = "0.7.34"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -129,6 +129,7 @@ HDHIVE_OPEN_API_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_openapi_rela
 HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_symedia_relay_state.json')
 TV_CHANNEL_FILTERS_FILE = os.path.join(CONFIG_DIR, 'tvchannel_filters.json')
 TV_FILTERS_STATE_KEY = 'tvchannel_filters.json'
+TV_FILTERS_HISTORY_SOURCE_TAG = 'source_history'
 DRAMA_RUN_BUSY_MESSAGE = '当前已有追剧任务在运行（可能是自动调度），请稍后重试。'
 MESSAGE_QUEUE_FILE = os.path.join(CONFIG_DIR, 'message_queue.json')
 SELF_SERVICE_LOG_FILE = os.path.join(LOG_DIR, 'self_service.log')
@@ -682,11 +683,11 @@ def load_config():
             "maoyan_web_movie_blacklist_keywords": "",
             "remove_web_movie_after_days": -1,
             "douban_url": "https://m.douban.com/subject_collection/tv_american",
-            "douban_top_n": 0,
-            "douban_asia_top_n": 0,
-            "douban_domestic_top_n": 0,
-            "douban_variety_top_n": 0,
-            "douban_animation_top_n": 0,
+            "douban_top_n": 20,
+            "douban_asia_top_n": 20,
+            "douban_domestic_top_n": 20,
+            "douban_variety_top_n": 20,
+            "douban_animation_top_n": 20,
             "douban_whitelist_keywords": "",
             "douban_blacklist_keywords": "",
             "douban_asia_whitelist_keywords": "",
@@ -2516,6 +2517,7 @@ def _label_for_source_tag(source_tag: str) -> str:
         'douban_variety': '豆瓣综艺',
         'douban_animation': '豆瓣动漫',
         'all': '全部来源',
+        TV_FILTERS_HISTORY_SOURCE_TAG: '历史订阅源',
         'manual': '手动/未归档',
         'key': '全部自动值',
     }
@@ -2542,6 +2544,7 @@ def _is_builtin_source_tag(tag: str) -> bool:
         'douban_variety',
         'douban_animation',
         'all',
+        TV_FILTERS_HISTORY_SOURCE_TAG,
         'manual',
         'key',
         'unknown',
@@ -2718,6 +2721,7 @@ def _build_env_edit_source_view(drama_cfg: dict) -> tuple:
         'douban_variety',
         'douban_animation',
         'all',
+        TV_FILTERS_HISTORY_SOURCE_TAG,
         'manual',
         'key',
         'unknown',
@@ -2790,7 +2794,14 @@ def _load_tv_filters_source_map_from_state(state: dict) -> dict:
     return key_entry
 
 
-def _apply_tv_filters_source_norms(state: dict, titles: list, raw_entries: list, source_norms: dict) -> dict:
+def _apply_tv_filters_source_norms(
+    state: dict,
+    titles: list,
+    raw_entries: list,
+    source_norms: dict,
+    unmatched_tag: str = 'manual',
+    allow_unmatched: bool = False,
+) -> dict:
     if not titles or not source_norms:
         return {}
     base_order = [
@@ -2809,7 +2820,8 @@ def _apply_tv_filters_source_norms(state: dict, titles: list, raw_entries: list,
         if _is_custom_source_tag(tag):
             custom_tags.append(tag)
     custom_tags = sorted(custom_tags, key=lambda x: x or '')
-    order = base_order + custom_tags
+    history_tags = [TV_FILTERS_HISTORY_SOURCE_TAG] if TV_FILTERS_HISTORY_SOURCE_TAG in source_norms else []
+    order = base_order + custom_tags + history_tags
     per_source_titles = {}
     matched = False
     for title in titles:
@@ -2823,13 +2835,13 @@ def _apply_tv_filters_source_norms(state: dict, titles: list, raw_entries: list,
                 matched = True
                 break
         if not assigned:
-            assigned = 'manual'
+            assigned = unmatched_tag or 'manual'
         per_source_titles.setdefault(assigned, []).append(title)
 
     if raw_entries:
         per_source_titles.setdefault('manual', [])
 
-    if not matched:
+    if not matched and not allow_unmatched:
         return {}
 
     source_titles_state = state.get('source_titles') if isinstance(state, dict) else None
@@ -2866,19 +2878,28 @@ def _backfill_tv_filters_source_titles_from_map(state: dict, titles: list, raw_e
             norm = _normalize_title_for_match(t)
             if norm:
                 norm_set.add(norm)
-    # Merge existing custom categories so they won't be overwritten by backfill
+    # Keep historical assignments for titles that have fallen out of the latest
+    # source lists but are still retained in the whitelist.
     existing_map = _load_tv_filters_source_map_from_state(state)
     for tag, values in (existing_map or {}).items():
-        if not _is_custom_source_tag(tag):
+        tag_name = str(tag or '').strip() or TV_FILTERS_HISTORY_SOURCE_TAG
+        if tag_name in {'manual', 'unknown', 'key'}:
             continue
         if not isinstance(values, list):
             continue
-        norm_set = norms_by_source.setdefault(tag, set())
+        norm_set = norms_by_source.setdefault(tag_name, set())
         for t in values:
             norm = _normalize_title_for_match(t)
             if norm:
                 norm_set.add(norm)
-    return _apply_tv_filters_source_norms(state, titles, raw_entries, norms_by_source)
+    return _apply_tv_filters_source_norms(
+        state,
+        titles,
+        raw_entries,
+        norms_by_source,
+        unmatched_tag=TV_FILTERS_HISTORY_SOURCE_TAG,
+        allow_unmatched=True,
+    )
 
 
 def _build_tv_filters_edit_view() -> tuple:
@@ -3022,6 +3043,7 @@ def _build_tv_filters_edit_view() -> tuple:
         'douban_variety',
         'douban_animation',
         'all',
+        TV_FILTERS_HISTORY_SOURCE_TAG,
         'manual',
         'key',
         'unknown',
@@ -30640,6 +30662,7 @@ def drama_calendar_settings():
                         'douban_variety',
                         'douban_animation',
                         'all',
+                        TV_FILTERS_HISTORY_SOURCE_TAG,
                         'manual',
                         'key',
                         'unknown',
