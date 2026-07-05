@@ -59,15 +59,78 @@
         gap: 0.32rem;
         padding: 0.24rem 0.58rem;
         border-radius: 999px;
-        background: rgba(148, 163, 184, 0.14);
-        color: #475569;
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
         font-size: 0.74rem;
-        font-weight: 700;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .emby-chip.is-on {
-        background: rgba(20, 184, 166, 0.14);
-        color: #0f766e;
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
+    }
+
+    .emby-page .nav-pills {
+        gap: 0.55rem 0.75rem !important;
+        align-items: center;
+    }
+
+    .emby-page .nav-pills .nav-link {
+        margin: 0;
+        max-width: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.28rem;
+        padding: 0.58rem 0.82rem;
+        border-radius: 0.9rem;
+        border: 1px solid rgba(125, 160, 190, 0.12);
+        background: rgba(255, 255, 255, 0.62);
+        color: #1d3650 !important;
+        font-size: 0.86rem;
+        font-weight: 800;
+        box-shadow: none;
+        min-height: 3.25rem;
+        white-space: nowrap;
+    }
+
+    .emby-page .nav-pills .nav-link i {
+        width: 2rem;
+        height: 2rem;
+        margin: 0 !important;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 0.7rem;
+        background: rgba(37, 99, 235, 0.1);
+        color: #2563eb !important;
+        flex: 0 0 2rem;
+        font-size: 0.92rem;
+    }
+
+    .emby-page .nav-pills .nav-link:hover,
+    .emby-page .nav-pills .nav-link:focus {
+        background: rgba(255, 255, 255, 0.46);
+        color: #0f172a !important;
+        border-color: rgba(125, 160, 190, 0.2);
+        transform: translateY(-1px);
+    }
+
+    .emby-page .nav-pills .nav-link.active {
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(241, 247, 252, 0.88)) !important;
+        color: #0f172a !important;
+        border-color: rgba(255, 255, 255, 0.68) !important;
+        box-shadow:
+            0 14px 26px rgba(37, 78, 122, 0.12),
+            inset 0 1px 0 rgba(255, 255, 255, 0.78);
+        text-shadow: none;
+    }
+
+    .emby-page .nav-pills .nav-link.active i {
+        background: rgba(37, 99, 235, 0.14) !important;
+        color: #1d4ed8 !important;
+        box-shadow: none;
     }
 
     .emby-stat {
@@ -139,6 +202,86 @@
         color: #0f172a;
         font-size: 1rem;
         font-weight: 800;
+    }
+
+    .role-ai-test-result {
+        min-height: 1.8rem;
+        display: inline-flex;
+        align-items: center;
+        color: #334155;
+        font-size: 0.8rem;
+        font-weight: 800;
+    }
+
+    .role-ai-test-result.is-success {
+        color: #047857;
+    }
+
+    .role-ai-test-result.is-danger {
+        color: #be123c;
+    }
+
+    .role-ai-test-result.is-loading {
+        color: #1d4ed8;
+    }
+
+    .role-localization-head {
+        display: grid;
+        grid-template-columns: minmax(16rem, 1fr) auto;
+        gap: 1rem;
+        align-items: start;
+        margin-bottom: 1rem;
+    }
+
+    .role-localization-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 0.5rem;
+        flex-wrap: nowrap;
+        min-width: min(100%, 30rem);
+    }
+
+    .role-localization-run-form {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 0.5rem;
+        flex-wrap: nowrap;
+        min-width: 0;
+    }
+
+    .role-localization-run-form .btn,
+    .role-localization-stop-form .btn,
+    .role-localization-actions .form-select {
+        min-height: 2.35rem;
+        white-space: nowrap;
+    }
+
+    .role-localization-run-form .form-select {
+        width: 6.8rem;
+        min-width: 6.8rem;
+    }
+
+    .role-localization-run-form .btn {
+        padding-inline: 0.78rem;
+    }
+
+    .role-localization-stop-form {
+        margin: 0;
+        flex: 0 0 auto;
+    }
+
+    @media (max-width: 1199.98px) {
+        .role-localization-head {
+            grid-template-columns: 1fr;
+        }
+
+        .role-localization-actions,
+        .role-localization-run-form {
+            justify-content: flex-start;
+            flex-wrap: wrap;
+        }
     }
 
     .emby-report-card .card-body {
@@ -245,9 +388,9 @@
         bottom: 1.05rem;
         display: flex;
         justify-content: space-between;
-        color: #94a3b8;
+        color: #475569;
         font-size: 0.72rem;
-        font-weight: 700;
+        font-weight: 800;
     }
 
     .emby-trend-y-left,
@@ -258,9 +401,9 @@
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        color: #94a3b8;
+        color: #475569;
         font-size: 0.72rem;
-        font-weight: 700;
+        font-weight: 800;
     }
 
     .emby-trend-y-left {
@@ -384,27 +527,102 @@
 
     .emby-media-strip {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(8.8rem, 1fr));
-        gap: 0.65rem;
+        grid-template-columns: repeat(auto-fill, minmax(6.8rem, 1fr));
+        gap: 0.75rem;
     }
 
     .emby-media-rank {
+        position: relative;
         display: flex;
         flex-direction: column;
-        justify-content: space-between;
-        min-height: 5.2rem;
-        padding: 0.65rem;
+        min-width: 0;
+        overflow: hidden;
         border: 1px solid rgba(148, 163, 184, 0.2);
-        border-radius: 0.55rem;
-        background: rgba(255, 255, 255, 0.66);
+        border-radius: 0.7rem;
+        background: rgba(248, 250, 252, 0.86);
+        box-shadow: 0 12px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    .emby-media-poster {
+        position: relative;
+        aspect-ratio: 2 / 3;
+        overflow: hidden;
+        background:
+            radial-gradient(circle at 30% 18%, rgba(14, 165, 233, 0.18), transparent 34%),
+            linear-gradient(145deg, rgba(226, 232, 240, 0.96), rgba(203, 213, 225, 0.72));
+    }
+
+    .emby-media-poster img {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+    }
+
+    .emby-media-poster-fallback {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: rgba(71, 85, 105, 0.72);
+        font-size: 1.65rem;
+    }
+
+    .emby-media-index,
+    .emby-media-count {
+        position: absolute;
+        z-index: 2;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 999px;
+        font-size: 0.76rem;
+        font-weight: 950;
+        line-height: 1;
+        box-shadow: 0 10px 22px rgba(15, 23, 42, 0.24);
+    }
+
+    .emby-media-index {
+        top: 0.42rem;
+        left: 0.42rem;
+        min-width: 1.86rem;
+        height: 1.86rem;
+        padding: 0 0.46rem;
+        background: rgba(255, 255, 255, 0.94);
+        color: #0f172a;
+        border: 1px solid rgba(15, 23, 42, 0.18);
+        text-shadow: none;
+    }
+
+    .emby-media-count {
+        right: 0.42rem;
+        bottom: 0.42rem;
+        min-height: 1.65rem;
+        padding: 0.22rem 0.52rem;
+        background: linear-gradient(135deg, #2563eb, #0284c7);
+        color: #fff;
+        border: 1px solid rgba(255, 255, 255, 0.76);
+    }
+
+    .emby-media-info {
+        display: flex;
+        flex-direction: column;
+        gap: 0.32rem;
+        min-height: 4.55rem;
+        padding: 0.55rem 0.62rem 0.65rem;
     }
 
     .emby-media-title {
         display: -webkit-box;
         overflow: hidden;
         color: #1e293b;
-        font-size: 0.82rem;
+        font-size: 0.8rem;
         font-weight: 800;
+        line-height: 1.35;
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 2;
     }
@@ -412,12 +630,17 @@
     .emby-media-meta {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: flex-start;
         gap: 0.45rem;
-        margin-top: 0.55rem;
         color: #64748b;
         font-size: 0.75rem;
         font-weight: 800;
+    }
+
+    @media (min-width: 1400px) {
+        .emby-media-strip {
+            grid-template-columns: repeat(10, minmax(0, 1fr));
+        }
     }
 
     .emby-path {
@@ -1063,10 +1286,26 @@
             <div class="emby-media-strip">
                 {% for row in reporting_stats.media_top %}
                 <div class="emby-media-rank">
-                    <div class="emby-media-title" title="{{ row.label }}">{{ loop.index }}. {{ row.label }}</div>
-                    <div class="emby-media-meta">
-                        <span>{{ row.kind or '媒体' }}</span>
-                        <span class="badge text-bg-primary">{{ row.count }}次</span>
+                    <div class="emby-media-poster">
+                        <div class="emby-media-poster-fallback">
+                            <i class="bi {% if row.kind == '电影' %}bi-film{% else %}bi-tv{% endif %}"></i>
+                        </div>
+                        {% if row.item_id %}
+                        <img
+                            src="{{ url_for('emby_item_primary_image', item_id=row.item_id, tag=row.image_tag or '', h=420) }}"
+                            alt="{{ row.label }} 海报"
+                            loading="lazy"
+                            onerror="this.remove();">
+                        {% endif %}
+                        <span class="emby-media-index">{{ loop.index }}</span>
+                        <span class="emby-media-count">{{ row.count }}次</span>
+                    </div>
+                    <div class="emby-media-info">
+                        <div class="emby-media-title" title="{{ row.label }}">{{ row.label }}</div>
+                        <div class="emby-media-meta">
+                            <span>{{ row.kind or '媒体' }}</span>
+                            {% if row.year %}<span>{{ row.year }}</span>{% endif %}
+                        </div>
                     </div>
                 </div>
                 {% endfor %}
@@ -1868,54 +2107,54 @@
         <div class="col-xl-8">
             <div class="card emby-panel h-100">
                 <div class="card-body">
-                    <div class="d-flex flex-column flex-lg-row justify-content-between gap-2 mb-3">
+                    <div class="role-localization-head">
                         <div>
                             <h2 class="emby-panel-title">角色中文化</h2>
                             <div class="text-muted small">独立配置 AI、扫描上限和媒体库范围；执行后直接写回 Emby 演员表角色名。</div>
                         </div>
-                        <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex gap-2" id="roleLocalizationRunForm">
-                            <input type="hidden" name="action" value="run_emby_role_localization">
-                            <div class="btn-group">
-                                <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
-                                    <i class="bi bi-collection me-1"></i>选择库
-                                </button>
-                                <div class="dropdown-menu dropdown-menu-end emby-library-menu">
-                                    <div class="small fw-semibold text-muted px-2 mb-1">角色中文化媒体库</div>
-                                    {% if emby_libraries %}
-                                        {% for library in emby_libraries %}
-                                        <label class="emby-library-option">
-                                            <input class="form-check-input" type="checkbox" name="role_library_id" value="{{ library['id'] }}">
-                                            <span>
-                                                {{ library['name'] }}
-                                                {% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}
-                                            </span>
-                                        </label>
-                                        {% endfor %}
-                                        <div class="dropdown-divider"></div>
-                                        <div class="small text-muted px-2">不勾选则扫描全部媒体库。</div>
-                                    {% else %}
-                                        <div class="small text-muted px-2">保存 Emby 地址和 API Key 后可选择媒体库；当前将扫描全部库。</div>
-                                    {% endif %}
+                        <div class="role-localization-actions">
+                            <form method="post" action="{{ url_for('emby_manage') }}" class="role-localization-run-form" id="roleLocalizationRunForm">
+                                <input type="hidden" name="action" value="run_emby_role_localization">
+                                <div class="btn-group">
+                                    <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+                                        <i class="bi bi-collection me-1"></i>选择库
+                                    </button>
+                                    <div class="dropdown-menu dropdown-menu-end emby-library-menu">
+                                        <div class="small fw-semibold text-muted px-2 mb-1">角色中文化媒体库</div>
+                                        {% if emby_libraries %}
+                                            {% for library in emby_libraries %}
+                                            <label class="emby-library-option">
+                                                <input class="form-check-input" type="checkbox" name="role_library_id" value="{{ library['id'] }}">
+                                                <span>
+                                                    {{ library['name'] }}
+                                                    {% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}
+                                                </span>
+                                            </label>
+                                            {% endfor %}
+                                            <div class="dropdown-divider"></div>
+                                            <div class="small text-muted px-2">不勾选则扫描全部媒体库。</div>
+                                        {% else %}
+                                            <div class="small text-muted px-2">保存 Emby 地址和 API Key 后可选择媒体库；当前将扫描全部库。</div>
+                                        {% endif %}
+                                    </div>
                                 </div>
-                            </div>
-                            <div>
                                 <select class="form-select form-select-sm" name="role_localization_run_mode" aria-label="手动执行模式">
                                     <option value="incremental" selected>增量模式</option>
                                     <option value="full">全量模式</option>
                                 </select>
-                            </div>
-                            <button type="submit" class="btn btn-outline-primary btn-sm" onclick="return confirm('确认调用 AI 中文化 Emby 角色名并写回元数据吗？');">
-                                <i class="bi bi-translate me-1"></i>开始中文化
-                            </button>
-                        </form>
-                        {% if role_localization_state.get('running') %}
-                        <form method="post" action="{{ url_for('emby_manage') }}">
-                            <input type="hidden" name="action" value="stop_emby_role_localization">
-                            <button type="submit" class="btn btn-outline-danger btn-sm" onclick="return confirm('确认停止当前角色中文化任务吗？');">
-                                <i class="bi bi-stop-circle me-1"></i>停止
-                            </button>
-                        </form>
-                        {% endif %}
+                                <button type="submit" class="btn btn-outline-primary btn-sm" onclick="return confirm('确认调用 AI 中文化 Emby 角色名并写回元数据吗？');">
+                                    <i class="bi bi-translate me-1"></i>开始中文化
+                                </button>
+                            </form>
+                            {% if role_localization_state.get('running') %}
+                            <form method="post" action="{{ url_for('emby_manage') }}" class="role-localization-stop-form">
+                                <input type="hidden" name="action" value="stop_emby_role_localization">
+                                <button type="submit" class="btn btn-outline-danger btn-sm" onclick="return confirm('确认停止当前角色中文化任务吗？');">
+                                    <i class="bi bi-stop-circle me-1"></i>停止
+                                </button>
+                            </form>
+                            {% endif %}
+                        </div>
                     </div>
                     <form method="post" action="{{ url_for('emby_manage') }}" id="roleLocalizationSettingsForm">
                         <input type="hidden" name="action" value="update_emby_role_localization_settings">
@@ -2017,10 +2256,16 @@
                                 <div class="form-text">仅对“入库自动中文化”生效；手动任务不受影响。</div>
                             </div>
                         </div>
-                        <div class="text-end mt-3">
+                        <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 mt-3">
+                            <div class="role-ai-test-result" id="roleLocalizationAiTestResult" role="status" aria-live="polite"></div>
+                            <div class="d-flex justify-content-end gap-2">
+                                <button type="button" class="btn btn-outline-secondary btn-sm" id="roleLocalizationAiTestBtn">
+                                    <i class="bi bi-cpu me-1"></i>测试 AI 翻译
+                                </button>
                             <button type="submit" class="btn btn-primary btn-sm">
                                 <i class="bi bi-save me-1"></i>保存角色中文化配置
                             </button>
+                            </div>
                         </div>
                     </form>
                 </div>
@@ -2561,6 +2806,85 @@
 {% block scripts %}
 <script>
 document.addEventListener('DOMContentLoaded', () => {
+    const roleLocalizationRunForm = document.getElementById('roleLocalizationRunForm');
+    const roleLocalizationSettingsForm = document.getElementById('roleLocalizationSettingsForm');
+    const aiTestBtn = document.getElementById('roleLocalizationAiTestBtn');
+    const aiTestResult = document.getElementById('roleLocalizationAiTestResult');
+
+    if (roleLocalizationRunForm && roleLocalizationSettingsForm) {
+        roleLocalizationRunForm.addEventListener('submit', () => {
+            roleLocalizationRunForm.querySelectorAll('[data-role-settings-copy]').forEach((el) => el.remove());
+            const formData = new FormData(roleLocalizationSettingsForm);
+            for (const [name, value] of formData.entries()) {
+                if (name === 'action') {
+                    continue;
+                }
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = name;
+                input.value = value;
+                input.dataset.roleSettingsCopy = '1';
+                roleLocalizationRunForm.appendChild(input);
+            }
+        });
+    }
+
+    if (!roleLocalizationSettingsForm || !aiTestBtn || !aiTestResult) {
+        return;
+    }
+
+    function setAiTestResult(text, tone = '') {
+        aiTestResult.classList.remove('is-success', 'is-danger', 'is-loading');
+        if (tone) {
+            aiTestResult.classList.add(`is-${tone}`);
+        }
+        aiTestResult.textContent = text || '';
+    }
+
+    function roleAiPayload() {
+        const formData = new FormData(roleLocalizationSettingsForm);
+        return {
+            ai_base_url: formData.get('drama_emby_role_ai_base_url') || '',
+            ai_api_key: formData.get('drama_emby_role_ai_api_key') || '',
+            ai_model: formData.get('drama_emby_role_ai_model') || '',
+            ai_timeout_seconds: formData.get('drama_emby_role_ai_timeout_seconds') || '',
+            ai_retry_times: formData.get('drama_emby_role_ai_retry_times') || '',
+            english_role_strategy: formData.get('drama_emby_role_english_strategy') || 'keep',
+        };
+    }
+
+    aiTestBtn.addEventListener('click', async () => {
+        const originalHtml = aiTestBtn.innerHTML;
+        aiTestBtn.disabled = true;
+        aiTestBtn.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>测试中...';
+        setAiTestResult('正在测试 AI 翻译...', 'loading');
+        try {
+            const response = await fetch("{{ url_for('api_test_emby_role_localization_ai') }}", {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify(roleAiPayload()),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || data.success === false) {
+                throw new Error(data.message || data.error || `HTTP ${response.status}`);
+            }
+            const seconds = Number.isFinite(Number(data.elapsed_ms)) ? ` · ${(Number(data.elapsed_ms) / 1000).toFixed(1)}s` : '';
+            const streamText = data.stream_used ? ' · 流式兼容' : '';
+            setAiTestResult(`${data.message || 'AI 翻译可用'}${streamText}${seconds}`, 'success');
+        } catch (error) {
+            setAiTestResult(`AI 翻译不可用：${error.message || error}`, 'danger');
+        } finally {
+            aiTestBtn.disabled = false;
+            aiTestBtn.innerHTML = originalHtml;
+        }
+    });
+});
+
+document.addEventListener('DOMContentLoaded', () => {
     const scanForm = document.querySelector('[data-emby-scan-form]');
     if (!scanForm) {
         return;
@@ -2755,26 +3079,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (duplicateScanState && duplicateScanState.status === 'running') {
         startDuplicateScanPolling();
-    }
-
-    const roleLocalizationRunForm = document.getElementById('roleLocalizationRunForm');
-    const roleLocalizationSettingsForm = document.getElementById('roleLocalizationSettingsForm');
-    if (roleLocalizationRunForm && roleLocalizationSettingsForm) {
-        roleLocalizationRunForm.addEventListener('submit', () => {
-            roleLocalizationRunForm.querySelectorAll('[data-role-settings-copy]').forEach((el) => el.remove());
-            const formData = new FormData(roleLocalizationSettingsForm);
-            for (const [name, value] of formData.entries()) {
-                if (name === 'action') {
-                    continue;
-                }
-                const input = document.createElement('input');
-                input.type = 'hidden';
-                input.name = name;
-                input.value = value;
-                input.dataset.roleSettingsCopy = '1';
-                roleLocalizationRunForm.appendChild(input);
-            }
-        });
     }
 
     const bulkForm = document.getElementById('embyBulkDeleteForm');

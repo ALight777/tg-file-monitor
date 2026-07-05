@@ -55,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.34"
+VERSION = "0.7.39"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -17897,6 +17897,11 @@ def _normalize_douban_role_text(role: str) -> str:
     }
     if not text or text in generic_roles:
         return ""
+    text = _strip_trailing_latin_alias(text)
+    text = _strip_role_descriptive_prefix(text)
+    text = _strip_role_narrative_tail(text)
+    if not text or not _contains_cjk(text):
+        return ""
     if len(re.sub(r"\s+", "", text)) > 40:
         return ""
     return text
@@ -20017,6 +20022,114 @@ def _correct_cjk_role_from_overview_candidates(role_name: str, overview_candidat
     return best or exact or base
 
 
+class _RoleLocalizationAIJSONResponse:
+    def __init__(self, data: dict, status_code: int = 200):
+        self.status_code = status_code
+        self._data = data if isinstance(data, dict) else {}
+        self.text = json.dumps(self._data, ensure_ascii=False)
+
+    def json(self) -> dict:
+        return self._data
+
+
+def _role_localization_ai_requires_stream(status_code: int, text: str) -> bool:
+    if int(status_code or 0) not in (400, 422):
+        return False
+    normalized = re.sub(r"\s+", " ", str(text or "").lower())
+    return (
+        "requires streaming requests" in normalized
+        or ("stream: true" in normalized and "streaming" in normalized)
+        or ("stream=true" in normalized and "streaming" in normalized)
+    )
+
+
+def _role_localization_ai_content_to_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(str(item.get("text") or item.get("content") or ""))
+        return "".join(parts)
+    if isinstance(value, dict):
+        return str(value.get("text") or value.get("content") or "")
+    return str(value)
+
+
+def _decode_role_localization_ai_stream_line(raw_line) -> str:
+    if isinstance(raw_line, bytes):
+        return raw_line.decode("utf-8", "replace")
+    text = str(raw_line or "")
+    # Some gateways omit charset on text/event-stream, so requests may decode
+    # UTF-8 bytes as latin-1 before we see the line. Repair that mojibake.
+    if text and any(marker in text for marker in ("Ã", "Â", "ä", "å", "æ", "ç", "è", "é")):
+        try:
+            repaired = text.encode("latin1").decode("utf-8")
+            if _contains_cjk(repaired):
+                return repaired
+        except Exception:
+            pass
+    return text
+
+
+def _parse_role_localization_ai_stream_response(resp) -> Tuple[dict, str]:
+    chunks = []
+    saw_event = False
+    for raw_line in resp.iter_lines(decode_unicode=False):
+        if not raw_line:
+            continue
+        line = _decode_role_localization_ai_stream_line(raw_line).strip()
+        if not line or line.startswith(":") or line.startswith("event:"):
+            continue
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        if not line:
+            continue
+        if line == "[DONE]":
+            break
+        try:
+            data = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        saw_event = True
+        err = data.get("error")
+        if isinstance(err, dict):
+            return {}, str(err.get("message") or err)
+        if err:
+            return {}, str(err)
+        choices = data.get("choices")
+        if isinstance(choices, list):
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                delta = choice.get("delta")
+                if isinstance(delta, dict):
+                    content = _role_localization_ai_content_to_text(delta.get("content"))
+                    if content:
+                        chunks.append(content)
+                    continue
+                message = choice.get("message")
+                if isinstance(message, dict):
+                    content = _role_localization_ai_content_to_text(message.get("content"))
+                    if content:
+                        chunks.append(content)
+        else:
+            content = _role_localization_ai_content_to_text(data.get("content") or data.get("response"))
+            if content:
+                chunks.append(content)
+    content = "".join(chunks).strip()
+    if not content:
+        return {}, "AI 流式响应为空" if saw_event else "AI 流式响应未返回有效事件"
+    return {"choices": [{"message": {"content": content}}]}, ""
+
+
 def _post_role_localization_ai_request(
     url: str,
     headers: dict,
@@ -20037,6 +20150,7 @@ def _post_role_localization_ai_request(
             return
 
     request_payload = payload
+    request_headers = dict(headers or {})
     try:
         timeout_seconds = int(timeout_seconds or 30)
     except Exception:
@@ -20051,6 +20165,8 @@ def _post_role_localization_ai_request(
     transient_statuses = {408, 409, 425, 429, 500, 502, 503, 504}
     last_err = ""
     response_format_fallback_used = False
+    stream_fallback_used = False
+    stream_mode = False
 
     attempt = 1
     while attempt <= max_attempts:
@@ -20061,12 +20177,17 @@ def _post_role_localization_ai_request(
             timeout_seconds=timeout_seconds,
         )
         try:
+            request_kwargs = {
+                "headers": request_headers,
+                "json": request_payload,
+                "timeout": timeout_seconds,
+                "proxy_scope": "service",
+            }
+            if stream_mode:
+                request_kwargs["stream"] = True
             resp = _requests_post(
                 url,
-                headers=headers,
-                json=request_payload,
-                timeout=timeout_seconds,
-                proxy_scope="service",
+                **request_kwargs,
             )
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
             last_err = f"{type(e).__name__}: {e}"
@@ -20088,13 +20209,58 @@ def _post_role_localization_ai_request(
             return None, f"{type(e).__name__}: {e}"
 
         status = int(getattr(resp, "status_code", 0) or 0)
+        if stream_mode and status < 400:
+            try:
+                data, stream_err = _parse_role_localization_ai_stream_response(resp)
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+                last_err = f"{type(e).__name__}: {e}"
+                wait_seconds = min(2 * attempt, 5)
+                _emit_progress(
+                    "retry",
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    timeout_seconds=timeout_seconds,
+                    wait_seconds=wait_seconds,
+                    err=last_err,
+                )
+                attempt += 1
+                if attempt <= max_attempts:
+                    time.sleep(wait_seconds)
+                continue
+            except Exception as e:
+                _emit_progress("fatal", attempt=attempt, max_attempts=max_attempts, err=f"{type(e).__name__}: {e}")
+                return None, f"{type(e).__name__}: {e}"
+            if stream_err:
+                _emit_progress("failed", max_attempts=max_attempts, err=stream_err)
+                return None, stream_err
+            _emit_progress("success", attempt=attempt, max_attempts=max_attempts, status_code=status, stream=True)
+            return _RoleLocalizationAIJSONResponse(data), ""
+
         text = (resp.text or "").strip()
         if status in (400, 422) and "response_format" in text and not response_format_fallback_used:
             fallback_payload = dict(payload)
             fallback_payload.pop("response_format", None)
+            if stream_mode:
+                fallback_payload["stream"] = True
             request_payload = fallback_payload
             response_format_fallback_used = True
             _emit_progress("response_format_fallback", attempt=attempt, max_attempts=max_attempts)
+            attempt = 1
+            continue
+        if _role_localization_ai_requires_stream(status, text) and not stream_fallback_used:
+            stream_payload = dict(request_payload)
+            stream_payload["stream"] = True
+            stream_headers = dict(request_headers)
+            stream_headers["Accept"] = "text/event-stream"
+            request_payload = stream_payload
+            request_headers = stream_headers
+            stream_fallback_used = True
+            stream_mode = True
+            try:
+                resp.close()
+            except Exception:
+                pass
+            _emit_progress("stream_fallback", attempt=attempt, max_attempts=max_attempts)
             attempt = 1
             continue
         if status in transient_statuses:
@@ -20277,6 +20443,85 @@ def _ai_translate_emby_roles(
     if merged:
         return merged, ""
     return {}, first_err
+
+
+def _test_role_localization_ai_translation(role_cfg: dict) -> dict:
+    ai_cfg = _resolve_role_localization_ai_config(role_cfg or {})
+    if not ai_cfg.get("api_key"):
+        return {
+            "success": False,
+            "error": "missing_api_key",
+            "message": "未配置 AI API Key",
+        }
+    test_ai_cfg = dict(ai_cfg)
+    try:
+        test_ai_cfg["timeout_seconds"] = min(int(test_ai_cfg.get("timeout_seconds") or 30), 45)
+    except Exception:
+        test_ai_cfg["timeout_seconds"] = 30
+    try:
+        test_ai_cfg["retry_times"] = min(int(test_ai_cfg.get("retry_times") or 0), 1)
+    except Exception:
+        test_ai_cfg["retry_times"] = 0
+
+    progress_events = []
+
+    def _progress(event: dict) -> None:
+        if isinstance(event, dict):
+            progress_events.append({
+                "phase": str(event.get("phase") or ""),
+                "attempt": event.get("attempt"),
+                "status_code": event.get("status_code"),
+                "stream": bool(event.get("stream")),
+            })
+
+    started_at = time.time()
+    translations, err = _ai_translate_emby_roles(
+        test_ai_cfg,
+        "驴得水",
+        "2016",
+        "Movie",
+        [{"index": 0, "person": "任素汐", "role": "Zhang Yiman"}],
+        original_title="Mr. Donkey",
+        overview="张一曼是影片《驴得水》中的主要角色。",
+        english_role_strategy=str((role_cfg or {}).get("english_role_strategy") or "keep"),
+        progress_cb=_progress,
+    )
+    elapsed_ms = int((time.time() - started_at) * 1000)
+    stream_used = any(item.get("phase") == "stream_fallback" or item.get("stream") for item in progress_events)
+    if err:
+        return {
+            "success": False,
+            "error": "ai_request_failed",
+            "message": err,
+            "model": ai_cfg.get("model") or "",
+            "base_url": ai_cfg.get("base_url") or "",
+            "elapsed_ms": elapsed_ms,
+            "stream_used": stream_used,
+            "events": progress_events[-8:],
+        }
+    translated = str((translations or {}).get(0) or "").strip()
+    if not translated:
+        return {
+            "success": False,
+            "error": "empty_translation",
+            "message": "AI 已响应，但没有返回可用翻译",
+            "model": ai_cfg.get("model") or "",
+            "base_url": ai_cfg.get("base_url") or "",
+            "elapsed_ms": elapsed_ms,
+            "stream_used": stream_used,
+            "events": progress_events[-8:],
+        }
+    return {
+        "success": True,
+        "message": f"AI 翻译可用：Zhang Yiman -> {translated}",
+        "sample_source": "Zhang Yiman",
+        "sample_result": translated,
+        "model": ai_cfg.get("model") or "",
+        "base_url": ai_cfg.get("base_url") or "",
+        "elapsed_ms": elapsed_ms,
+        "stream_used": stream_used,
+        "events": progress_events[-8:],
+    }
 
 
 def _emby_fetch_role_localization_items(
@@ -20928,7 +21173,19 @@ def _run_emby_role_localization_once(
                 _append_emby_manage_log([
                     _emby_manage_log_line("WARN", "role_localization", "AI 翻译失败，已加入失败列表", title=title or item_id, item_id=item_id, err=ai_err)
                 ])
-            continue
+            if not translations:
+                continue
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN",
+                    "role_localization",
+                    "AI 部分失败，继续写回已命中的豆瓣角色",
+                    title=title or item_id,
+                    item_id=item_id,
+                    douban_roles=len(douban_translations),
+                    unresolved=len(ai_candidates),
+                )
+            ])
         people = detail.get("People") if isinstance(detail.get("People"), list) else []
         changed = 0
         for candidate in candidates:
@@ -25293,6 +25550,33 @@ def _form_has_emby_role_localization_settings(form) -> bool:
         "drama_emby_role_auto_excluded_library_id",
     }
     return any(name in form for name in setting_names)
+
+
+def _emby_role_localization_cfg_from_payload(base: dict, payload: Optional[dict], legacy_gap_cfg: Optional[dict] = None) -> dict:
+    role_cfg = _normalize_emby_role_localization_config(base, legacy_gap_cfg)
+    data = payload if isinstance(payload, dict) else {}
+    if "ai_base_url" in data:
+        role_cfg["ai_base_url"] = str(data.get("ai_base_url") or "").strip().rstrip("/")
+    if "ai_api_key" in data:
+        role_cfg["ai_api_key"] = str(data.get("ai_api_key") or "").strip()
+    if "ai_model" in data:
+        role_cfg["ai_model"] = str(data.get("ai_model") or "gpt-4o-mini").strip() or "gpt-4o-mini"
+    if "ai_timeout_seconds" in data:
+        try:
+            role_cfg["ai_timeout_seconds"] = max(5, min(int(data.get("ai_timeout_seconds") or 30), 180))
+        except Exception:
+            role_cfg["ai_timeout_seconds"] = 30
+    if "ai_retry_times" in data:
+        try:
+            role_cfg["ai_retry_times"] = max(0, min(int(data.get("ai_retry_times") or 0), 8))
+        except Exception:
+            role_cfg["ai_retry_times"] = 3
+    if "english_role_strategy" in data:
+        english_role_strategy = str(data.get("english_role_strategy") or "keep").strip().lower()
+        role_cfg["english_role_strategy"] = (
+            english_role_strategy if english_role_strategy in ("keep", "ai_transliterate") else "keep"
+        )
+    return role_cfg
 
 
 def _format_emby_ticks(value) -> str:
@@ -32053,6 +32337,40 @@ def emby_scan_status():
         "updated_at": state.get("updated_at") or 0,
         "redirect_url": f"{url_for('emby_manage')}?{urlencode(query)}",
     })
+
+
+@app.route('/api/emby/role_localization/test_ai', methods=['POST'])
+@login_required
+def api_test_emby_role_localization_ai():
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "message": "无效的 JSON 请求"}), 400
+    config = load_config()
+    drama_cfg = config.get("drama_calendar") or {}
+    role_cfg = _emby_role_localization_cfg_from_payload(
+        drama_cfg.get("emby_role_localization"),
+        body,
+        drama_cfg.get("emby_gap_fill"),
+    )
+    result = _test_role_localization_ai_translation(role_cfg)
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO" if result.get("success") else "WARN",
+            "role_localization",
+            "AI 翻译测试成功" if result.get("success") else "AI 翻译测试失败",
+            model=result.get("model") or "",
+            base_url=result.get("base_url") or "",
+            result=result.get("sample_result") or "",
+            stream="yes" if result.get("stream_used") else "no",
+            err="" if result.get("success") else (result.get("message") or ""),
+        )
+    ])
+    if result.get("success"):
+        return jsonify(result)
+    status_code = 400 if result.get("error") == "missing_api_key" else 502
+    return jsonify(result), status_code
 
 
 def _handle_emby_media_post(config: dict, action: str):

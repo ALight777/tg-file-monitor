@@ -30,9 +30,9 @@
 
     .file-topbar {
         background:
-            radial-gradient(circle at top right, rgba(0, 234, 255, 0.14), transparent 30%),
-            linear-gradient(135deg, rgba(10, 19, 35, 0.94), rgba(7, 14, 28, 0.88));
-        border: 1px solid var(--fc-border);
+            radial-gradient(circle at top right, rgba(37, 99, 235, 0.08), transparent 30%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
+        border: 1px solid rgba(255, 255, 255, 0.5);
     }
 
     .file-topbar-head {
@@ -158,10 +158,11 @@
         gap: 0.3rem;
         padding: 0.22rem 0.55rem;
         border-radius: 999px;
-        background: rgba(12, 24, 44, 0.86);
-        color: var(--fc-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
         font-size: 0.72rem;
-        font-weight: 600;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .file-chip::before {
@@ -170,18 +171,19 @@
         height: 0.42rem;
         border-radius: 999px;
         background: currentColor;
-        opacity: 0.32;
+        opacity: 0.72;
         flex-shrink: 0;
     }
 
     .file-chip.is-on {
-        background: rgba(0, 255, 198, 0.12);
-        color: var(--fc-accent-soft);
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
     }
 
     .file-chip.is-off {
-        background: rgba(9, 18, 34, 0.82);
-        color: var(--fc-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
     }
 
     .file-nav-card {
@@ -477,8 +479,9 @@
 
     .file-summary-pill,
     .file-chip {
-        background: rgba(255, 255, 255, 0.74);
-        color: var(--fc-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .file-summary-pill strong {
@@ -486,13 +489,14 @@
     }
 
     .file-chip.is-on {
-        background: rgba(16, 185, 129, 0.14);
-        color: #0f9f78;
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
     }
 
     .file-chip.is-off {
-        background: rgba(236, 243, 250, 0.9);
-        color: var(--fc-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
     }
 
     .file-nav-link {
@@ -697,6 +701,127 @@
     .file-task-actions .btn {
         padding: 0.18rem 0.46rem !important;
     }
+
+    /* Match Telegram config center: compact stats, muted primary color. */
+    .file-config-page {
+        --fc-accent: #4d6d88;
+        --fc-accent-soft: #66839b;
+    }
+
+    .file-topbar-copy h2[data-help-content] {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    .file-topbar-copy p,
+    .file-metric-note {
+        display: none;
+    }
+
+    .file-metrics-grid {
+        gap: 0.7rem;
+    }
+
+    .file-metric-card {
+        min-height: 5.1rem;
+        display: flex;
+        align-items: center;
+        gap: 0.82rem;
+        padding: 0.82rem 0.95rem;
+        border-radius: 0.85rem;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(240, 247, 252, 0.78));
+    }
+
+    .file-metric-pie {
+        --metric-percent: 0%;
+        --metric-accent: #4d6d88;
+        position: relative;
+        width: 3.15rem;
+        height: 3.15rem;
+        flex: 0 0 3.15rem;
+        display: grid;
+        place-items: center;
+        border-radius: 999px;
+        background: conic-gradient(var(--metric-accent) var(--metric-percent), rgba(125, 160, 190, 0.18) 0);
+        box-shadow: inset 0 0 0 1px rgba(125, 160, 190, 0.14);
+    }
+
+    .file-metric-pie::after {
+        content: "";
+        position: absolute;
+        inset: 0.36rem;
+        border-radius: inherit;
+        background: rgba(248, 252, 255, 0.94);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    }
+
+    .file-metric-pie .file-metric-value {
+        position: relative;
+        z-index: 1;
+        font-size: 1.08rem;
+        letter-spacing: 0;
+    }
+
+    .file-metric-copy {
+        min-width: 0;
+    }
+
+    .file-metric-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        margin: 0;
+        color: #1d3650;
+        letter-spacing: 0;
+        text-transform: none;
+        font-size: 0.86rem;
+    }
+
+    .file-config-page .btn-primary {
+        background: linear-gradient(135deg, #587792, #3f607d) !important;
+        border-color: rgba(63, 96, 125, 0.72) !important;
+        color: #fff !important;
+        box-shadow: 0 12px 24px rgba(37, 78, 122, 0.14);
+    }
+
+    .file-config-page .btn-primary:hover,
+    .file-config-page .btn-primary:focus {
+        background: linear-gradient(135deg, #66839b, #4d6d88) !important;
+        border-color: rgba(77, 109, 136, 0.84) !important;
+    }
+
+    .file-config-page .btn-outline-primary {
+        color: #4d6d88 !important;
+        border-color: rgba(77, 109, 136, 0.36) !important;
+    }
+
+    .file-config-page .btn-outline-primary:hover,
+    .file-config-page .btn-outline-primary:focus {
+        background: rgba(77, 109, 136, 0.12) !important;
+        color: #1d3650 !important;
+    }
+
+    .file-config-page .bg-primary,
+    .file-config-page .badge.bg-primary {
+        background: linear-gradient(135deg, #66839b, #4d6d88) !important;
+        color: #fff !important;
+    }
+
+    .file-config-page .card-header.bg-primary {
+        background: linear-gradient(180deg, rgba(92, 122, 148, 0.92), rgba(68, 97, 123, 0.88)) !important;
+        color: #fff !important;
+    }
+
+    .file-config-page .text-primary,
+    .file-config-page .badge.bg-white.text-primary {
+        color: #3f607d !important;
+    }
+
+    .file-config-page .badge.bg-white.text-primary {
+        background: rgba(248, 252, 255, 0.9) !important;
+    }
 </style>
 {% endblock %}
 
@@ -717,6 +842,7 @@
         {% set stats.move_like_count = stats.move_like_count + 1 %}
     {% endif %}
 {% endfor %}
+{% set file_metric_max = [tasks | length, stats.second_transfer_count, stats.move_like_count, (download_risk_stats or {}).get('blocked_total', 0), 1] | max %}
 
 <div class="file-config-page">
     <div class="file-shell">
@@ -725,8 +851,7 @@
                 <div class="file-topbar-head">
                     <div class="file-topbar-copy">
                         <div class="file-kicker">文件同步</div>
-                        <h2><i class="bi bi-folder-fill me-2"></i>文件同步配置中心</h2>
-                        <p>把任务列表留在当前页直接查看，115 凭证与下载风控统一放到扩展配置里维护。</p>
+                        <h2 data-help-content="任务列表留在当前页查看；115 凭证与下载风控统一在扩展配置维护。"><i class="bi bi-folder-fill me-2"></i>文件同步配置中心</h2>
                     </div>
                 </div>
 
@@ -738,24 +863,36 @@
                 </div>
                 <div class="file-metrics-grid">
                     <div class="file-metric-card">
-                        <div class="file-metric-label">任务总数</div>
-                        <div class="file-metric-value">{{ tasks | length }}</div>
-                        <div class="file-metric-note">当前已经启用和维护中的目录同步任务数量。</div>
+                        <div class="file-metric-pie" style="--metric-percent: {{ ((tasks | length) / file_metric_max * 100) | round(1) }}%; --metric-accent: #4d6d88;">
+                            <div class="file-metric-value">{{ tasks | length }}</div>
+                        </div>
+                        <div class="file-metric-copy">
+                            <div class="file-metric-label" data-help-content="当前已经启用和维护中的目录同步任务数量。">任务总数</div>
+                        </div>
                     </div>
                     <div class="file-metric-card">
-                        <div class="file-metric-label">秒传任务</div>
-                        <div class="file-metric-value">{{ stats.second_transfer_count }}</div>
-                        <div class="file-metric-note">启用了秒传能力的任务数，适合快速确认上传链路状态。</div>
+                        <div class="file-metric-pie" style="--metric-percent: {{ (stats.second_transfer_count / file_metric_max * 100) | round(1) }}%; --metric-accent: #0d9488;">
+                            <div class="file-metric-value">{{ stats.second_transfer_count }}</div>
+                        </div>
+                        <div class="file-metric-copy">
+                            <div class="file-metric-label" data-help-content="启用了秒传能力的任务数，用于快速确认上传链路状态。">秒传任务</div>
+                        </div>
                     </div>
                     <div class="file-metric-card">
-                        <div class="file-metric-label">移动类任务</div>
-                        <div class="file-metric-value">{{ stats.move_like_count }}</div>
-                        <div class="file-metric-note">包含移动和复制后删源的任务，用于观察迁移策略分布。</div>
+                        <div class="file-metric-pie" style="--metric-percent: {{ (stats.move_like_count / file_metric_max * 100) | round(1) }}%; --metric-accent: #8a6f4d;">
+                            <div class="file-metric-value">{{ stats.move_like_count }}</div>
+                        </div>
+                        <div class="file-metric-copy">
+                            <div class="file-metric-label" data-help-content="包含移动和复制后删源的任务，用于观察迁移策略分布。">移动类任务</div>
+                        </div>
                     </div>
                     <div class="file-metric-card">
-                        <div class="file-metric-label">累计拦截</div>
-                        <div class="file-metric-value">{{ (download_risk_stats or {}).get('blocked_total', 0) }}</div>
-                        <div class="file-metric-note">下载风控最近累计拦截次数，方便快速感知异常压力。</div>
+                        <div class="file-metric-pie" style="--metric-percent: {{ ((download_risk_stats or {}).get('blocked_total', 0) / file_metric_max * 100) | round(1) }}%; --metric-accent: #9a5f6e;">
+                            <div class="file-metric-value">{{ (download_risk_stats or {}).get('blocked_total', 0) }}</div>
+                        </div>
+                        <div class="file-metric-copy">
+                            <div class="file-metric-label" data-help-content="下载风控最近累计拦截次数，方便快速感知异常压力。">累计拦截</div>
+                        </div>
                     </div>
                 </div>
             </div>

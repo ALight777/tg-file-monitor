@@ -76,7 +76,7 @@
     }
     
     .group-drag-handle:hover {
-        color: #0d6efd;
+        color: #4d6d88;
     }
     
     .accordion-button {
@@ -253,7 +253,7 @@
     }
 
     .channel-item {
-        padding: 0.8rem 0.95rem !important;
+        padding: 0.58rem 0.85rem !important;
         background: rgba(255, 255, 255, 0.82) !important;
         border-bottom: 1px solid rgba(125, 160, 190, 0.14) !important;
     }
@@ -264,26 +264,38 @@
 
     .channel-item-head {
         display: flex;
-        align-items: flex-start;
+        align-items: center;
         justify-content: space-between;
         gap: 0.75rem;
+    }
+
+    .channel-item-content {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.32rem 0.45rem;
+        min-width: 0;
     }
 
     .channel-item-title {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 0.35rem;
+        gap: 0.32rem;
         min-width: 0;
+        flex: 0 1 auto;
     }
 
     .channel-item-name {
         font-size: 0.96rem;
         font-weight: 800;
         color: #17314c;
-        line-height: 1.25;
+        line-height: 1.2;
         min-width: 0;
-        word-break: break-word;
+        max-width: min(32vw, 28rem);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     .channel-item-id {
@@ -299,32 +311,41 @@
     }
 
     .channel-item-path {
-        margin-top: 0.45rem;
-        font-size: 0.8rem;
+        margin-top: 0;
+        font-size: 0.76rem;
         color: #5f7892;
         display: flex;
         align-items: center;
         gap: 0.3rem;
-        flex-wrap: wrap;
+        flex: 0 1 min(30vw, 24rem);
+        min-width: 8rem;
+        max-width: min(30vw, 24rem);
     }
 
     .channel-item-path code {
+        display: inline-block;
+        max-width: 100%;
         font-size: 0.68rem !important;
         padding: 0.05rem 0.25rem !important;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     .channel-item-meta {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.36rem;
-        margin-top: 0.55rem;
+        gap: 0.3rem;
+        margin-top: 0;
+        flex: 1 1 16rem;
+        min-width: 8rem;
     }
 
     .channel-item-chip {
         display: inline-flex;
         align-items: center;
         gap: 0.24rem;
-        padding: 0.18rem 0.5rem;
+        padding: 0.16rem 0.46rem;
         border-radius: 999px;
         background: rgba(244, 248, 253, 0.96);
         border: 1px solid rgba(125, 160, 190, 0.14);
@@ -361,13 +382,13 @@
         padding: 0;
         border: 0;
         background: transparent;
-        color: #2563eb;
+        color: #4d6d88;
         font-size: 0.7rem;
         font-weight: 700;
     }
 
     .channel-item-fetch:hover {
-        color: #1d4ed8;
+        color: #335774;
     }
 
     @keyframes rotate {
@@ -406,9 +427,9 @@
 
     .settings-topbar {
         background:
-            radial-gradient(circle at top right, rgba(0, 234, 255, 0.14), transparent 28%),
-            linear-gradient(135deg, rgba(10, 19, 35, 0.94), rgba(7, 14, 28, 0.88));
-        border: 1px solid var(--tg-border);
+            radial-gradient(circle at top right, rgba(37, 99, 235, 0.08), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
+        border: 1px solid rgba(255, 255, 255, 0.5);
     }
 
     .settings-topbar-head {
@@ -465,19 +486,55 @@
 
     .settings-metrics-grid {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 0.8rem;
-        margin-top: 1rem;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.55rem;
+        margin-top: 0.65rem;
     }
 
     .settings-metric-card {
-        padding: 1rem 1.05rem;
-        border-radius: 1rem;
+        display: flex;
+        align-items: center;
+        gap: 0.72rem;
+        min-width: 0;
+        padding: 0.62rem 0.72rem;
+        border-radius: 0.85rem;
         border: 1px solid rgba(125, 160, 190, 0.16);
         background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(241, 247, 252, 0.84));
         box-shadow:
-            0 14px 28px rgba(37, 78, 122, 0.08),
+            0 10px 20px rgba(37, 78, 122, 0.06),
             inset 0 1px 0 rgba(255, 255, 255, 0.68);
+    }
+
+    .settings-metric-card .min-w-0 {
+        min-width: 0;
+    }
+
+    .settings-metric-pie {
+        --metric-value: 0;
+        --metric-max: 10;
+        --metric-accent: #496b86;
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 3.35rem;
+        height: 3.35rem;
+        flex: 0 0 3.35rem;
+        border-radius: 50%;
+        background:
+            radial-gradient(circle at center, rgba(255, 255, 255, 0.96) 0 54%, transparent 55%),
+            conic-gradient(var(--metric-accent) var(--metric-percent), rgba(125, 160, 190, 0.18) 0);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.7),
+            0 8px 16px rgba(37, 78, 122, 0.08);
+    }
+
+    .settings-metric-pie::after {
+        content: "";
+        position: absolute;
+        inset: 0.42rem;
+        border-radius: 50%;
+        border: 1px solid rgba(125, 160, 190, 0.12);
+        pointer-events: none;
     }
 
     .settings-metric-label {
@@ -486,19 +543,56 @@
         letter-spacing: 0.08em;
         text-transform: uppercase;
         color: #69829a;
-        margin-bottom: 0.35rem;
+        margin-bottom: 0.12rem;
     }
 
     .settings-metric-value {
-        font-size: 1.55rem;
+        position: relative;
+        z-index: 1;
+        font-size: 1.12rem;
         line-height: 1;
         font-weight: 800;
         color: #17314c;
         letter-spacing: -0.03em;
     }
 
+    .tg-compact .btn-primary {
+        background: linear-gradient(135deg, #587792, #3f607d) !important;
+        border-color: rgba(255, 255, 255, 0.28) !important;
+        color: #fff !important;
+        box-shadow: 0 10px 22px rgba(38, 65, 88, 0.18) !important;
+    }
+
+    .tg-compact .btn-primary:hover,
+    .tg-compact .btn-primary:focus {
+        background: linear-gradient(135deg, #4b6a84, #335774) !important;
+        box-shadow: 0 12px 24px rgba(38, 65, 88, 0.22) !important;
+    }
+
+    .tg-compact .bg-primary,
+    .tg-compact .badge.bg-primary {
+        background: linear-gradient(135deg, #66839b, #4d6d88) !important;
+        color: #f8fbff !important;
+        border-color: rgba(255, 255, 255, 0.24) !important;
+    }
+
+    .tg-compact .card-header.bg-primary {
+        background: linear-gradient(180deg, rgba(92, 122, 148, 0.88), rgba(68, 97, 123, 0.86)) !important;
+        border-color: rgba(255, 255, 255, 0.24) !important;
+        color: #f8fbff !important;
+    }
+
+    .tg-compact .text-primary {
+        color: #4d6d88 !important;
+    }
+
+    .tg-compact .badge.bg-white.text-primary {
+        color: #3f607d !important;
+        background: rgba(248, 252, 255, 0.88) !important;
+    }
+
     .settings-metric-note {
-        margin-top: 0.38rem;
+        margin-top: 0.18rem;
         font-size: 0.8rem;
         line-height: 1.45;
         color: #617a93;
@@ -535,10 +629,11 @@
         gap: 0.3rem;
         padding: 0.2rem 0.5rem;
         border-radius: 999px;
-        background: rgba(12, 24, 44, 0.86);
-        color: var(--tg-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
         font-size: 0.72rem;
-        font-weight: 600;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .settings-chip::before {
@@ -547,18 +642,19 @@
         height: 0.42rem;
         border-radius: 999px;
         background: currentColor;
-        opacity: 0.32;
+        opacity: 0.72;
         flex-shrink: 0;
     }
 
     .settings-chip.is-on {
-        background: rgba(0, 255, 198, 0.12);
-        color: var(--tg-accent-soft);
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
     }
 
     .settings-chip.is-off {
-        background: rgba(9, 18, 34, 0.82);
-        color: var(--tg-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
     }
 
     .settings-nav-card {
@@ -800,8 +896,9 @@
 
     .settings-summary-pill,
     .settings-chip {
-        background: rgba(255, 255, 255, 0.74);
-        color: var(--tg-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .settings-summary-pill strong {
@@ -814,13 +911,14 @@
     }
 
     .settings-chip.is-on {
-        background: rgba(16, 185, 129, 0.14);
-        color: #0f9f78;
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
     }
 
     .settings-chip.is-off {
-        background: rgba(236, 243, 250, 0.9);
-        color: var(--tg-muted);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
     }
 
     .settings-nav-link {
@@ -958,7 +1056,7 @@
         margin-left: auto;
         color: var(--tg-muted);
         font-size: 0.7rem;
-        font-family: var(--console-mono);
+        font-family: inherit;
         letter-spacing: 0.06em;
         text-transform: uppercase;
     }
@@ -1025,6 +1123,10 @@
         .settings-metrics-grid {
             grid-template-columns: 1fr;
         }
+
+        .settings-metric-card {
+            min-height: 4.45rem;
+        }
     }
 
     /* Expansion pass */
@@ -1089,31 +1191,61 @@
     }
 
     .channel-item {
-        padding: 1rem 1.15rem !important;
+        padding: 0.62rem 0.9rem !important;
     }
 
     .channel-item-name {
-        font-size: 1.04rem;
+        font-size: 0.98rem;
     }
 
     .channel-item-id {
-        padding: 0.2rem 0.5rem;
-        font-size: 0.74rem;
+        padding: 0.16rem 0.45rem;
+        font-size: 0.72rem;
     }
 
     .channel-item-path {
-        margin-top: 0.55rem;
-        font-size: 0.86rem;
+        margin-top: 0;
+        font-size: 0.78rem;
     }
 
     .channel-item-meta {
-        gap: 0.45rem;
-        margin-top: 0.7rem;
+        gap: 0.32rem;
+        margin-top: 0;
     }
 
     .channel-item-chip {
-        padding: 0.22rem 0.58rem;
-        font-size: 0.78rem;
+        padding: 0.17rem 0.5rem;
+        font-size: 0.74rem;
+    }
+
+    @media (max-width: 1199.98px) {
+        .channel-item-name {
+            max-width: min(48vw, 24rem);
+        }
+
+        .channel-item-path {
+            max-width: min(44vw, 22rem);
+            flex-basis: min(44vw, 22rem);
+        }
+    }
+
+    @media (max-width: 767.98px) {
+        .channel-item-head {
+            align-items: flex-start;
+        }
+
+        .channel-item-name,
+        .channel-item-path {
+            max-width: 100%;
+        }
+
+        .channel-item-path {
+            flex-basis: 100%;
+        }
+
+        .channel-item-meta {
+            flex-basis: 100%;
+        }
     }
 
     .channel-item-actions .btn {
@@ -1160,28 +1292,37 @@
                     <div class="settings-topbar-copy">
                         <div class="settings-kicker">集中管理</div>
                         <h3><i class="bi bi-gear-fill me-2"></i>Telegram 配置中心</h3>
-                        <p>把频道任务留在当前页直接管理，扩展服务、Bot、代理和网盘风控统一放到扩展配置里维护。</p>
                     </div>
                 </div>
                 <div class="settings-summary-strip">
                     <span class="settings-chip {% if hdhive_enabled %}is-on{% else %}is-off{% endif %}">HDHive</span>
                     <span class="settings-chip {% if bot_token_ready %}is-on{% else %}is-off{% endif %}">Bot Token</span>
                 </div>
+                {% set tg_metric_max = [config.restricted_channels | length, summary.group_count, summary.forwarding_count, 1] | max %}
                 <div class="settings-metrics-grid">
                     <div class="settings-metric-card">
-                        <div class="settings-metric-label">频道总数</div>
-                        <div class="settings-metric-value">{{ config.restricted_channels | length }}</div>
-                        <div class="settings-metric-note">当前已经接入监控和转发流程的频道数量。</div>
+                        <div class="settings-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #496b86;">
+                            <div class="settings-metric-value">{{ config.restricted_channels | length }}</div>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="settings-metric-label" data-help-content="当前已经接入监控和转发流程的频道数量。">频道总数</div>
+                        </div>
                     </div>
                     <div class="settings-metric-card">
-                        <div class="settings-metric-label">分组数量</div>
-                        <div class="settings-metric-value">{{ summary.group_count }}</div>
-                        <div class="settings-metric-note">按你现在的顺序整理出的有效频道分组。</div>
+                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.group_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #0d9488;">
+                            <div class="settings-metric-value">{{ summary.group_count }}</div>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="settings-metric-label" data-help-content="按你现在的顺序整理出的有效频道分组。">分组数量</div>
+                        </div>
                     </div>
                     <div class="settings-metric-card">
-                        <div class="settings-metric-label">转发任务</div>
-                        <div class="settings-metric-value">{{ summary.forwarding_count }}</div>
-                        <div class="settings-metric-note">开启消息转发或全类型转发的频道任务数。</div>
+                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.forwarding_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #ea580c;">
+                            <div class="settings-metric-value">{{ summary.forwarding_count }}</div>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="settings-metric-label" data-help-content="开启消息转发或全类型转发的频道任务数。">转发任务</div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1274,10 +1415,10 @@
                                     </div>
                                     <div class="flex-grow-1 channel-item-main">
                                         <div class="channel-item-head">
-                                            <div class="flex-grow-1">
+                                            <div class="flex-grow-1 channel-item-content">
                                                 <div class="channel-item-title">
                                                     {% if entry.channel_name %}
-                                                    <span class="channel-item-name">{{ entry.channel_name }}</span>
+                                                    <span class="channel-item-name" title="{{ entry.channel_name }}">{{ entry.channel_name }}</span>
                                                     {% else %}
                                                     <button type="button" class="channel-item-fetch"
                                                         onclick="fetchTitle('{{ entry.channel_id }}', this)">
@@ -1289,7 +1430,7 @@
                                                 {% set entry_types = entry.monitor_types or [] %}
                                                 <div class="channel-item-path">
                                                     <i class="bi bi-folder2-open"></i>
-                                                    <code>{{ entry.download_directory or '未设置下载目录' }}</code>
+                                                    <code title="{{ entry.download_directory or '未设置下载目录' }}">{{ entry.download_directory or '未设置下载目录' }}</code>
                                                 </div>
                                                 <div class="channel-item-meta">
                                                     <span class="channel-item-chip">

@@ -54,20 +54,22 @@
         gap: 0.32rem;
         padding: 0.24rem 0.6rem;
         border-radius: 999px;
-        background: rgba(148, 163, 184, 0.14);
-        color: #475569;
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
         font-size: 0.74rem;
-        font-weight: 700;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .proxy-chip.is-on {
-        background: rgba(16, 185, 129, 0.14);
+        background: rgba(209, 250, 229, 0.94);
         color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
     }
 
     .proxy-chip.is-off {
-        background: rgba(148, 163, 184, 0.16);
-        color: #64748b;
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
     }
 
     .proxy-grid {
@@ -145,6 +147,54 @@
         line-height: 1.5;
     }
 
+    /* Match Telegram config center: compact copy and softer headers. */
+    .proxy-hero {
+        background:
+            radial-gradient(circle at top right, rgba(84, 208, 255, 0.12), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.84), rgba(236, 244, 252, 0.88));
+        border-color: rgba(125, 160, 190, 0.18);
+        box-shadow: 0 18px 36px rgba(37, 78, 122, 0.08);
+    }
+
+    .proxy-kicker {
+        color: #4d6d88;
+    }
+
+    .proxy-title[data-help-content] {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    .proxy-desc,
+    .proxy-note {
+        display: none;
+    }
+
+    .proxy-card {
+        border-color: rgba(125, 160, 190, 0.18);
+        background: rgba(255, 255, 255, 0.62);
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+    }
+
+    .proxy-card-header.telegram,
+    .proxy-card-header.service,
+    .proxy-card-header.downloader {
+        background: linear-gradient(180deg, rgba(92, 122, 148, 0.92), rgba(68, 97, 123, 0.88));
+    }
+
+    .proxy-page .btn-outline-primary {
+        color: #4d6d88 !important;
+        border-color: rgba(77, 109, 136, 0.36) !important;
+    }
+
+    .proxy-page .btn-outline-primary:hover,
+    .proxy-page .btn-outline-primary:focus {
+        background: rgba(77, 109, 136, 0.12) !important;
+        color: #1d3650 !important;
+    }
+
     @media (max-width: 1199.98px) {
         .proxy-grid {
             grid-template-columns: 1fr;
@@ -168,8 +218,7 @@
             <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 align-items-start">
                 <div>
                     <div class="proxy-kicker">独立入口</div>
-                    <h3 class="proxy-title"><i class="bi bi-diagram-3 me-2"></i>代理设置</h3>
-                    <div class="proxy-desc">把 Telegram、HDHive/TMDB、下载器三类代理拆开配置，避免国内可直连的链路被一刀切走代理。</div>
+                    <h3 class="proxy-title" data-help-content="Telegram、HDHive/TMDB、下载器三类代理分开配置；115 保持直连，避免可直连链路被统一走代理。"><i class="bi bi-diagram-3 me-2"></i>代理设置</h3>
                     <div class="proxy-chip-row">
                         <span class="proxy-chip {% if telegram_proxy_ready %}is-on{% else %}is-off{% endif %}">Telegram {% if telegram_proxy_ready %}已配{% else %}直连{% endif %}</span>
                         <span class="proxy-chip {% if service_proxy_ready %}is-on{% else %}is-off{% endif %}">HDHive / TMDB {% if service_proxy_ready %}已配{% else %}直连{% endif %}</span>

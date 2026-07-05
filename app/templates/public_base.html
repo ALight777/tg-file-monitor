@@ -12,6 +12,7 @@
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
     <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css') }}" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='compact-help.css') }}">
     <style>
         :root {
             --bs-body-font-size: 0.875rem;
@@ -276,6 +277,7 @@
     </main>
 
     <script src="{{ url_for('static', filename='vendor/bootstrap/js/bootstrap.bundle.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='compact-help.js') }}"></script>
     <script>
         setTimeout(() => {
             const alerts = document.querySelectorAll('.alert.alert-dismissible');

@@ -54,15 +54,17 @@
         gap: 0.32rem;
         padding: 0.25rem 0.6rem;
         border-radius: 999px;
-        background: rgba(148, 163, 184, 0.14);
-        color: #475569;
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
         font-size: 0.74rem;
-        font-weight: 700;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .log-chip.is-on {
-        background: rgba(16, 185, 129, 0.14);
+        background: rgba(209, 250, 229, 0.94);
         color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
     }
 
     .log-side-card {
@@ -152,49 +154,40 @@
         </div>
     </div>
 
-    <div class="row g-3">
-        <div class="col-xl-3">
-            <div class="card shadow-sm log-side-card">
-                <div class="card-body p-3">
-                    <div class="log-side-title">刷新与操作</div>
-                    <div class="form-check form-switch mb-3">
+    <div class="card shadow-sm log-viewer-card">
+        <div class="card-header">
+            <div class="log-viewer-title"><i class="bi bi-terminal me-2"></i>实时日志输出</div>
+            <div class="log-meta-row mt-1">
+                <span>来源: 文件同步进程</span>
+                <span>默认定位顶部</span>
+                <span>支持增量刷新</span>
+            </div>
+            <div class="log-inline-toolbar">
+                <div class="log-inline-toolbar-main">
+                    <div class="form-check form-switch">
                         <input class="form-check-input" type="checkbox" id="autoRefreshToggle" {% if auto_refresh %}checked{% endif %}>
                         <label class="form-check-label small" for="autoRefreshToggle">
-                            <i class="bi bi-arrow-clockwise me-1"></i>实时刷新 (<span id="refreshCountdown">{{ refresh_interval }}</span>s)
+                            <i class="bi bi-arrow-clockwise"></i>实时刷新 <span id="refreshCountdown">{{ refresh_interval }}</span>s
                         </label>
                     </div>
-
-                    <div class="log-action-stack">
-                        <button type="button" class="btn btn-outline-secondary btn-sm" id="manualRefreshBtn">
-                            <i class="bi bi-arrow-repeat me-1"></i>手动刷新
+                </div>
+                <div class="log-inline-toolbar-actions">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="manualRefreshBtn">
+                        <i class="bi bi-arrow-repeat me-1"></i>刷新
+                    </button>
+                    <a href="{{ url_for('download_file_monitor_log') }}" class="btn btn-primary btn-sm">
+                        <i class="bi bi-download me-1"></i>下载
+                    </a>
+                    <form action="{{ url_for('clear_file_monitor_log') }}" method="post">
+                        <button type="submit" class="btn btn-warning btn-sm" onclick="return confirm('确认清除文件同步日志吗？');">
+                            <i class="bi bi-eraser me-1"></i>清空
                         </button>
-                        <a href="{{ url_for('download_file_monitor_log') }}" class="btn btn-primary btn-sm">
-                            <i class="bi bi-download me-1"></i>下载日志
-                        </a>
-                        <form action="{{ url_for('clear_file_monitor_log') }}" method="post">
-                            <button type="submit" class="btn btn-warning btn-sm w-100" onclick="return confirm('确认清除文件同步日志吗？');">
-                                <i class="bi bi-eraser me-1"></i>清除日志
-                            </button>
-                        </form>
-                    </div>
+                    </form>
                 </div>
             </div>
         </div>
-
-        <div class="col-xl-9">
-            <div class="card shadow-sm log-viewer-card">
-                <div class="card-header">
-                    <div class="log-viewer-title"><i class="bi bi-terminal me-2"></i>实时日志输出</div>
-                    <div class="log-meta-row mt-1">
-                        <span>来源: 文件同步进程</span>
-                        <span>默认定位顶部</span>
-                        <span>支持增量刷新</span>
-                    </div>
-                </div>
-                <div class="log-console" id="logContainer">
-                    <pre id="logContent">{{ log_output|safe }}</pre>
-                </div>
-            </div>
+        <div class="log-console" id="logContainer">
+            <pre id="logContent">{{ log_output|safe }}</pre>
         </div>
     </div>
 </div>

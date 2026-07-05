@@ -1,0 +1,117 @@
+.compact-help-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.35rem;
+    height: 1.35rem;
+    min-width: 1.35rem;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid rgba(37, 99, 235, 0.24);
+    background: rgba(255, 255, 255, 0.58);
+    color: #2563eb;
+    font-size: 0.74rem;
+    font-weight: 800;
+    line-height: 1;
+    vertical-align: middle;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    cursor: help;
+}
+
+.compact-help-trigger:hover,
+.compact-help-trigger:focus {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+    outline: none;
+}
+
+.compact-help-trigger i {
+    font-size: 0.78rem;
+    line-height: 1;
+}
+
+.compact-help-inline {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 0.38rem;
+    vertical-align: middle;
+}
+
+.compact-help-slot {
+    display: inline-flex;
+    align-items: center;
+    margin-top: 0.2rem;
+}
+
+.compact-help-label {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.12rem;
+}
+
+.compact-help-popover {
+    max-width: min(340px, calc(100vw - 2rem));
+    border: 1px solid rgba(15, 23, 42, 0.14);
+    border-radius: 0.75rem;
+    box-shadow: 0 18px 42px rgba(15, 23, 42, 0.18);
+}
+
+.compact-help-popover .popover-header {
+    padding: 0.5rem 0.72rem;
+    background: rgba(241, 247, 252, 0.98);
+    color: #17314c;
+    font-size: 0.76rem;
+    font-weight: 800;
+    border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+
+.compact-help-popover .popover-body {
+    padding: 0.64rem 0.72rem;
+    color: #243b53;
+    font-size: 0.78rem;
+    line-height: 1.55;
+    white-space: pre-line;
+}
+
+.auth-topbar-desc:empty {
+    display: none;
+}
+
+.main-content {
+    padding-top: 1.45rem;
+    padding-bottom: 1.65rem;
+}
+
+.card {
+    margin-bottom: 0.95rem;
+    border-radius: 1rem;
+}
+
+.card-header {
+    padding: 0.62rem 1rem;
+}
+
+.card-body {
+    padding: 1rem 1.15rem !important;
+}
+
+.row {
+    --bs-gutter-y: 0.85rem;
+}
+
+.form-label {
+    margin-bottom: 0.22rem;
+}
+
+.form-text {
+    margin-top: 0.16rem;
+    margin-bottom: 0;
+}
+
+@media (max-width: 991.98px) {
+    .main-content {
+        padding-top: 4.55rem;
+    }
+}

@@ -54,10 +54,11 @@
         gap: 0.3rem;
         padding: 0.2rem 0.5rem;
         border-radius: 999px;
-        background: rgba(236, 243, 250, 0.9);
-        color: #617a93;
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
         font-size: 0.72rem;
-        font-weight: 700;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
     }
 
     .tg-config-chip::before {
@@ -66,46 +67,84 @@
         height: 0.42rem;
         border-radius: 999px;
         background: currentColor;
-        opacity: 0.32;
+        opacity: 0.72;
         flex-shrink: 0;
     }
 
     .tg-config-chip.is-on {
-        background: rgba(16, 185, 129, 0.14);
-        color: #0f9f78;
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
     }
 
     .tg-config-metrics {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 0.8rem;
-        margin-top: 1rem;
+        gap: 0.55rem;
+        margin-top: 0.65rem;
     }
 
     .tg-config-metric {
-        padding: 1rem 1.05rem;
+        display: flex;
+        align-items: center;
+        gap: 0.72rem;
+        min-width: 0;
+        padding: 0.62rem 0.72rem;
         border: 1px solid rgba(125, 160, 190, 0.16);
-        border-radius: 0.8rem;
+        border-radius: 0.85rem;
         background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(241, 247, 252, 0.84));
-        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+        box-shadow: 0 10px 20px rgba(37, 78, 122, 0.06);
+    }
+
+    .tg-config-metric .min-w-0 {
+        min-width: 0;
+    }
+
+    .tg-config-metric-pie {
+        --metric-percent: 0%;
+        --metric-accent: #496b86;
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 3.35rem;
+        height: 3.35rem;
+        flex: 0 0 3.35rem;
+        border-radius: 50%;
+        background:
+            radial-gradient(circle at center, rgba(255, 255, 255, 0.96) 0 54%, transparent 55%),
+            conic-gradient(var(--metric-accent) var(--metric-percent), rgba(125, 160, 190, 0.18) 0);
+        box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.7),
+            0 8px 16px rgba(37, 78, 122, 0.08);
+    }
+
+    .tg-config-metric-pie::after {
+        content: "";
+        position: absolute;
+        inset: 0.42rem;
+        border-radius: 50%;
+        border: 1px solid rgba(125, 160, 190, 0.12);
+        pointer-events: none;
     }
 
     .tg-config-metric-label {
-        margin-bottom: 0.35rem;
+        margin-bottom: 0.12rem;
         color: #69829a;
         font-size: 0.72rem;
         font-weight: 800;
     }
 
     .tg-config-metric-value {
+        position: relative;
+        z-index: 1;
         color: #17314c;
-        font-size: 1.55rem;
+        font-size: 1.12rem;
         line-height: 1;
         font-weight: 800;
     }
 
     .tg-config-metric-note {
-        margin-top: 0.38rem;
+        margin-top: 0.18rem;
         color: #617a93;
         font-size: 0.8rem;
         line-height: 1.45;
@@ -123,6 +162,19 @@
         border-radius: 0.8rem;
         font-weight: 800;
         box-shadow: 0 12px 22px rgba(37, 78, 122, 0.12);
+    }
+
+    .tg-rules-page .btn-primary {
+        background: linear-gradient(135deg, #587792, #3f607d) !important;
+        border-color: rgba(255, 255, 255, 0.28) !important;
+        color: #fff !important;
+        box-shadow: 0 10px 22px rgba(38, 65, 88, 0.18) !important;
+    }
+
+    .tg-rules-page .btn-primary:hover,
+    .tg-rules-page .btn-primary:focus {
+        background: linear-gradient(135deg, #4b6a84, #335774) !important;
+        box-shadow: 0 12px 24px rgba(38, 65, 88, 0.22) !important;
     }
 
     .tg-rules-head {
@@ -261,6 +313,10 @@
         .tg-config-metrics {
             grid-template-columns: 1fr;
         }
+
+        .tg-config-metric {
+            min-height: 4.45rem;
+        }
     }
 </style>
 {% endblock %}
@@ -287,26 +343,35 @@
         <div class="p-3">
             <div class="tg-config-kicker">集中管理</div>
             <h3 class="tg-config-title"><i class="bi bi-gear-fill me-2"></i>Telegram 配置中心</h3>
-            <p class="tg-config-desc">把频道任务、规则和日志拆成独立入口，但保留同一组 Telegram 管理导航。</p>
             <div class="tg-config-chip-row">
                 <span class="tg-config-chip {% if hdhive_enabled %}is-on{% endif %}">HDHive</span>
                 <span class="tg-config-chip {% if bot_token_ready %}is-on{% endif %}">Bot Token</span>
             </div>
+            {% set tg_metric_max = [config.restricted_channels | length, summary.group_count, summary.forwarding_count, 1] | max %}
             <div class="tg-config-metrics">
                 <div class="tg-config-metric">
-                    <div class="tg-config-metric-label">频道总数</div>
-                    <div class="tg-config-metric-value">{{ config.restricted_channels | length }}</div>
-                    <div class="tg-config-metric-note">当前已经接入监控和转发流程的频道数量。</div>
+                    <div class="tg-config-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #496b86;">
+                        <div class="tg-config-metric-value">{{ config.restricted_channels | length }}</div>
+                    </div>
+                    <div class="min-w-0">
+                        <div class="tg-config-metric-label" data-help-content="当前已经接入监控和转发流程的频道数量。">频道总数</div>
+                    </div>
                 </div>
                 <div class="tg-config-metric">
-                    <div class="tg-config-metric-label">分组数量</div>
-                    <div class="tg-config-metric-value">{{ summary.group_count }}</div>
-                    <div class="tg-config-metric-note">按你现在的顺序整理出的有效频道分组。</div>
+                    <div class="tg-config-metric-pie" style="--metric-percent: {{ (summary.group_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #0d9488;">
+                        <div class="tg-config-metric-value">{{ summary.group_count }}</div>
+                    </div>
+                    <div class="min-w-0">
+                        <div class="tg-config-metric-label" data-help-content="按你现在的顺序整理出的有效频道分组。">分组数量</div>
+                    </div>
                 </div>
                 <div class="tg-config-metric">
-                    <div class="tg-config-metric-label">转发任务</div>
-                    <div class="tg-config-metric-value">{{ summary.forwarding_count }}</div>
-                    <div class="tg-config-metric-note">开启消息转发或全类型转发的频道任务数。</div>
+                    <div class="tg-config-metric-pie" style="--metric-percent: {{ (summary.forwarding_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #ea580c;">
+                        <div class="tg-config-metric-value">{{ summary.forwarding_count }}</div>
+                    </div>
+                    <div class="min-w-0">
+                        <div class="tg-config-metric-label" data-help-content="开启消息转发或全类型转发的频道任务数。">转发任务</div>
+                    </div>
                 </div>
             </div>
         </div>

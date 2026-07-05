@@ -3,14 +3,16 @@
 {% block title %}验证 Telegram 登录{% endblock %}
 {% block auth_kicker %}Telegram Verify{% endblock %}
 {% block auth_heading %}验证 Telegram 登录{% endblock %}
-{% block auth_desc %}输入验证码完成登录；如果你的账号启用了两步验证，请同时输入密码。{% endblock %}
+{% block auth_desc %}输入验证码。{% endblock %}
 
 {% block content %}
 <div class="row justify-content-center g-3">
-    <div class="col-lg-7">
+    <div class="col-md-8 col-lg-5">
         <div class="card shadow-sm">
             <div class="card-header bg-light">
-                <div class="auth-card-title"><i class="bi bi-shield-lock me-2"></i>输入验证码</div>
+                <div class="auth-card-title" data-help-content="验证码错误时可以重新输入，不一定需要重新发码。
+如果提示过期，返回登录页重新发送验证码。
+验证成功后会自动跳回后台主页。"><i class="bi bi-shield-lock me-2"></i>输入验证码</div>
             </div>
             <div class="card-body p-4">
                 <div class="auth-chip-row mb-3">
@@ -35,34 +37,6 @@
 
                     <button type="submit" class="btn btn-primary w-100">完成验证</button>
                 </form>
-            </div>
-        </div>
-    </div>
-
-    <div class="col-lg-5">
-        <div class="card shadow-sm">
-            <div class="card-header bg-light">
-                <div class="auth-card-title"><i class="bi bi-info-circle me-2"></i>提示</div>
-            </div>
-            <div class="card-body p-4">
-                <div class="auth-side-title">验证须知</div>
-                <div class="auth-side-list">
-                    <div class="auth-side-item">
-                        <span class="auth-side-label">当前阶段</span>
-                        <span class="auth-side-value">{% if show_password_input %}两步验证{% else %}验证码验证{% endif %}</span>
-                    </div>
-                    <div class="auth-side-item">
-                        <span class="auth-side-label">验证码时效</span>
-                        <span class="auth-side-value">短时间内有效</span>
-                    </div>
-                </div>
-
-                <div class="auth-note-card">
-                    <strong>常见情况</strong>
-                    <small>验证码错误时可以重新输入，不一定需要重新发码。</small>
-                    <small>如果提示过期，返回登录页重新发送验证码即可。</small>
-                    <small>验证成功后会自动跳回后台主页。</small>
-                </div>
             </div>
         </div>
     </div>

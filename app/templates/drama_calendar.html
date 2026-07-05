@@ -16,8 +16,8 @@
         --ink-700: #334155;
         --ink-500: #64748b;
         --accent-cyan: #67e8f9;
-        --accent-blue: #60a5fa;
-        --accent-emerald: #34d399;
+        --accent-blue: #2563eb;
+        --accent-emerald: #059669;
         --accent-violet: #a78bfa;
     }
 
@@ -34,12 +34,7 @@
         position: absolute;
         inset: -80px -40px 0;
         z-index: -2;
-        background:
-            radial-gradient(circle at 12% 20%, rgba(56, 189, 248, 0.25), transparent 35%),
-            radial-gradient(circle at 86% 12%, rgba(167, 139, 250, 0.24), transparent 30%),
-            radial-gradient(circle at 50% 85%, rgba(16, 185, 129, 0.18), transparent 40%),
-            linear-gradient(180deg, rgba(241, 245, 249, 0.92), rgba(226, 232, 240, 0.95));
-        filter: blur(0.2px);
+        background: transparent;
         pointer-events: none;
     }
 
@@ -48,21 +43,20 @@
         position: absolute;
         inset: -80px -40px 0;
         z-index: -1;
-        background: radial-gradient(circle at 20% 30%, rgba(255, 255, 255, 0.4), transparent 40%);
-        opacity: 0.6;
+        background: transparent;
         pointer-events: none;
     }
 
     .drama-hero {
         margin-bottom: 1.15rem;
-        padding: 0.95rem 1.05rem;
-        border-radius: 1rem;
+        padding: 1.25rem;
+        border-radius: 1.25rem;
+        border: 1px solid rgba(255, 255, 255, 0.5);
         background:
-            radial-gradient(circle at top right, rgba(245, 158, 11, 0.28), transparent 32%),
-            radial-gradient(circle at 10% 20%, rgba(16, 185, 129, 0.2), transparent 35%),
-            linear-gradient(135deg, rgba(79, 70, 229, 0.98), rgba(37, 99, 235, 0.92));
-        color: #fff;
-        box-shadow: 0 18px 38px rgba(79, 70, 229, 0.18);
+            radial-gradient(circle at top right, rgba(37, 99, 235, 0.08), transparent 32%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
+        color: var(--page-ink, #0f172a);
+        box-shadow: 0 16px 36px rgba(15, 23, 42, 0.05);
     }
 
     .drama-hero-shell {
@@ -83,13 +77,14 @@
         font-size: 1.18rem;
         font-weight: 800;
         letter-spacing: -0.02em;
+        color: var(--page-ink, #0f172a);
     }
 
     .drama-hero-desc {
         margin-top: 0.38rem;
         font-size: 0.82rem;
         line-height: 1.55;
-        color: #e0f2fe;
+        color: var(--page-muted, #475569);
     }
 
     .drama-hero-meta {
@@ -104,20 +99,21 @@
         align-items: center;
         gap: 0.35rem;
         max-width: 100%;
-        padding: 0.38rem 0.68rem;
+        padding: 0.22rem 0.68rem;
         border-radius: 999px;
-        background: rgba(255, 255, 255, 0.16);
-        border: 1px solid rgba(253, 230, 138, 0.3);
-        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-        font-size: 0.62rem;
-        color: rgba(255, 255, 255, 0.96);
+        background: rgba(255, 255, 255, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.45);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+        font-size: 0.72rem;
+        color: var(--page-ink, #0f172a);
     }
 
     .drama-hero-chip-label {
-        font-size: 0.56rem;
+        font-size: 0.65rem;
         text-transform: uppercase;
         letter-spacing: 0.08em;
-        color: #fde68a;
+        color: var(--page-muted, #475569);
+        font-weight: 600;
     }
 
     .drama-hero-chip-value {
@@ -125,8 +121,8 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 0.68rem;
-        font-weight: 800;
+        font-weight: 700;
+        color: var(--page-ink, #0f172a);
     }
 
     .drama-hero-submeta {
@@ -300,30 +296,33 @@
         font-weight: 800;
         letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: rgba(255, 255, 255, 0.72);
+        color: var(--page-ink, #0f172a);
     }
 
     .drama-status-pill {
         padding: 0.22rem 0.65rem;
         border-radius: 999px;
         font-size: 0.75rem;
-        font-weight: 700;
+        font-weight: 800;
         white-space: nowrap;
+        border: 1px solid rgba(100, 116, 139, 0.18);
     }
 
     .drama-status-pill.running {
-        background: rgba(250, 204, 21, 0.18);
-        color: #fde68a;
+        background: rgba(254, 243, 199, 0.94);
+        color: #92400e;
+        border-color: rgba(245, 158, 11, 0.3);
     }
 
     .drama-status-pill.enabled {
-        background: rgba(52, 211, 153, 0.16);
-        color: #bbf7d0;
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(16, 185, 129, 0.34);
     }
 
     .drama-status-pill.disabled {
-        background: rgba(148, 163, 184, 0.16);
-        color: #e2e8f0;
+        background: rgba(226, 232, 240, 0.92);
+        color: #334155;
     }
 
     .drama-status-grid {
@@ -334,7 +333,7 @@
 
     .drama-status-item-label {
         font-size: 0.72rem;
-        color: rgba(255, 255, 255, 0.58);
+        color: var(--page-muted, #475569);
         text-transform: uppercase;
         letter-spacing: 0.05em;
     }
@@ -344,7 +343,7 @@
         font-size: 0.9rem;
         font-weight: 700;
         line-height: 1.35;
-        color: #fff;
+        color: var(--page-ink, #0f172a);
         word-break: break-word;
     }
 
@@ -391,23 +390,28 @@
     }
 
     .status-success {
-        color: #34d399;
+        color: #047857;
+        font-weight: 800;
     }
 
     .status-error {
-        color: #f87171;
+        color: #be123c;
+        font-weight: 800;
     }
 
     .status-warning {
-        color: #f6c66a;
+        color: #92400e;
+        font-weight: 800;
     }
 
     .status-info {
-        color: #60a5fa;
+        color: #1d4ed8;
+        font-weight: 800;
     }
 
     .status-muted {
-        color: rgba(255, 255, 255, 0.78);
+        color: #475569;
+        font-weight: 750;
     }
 
     .drama-status-message {
@@ -467,7 +471,7 @@
         gap: 0.55rem;
         margin-top: 0.65rem;
         padding-top: 0.6rem;
-        border-top: 1px solid rgba(255, 255, 255, 0.12);
+        border-top: 1px solid rgba(15, 23, 42, 0.08);
     }
 
     .drama-status-summary-item {
@@ -478,28 +482,28 @@
         font-size: 0.68rem;
         text-transform: uppercase;
         letter-spacing: 0.06em;
-        color: rgba(255, 255, 255, 0.58);
+        color: var(--page-muted, #475569);
     }
 
     .drama-status-summary-value {
         margin-top: 0.16rem;
         font-size: 0.8rem;
         font-weight: 800;
-        color: #fff;
+        color: var(--page-ink, #0f172a);
         line-height: 1.35;
         word-break: break-word;
     }
 
     .drama-status-summary-value.accent-extract {
-        color: #67e8f9;
+        color: #0284c7;
     }
 
     .drama-status-summary-value.accent-removed {
-        color: #f7d08a;
+        color: #ea580c;
     }
 
     .drama-status-summary-value.accent-result {
-        color: #34d399;
+        color: #0f766e;
     }
 
     .source-grid {
@@ -547,7 +551,7 @@
     }
 
     .source-option input[type="checkbox"]:disabled + .source-card {
-        opacity: 0.5;
+        opacity: 0.82;
         cursor: not-allowed;
         box-shadow: none;
     }
@@ -1089,59 +1093,11 @@
 
     .drama-layout::before {
         inset: -100px -54px 0;
-        background:
-            radial-gradient(circle at 10% 14%, rgba(34, 211, 238, 0.23), transparent 34%),
-            radial-gradient(circle at 88% 10%, rgba(245, 158, 11, 0.2), transparent 29%),
-            radial-gradient(circle at 50% 85%, rgba(16, 185, 129, 0.16), transparent 41%),
-            linear-gradient(180deg, rgba(248, 252, 255, 0.95), rgba(235, 245, 250, 0.98));
-    }
-
-    .drama-hero {
-        position: relative;
-        overflow: hidden;
-        border: 1px solid rgba(125, 211, 252, 0.35);
-        background:
-            radial-gradient(circle at 85% 16%, rgba(251, 191, 36, 0.3), transparent 33%),
-            radial-gradient(circle at 11% 85%, rgba(45, 212, 191, 0.24), transparent 31%),
-            linear-gradient(128deg, rgba(8, 47, 73, 0.98), rgba(13, 116, 122, 0.94), rgba(12, 74, 110, 0.96));
-        box-shadow: 0 22px 46px rgba(8, 47, 73, 0.22);
-    }
-
-    .drama-hero::after {
-        content: "";
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        background-image: linear-gradient(120deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0));
-        mix-blend-mode: screen;
-    }
-
-    .drama-hero-chip {
-        border: 1px solid rgba(125, 211, 252, 0.34);
-        background: rgba(8, 47, 73, 0.28);
-    }
-
-    .drama-hero-chip-label {
-        color: #fcd34d;
-    }
-
-    .drama-hero-chip-value {
-        color: #fef3c7;
+        background: transparent;
     }
 
     .drama-hero-action-btn {
-        border: 1px solid rgba(255, 255, 255, 0.34);
-        box-shadow: 0 8px 20px rgba(8, 47, 73, 0.2);
-    }
-
-    .drama-hero-action-btn.btn-light {
-        background: linear-gradient(135deg, #fef3c7, #fde68a);
-        color: #78350f;
-        border-color: rgba(245, 158, 11, 0.42);
-    }
-
-    .drama-hero-action-btn.btn-outline-light {
-        background: rgba(15, 118, 110, 0.22);
+        border-radius: 999px !important;
     }
 
     .card,
@@ -1169,16 +1125,17 @@
     }
 
     .drama-status-card {
-        border: 1px solid rgba(125, 211, 252, 0.26);
-        background: linear-gradient(165deg, rgba(12, 74, 110, 0.7), rgba(8, 47, 73, 0.82));
+        border: 1px solid rgba(255, 255, 255, 0.45);
+        background: linear-gradient(165deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
     }
 
     .drama-status-summary-value.accent-removed {
-        color: #fcd34d;
+        color: #ea580c;
     }
 
     .drama-status-summary-value.accent-result {
-        color: #6ee7b7;
+        color: #0f766e;
     }
 
     .source-card {
@@ -1313,6 +1270,266 @@
         }
     }
 
+    /* Match Telegram config center: fewer inline descriptions and softer accents. */
+    .drama-layout {
+        --accent-cyan: #66839b;
+        --accent-blue: #4d6d88;
+        --accent-emerald: #0d9488;
+        --accent-violet: #8a6f4d;
+    }
+
+    .drama-hero {
+        border-radius: 0.95rem;
+        border-color: rgba(125, 160, 190, 0.18);
+        background:
+            radial-gradient(circle at top right, rgba(84, 208, 255, 0.12), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.84), rgba(236, 244, 252, 0.88));
+        box-shadow: 0 18px 36px rgba(37, 78, 122, 0.08);
+    }
+
+    .drama-hero-title[data-help-content] {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    .drama-hero-desc,
+    .drama-overview-note,
+    .drama-quick-nav-meta {
+        display: none;
+    }
+
+    .drama-hero-chip {
+        background: rgba(236, 243, 250, 0.86);
+        border-color: rgba(125, 160, 190, 0.18);
+    }
+
+    .drama-overview-grid {
+        gap: 0.7rem;
+    }
+
+    .drama-overview-card {
+        min-height: 5rem;
+        padding: 0.9rem 1rem;
+        border-radius: 0.85rem;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(240, 247, 252, 0.78));
+        border-color: rgba(125, 160, 190, 0.16);
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+    }
+
+    .drama-overview-card::after {
+        display: none;
+    }
+
+    .drama-overview-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        margin-bottom: 0.45rem;
+        color: #617a93;
+        letter-spacing: 0;
+        text-transform: none;
+    }
+
+    .drama-overview-value {
+        color: #1d3650;
+        font-size: 1.18rem;
+        letter-spacing: 0;
+    }
+
+    .drama-status-card,
+    .drama-quick-nav-card,
+    .drama-note-card,
+    .source-panel,
+    .source-card {
+        border-color: rgba(125, 160, 190, 0.2);
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.78), rgba(240, 247, 252, 0.66));
+    }
+
+    .drama-status-card {
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.88), rgba(240, 247, 252, 0.78));
+        box-shadow:
+            0 16px 32px rgba(37, 78, 122, 0.08),
+            inset 0 1px 0 rgba(255, 255, 255, 0.68);
+    }
+
+    .drama-status-title {
+        color: #17314c;
+        letter-spacing: 0;
+        text-transform: none;
+    }
+
+    .drama-status-pill {
+        border: 1px solid rgba(71, 85, 105, 0.14);
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
+        font-weight: 850;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.58);
+    }
+
+    .drama-status-pill.running {
+        background: rgba(254, 243, 199, 0.94);
+        border-color: rgba(146, 64, 14, 0.2);
+        color: #92400e;
+    }
+
+    .drama-status-pill.enabled {
+        background: rgba(209, 250, 229, 0.94);
+        border-color: rgba(4, 120, 87, 0.2);
+        color: #047857;
+    }
+
+    .drama-status-pill.disabled {
+        background: rgba(226, 232, 240, 0.92);
+        border-color: rgba(71, 85, 105, 0.16);
+        color: #334155;
+    }
+
+    .drama-status-item-label {
+        color: #506a84;
+        font-weight: 750;
+        letter-spacing: 0;
+        text-transform: none;
+    }
+
+    .drama-status-item-value {
+        color: #17314c;
+        font-weight: 850;
+        text-shadow: none;
+    }
+
+    .drama-status-card .status-success {
+        color: #047857;
+    }
+
+    .drama-status-card .status-error {
+        color: #be123c;
+    }
+
+    .drama-status-card .status-warning {
+        color: #92400e;
+    }
+
+    .drama-status-card .status-info {
+        color: #1d4ed8;
+    }
+
+    .drama-status-card .status-muted {
+        color: #475569;
+    }
+
+    .panel-toggle-heading,
+    .source-panel-title,
+    .drama-quick-nav-link i,
+    .drama-layout .text-primary {
+        color: #4d6d88 !important;
+    }
+
+    .drama-layout .btn-primary,
+    [data-drama-action="apply"],
+    [data-drama-action="preview"] {
+        background: linear-gradient(135deg, #587792, #3f607d) !important;
+        border-color: rgba(63, 96, 125, 0.72) !important;
+        color: #fff !important;
+        box-shadow: 0 12px 24px rgba(37, 78, 122, 0.14);
+    }
+
+    .drama-layout .btn-primary:hover,
+    .drama-layout .btn-primary:focus,
+    [data-drama-action="apply"]:hover,
+    [data-drama-action="preview"]:hover {
+        background: linear-gradient(135deg, #66839b, #4d6d88) !important;
+        border-color: rgba(77, 109, 136, 0.84) !important;
+    }
+
+    .drama-layout .btn-outline-primary {
+        color: #4d6d88 !important;
+        border-color: rgba(77, 109, 136, 0.36) !important;
+    }
+
+    .drama-layout .btn-outline-primary:hover,
+    .drama-layout .btn-outline-primary:focus {
+        background: rgba(77, 109, 136, 0.12) !important;
+        color: #1d3650 !important;
+    }
+
+    .drama-layout .bg-primary,
+    .drama-layout .badge.bg-primary {
+        background: linear-gradient(135deg, #66839b, #4d6d88) !important;
+        color: #fff !important;
+    }
+
+    .drama-layout .card-header.bg-primary {
+        background: linear-gradient(180deg, rgba(92, 122, 148, 0.92), rgba(68, 97, 123, 0.88)) !important;
+        color: #fff !important;
+    }
+
+    #dramaSectionModal .card-header.bg-primary {
+        background: linear-gradient(135deg, #587792, #3f607d) !important;
+        border-color: rgba(63, 96, 125, 0.72) !important;
+        color: #fff !important;
+    }
+
+    #dramaSectionModal .card-header.bg-primary,
+    #dramaSectionModal .card-header.bg-primary * {
+        color: #fff !important;
+        opacity: 1 !important;
+    }
+
+    #dramaSectionModal .source-panel {
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.94), rgba(240, 247, 252, 0.86));
+        border-color: rgba(125, 160, 190, 0.24);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.64);
+    }
+
+    #dramaSectionModal .source-panel-title,
+    #dramaSectionModal .panel-toggle-heading {
+        color: #17314c !important;
+        font-weight: 850;
+    }
+
+    #dramaSectionModal .panel-toggle-meta,
+    #dramaSectionModal .source-filter-block-meta,
+    #dramaSectionModal .form-text,
+    #dramaSectionModal small,
+    #dramaSectionModal .small {
+        color: #506a84 !important;
+        opacity: 1;
+    }
+
+    #dramaSectionModal .panel-toggle-icon,
+    #dramaSectionModal .source-filter-toggle-icon {
+        color: #4d6d88 !important;
+    }
+
+    #dramaSectionModal .form-control::placeholder,
+    #dramaSectionModal textarea.form-control::placeholder {
+        color: #6c8297 !important;
+        opacity: 1;
+    }
+
+    #dramaSectionModal .secondary-bar .btn-outline-secondary {
+        background: rgba(255, 255, 255, 0.78) !important;
+        border-color: rgba(77, 109, 136, 0.36) !important;
+        color: #17314c !important;
+        font-weight: 800;
+        opacity: 1;
+    }
+
+    #dramaSectionModal .secondary-bar .btn-outline-secondary:hover,
+    #dramaSectionModal .secondary-bar .btn-outline-secondary:focus {
+        background: rgba(77, 109, 136, 0.12) !important;
+        border-color: rgba(77, 109, 136, 0.48) !important;
+        color: #0f2943 !important;
+    }
+
+    .source-option input[type="checkbox"]:checked + .source-card {
+        border-color: rgba(77, 109, 136, 0.46);
+        background: linear-gradient(160deg, rgba(241, 247, 252, 0.93), rgba(232, 241, 248, 0.86));
+        box-shadow: 0 16px 34px rgba(37, 78, 122, 0.12);
+    }
+
     @media (prefers-reduced-motion: reduce) {
         .drama-hero,
         .drama-overview-card,
@@ -1366,78 +1583,30 @@
         <div class="drama-hero">
             <div class="drama-hero-shell">
                 <div class="drama-hero-main">
-                    <div class="drama-hero-title">
+                    <div class="drama-hero-title" data-help-content="集中管理追剧来源、白名单、写入和调度；预览不会写入配置。">
                         <i class="bi bi-calendar3"></i>
                         <span>追剧配置中心</span>
                     </div>
-                    <div class="drama-hero-desc">集中管理追剧来源、白名单、写入和调度。<span class="text-danger">预览不会写入配置</span>。</div>
                     <div class="drama-hero-actions">
-                        <a href="#section-whitelist" class="btn btn-light btn-sm drama-hero-action-btn" data-drama-jump>
-                            <i class="bi bi-pencil-square me-1"></i>白名单编辑
-                        </a>
-                        <a href="#section-config-main" class="btn btn-outline-light btn-sm drama-hero-action-btn" data-drama-jump>
-                            <i class="bi bi-sliders me-1"></i>来源配置
-                        </a>
-                        <a href="#section-write-settings" class="btn btn-outline-light btn-sm drama-hero-action-btn" data-drama-jump>
-                            <i class="bi bi-download me-1"></i>写入设置
-                        </a>
-                        <a href="#section-moviepilot" class="btn btn-outline-light btn-sm drama-hero-action-btn" data-drama-jump>
-                            <i class="bi bi-link-45deg me-1"></i>MoviePilot 联动
-                        </a>
-                        <a href="#section-finish-settings" class="btn btn-outline-light btn-sm drama-hero-action-btn" data-drama-jump>
-                            <i class="bi bi-stars me-1"></i>TMDB 判定
-                        </a>
-                        <a href="#section-schedule" class="btn btn-outline-light btn-sm drama-hero-action-btn" data-drama-jump>
-                            <i class="bi bi-clock-history me-1"></i>自动调度
-                        </a>
-                        <a href="{{ url_for('emby_manage', tab='settings') }}" class="btn btn-outline-light btn-sm drama-hero-action-btn">
-                            <i class="bi bi-collection-play me-1"></i>Emby 管理
+                        <a href="{{ url_for('emby_manage', tab='settings') }}" class="btn btn-light btn-sm drama-hero-action-btn">
+                            <i class="bi bi-collection-play me-1"></i>Emby 媒体管理
                         </a>
                         <a href="{{ url_for('drama_calendar_log') }}" class="btn btn-outline-light btn-sm drama-hero-action-btn">
-                            <i class="bi bi-journal-text me-1"></i>日志
+                            <i class="bi bi-journal-text me-1"></i>查看运行日志
                         </a>
                     </div>
                     <div class="drama-hero-meta">
                         <span class="drama-hero-chip">
-                            <span class="drama-hero-chip-label">来源</span>
+                            <span class="drama-hero-chip-label">配置来源</span>
                             <span class="drama-hero-chip-value">{% if 'all' in selected_sources %}全部来源 / 7 项{% else %}{{ effective_source_count }} 项{% endif %}</span>
                         </span>
                         <span class="drama-hero-chip">
-                            <span class="drama-hero-chip-label">目标文件</span>
+                            <span class="drama-hero-chip-label">目标配置项</span>
                             <span class="drama-hero-chip-value">{{ env_key_value }}</span>
                         </span>
                         <span class="drama-hero-chip">
-                            <span class="drama-hero-chip-label">判定</span>
+                            <span class="drama-hero-chip-label">判定方式</span>
                             <span class="drama-hero-chip-value">{{ finish_mode_value|upper }}</span>
-                        </span>
-                    </div>
-                    <div class="drama-hero-submeta">
-                        <span class="drama-hero-subitem full">
-                            <span class="drama-hero-sublabel">当前来源</span>
-                            <span class="drama-hero-subvalue">
-                                {% if 'all' in selected_sources %}
-                                    {{ source_summary_label }}
-                                {% else %}
-                                    {% set labels = [] %}
-                                    {% if 'calendar' in selected_sources %}{% set _ = labels.append('追剧日历') %}{% endif %}
-                                    {% if 'maoyan' in selected_sources %}{% set _ = labels.append('猫眼票房') %}{% endif %}
-                                    {% if 'maoyan_web_movie' in selected_sources %}{% set _ = labels.append('猫眼网播·网络电影') %}{% endif %}
-                                    {% if 'douban' in selected_sources %}{% set _ = labels.append('豆瓣美剧') %}{% endif %}
-                                    {% if 'douban_asia' in selected_sources %}{% set _ = labels.append('豆瓣日韩') %}{% endif %}
-                                    {% if 'douban_domestic' in selected_sources %}{% set _ = labels.append('豆瓣国产剧') %}{% endif %}
-                                    {% if 'douban_variety' in selected_sources %}{% set _ = labels.append('豆瓣综艺') %}{% endif %}
-                                    {% if 'douban_animation' in selected_sources %}{% set _ = labels.append('豆瓣动漫') %}{% endif %}
-                                    {{ labels|join(' / ') if labels else '未选择' }}
-                                {% endif %}
-                            </span>
-                        </span>
-                        <span class="drama-hero-subitem full">
-                            <span class="drama-hero-sublabel">目标文件</span>
-                            <span class="drama-hero-subvalue">{{ tv_filters_path }}</span>
-                        </span>
-                        <span class="drama-hero-subitem">
-                            <span class="drama-hero-sublabel">写入模式</span>
-                            <span class="drama-hero-subvalue">{{ '追加白名单' if drama_cfg.get('append_to_whitelist', True) else '覆盖变量值' }}</span>
                         </span>
                     </div>
                 </div>
@@ -1544,29 +1713,6 @@
                     </details>
                     {% endif %}
                 </aside>
-            </div>
-        </div>
-
-        <div class="drama-overview-grid">
-            <div class="drama-overview-card">
-                <div class="drama-overview-label">数据来源</div>
-                <div class="drama-overview-value">{% if 'all' in selected_sources %}全部{% else %}{{ effective_source_count }} 项{% endif %}</div>
-                <div class="drama-overview-note">当前已经启用的抓取来源数量，影响预览和写入结果的覆盖范围。</div>
-            </div>
-            <div class="drama-overview-card">
-                <div class="drama-overview-label">目标文件</div>
-                <div class="drama-overview-value">{{ env_key_value }}</div>
-                <div class="drama-overview-note">生成结果最终会写入 `tvchannel_filters.json` 的追剧白名单配置。</div>
-            </div>
-            <div class="drama-overview-card">
-                <div class="drama-overview-label">判定模式</div>
-                <div class="drama-overview-value">{{ finish_mode_value|upper }}</div>
-                <div class="drama-overview-note">控制完结识别的策略，当前配置会影响保留和剔除的结果。</div>
-            </div>
-            <div class="drama-overview-card">
-                <div class="drama-overview-label">写入模式</div>
-                <div class="drama-overview-value">{{ '追加' if drama_cfg.get('append_to_whitelist', True) else '覆盖' }}</div>
-                <div class="drama-overview-note">建议先预览再执行写入，避免直接覆盖现有追剧白名单结果。</div>
             </div>
         </div>
 
