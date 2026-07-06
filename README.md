@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.50-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.51-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.50`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.51`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.50
+y1nf0x/tg-file-monitor:0.7.51
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.50 (2026-07-06) - 当前版本
+### v0.7.51 (2026-07-06) - 当前版本
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.51`，并同步更新 `latest`
+- ✅ 中转桥接日志改为结构化卡片视图，按时间、级别、接口、动作、状态、耗时、路径、IP 和客户端标签分组展示
+- ✅ 中转桥接日志保留原始行折叠详情，并增加成功、警告、错误、慢请求摘要，长路径自动换行更易读
+
+### v0.7.50 (2026-07-06)
 - ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.50`，并同步更新 `latest`
 - ✅ 追剧白名单最终短剧复核会优先检查本轮追剧日历/豆瓣国产剧标题，避免历史白名单较多时 `逆时追捕` 这类短剧被复核上限漏判
 

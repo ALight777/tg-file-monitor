@@ -53,7 +53,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.50"
+VERSION = "0.7.51"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -4343,9 +4343,234 @@ def _relay_bridge_log_cache_key(max_lines: int = LOG_TAIL_LINES, max_bytes: int 
         return f"missing:{max_lines}:{max_bytes}"
 
 
+_RELAY_BRIDGE_ACTION_LABELS = {
+    "status": "状态探活",
+    "search": "搜索",
+    "resolve": "解析",
+    "transfer": "转存",
+    "unlock": "解锁",
+    "resources": "资源列表",
+    "check_resource": "资源检查",
+    "revoke": "撤销",
+}
+
+
+def _relay_bridge_display_value(value: str, limit: int = 180) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if limit and len(text) > limit:
+        return text[: max(0, limit - 1)] + "…"
+    return text
+
+
+def _parse_relay_bridge_log_line(line: str) -> dict:
+    raw = str(line or "").rstrip("\n")
+    parsed = {
+        "raw": raw,
+        "timestamp": "",
+        "level": "",
+        "relay": "",
+        "relay_label": "",
+        "action": "",
+        "action_label": "",
+        "message": "",
+        "fields": {},
+        "parsed": False,
+    }
+    match = re.match(
+        r"^\[(?P<ts>[^\]]+)\]\s+\[(?P<level>[^\]]+)\]\s+\[RELAY-BRIDGE\]\s+"
+        r"(?P<relay>\S+)\s+(?P<action>\S+)(?:\s+(?P<rest>.*))?$",
+        raw,
+    )
+    if not match:
+        return parsed
+
+    relay = str(match.group("relay") or "").strip()
+    action = str(match.group("action") or "").strip()
+    rest = str(match.group("rest") or "")
+    field_matches = list(re.finditer(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=", rest))
+    fields: dict = {}
+    message = rest.strip()
+    if field_matches:
+        message = rest[: field_matches[0].start()].strip()
+        for idx, item in enumerate(field_matches):
+            key = item.group(1)
+            value_start = item.end()
+            value_end = field_matches[idx + 1].start() if idx + 1 < len(field_matches) else len(rest)
+            fields[key] = rest[value_start:value_end].strip()
+
+    relay_label = {
+        "openapi": "OpenAPI",
+        "symedia": "Symedia",
+    }.get(relay.lower(), relay or "-")
+
+    parsed.update({
+        "timestamp": str(match.group("ts") or "").strip(),
+        "level": str(match.group("level") or "").strip().upper(),
+        "relay": relay,
+        "relay_label": relay_label,
+        "action": action,
+        "action_label": _RELAY_BRIDGE_ACTION_LABELS.get(action.lower(), action or "-"),
+        "message": message,
+        "fields": fields,
+        "parsed": True,
+    })
+    return parsed
+
+
+def _format_relay_bridge_duration(value: str) -> tuple[str, str]:
+    try:
+        ms = int(float(str(value or "").strip()))
+    except Exception:
+        return "-", "muted"
+    if ms >= 1000:
+        label = f"{ms / 1000:.1f}s"
+    else:
+        label = f"{ms}ms"
+    if ms >= 30000:
+        tone = "danger"
+    elif ms >= 10000:
+        tone = "warning"
+    else:
+        tone = "ok"
+    return label, tone
+
+
+def _relay_bridge_status_tone(level: str, status: str, ok: str) -> str:
+    level = str(level or "").upper()
+    ok = str(ok or "").strip()
+    try:
+        code = int(str(status or "0").strip() or 0)
+    except Exception:
+        code = 0
+    if ok == "1" or (200 <= code < 400 and level == "INFO"):
+        return "ok"
+    if level == "ERROR" or code >= 500:
+        return "danger"
+    if level == "WARN" or code >= 400 or ok == "0":
+        return "warning"
+    return "muted"
+
+
+def _render_relay_bridge_log_card(item: dict, index: int) -> str:
+    esc = lambda value: html.escape(str(value or ""), quote=True)
+    if not item.get("parsed"):
+        return (
+            '<article class="relay-log-item relay-log-item-raw">'
+            '<div class="relay-log-main">'
+            '<div class="relay-log-message">未识别日志行</div>'
+            f'<code class="relay-log-raw-line">{esc(item.get("raw"))}</code>'
+            '</div>'
+            '</article>'
+        )
+
+    fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+    status = str(fields.get("status") or "").strip()
+    ok = str(fields.get("ok") or "").strip()
+    tone = _relay_bridge_status_tone(item.get("level"), status, ok)
+    duration_label, duration_tone = _format_relay_bridge_duration(fields.get("duration_ms") or "")
+    method = str(fields.get("method") or "").strip().upper()
+    path = str(fields.get("path") or "").strip()
+    direction = str(fields.get("direction") or "").strip()
+    endpoint = " ".join(part for part in (method, path) if part).strip() or "-"
+    status_label = status or ("成功" if ok == "1" else "失败" if ok == "0" else "-")
+    if ok in ("0", "1") and status:
+        status_label = f"{status} / {'成功' if ok == '1' else '失败'}"
+    client_bits = [
+        ("IP", fields.get("ip")),
+        ("客户端", fields.get("client")),
+        ("权限", fields.get("scope")),
+        ("目标", fields.get("base")),
+    ]
+    client_html = "".join(
+        f'<span><b>{esc(label)}</b>{esc(_relay_bridge_display_value(value, 64))}</span>'
+        for label, value in client_bits
+        if str(value or "").strip()
+    ) or '<span class="text-muted">无客户端标签</span>'
+
+    hidden_fields = {"method", "path", "status", "ok", "duration_ms", "ip", "client", "scope", "base", "direction"}
+    detail_parts = []
+    for key, value in fields.items():
+        if key in hidden_fields or not str(value or "").strip():
+            continue
+        detail_parts.append(
+            '<span class="relay-log-field">'
+            f'<b>{esc(key)}</b>'
+            f'{esc(_relay_bridge_display_value(value, 180))}'
+            '</span>'
+        )
+    details_html = "".join(detail_parts) or '<span class="text-muted">无额外字段</span>'
+
+    direction_label = "客户机调用" if direction == "client" else "中转站入口"
+    message = item.get("message") or direction_label
+    level = str(item.get("level") or "INFO").upper()
+    level_class = "danger" if level == "ERROR" else "warning" if level == "WARN" else "info"
+    row_class = "is-error" if tone == "danger" else "is-warn" if tone == "warning" else ""
+    details_id = f"relayLogRaw{index}"
+
+    return (
+        f'<article class="relay-log-item {row_class}">'
+        '<div class="relay-log-status">'
+        f'<span class="relay-log-badge is-{tone}">{esc(status_label)}</span>'
+        f'<span class="relay-log-level is-{level_class}">{esc(level)}</span>'
+        '</div>'
+        '<div class="relay-log-main">'
+        '<div class="relay-log-headline">'
+        f'<span class="relay-log-time">{esc(item.get("timestamp"))}</span>'
+        f'<span class="relay-log-route">{esc(item.get("relay_label"))} · {esc(item.get("action_label"))}</span>'
+        f'<span class="relay-log-duration is-{duration_tone}">{esc(duration_label)}</span>'
+        '</div>'
+        f'<div class="relay-log-message">{esc(message)}</div>'
+        f'<code class="relay-log-path">{esc(endpoint)}</code>'
+        f'<div class="relay-log-client">{client_html}</div>'
+        '<details class="relay-log-details">'
+        f'<summary aria-controls="{details_id}">查看字段和原始行</summary>'
+        f'<div class="relay-log-fields">{details_html}</div>'
+        f'<code class="relay-log-raw-line" id="{details_id}">{esc(item.get("raw"))}</code>'
+        '</details>'
+        '</div>'
+        '</article>'
+    )
+
+
 def _render_relay_bridge_log_output(lines: list, empty_text: str = "暂无中转桥接日志。") -> str:
-    colored = [colorize_log_line(str(line or "").rstrip("\n")) for line in (lines or [])]
-    return "\n".join(reversed(colored)) if colored else empty_text
+    raw_lines = [str(line or "").rstrip("\n") for line in (lines or []) if str(line or "").strip()]
+    if not raw_lines:
+        return (
+            '<div class="relay-log-empty">'
+            '<i class="bi bi-terminal"></i>'
+            f'<span>{html.escape(empty_text)}</span>'
+            '</div>'
+        )
+
+    parsed_items = [_parse_relay_bridge_log_line(line) for line in reversed(raw_lines)]
+    total = len(parsed_items)
+    error_count = sum(1 for item in parsed_items if str(item.get("level") or "").upper() == "ERROR")
+    warn_count = sum(1 for item in parsed_items if str(item.get("level") or "").upper() == "WARN")
+    success_count = sum(
+        1
+        for item in parsed_items
+        if str((item.get("fields") or {}).get("ok") or "").strip() == "1"
+    )
+    slow_count = 0
+    for item in parsed_items:
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+        try:
+            if int(float(str(fields.get("duration_ms") or "0"))) >= 10000:
+                slow_count += 1
+        except Exception:
+            pass
+
+    summary = (
+        '<div class="relay-log-summary">'
+        f'<span class="relay-log-summary-chip">共 {total} 条</span>'
+        f'<span class="relay-log-summary-chip is-ok">成功 {success_count}</span>'
+        f'<span class="relay-log-summary-chip is-warning">警告 {warn_count}</span>'
+        f'<span class="relay-log-summary-chip is-danger">错误 {error_count}</span>'
+        f'<span class="relay-log-summary-chip">慢请求 {slow_count}</span>'
+        '</div>'
+    )
+    cards = "\n".join(_render_relay_bridge_log_card(item, idx) for idx, item in enumerate(parsed_items))
+    return f'{summary}<div class="relay-log-list">{cards}</div>'
 
 
 _TRANSFER_LOG_STATUS_LABELS = {

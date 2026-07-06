@@ -1252,6 +1252,42 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self.assertIn("cached=1", log_text)
             self.assertIn("client=friend", log_text)
 
+    def test_relay_bridge_log_rendering_is_structured_for_readability(self):
+        lines = [
+            "[2026-07-06 20:05:27] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+            "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+            "status=200 ok=1 duration_ms=4722 ip=113.89.1.2 client=me scope=query token=abc123",
+            "[2026-07-06 15:23:37] [ERROR] [RELAY-BRIDGE] symedia resolve 分享解析失败 "
+            "method=POST path=/api/hdhive/symedia-relay/plugin/hdhive/share/resolve "
+            "status=502 ok=0 duration_ms=80108 ip=113.89.1.2 err=upstream timeout",
+        ]
+
+        html = app_module._render_relay_bridge_log_output(lines)
+
+        self.assertIn("relay-log-summary", html)
+        self.assertIn("共 2 条", html)
+        self.assertIn("错误 1", html)
+        self.assertIn("Symedia · 解析", html)
+        self.assertIn("200 / 成功", html)
+        self.assertIn("502 / 失败", html)
+        self.assertIn("4.7s", html)
+        self.assertIn("80.1s", html)
+        self.assertIn("relay-log-raw-line", html)
+        self.assertNotIn("<pre", html)
+
+    def test_relay_bridge_log_parser_handles_field_values_with_spaces(self):
+        parsed = app_module._parse_relay_bridge_log_line(
+            "[2026-07-06 17:33:34] [INFO] [RELAY-BRIDGE] symedia status 状态探活 "
+            "method=GET path=/api/hdhive/symedia-relay/status status=200 ok=1 "
+            "duration_ms=0 ip=85.235.67.246 client=me scope=query unlock ua=Mozilla/5.0 Test"
+        )
+
+        self.assertTrue(parsed.get("parsed"))
+        self.assertEqual(parsed.get("relay_label"), "Symedia")
+        self.assertEqual(parsed.get("action_label"), "状态探活")
+        self.assertEqual(parsed.get("fields", {}).get("scope"), "query unlock")
+        self.assertEqual(parsed.get("fields", {}).get("ua"), "Mozilla/5.0 Test")
+
     def test_open_api_business_request_requires_oauth_token(self):
         with patch.object(app_module, "_requests_request") as req_mock:
             result = app_module._hdhive_open_api_request(

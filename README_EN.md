@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.50-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.51-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.50`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.51`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.50
+y1nf0x/tg-file-monitor:0.7.51
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.50 (2026-07-06) - Current Version
+### v0.7.51 (2026-07-06) - Current Version
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.51` and updated `latest`
+- ✅ Relay bridge logs now render as structured cards grouped by time, level, relay, action, status, duration, path, IP, and client labels
+- ✅ Relay bridge logs keep the original raw line in collapsible details and add success/warning/error/slow-request summary chips with long paths wrapping cleanly
+
+### v0.7.50 (2026-07-06)
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.50` and updated `latest`
 - ✅ Final short-drama verification now prioritizes titles from the current drama-calendar/Douban-domestic batch, preventing short dramas such as `逆时追捕` from being missed when historical whitelist entries hit the verification cap first
 
