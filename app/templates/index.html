@@ -1053,6 +1053,253 @@
     .home-dashboard .text-danger.opacity-75 {
         color: #f43f5e !important;
     }
+
+    @media (max-width: 991.98px) {
+        .home-dashboard {
+            gap: 0.8rem;
+        }
+
+        .home-hero .card-body {
+            padding: 0.9rem !important;
+        }
+
+        .home-hero-head {
+            align-items: flex-start;
+            gap: 0.72rem;
+        }
+
+        .home-hero-toolbar {
+            width: 100%;
+            gap: 0.4rem;
+        }
+
+        .home-toolbar-item {
+            min-height: 30px;
+            padding: 0.16rem 0.46rem;
+        }
+
+        .home-toolbar-item + .home-toolbar-item {
+            margin-left: 0;
+        }
+
+        .home-toolbar-item + .home-toolbar-item::before {
+            display: none;
+        }
+
+        .module-grid,
+        .overview-grid,
+        .portal-grid,
+        .status-grid {
+            gap: 0.62rem;
+        }
+
+        .module-card,
+        .portal-card {
+            padding: 0.82rem;
+            border-radius: 0.82rem;
+        }
+
+        .overview-card,
+        .status-card {
+            border-radius: 0.82rem;
+        }
+    }
+
+    @media (max-width: 767.98px) {
+        .home-dashboard {
+            gap: 0.58rem;
+        }
+
+        .home-hero {
+            border-radius: 0.72rem;
+        }
+
+        .home-hero .card-body {
+            padding: 0.72rem !important;
+        }
+
+        .home-hero-title {
+            font-size: 1.08rem;
+            line-height: 1.22;
+        }
+
+        .home-hero-toolbar {
+            flex-wrap: nowrap;
+            margin: 0 -0.1rem;
+            padding: 0 0.1rem 0.08rem;
+            overflow-x: auto;
+            scrollbar-width: thin;
+        }
+
+        .home-toolbar-item {
+            flex: 0 0 auto;
+            min-height: 28px;
+            padding: 0.12rem 0.4rem;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.42);
+            border: 1px solid rgba(15, 23, 42, 0.08);
+        }
+
+        .home-toolbar-item label,
+        .home-toolbar-item .text-muted {
+            font-size: 0.64rem;
+        }
+
+        .home-toolbar-item .form-select {
+            min-width: 68px;
+            padding: 0.14rem 1.45rem 0.14rem 0.52rem;
+            font-size: 0.68rem;
+        }
+
+        .home-version-check,
+        .home-clear-auth {
+            min-height: 22px;
+            padding: 0.12rem 0.46rem;
+            font-size: 0.64rem;
+        }
+
+        .module-grid {
+            grid-template-columns: 1fr;
+            gap: 0.48rem;
+        }
+
+        .module-card {
+            gap: 0.42rem;
+            padding: 0.56rem;
+            border-radius: 0.62rem;
+            box-shadow:
+                0 8px 18px rgba(15, 23, 42, 0.04),
+                inset 0 1px 0 rgba(255, 255, 255, 0.5);
+        }
+
+        .module-card::before {
+            height: 3px;
+        }
+
+        .module-card-top {
+            align-items: flex-start;
+            gap: 0.36rem;
+        }
+
+        .module-card-head {
+            gap: 0.42rem;
+            min-width: 0;
+        }
+
+        .module-card-icon {
+            width: 28px;
+            height: 28px;
+            border-radius: 0.42rem;
+        }
+
+        .module-card-icon i {
+            font-size: 0.86rem;
+        }
+
+        .module-card-title {
+            overflow: hidden;
+            font-size: 0.78rem;
+            line-height: 1.18;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .module-card-top > .status-result-badge {
+            flex: 0 0 auto;
+            padding: 0.14rem 0.36rem;
+            font-size: 0.58rem;
+        }
+
+        .module-summary {
+            display: none;
+            min-height: 0;
+        }
+
+        .module-metrics {
+            gap: 0.28rem;
+        }
+
+        .module-metric {
+            padding: 0.34rem 0.4rem;
+            border-radius: 0.48rem;
+        }
+
+        .module-metric-label {
+            font-size: 0.54rem;
+            letter-spacing: 0.02em;
+        }
+
+        .module-metric-value {
+            margin-top: 0.08rem;
+            font-size: 0.66rem;
+            line-height: 1.22;
+        }
+
+        .status-result-badge {
+            padding: 0.14rem 0.34rem;
+            font-size: 0.62rem;
+        }
+
+        .module-actions {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.28rem;
+            padding-top: 0.12rem;
+        }
+
+        .module-actions .btn,
+        .module-actions form,
+        .module-actions form .btn {
+            width: 100%;
+            min-width: 0;
+        }
+
+        .module-actions .btn {
+            min-height: 1.78rem;
+            padding: 0.22rem 0.28rem;
+            font-size: 0.66rem;
+            border-radius: 0.48rem;
+        }
+
+        .overview-grid,
+        .status-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.48rem;
+        }
+
+        .portal-grid {
+            grid-template-columns: 1fr;
+            gap: 0.48rem;
+        }
+    }
+
+    @media (max-width: 380px) {
+        .module-grid {
+            gap: 0.38rem;
+        }
+
+        .module-card {
+            padding: 0.48rem;
+        }
+
+        .module-card-icon {
+            width: 25px;
+            height: 25px;
+        }
+
+        .module-card-title {
+            font-size: 0.72rem;
+        }
+
+        .module-metric {
+            padding: 0.3rem 0.34rem;
+        }
+
+        .module-metric-value,
+        .module-actions .btn {
+            font-size: 0.62rem;
+        }
+    }
 </style>
 {% endblock %}
 

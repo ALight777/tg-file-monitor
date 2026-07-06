@@ -373,6 +373,7 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
                      "full_url": "https://115.com/s/demo?password=abcd",
                  },
              }) as open_api_unlock, \
+             patch("app.app._get_hdhive_cached_unlocked_url", return_value=""), \
              patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
              patch("app.app._set_self_service_result") as set_result, \
              patch("app.app._self_service_notify_result"):
@@ -418,6 +419,7 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
                  "code": "429",
                  "message": "Open API 请求过于频繁，请稍后重试",
              }) as open_api_unlock, \
+             patch("app.app._get_hdhive_cached_unlocked_url", return_value=""), \
              patch("telegram_monitor.load_config", return_value={}), \
              patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")) as legacy_resolver, \
              patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
@@ -434,7 +436,7 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         open_api_unlock.assert_called_once()
         legacy_resolver.assert_not_called()
 
-    def test_run_self_service_open_api_direct_ignores_cached_url_and_unlocks(self):
+    def test_run_self_service_open_api_direct_reuses_cached_url_for_same_episode_marker(self):
         payload = {
             "request_id": "rid-direct-cache-hit",
             "query": "示例片名",
@@ -460,11 +462,9 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         }
 
         with patch("app.app._append_self_service_log"), \
-             patch("app.app._hdhive_open_api_unlock", return_value={
-                 "success": True,
-                 "data": {"full_url": "https://115.com/s/demo?password=abcd"},
-             }) as open_api_unlock, \
-             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch("app.app._get_hdhive_cached_unlocked_url", return_value="https://115.com/s/cached?password=abcd") as cached_url, \
+             patch("app.app._hdhive_open_api_unlock") as open_api_unlock, \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")) as transfer, \
              patch("app.app._set_self_service_result") as set_result, \
              patch("app.app._self_service_notify_result"):
             app_module._run_self_service_request(payload)
@@ -474,8 +474,11 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         self.assertEqual(rid, "rid-direct-cache-hit")
         self.assertEqual(status, "success")
         self.assertIn("资源已入库", message)
-        self.assertNotIn("本地缓存", detail)
-        open_api_unlock.assert_called_once()
+        self.assertIn("未重复请求 HDHive 解锁 API", detail)
+        cached_url.assert_called_once()
+        transfer.assert_called_once()
+        self.assertEqual(transfer.call_args.args[0], "https://115.com/s/cached?password=abcd")
+        open_api_unlock.assert_not_called()
 
     def test_run_self_service_open_api_unlocked_resource_skips_unlock(self):
         payload = {
@@ -568,6 +571,7 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
                  "success": True,
                  "data": {"full_url": "https://115.com/s/demo?password=abcd"},
              }) as open_api_unlock, \
+             patch("app.app._get_hdhive_cached_unlocked_url", return_value=""), \
              patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
              patch("app.app._set_self_service_result") as set_result, \
              patch("app.app._self_service_notify_result"):
@@ -580,6 +584,59 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         self.assertIn("资源已入库", message)
         self.assertIn("来源: Open API 搜索", detail)
         open_api_unlock.assert_called_once()
+
+    def test_run_self_service_open_api_search_reuses_cached_url_before_unlock(self):
+        payload = {
+            "request_id": "rid-search-cache-reuse",
+            "query": "示例剧 S01",
+            "title": "示例剧",
+            "notify_targets": ["@tester"],
+            "max_results": 5,
+            "base_url": "https://hdhive.com",
+            "type": "电视剧",
+            "year": "",
+            "note": "",
+            "hdhive_url": "",
+            "use_open_api": True,
+            "hdhive_open_api_key": "api-key",
+            "hdhive_open_api_access_token": "access-token",
+            "tmdb_id": "12345",
+            "unlock_threshold": 0,
+            "open_api_direct_unlock": True,
+            "storage_mode": "115",
+            "dolby_preference": "any",
+            "season": "S01",
+            "resolution": "",
+            "advanced_mode": False,
+        }
+
+        with patch("app.app._append_self_service_log"), \
+             patch("app.app._hdhive_open_api_resources", return_value={
+                 "success": True,
+                 "data": [
+                     {
+                         "slug": "ABCDEFGHIJKLMNOP",
+                         "title": "示例剧 S01",
+                         "unlock_points": 0,
+                     }
+                 ],
+             }), \
+             patch("app.app._get_hdhive_cached_unlocked_url", return_value="https://115.com/s/cached?password=abcd") as cached_url, \
+             patch("app.app._hdhive_open_api_unlock") as open_api_unlock, \
+             patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")) as transfer, \
+             patch("app.app._set_self_service_result") as set_result, \
+             patch("app.app._self_service_notify_result"):
+            app_module._run_self_service_request(payload)
+
+        rid, status, message, detail = set_result.call_args[0][:4]
+        self.assertEqual(rid, "rid-search-cache-reuse")
+        self.assertEqual(status, "success")
+        self.assertIn("资源已入库", message)
+        self.assertIn("未重复请求 HDHive 解锁 API", detail)
+        cached_url.assert_called_once()
+        transfer.assert_called_once()
+        self.assertEqual(transfer.call_args.args[0], "https://115.com/s/cached?password=abcd")
+        open_api_unlock.assert_not_called()
 
     def test_run_self_service_open_api_search_unlock_does_not_use_cookie_fallback_on_network_error(self):
         payload = {
@@ -623,6 +680,7 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
                  "code": "NETWORK_ERROR",
                  "message": "timeout",
              }) as open_api_unlock, \
+             patch("app.app._get_hdhive_cached_unlocked_url", return_value=""), \
              patch("telegram_monitor.load_config", return_value={}), \
              patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")) as legacy_resolver, \
              patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
@@ -691,6 +749,93 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         self.assertEqual(first_result.get("data", {}).get("full_url"), "https://115.com/s/demo?password=abcd")
         self.assertEqual(second_result.get("data", {}).get("full_url"), "https://115.com/s/demo?password=abcd")
         self.assertEqual(request_call.call_count, 1)
+
+    def test_open_api_unlock_caches_success_without_share_url(self):
+        response = {
+            "success": True,
+            "message": "解锁成功",
+            "data": {
+                "slug": "ABCDEFGHIJKLMNOP",
+                "already_owned": False,
+            },
+        }
+
+        with patch("app.app._hdhive_open_api_request", return_value=response) as request_call, \
+             patch("app.app._remember_hdhive_cached_unlocked_url"):
+            first = app_module._hdhive_open_api_unlock(
+                "https://hdhive.com",
+                "api-key",
+                "ABCDEFGHIJKLMNOP",
+                access_token="access-token",
+            )
+            second = app_module._hdhive_open_api_unlock(
+                "https://hdhive.com",
+                "api-key",
+                "ABCDEFGHIJKLMNOP",
+                access_token="another-client-token",
+            )
+
+        self.assertTrue(first.get("success"))
+        self.assertTrue(second.get("success"))
+        self.assertTrue(second.get("local_cache_hit"))
+        self.assertEqual(request_call.call_count, 1)
+
+    def test_open_api_unlock_cache_normalizes_hyphenated_slug(self):
+        hyphenated = "12345678-90ab-cdef-1234-567890abcdef"
+        compact = "1234567890abcdef1234567890abcdef"
+        response = {
+            "success": True,
+            "message": "解锁成功",
+            "data": {
+                "slug": compact,
+                "full_url": "https://115.com/s/demo?password=abcd",
+            },
+        }
+
+        with patch("app.app._hdhive_open_api_request", return_value=response) as request_call, \
+             patch("app.app._remember_hdhive_cached_unlocked_url"):
+            first = app_module._hdhive_open_api_unlock(
+                "https://hdhive.com",
+                "api-key",
+                hyphenated,
+                access_token="access-token",
+            )
+            second = app_module._hdhive_open_api_unlock(
+                "https://hdhive.com",
+                "api-key",
+                compact,
+                access_token="another-client-token",
+            )
+
+        self.assertTrue(first.get("success"))
+        self.assertTrue(second.get("success"))
+        self.assertTrue(second.get("local_cache_hit"))
+        self.assertEqual(request_call.call_count, 1)
+
+    def test_cached_unlocked_url_requires_matching_episode_marker(self):
+        with patch("telegram_monitor._get_hdhive_unlock_episode_entry", return_value={
+            "resolved_url": "https://115.com/s/cached?password=abcd",
+            "episode_marker": "s01e010",
+        }):
+            same = app_module._get_hdhive_cached_unlocked_url(
+                "ABCDEFGHIJKLMNOP",
+                episode_hint_text="示例剧 S01E10",
+                requested_seasons=[1],
+            )
+            changed = app_module._get_hdhive_cached_unlocked_url(
+                "ABCDEFGHIJKLMNOP",
+                episode_hint_text="示例剧 S01E11",
+                requested_seasons=[1],
+            )
+            unknown = app_module._get_hdhive_cached_unlocked_url(
+                "ABCDEFGHIJKLMNOP",
+                episode_hint_text="示例剧",
+                requested_seasons=[],
+            )
+
+        self.assertEqual(same, "https://115.com/s/cached?password=abcd")
+        self.assertEqual(changed, "")
+        self.assertEqual(unknown, "")
 
     def test_open_api_resources_rejects_invalid_query_without_remote_call(self):
         with patch("app.app._hdhive_open_api_request") as request_call:

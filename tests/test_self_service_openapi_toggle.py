@@ -1042,6 +1042,80 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self.assertEqual(saved["clients"][0]["access_token"], "new-access")
             self.assertEqual(saved["clients"][0]["refresh_token"], "new-refresh")
 
+    def test_relay_unlock_reuses_cached_success_across_clients(self):
+        token_a = "htr-client-a"
+        token_b = "htr-client-b"
+        slug_plain = "1234567890abcdef1234567890abcdef"
+        slug_hyphenated = "12345678-90ab-cdef-1234-567890abcdef"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.json"
+            state_path = Path(tmpdir) / "relay_state.json"
+            log_path = Path(tmpdir) / "relay_bridge.log"
+            self._write_config(
+                config_path,
+                hdhive_open_api_key="app-secret",
+                hdhive_open_api_relay_server_enabled=True,
+            )
+            state_path.write_text(json.dumps({
+                "clients": [
+                    {
+                        "token_hash": app_module._hdhive_open_api_relay_token_hash(token_a),
+                        "label": "client-a",
+                        "access_token": "access-a",
+                        "refresh_token": "refresh-a",
+                        "scope": "query unlock",
+                        "created_at": "2026-07-06 00:00:00",
+                        "created_at_ts": 1,
+                        "revoked": False,
+                    },
+                    {
+                        "token_hash": app_module._hdhive_open_api_relay_token_hash(token_b),
+                        "label": "client-b",
+                        "access_token": "access-b",
+                        "refresh_token": "refresh-b",
+                        "scope": "query unlock",
+                        "created_at": "2026-07-06 00:00:00",
+                        "created_at_ts": 1,
+                        "revoked": False,
+                    },
+                ],
+                "pending": {},
+            }), encoding="utf-8")
+
+            unlock_resp = {
+                "success": True,
+                "data": {
+                    "title": "缓存测试影片",
+                    "unlock_points": 0,
+                    "already_owned": True,
+                },
+            }
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
+                 patch.object(app_module, "HDHIVE_OPEN_API_RELAY_STATE_FILE", str(state_path)), \
+                 patch.object(app_module, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(log_path)), \
+                 patch.object(app_module, "_hdhive_open_api_request", return_value=unlock_resp) as request_mock:
+                client = app_module.app.test_client()
+                first = client.post(
+                    "/api/hdhive/relay/unlock",
+                    json={"slug": slug_hyphenated},
+                    headers={"Authorization": f"Bearer {token_a}"},
+                )
+                second = client.post(
+                    "/api/hdhive/relay/unlock",
+                    json={"slug": slug_plain},
+                    headers={"Authorization": f"Bearer {token_b}"},
+                )
+
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(second.status_code, 200)
+            self.assertTrue(first.get_json().get("success"))
+            second_json = second.get_json()
+            self.assertTrue(second_json.get("success"))
+            self.assertTrue(second_json.get("cached"))
+            self.assertTrue(second_json.get("local_cache_hit"))
+            request_mock.assert_called_once()
+            self.assertEqual(request_mock.call_args.kwargs.get("json_body"), {"slug": slug_hyphenated})
+
     def test_symedia_relay_token_can_query_without_exposing_credentials(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"
@@ -1864,6 +1938,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                      "slug": "ABCDEFGHIJKLMNOP",
                      "url": "https://115.com/s/demo?password=abcd",
                  }}) as relay_unlock, \
+                 patch.object(app_module, "_get_hdhive_cached_unlocked_url", return_value=""), \
                  patch.object(app_module, "_hdhive_open_api_unlock") as direct_unlock, \
                  patch.object(telegram_monitor, "load_config", return_value={}), \
                  patch.object(
@@ -1940,6 +2015,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                      "slug": "ABCDEFGHIJKLMNOP",
                      "url": "https://115.com/s/demo?password=abcd",
                  }}) as direct_unlock, \
+                 patch.object(app_module, "_get_hdhive_cached_unlocked_url", return_value=""), \
                  patch.object(app_module, "_hdhive_open_api_relay_unlock") as relay_unlock, \
                  patch.object(app_module, "_symedia_bridge_resolve_115_share_response") as symedia_resolve, \
                  patch.object(telegram_monitor, "load_config", return_value={}), \
@@ -2024,6 +2100,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                      "slug": "ABCDEFGHIJKLMNOP",
                      "url": "https://115.com/s/demo?password=abcd",
                  }}) as direct_unlock, \
+                 patch.object(app_module, "_get_hdhive_cached_unlocked_url", return_value=""), \
                  patch.object(app_module, "_hdhive_open_api_relay_unlock") as relay_unlock, \
                  patch.object(app_module, "_symedia_bridge_resolve_115_share_response") as symedia_resolve, \
                  patch.object(telegram_monitor, "load_config", return_value={}), \
@@ -2107,6 +2184,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                      "_symedia_bridge_resolve_115_share_url",
                      return_value=(True, "https://115.com/s/demo?password=abcd"),
                  ) as symedia_resolve, \
+                 patch.object(app_module, "_get_hdhive_cached_unlocked_url", return_value=""), \
                  patch.object(app_module, "_hdhive_open_api_relay_unlock") as relay_unlock, \
                  patch.object(app_module, "_hdhive_open_api_unlock") as direct_unlock, \
                  patch.object(telegram_monitor, "load_config", return_value={}), \
@@ -2236,6 +2314,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
              }}) as relay_unlock, \
              patch.object(app_module, "_hdhive_open_api_resources") as direct_resources, \
              patch.object(app_module, "_hdhive_open_api_unlock") as direct_unlock, \
+             patch.object(app_module, "_get_hdhive_cached_unlocked_url", return_value=""), \
              patch.object(app_module, "_try_115_share_transfer", return_value=(True, "transfer_ok")), \
              patch.object(app_module, "_set_self_service_result") as set_result, \
              patch.object(app_module, "_self_service_notify_result"):

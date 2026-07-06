@@ -516,23 +516,228 @@
         }
     }
 
+    @media (max-width: 991.98px) {
+        .extension-workbench {
+            gap: 0.72rem;
+        }
+
+        .extension-top > div {
+            padding: 0.9rem !important;
+        }
+
+        .extension-hub,
+        .extension-panel-body {
+            padding: 0.72rem;
+        }
+
+        .extension-grid {
+            gap: 0.62rem;
+        }
+
+        .plugin-card {
+            min-height: 6.2rem;
+            padding: 0.78rem;
+        }
+    }
+
     @media (max-width: 767.98px) {
+        .extension-workbench {
+            gap: 0.58rem;
+        }
+
+        .extension-top,
+        .extension-hub,
+        .extension-panel {
+            border-radius: 0.72rem;
+        }
+
+        .extension-top > div {
+            padding: 0.78rem !important;
+        }
+
+        .extension-kicker {
+            font-size: 0.62rem;
+        }
+
+        .extension-title {
+            gap: 0.35rem;
+            font-size: 1.04rem;
+            line-height: 1.24;
+        }
+
+        .extension-filter-row {
+            flex-wrap: nowrap;
+            gap: 0.35rem;
+            margin: 0.72rem -0.18rem 0;
+            padding: 0 0.18rem 0.1rem;
+            overflow-x: auto;
+            scrollbar-width: thin;
+        }
+
+        .extension-filter {
+            flex: 0 0 auto;
+            padding: 0.24rem 0.56rem;
+            font-size: 0.7rem;
+            white-space: nowrap;
+        }
+
+        .extension-hub {
+            padding: 0.55rem;
+        }
+
         .extension-grid,
         .extension-stat-grid {
             grid-template-columns: 1fr;
         }
 
         .plugin-card {
+            align-items: flex-start;
+            gap: 0.62rem;
             min-height: auto;
+            padding: 0.66rem;
+            border-radius: 0.55rem;
+        }
+
+        .plugin-icon {
+            width: 2.35rem;
+            height: 2.35rem;
+            flex-basis: 2.35rem;
+            border-radius: 0.5rem;
+            font-size: 1.1rem;
+        }
+
+        .plugin-title {
+            margin-bottom: 0.12rem;
+            font-size: 0.84rem;
+            line-height: 1.22;
+        }
+
+        .plugin-desc {
+            display: -webkit-box;
+            overflow: hidden;
+            font-size: 0.72rem;
+            line-height: 1.35;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+        }
+
+        .plugin-status {
+            margin-top: 0.34rem;
+            padding: 0.14rem 0.42rem;
+            font-size: 0.62rem;
         }
 
         .extension-panel-header {
             align-items: flex-start;
             flex-direction: column;
+            gap: 0.58rem;
+            padding: 0.72rem;
+        }
+
+        .extension-panel-header [data-extension-back] {
+            width: 100%;
+            min-height: 2.08rem;
+            justify-content: center;
+        }
+
+        .extension-panel-title {
+            align-items: flex-start;
+            gap: 0.45rem;
+            font-size: 0.94rem;
+            line-height: 1.28;
+        }
+
+        .extension-panel-body {
+            padding: 0.58rem;
+        }
+
+        .extension-form-card {
+            padding: 0.68rem;
+            border-radius: 0.58rem;
+        }
+
+        .extension-form-card .row {
+            --bs-gutter-x: 0.55rem;
+            --bs-gutter-y: 0.55rem;
+        }
+
+        .extension-form-card .form-label {
+            font-size: 0.72rem;
+        }
+
+        .extension-form-card .form-control,
+        .extension-form-card .form-select,
+        .extension-form-card .btn {
+            min-height: 2.08rem;
+            font-size: 0.76rem;
+        }
+
+        .extension-form-card .form-text,
+        .extension-muted-box,
+        .extension-warning {
+            font-size: 0.72rem;
+            line-height: 1.42;
+        }
+
+        .extension-muted-box,
+        .extension-form-card .hdhive-pane,
+        .extension-fold,
+        .extension-warning,
+        .extension-stat {
+            padding: 0.56rem;
+            border-radius: 0.52rem;
+        }
+
+        .extension-fold + .extension-fold {
+            margin-top: 0.48rem;
+        }
+
+        .extension-fold summary {
+            gap: 0.5rem;
+            font-size: 0.74rem;
+            line-height: 1.25;
+        }
+
+        .extension-form-card .hdhive-inline-actions {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 0.4rem;
+        }
+
+        .extension-form-card .hdhive-inline-actions .btn,
+        .extension-form-card .d-flex.gap-2 > .btn {
+            width: 100%;
+            min-width: 0;
+        }
+
+        .extension-token-list {
+            max-height: none;
         }
 
         .extension-token-row {
             grid-template-columns: 1fr;
+            gap: 0.38rem;
+            padding: 0.52rem;
+        }
+
+        .extension-token-label,
+        .extension-token-meta {
+            white-space: normal;
+        }
+
+        .extension-stat-grid {
+            gap: 0.45rem;
+        }
+
+        .extension-stat-value {
+            font-size: 0.9rem;
+        }
+
+        .extension-workbench input,
+        .extension-workbench select,
+        .extension-workbench textarea,
+        .extension-workbench button {
+            min-width: 0;
         }
     }
 </style>

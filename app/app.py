@@ -53,7 +53,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.51"
+VERSION = "0.7.54"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -4185,7 +4185,80 @@ def _append_relay_bridge_log(lines) -> None:
 
 def _relay_bridge_clean_log_value(value) -> str:
     text = re.sub(r"\s+", " ", str("" if value is None else value)).strip()
-    return text[:240]
+    return text[:800]
+
+
+def _relay_bridge_unlock_log_fields(payload=None, *, body=None, fallback_url: str = "", slug: str = "") -> dict:
+    payload = payload if isinstance(payload, dict) else {}
+    body = body if isinstance(body, dict) else {}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    candidates = [data, payload]
+
+    share_url = ""
+    for candidate in candidates:
+        try:
+            share_url = _build_hdhive_full_url(candidate) or _symedia_bridge_extract_115_share_url(candidate)
+        except Exception:
+            share_url = ""
+        if share_url:
+            break
+    if not share_url and fallback_url:
+        share_url = str(fallback_url or "").strip()
+
+    title = ""
+    for candidate in (
+        body,
+        data,
+        payload,
+    ):
+        try:
+            title = _resource_title(candidate)
+        except Exception:
+            title = ""
+        if title:
+            break
+        for key in ("title", "name", "media_title", "movie_title", "resource_title"):
+            text = str((candidate or {}).get(key) or "").strip()
+            if text:
+                title = text
+                break
+        if title:
+            break
+
+    unlock_points = None
+    for candidate in candidates:
+        try:
+            unlock_points = _hdhive_open_api_extract_unlock_points(candidate)
+        except Exception:
+            unlock_points = None
+        if unlock_points is not None:
+            break
+
+    storage = ""
+    try:
+        if share_url:
+            if _is_115_url(share_url):
+                storage = "115"
+            elif _is_123_url(share_url):
+                storage = "123"
+            else:
+                storage = _symedia_bridge_storage_from_url(share_url)
+    except Exception:
+        storage = ""
+
+    result = {}
+    slug_text = str(slug or body.get("slug") or "").strip()
+    if slug_text:
+        result["slug"] = slug_text
+    if title:
+        result["title"] = title
+    if share_url:
+        result["share_url"] = share_url
+    if unlock_points is not None:
+        result["unlock_points"] = unlock_points
+    if storage:
+        result["storage"] = storage
+    return result
 
 
 def _relay_bridge_client_ip() -> str:
@@ -4451,6 +4524,140 @@ def _relay_bridge_status_tone(level: str, status: str, ok: str) -> str:
     return "muted"
 
 
+def _relay_bridge_log_items_from_lines(lines: list) -> list:
+    raw_lines = [str(line or "").rstrip("\n") for line in (lines or []) if str(line or "").strip()]
+    return [_parse_relay_bridge_log_line(line) for line in reversed(raw_lines)]
+
+
+def _relay_bridge_item_ts(item: dict) -> Optional[float]:
+    text = str((item or {}).get("timestamp") or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.datetime.strptime(text, fmt).timestamp()
+        except Exception:
+            continue
+    return None
+
+
+def _relay_bridge_item_status(item: dict) -> str:
+    fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+    tone = _relay_bridge_status_tone(item.get("level"), str(fields.get("status") or ""), str(fields.get("ok") or ""))
+    if tone == "ok":
+        return "success"
+    if tone == "danger":
+        return "error"
+    if tone == "warning":
+        return "warning"
+    return "other"
+
+
+def _relay_bridge_item_is_slow(item: dict) -> bool:
+    fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+    try:
+        return int(float(str(fields.get("duration_ms") or "0"))) >= 10000
+    except Exception:
+        return False
+
+
+def _relay_bridge_filters_from_args(args) -> dict:
+    args = args or {}
+    status = str(args.get("status") or "").strip().lower()
+    if status not in ("", "success", "warning", "error", "slow", "other"):
+        status = ""
+    return {
+        "q": str(args.get("q") or args.get("query") or "").strip(),
+        "start_date": str(args.get("start_date") or "").strip(),
+        "end_date": str(args.get("end_date") or "").strip(),
+        "ip": str(args.get("ip") or "").strip(),
+        "client": str(args.get("client") or "").strip(),
+        "status": status,
+        "relay": str(args.get("relay") or "").strip(),
+        "action": str(args.get("action") or "").strip(),
+    }
+
+
+def _relay_bridge_filter_key(filters: dict) -> str:
+    data = filters if isinstance(filters, dict) else {}
+    return urlencode([(key, str(data.get(key) or "")) for key in sorted(data.keys())])
+
+
+def _relay_bridge_item_matches_filters(item: dict, filters: dict) -> bool:
+    filters = filters if isinstance(filters, dict) else {}
+    fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+
+    start_ts = _parse_transfer_log_date(filters.get("start_date") or "")
+    end_ts = _parse_transfer_log_date(filters.get("end_date") or "", end_of_day=True)
+    item_ts = _relay_bridge_item_ts(item)
+    if start_ts is not None and (item_ts is None or item_ts < start_ts):
+        return False
+    if end_ts is not None and (item_ts is None or item_ts > end_ts):
+        return False
+
+    ip_filter = str(filters.get("ip") or "").strip().lower()
+    if ip_filter and ip_filter not in str(fields.get("ip") or "").strip().lower():
+        return False
+
+    client_filter = str(filters.get("client") or "").strip()
+    if client_filter and client_filter != str(fields.get("client") or "").strip():
+        return False
+
+    relay_filter = str(filters.get("relay") or "").strip().lower()
+    if relay_filter and relay_filter != str(item.get("relay") or "").strip().lower():
+        return False
+
+    action_filter = str(filters.get("action") or "").strip().lower()
+    if action_filter and action_filter != str(item.get("action") or "").strip().lower():
+        return False
+
+    status_filter = str(filters.get("status") or "").strip().lower()
+    if status_filter:
+        if status_filter == "slow":
+            if not _relay_bridge_item_is_slow(item):
+                return False
+        elif _relay_bridge_item_status(item) != status_filter:
+            return False
+
+    query = str(filters.get("q") or "").strip().lower()
+    if query:
+        haystack = " ".join([
+            str(item.get("raw") or ""),
+            str(item.get("timestamp") or ""),
+            str(item.get("level") or ""),
+            str(item.get("relay_label") or item.get("relay") or ""),
+            str(item.get("action_label") or item.get("action") or ""),
+            str(item.get("message") or ""),
+            " ".join(f"{key}={value}" for key, value in fields.items()),
+        ]).lower()
+        if query not in haystack:
+            return False
+
+    return True
+
+
+def _relay_bridge_distinct_options(items: list, key: str, *, field: bool = False) -> list:
+    seen = {}
+    for item in items or []:
+        if field:
+            fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+            value = _relay_bridge_display_value(fields.get(key) or "", 120)
+            label = value
+        elif key == "action":
+            value = str(item.get("action") or "").strip()
+            label = str(item.get("action_label") or value).strip()
+        elif key == "relay":
+            value = str(item.get("relay") or "").strip()
+            label = str(item.get("relay_label") or value).strip()
+        else:
+            value = str(item.get(key) or "").strip()
+            label = value
+        if not value:
+            continue
+        seen.setdefault(value, label or value)
+    return [{"value": value, "label": label} for value, label in sorted(seen.items(), key=lambda item: item[1])]
+
+
 def _render_relay_bridge_log_card(item: dict, index: int) -> str:
     esc = lambda value: html.escape(str(value or ""), quote=True)
     if not item.get("parsed"):
@@ -4475,6 +4682,28 @@ def _render_relay_bridge_log_card(item: dict, index: int) -> str:
     status_label = status or ("成功" if ok == "1" else "失败" if ok == "0" else "-")
     if ok in ("0", "1") and status:
         status_label = f"{status} / {'成功' if ok == '1' else '失败'}"
+    share_url = str(fields.get("share_url") or fields.get("full_url") or "").strip()
+    unlock_bits = [
+        ("影片", fields.get("title") or fields.get("media_title") or fields.get("resource_title") or fields.get("slug")),
+        ("115", share_url),
+        ("积分", fields.get("unlock_points") or fields.get("points")),
+    ]
+    unlock_parts = []
+    for label, value in unlock_bits:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        display = _relay_bridge_display_value(text, 220 if label == "115" else 90)
+        if label == "115" and text.startswith(("http://", "https://")):
+            value_html = f'<a href="{esc(text)}" target="_blank" rel="noopener noreferrer">{esc(display)}</a>'
+        else:
+            value_html = esc(display)
+        unlock_parts.append(
+            '<span class="relay-log-unlock-chip">'
+            f'<b>{esc(label)}</b>{value_html}'
+            '</span>'
+        )
+    unlock_html = f'<div class="relay-log-unlock">{"".join(unlock_parts)}</div>' if unlock_parts else ""
     client_bits = [
         ("IP", fields.get("ip")),
         ("客户端", fields.get("client")),
@@ -4487,7 +4716,10 @@ def _render_relay_bridge_log_card(item: dict, index: int) -> str:
         if str(value or "").strip()
     ) or '<span class="text-muted">无客户端标签</span>'
 
-    hidden_fields = {"method", "path", "status", "ok", "duration_ms", "ip", "client", "scope", "base", "direction"}
+    hidden_fields = {
+        "method", "path", "status", "ok", "duration_ms", "ip", "client", "scope", "base", "direction",
+        "title", "media_title", "resource_title", "share_url", "full_url", "unlock_points", "points",
+    }
     detail_parts = []
     for key, value in fields.items():
         if key in hidden_fields or not str(value or "").strip():
@@ -4520,6 +4752,7 @@ def _render_relay_bridge_log_card(item: dict, index: int) -> str:
         f'<span class="relay-log-duration is-{duration_tone}">{esc(duration_label)}</span>'
         '</div>'
         f'<div class="relay-log-message">{esc(message)}</div>'
+        f'{unlock_html}'
         f'<code class="relay-log-path">{esc(endpoint)}</code>'
         f'<div class="relay-log-client">{client_html}</div>'
         '<details class="relay-log-details">'
@@ -4532,9 +4765,9 @@ def _render_relay_bridge_log_card(item: dict, index: int) -> str:
     )
 
 
-def _render_relay_bridge_log_output(lines: list, empty_text: str = "暂无中转桥接日志。") -> str:
-    raw_lines = [str(line or "").rstrip("\n") for line in (lines or []) if str(line or "").strip()]
-    if not raw_lines:
+def _render_relay_bridge_items_output(items: list, empty_text: str = "暂无中转桥接日志。") -> str:
+    parsed_items = items or []
+    if not parsed_items:
         return (
             '<div class="relay-log-empty">'
             '<i class="bi bi-terminal"></i>'
@@ -4542,7 +4775,6 @@ def _render_relay_bridge_log_output(lines: list, empty_text: str = "暂无中转
             '</div>'
         )
 
-    parsed_items = [_parse_relay_bridge_log_line(line) for line in reversed(raw_lines)]
     total = len(parsed_items)
     error_count = sum(1 for item in parsed_items if str(item.get("level") or "").upper() == "ERROR")
     warn_count = sum(1 for item in parsed_items if str(item.get("level") or "").upper() == "WARN")
@@ -4571,6 +4803,42 @@ def _render_relay_bridge_log_output(lines: list, empty_text: str = "暂无中转
     )
     cards = "\n".join(_render_relay_bridge_log_card(item, idx) for idx, item in enumerate(parsed_items))
     return f'{summary}<div class="relay-log-list">{cards}</div>'
+
+
+def _render_relay_bridge_log_output(lines: list, empty_text: str = "暂无中转桥接日志。") -> str:
+    return _render_relay_bridge_items_output(_relay_bridge_log_items_from_lines(lines), empty_text=empty_text)
+
+
+def _query_relay_bridge_log_view(args, *, max_lines: int, max_bytes: int) -> dict:
+    lines = _read_relay_bridge_log_lines(max_lines=max_lines, max_bytes=max_bytes)
+    all_items = _relay_bridge_log_items_from_lines(lines)
+    filters = _relay_bridge_filters_from_args(args)
+    active_filter_count = sum(1 for value in filters.values() if str(value or "").strip())
+    filtered_items = [
+        item for item in all_items
+        if _relay_bridge_item_matches_filters(item, filters)
+    ]
+    empty_text = "没有匹配当前筛选的中转桥接日志。" if all_items and active_filter_count else "暂无中转桥接日志。"
+    return {
+        "log_output": _render_relay_bridge_items_output(filtered_items, empty_text=empty_text),
+        "relay_log_filters": filters,
+        "relay_log_filter_key": _relay_bridge_filter_key(filters),
+        "relay_log_active_filter_count": active_filter_count,
+        "relay_log_total": len(all_items),
+        "relay_log_filtered_total": len(filtered_items),
+        "relay_log_options": {
+            "clients": _relay_bridge_distinct_options(all_items, "client", field=True),
+            "relays": _relay_bridge_distinct_options(all_items, "relay"),
+            "actions": _relay_bridge_distinct_options(all_items, "action"),
+            "statuses": [
+                {"value": "success", "label": "成功"},
+                {"value": "warning", "label": "警告"},
+                {"value": "error", "label": "错误"},
+                {"value": "slow", "label": "慢请求"},
+                {"value": "other", "label": "其他"},
+            ],
+        },
+    }
 
 
 _TRANSFER_LOG_STATUS_LABELS = {
@@ -5532,12 +5800,84 @@ def _cache_set(cache: dict, lock: threading.Lock, key, value, max_items: int = 1
                         break
 
 
-def _hdhive_unlock_cache_key(base_url: str, slug: str):
+def _hdhive_unlock_slug_lookup_keys(slug: str) -> list:
     clean_slug = _normalize_hdhive_test_slug(slug)
     if not clean_slug:
+        return []
+    keys = []
+    slug_text = str(clean_slug or "").strip()
+    if slug_text:
+        keys.append(slug_text)
+    compact_slug = slug_text.replace("-", "")
+    if re.fullmatch(r"[0-9A-Za-z]{16,64}", compact_slug or ""):
+        compact_key = compact_slug.lower()
+        if compact_key not in keys:
+            keys.append(compact_key)
+    return keys
+
+
+def _hdhive_unlock_cache_key(base_url: str, slug: str):
+    slug_keys = _hdhive_unlock_slug_lookup_keys(slug)
+    if not slug_keys:
         return None
+    slug_key = slug_keys[-1]
     base = str(base_url or "https://hdhive.com").strip().rstrip("/").lower() or "https://hdhive.com"
-    return (base, clean_slug)
+    return (base, slug_key)
+
+
+def _hdhive_cached_unlock_marker_from_hint(
+    *,
+    episode_hint_text: str = "",
+    requested_seasons: Optional[list] = None,
+) -> str:
+    hint_text = str(episode_hint_text or "").strip()
+    marker = ""
+    if hint_text:
+        try:
+            import telegram_monitor as tg_monitor
+            marker = str(tg_monitor._extract_hdhive_episode_marker(hint_text) or "").strip()
+        except Exception:
+            marker = ""
+    if not marker:
+        marker = _format_season_label(requested_seasons or [])
+    return str(marker or "").strip()
+
+
+def _get_hdhive_cached_unlocked_url(
+    slug: str,
+    *,
+    episode_hint_text: str = "",
+    requested_seasons: Optional[list] = None,
+) -> str:
+    slug_keys = _hdhive_unlock_slug_lookup_keys(slug)
+    if not slug_keys:
+        return ""
+    try:
+        import telegram_monitor as tg_monitor
+    except Exception:
+        return ""
+    hint_marker = _hdhive_cached_unlock_marker_from_hint(
+        episode_hint_text=episode_hint_text,
+        requested_seasons=requested_seasons,
+    ).lower()
+    for key in slug_keys:
+        try:
+            entry = tg_monitor._get_hdhive_unlock_episode_entry(key)
+        except Exception:
+            entry = {}
+        if not isinstance(entry, dict):
+            continue
+        resolved = str(entry.get("resolved_url") or "").strip()
+        if not resolved.startswith(("http://", "https://")):
+            continue
+        saved_marker = str(entry.get("episode_marker") or "").strip().lower()
+        if saved_marker:
+            if not hint_marker:
+                continue
+            if saved_marker != hint_marker:
+                continue
+        return resolved
+    return ""
 
 
 def _hdhive_unlock_response_reusable_url(resp: dict) -> str:
@@ -5562,16 +5902,23 @@ def _hdhive_unlock_response_reusable_url(resp: dict) -> str:
 
 
 def _remember_hdhive_unlock_response(cache_key, slug: str, resp: dict) -> None:
-    reusable_url = _hdhive_unlock_response_reusable_url(resp)
-    if not reusable_url:
+    if not isinstance(resp, dict) or resp.get("success") is not True:
         return
+    cached_resp = copy.deepcopy(resp)
+    data = cached_resp.get("data") if isinstance(cached_resp.get("data"), dict) else {}
+    if isinstance(data, dict) and slug and not str(data.get("slug") or "").strip():
+        data["slug"] = _normalize_hdhive_test_slug(slug)
+        cached_resp["data"] = data
     _cache_set(
         _HDHIVE_UNLOCK_RESULT_CACHE,
         _HDHIVE_UNLOCK_RESULT_CACHE_LOCK,
         cache_key,
-        copy.deepcopy(resp),
+        cached_resp,
         max_items=_HDHIVE_UNLOCK_RESULT_CACHE_MAX_ITEMS,
     )
+    reusable_url = _hdhive_unlock_response_reusable_url(resp)
+    if not reusable_url:
+        return
     remember = globals().get("_remember_hdhive_cached_unlocked_url")
     if callable(remember):
         try:
@@ -5593,6 +5940,8 @@ def _hdhive_unlock_response_once(base_url: str, slug: str, producer: Callable[[]
         HDHIVE_UNLOCK_RESULT_CACHE_TTL_SECONDS,
     )
     if isinstance(cached, dict):
+        cached["cached"] = True
+        cached["local_cache_hit"] = True
         return cached
 
     with _HDHIVE_UNLOCK_INFLIGHT_LOCK:
@@ -5611,6 +5960,8 @@ def _hdhive_unlock_response_once(base_url: str, slug: str, producer: Callable[[]
             event.wait(HDHIVE_UNLOCK_INFLIGHT_WAIT_SECONDS)
         result = entry.get("result")
         if isinstance(result, dict):
+            result["cached"] = True
+            result["local_cache_hit"] = True
             return copy.deepcopy(result)
         cached = _cache_get(
             _HDHIVE_UNLOCK_RESULT_CACHE,
@@ -5619,6 +5970,8 @@ def _hdhive_unlock_response_once(base_url: str, slug: str, producer: Callable[[]
             HDHIVE_UNLOCK_RESULT_CACHE_TTL_SECONDS,
         )
         if isinstance(cached, dict):
+            cached["cached"] = True
+            cached["local_cache_hit"] = True
             return cached
         return {
             "success": False,
@@ -5947,12 +6300,14 @@ def _remember_hdhive_cached_unlocked_url(
             marker = _format_season_label(requested_seasons or [])
         if not marker and title_text:
             marker = _format_season_label(_extract_season_candidates(title_text))
-        tg_monitor._set_hdhive_unlock_episode_entry(
-            slug,
-            episode_marker=marker,
-            title=title_text,
-            resolved_url=normalized_url,
-        )
+        saved_keys = _hdhive_unlock_slug_lookup_keys(slug) or [slug]
+        for key in saved_keys:
+            tg_monitor._set_hdhive_unlock_episode_entry(
+                key,
+                episode_marker=marker,
+                title=title_text,
+                resolved_url=normalized_url,
+            )
     except Exception:
         return
 
@@ -7524,6 +7879,10 @@ def _hdhive_symedia_bridge_relay_client_request(
         if status_code >= 400 and "status" not in data:
             data = dict(data)
             data["status"] = status_code
+        log_fields = {"code": data.get("code") or ""}
+        lowered_path = route_path.lower()
+        if any(marker in lowered_path for marker in ("/share/resolve", "/resolve", "/transfer")):
+            log_fields.update(_relay_bridge_unlock_log_fields(data, body=json_body or {}))
         _log_relay_bridge_client_call(
             "symedia",
             method_upper,
@@ -7534,7 +7893,7 @@ def _hdhive_symedia_bridge_relay_client_request(
             relay_base_url=base,
             relay_token=token,
             message="客户端调用",
-            code=data.get("code") or "",
+            **log_fields,
         )
         return data
     try:
@@ -8364,6 +8723,10 @@ def _hdhive_open_api_relay_client_request(
         if status_code >= 400 and "status" not in data:
             data = dict(data)
             data["status"] = status_code
+        log_fields = {"code": data.get("code") or ""}
+        lowered_path = route_path.lower()
+        if any(marker in lowered_path for marker in ("/unlock", "/check/resource", "/resolve")):
+            log_fields.update(_relay_bridge_unlock_log_fields(data, body=json_body or {}))
         _log_relay_bridge_client_call(
             "openapi",
             method_upper,
@@ -8374,7 +8737,7 @@ def _hdhive_open_api_relay_client_request(
             relay_base_url=base,
             relay_token=token,
             message="客户端调用",
-            code=data.get("code") or "",
+            **log_fields,
         )
         return data
     try:
@@ -8807,6 +9170,7 @@ def api_hdhive_open_api_relay_unlock():
     )
     resp = resp if isinstance(resp, dict) else {"success": False, "message": "Open API 中转解锁响应异常"}
     status_code = _hdhive_open_api_relay_status_code(resp)
+    unlock_log_fields = _relay_bridge_unlock_log_fields(resp, body=body if isinstance(body, dict) else {}, slug=slug)
     _log_relay_bridge_call(
         "openapi",
         "unlock",
@@ -8816,7 +9180,7 @@ def api_hdhive_open_api_relay_unlock():
         token_hash=token_hash,
         client=client,
         message="资源解锁",
-        slug=slug,
+        **unlock_log_fields,
     )
     return jsonify(resp), status_code
 
@@ -9033,10 +9397,21 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
         _symedia_bridge_resolve_115_share_url(target_url, direct_payload, return_points=True)
     )
     if ok:
-        _log_relay_bridge_call("symedia", "resolve", start_ts, 200, success=True, token_hash=token_hash, client=client, message="分享解析", slug=slug, has_url="1" if target_url else "0")
         data = {"share_url": note, "url": note}
         if unlock_points is not None:
             data["unlock_points"] = unlock_points
+        _log_relay_bridge_call(
+            "symedia",
+            "resolve",
+            start_ts,
+            200,
+            success=True,
+            token_hash=token_hash,
+            client=client,
+            message="分享解析",
+            has_url="1" if target_url else "0",
+            **_relay_bridge_unlock_log_fields({"success": True, "data": data}, body=body, fallback_url=note, slug=slug),
+        )
         return jsonify({
             "success": True,
             "data": data,
@@ -9051,10 +9426,21 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
         unlock_points = _hdhive_open_api_extract_unlock_points(data)
         if unlock_points is None:
             unlock_points = _hdhive_open_api_extract_unlock_points(open_api_resp)
-        _log_relay_bridge_call("symedia", "resolve", start_ts, 200, success=True, token_hash=token_hash, client=client, message="OpenAPI 解析", slug=slug, has_url="1" if target_url else "0")
         result_data = {"share_url": share_url, "url": share_url, "full_url": share_url, "slug": slug or _normalize_hdhive_test_slug(target_url)}
         if unlock_points is not None:
             result_data["unlock_points"] = unlock_points
+        _log_relay_bridge_call(
+            "symedia",
+            "resolve",
+            start_ts,
+            200,
+            success=True,
+            token_hash=token_hash,
+            client=client,
+            message="OpenAPI 解析",
+            has_url="1" if target_url else "0",
+            **_relay_bridge_unlock_log_fields({"success": True, "data": result_data}, body=body, fallback_url=share_url, slug=slug),
+        )
         return jsonify({
             "success": True,
             "message": open_api_resp.get("message") or "OpenAPI 解析成功",
@@ -13324,6 +13710,68 @@ def _run_self_service_request(payload: dict) -> None:
             token_updater=_remember_open_api_tokens,
         )
 
+    def _try_cached_unlocked_transfer(
+        slug_value: str,
+        *,
+        item: Optional[dict] = None,
+        source_label_text: str = "",
+        source_key: str = "open_api_cached",
+        source_detail: str = "自助观影缓存链接入库",
+    ) -> bool:
+        clean_slug = _normalize_hdhive_test_slug(slug_value)
+        if not clean_slug or storage_mode == "123":
+            return False
+        item_data = item if isinstance(item, dict) else {}
+        if dolby_preference == "exclude" and item_data and _resource_is_dolby(item_data):
+            return False
+        hint_text = " ".join(
+            part
+            for part in (
+                _resource_title(item_data) if item_data else "",
+                title,
+                query,
+                season_label,
+            )
+            if str(part or "").strip()
+        )
+        cached_url = _get_hdhive_cached_unlocked_url(
+            clean_slug,
+            episode_hint_text=hint_text,
+            requested_seasons=requested_seasons,
+        )
+        if not cached_url:
+            return False
+        if not _match_storage_mode(cached_url, storage_mode):
+            return False
+        transfer_ok, transfer_note = _try_115_share_transfer(cached_url, payload, log_context={
+            "title": title or (_resource_title(item_data) if item_data else ""),
+            "content": _format_resource_line(item_data) if item_data else (title or cached_url),
+            "source": source_key,
+            "source_label": source_label_text or "Open API 缓存",
+            "source_detail": source_detail,
+            "request_id": request_id,
+            "cloud": "115",
+            "extra": {"query": query, "slug": clean_slug, "storage_mode": storage_mode, "cached": "1"},
+        })
+        _append_self_service_log([
+            f"[{ts}] [INFO] open_api cached_url transfer={transfer_ok} note={transfer_note} slug={clean_slug}"
+        ])
+        if not transfer_ok:
+            return False
+        detail = _build_self_service_detail([
+            f"片名: {title}" if title else "",
+            f"网盘: {storage_label}" if storage_label != "不限" else "",
+            f"来源: {source_label_text or 'Open API 缓存'}",
+            f"资源: {_format_resource_line(item_data)}" if item_data else "",
+            f"链接: {cached_url}",
+            f"入库: {transfer_note}" if transfer_note else "",
+            "说明: 命中同 slug 已解锁链接，未重复请求 HDHive 解锁 API",
+            f"杜比: {dolby_label}" if dolby_preference != "any" else "",
+            f"分辨率: {resolution_label}" if resolution_preference else "",
+        ], max_lines=10)
+        _record_result(True, detail=detail, resolved=True)
+        return True
+
     _append_self_service_log([
         f"[{ts}] [INFO] submit query={query} requester={requester_label or '-'} targets={target_ids} open_api_relay={open_api_relay_ready} symedia_bridge={symedia_bridge_ready}"
     ])
@@ -13881,6 +14329,13 @@ def _run_self_service_request(payload: dict) -> None:
                 _append_self_service_log([f"[{ts}] [WARN] open_api direct unlock disabled slug={slug}"])
                 return
             direct_source_label = open_api_direct_source_label
+            if _try_cached_unlocked_transfer(
+                slug,
+                source_label_text=f"{direct_source_label}缓存",
+                source_key="open_api_direct_cache",
+                source_detail="自助观影 OpenAPI 直链缓存",
+            ):
+                return
             unlock_resp = _call_open_api_unlock(slug)
             if not unlock_resp.get("success"):
                 open_api_reason = _describe_hdhive_open_api_failure(unlock_resp)
@@ -14506,6 +14961,14 @@ def _run_self_service_request(payload: dict) -> None:
                 continue
             already_owned = bool(item.get("already_owned") or item.get("is_unlocked"))
             if not full_url:
+                if _try_cached_unlocked_transfer(
+                    slug,
+                    item=item,
+                    source_label_text=f"{open_api_search_source_label}缓存",
+                    source_key="open_api_search_cache",
+                    source_detail="自助观影搜索缓存链接",
+                ):
+                    return
                 unlock_resp = _call_open_api_unlock(slug)
                 if not unlock_resp.get("success"):
                     open_api_reason = _describe_hdhive_open_api_failure(unlock_resp)
@@ -29983,13 +30446,12 @@ def transfer_log():
 def relay_bridge_log():
     cfg = load_config()
     interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
-    log_lines = _read_relay_bridge_log_lines(max_lines=max_lines, max_bytes=max_bytes)
-    log_output = _render_relay_bridge_log_output(log_lines)
+    view = _query_relay_bridge_log_view(request.args, max_lines=max_lines, max_bytes=max_bytes)
     return render_template(
         'relay_bridge_log.html',
-        log_output=log_output,
         refresh_interval=interval,
         auto_refresh=auto_refresh,
+        **view,
     )
 
 
@@ -29999,12 +30461,18 @@ def relay_bridge_log_data():
     cfg = load_config()
     _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
     last_key = (request.args.get("last_key") or "").strip()
-    current_key = _relay_bridge_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)
+    filters = _relay_bridge_filters_from_args(request.args)
+    current_key = f"{_relay_bridge_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)}:{_relay_bridge_filter_key(filters)}"
     if last_key and last_key == current_key:
         return jsonify({"changed": False, "key": current_key})
-    log_lines = _read_relay_bridge_log_lines(max_lines=max_lines, max_bytes=max_bytes)
-    log_output = _render_relay_bridge_log_output(log_lines)
-    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+    view = _query_relay_bridge_log_view(request.args, max_lines=max_lines, max_bytes=max_bytes)
+    return jsonify({
+        "changed": True,
+        "key": current_key,
+        "log_output": view.get("log_output") or "",
+        "total": view.get("relay_log_total") or 0,
+        "filtered_total": view.get("relay_log_filtered_total") or 0,
+    })
 
 
 def _normalize_extension_whitelist(raw):
@@ -31438,6 +31906,38 @@ def self_service_transfer():
             else:
                 note = note or "未配置 Symedia 授权网关、HDHive OpenAPI 中转或 OAuth，无法手动解锁转存"
             should_attempt_unlock = False
+
+    if (not transfer_ok) and should_attempt_unlock and slug:
+        manual_seasons = _parse_season_input(
+            str(interactive_meta.get("season_label") or interactive_meta.get("request_season") or "").strip()
+        )
+        cached_hint = " ".join(
+            part
+            for part in (
+                _resource_title(selected) if isinstance(selected, dict) else "",
+                title,
+                str(interactive_meta.get("season_label") or ""),
+            )
+            if str(part or "").strip()
+        )
+        cached_full_url = _get_hdhive_cached_unlocked_url(
+            slug,
+            episode_hint_text=cached_hint,
+            requested_seasons=manual_seasons,
+        )
+        if cached_full_url and _match_storage_mode(cached_full_url, storage_mode):
+            full_url = cached_full_url
+            resolved = True
+            transfer_ok, transfer_note = _try_115_share_transfer(
+                cached_full_url,
+                transfer_payload,
+                log_context=_manual_transfer_log_context("同 slug 已解锁缓存链接"),
+            )
+            if transfer_ok:
+                note = "转存成功"
+                should_attempt_unlock = False
+            else:
+                note = transfer_note or note
 
     if (not transfer_ok) and should_attempt_unlock:
         try:
