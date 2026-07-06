@@ -8,6 +8,7 @@ from scripts import update_drama_calendar_env as drama_env
 from scripts.update_drama_calendar_env import (
     _collect_added_titles,
     _guard_moviepilot_tv_subscription_states,
+    _remove_moviepilot_subscriptions_by_titles,
     _resolve_tmdb_tv_identity_for_sync,
     _sync_moviepilot_subscriptions,
 )
@@ -286,6 +287,38 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         self.assertEqual(first_put.kwargs.get("params"), {"token": "abc123", "state": "P"})
         self.assertEqual(second_put.kwargs.get("params"), {"token": "abc123", "state": "R"})
 
+    @patch("scripts.update_drama_calendar_env.requests.delete")
+    @patch("scripts.update_drama_calendar_env.requests.get")
+    def test_remove_moviepilot_subscriptions_deletes_tv_and_movie(self, mock_get, mock_delete):
+        mock_get.return_value = _mock_json_response(
+            200,
+            {
+                "data": [
+                    {"id": 101, "name": "剧A", "type": "电视剧"},
+                    {"id": 102, "name": "电影A", "type": "电影"},
+                    {"id": 103, "name": "综艺A", "type": "综艺"},
+                ]
+            },
+        )
+        mock_delete.side_effect = [
+            _mock_json_response(200, {"success": True, "message": "ok"}),
+            _mock_json_response(200, {"success": True, "message": "ok"}),
+        ]
+
+        result = _remove_moviepilot_subscriptions_by_titles(
+            ["剧A", "电影A", "综艺A"],
+            enabled=True,
+            base_url="127.0.0.1:3000",
+            api_token="abc123",
+            timeout=12,
+        )
+
+        self.assertFalse(result.get("skipped"))
+        self.assertEqual(result.get("attempted"), 3)
+        self.assertEqual(result.get("deleted"), 2)
+        self.assertEqual(result.get("missing"), 1)
+        self.assertEqual(mock_delete.call_count, 2)
+
     def test_series_season_suffix_normalizer_strips_chinese_numeric_suffix(self):
         normalized, changed = drama_env._normalize_series_season_suffix_titles(
             ["问心2", "庆余年 2", "白夜追凶第二季", "请回答1988", "歌手2024", "3体"]
@@ -319,10 +352,11 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
                 "http://moviepilot",
                 "--moviepilot-token",
                 "token",
+                "--no-short-drama-online-verify",
             ]
 
             with patch.object(sys, "argv", argv), \
-                 patch.object(drama_env, "fetch_douban_collection_titles", return_value=["问心2"]), \
+                 patch.object(drama_env, "fetch_douban_collection_items", return_value=[{"title": "问心2", "id": "1001"}]), \
                  patch.object(drama_env, "_sync_moviepilot_subscriptions", return_value={"skipped": True, "message": "ok"}) as sync_mock, \
                  patch.object(drama_env, "_remove_moviepilot_subscriptions_by_titles", return_value={"skipped": True, "message": "ok"}), \
                  patch.object(drama_env, "_guard_moviepilot_tv_subscription_states", return_value={"skipped": True, "message": "ok"}):
@@ -357,10 +391,11 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
                 "--append",
                 "--douban-domestic-top-n",
                 "0",
+                "--no-short-drama-online-verify",
             ]
 
             with patch.object(sys, "argv", argv), \
-                 patch.object(drama_env, "fetch_douban_collection_titles", return_value=["前排剧"]) as fetch_mock:
+                 patch.object(drama_env, "fetch_douban_collection_items", return_value=[{"title": "前排剧", "id": "1001"}]) as fetch_mock:
                 exit_code = drama_env.main()
 
             self.assertEqual(exit_code, 0)
@@ -407,10 +442,11 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
                 "--state-file",
                 state_file.name,
                 "--append",
+                "--no-short-drama-online-verify",
             ]
 
             with patch.object(sys, "argv", argv), \
-                 patch.object(drama_env, "fetch_douban_collection_titles", return_value=["前排剧"]):
+                 patch.object(drama_env, "fetch_douban_collection_items", return_value=[{"title": "前排剧", "id": "1001"}]):
                 exit_code = drama_env.main()
 
             self.assertEqual(exit_code, 0)

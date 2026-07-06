@@ -7,7 +7,6 @@ import time
 import fcntl
 import hashlib
 import html
-import importlib
 import multiprocessing
 import queue
 import shutil
@@ -285,78 +284,10 @@ def _should_send_queue_via_bot(cfg: dict) -> bool:
     return mode in ('bot_monitor', 'bot')
 
 
-def _load_hdhive_app_helpers():
-    if BASE_DIR not in sys.path:
-        sys.path.insert(0, BASE_DIR)
-    cached_app = sys.modules.get("app")
-    if cached_app is not None and not hasattr(cached_app, "__path__"):
-        sys.modules.pop("app", None)
-    return importlib.import_module("app.app")
-
-
-def _hdhive_checkin_via_app_sync(mode: str = "normal") -> Dict[str, object]:
-    cfg = load_config()
-    mode = (mode or "normal").strip().lower()
-    if mode not in ("normal", "gamble"):
-        mode = "normal"
-
-    cookie = (cfg.get("hdhive_cookie") or "").strip()
-    if not cookie:
-        return {
-            "success": False,
-            "message": "未配置 HDHive Cookie，请先在网页配置页填写。",
-            "points": None,
-            "mode": mode,
-        }
-
-    web_app = _load_hdhive_app_helpers()
-    checkin_cfg = dict(cfg.get("hdhive_checkin") or {})
-    checkin_cfg["mode"] = mode
-    cfg = dict(cfg)
-    cfg["hdhive_checkin"] = checkin_cfg
-    web_app._run_hdhive_checkin(cfg, reason="Bot命令", force=True, notify=False)
-    state = web_app.get_hdhive_checkin_state()
-    success = state.get("last_status") == "ok"
-    return {
-        "success": success,
-        "message": state.get("last_message") or ("签到成功" if success else "签到失败"),
-        "points": state.get("last_points"),
-        "checked_at": state.get("last_checkin_at"),
-        "mode": mode,
-    }
-
-
-def _hdhive_points_via_app_sync() -> Dict[str, object]:
-    cfg = load_config()
-    cookie = (cfg.get("hdhive_cookie") or "").strip()
-    if not cookie:
-        return {
-            "success": False,
-            "message": "未配置 HDHive Cookie，请先在网页配置页填写。",
-            "points": None,
-        }
-    web_app = _load_hdhive_app_helpers()
-    base_url = (cfg.get("hdhive_base_url") or "https://hdhive.com").strip()
-    points = web_app._hdhive_fetch_points(base_url, cookie)
-    if points is None:
-        return {
-            "success": False,
-            "message": "未能获取当前积分，请稍后再试。",
-            "points": None,
-        }
-    return {
-        "success": True,
-        "message": f"当前积分：{points}",
-        "points": points,
-    }
-
-
 def build_main_menu_buttons():
     return [
         [types.KeyboardButtonCallback("🍪 更新 Cookies", data=b'update_cookies')],
         [types.KeyboardButtonCallback("⚙️ 下载设置", data=b'dl_settings')],
-        [types.KeyboardButtonCallback("🎯 影巢签到", data=b'hdhive_checkin'),
-         types.KeyboardButtonCallback("💰 当前积分", data=b'hdhive_points')],
         [types.KeyboardButtonCallback("🗑 清除记录", data=b'clear_history'),
          types.KeyboardButtonCallback("❓ 使用帮助", data=b'help_menu')],
     ]
@@ -805,6 +736,33 @@ def _extract_direct_resource_links_from_text(text: str) -> List[str]:
     return links
 
 
+_HDHIVE_APP_HELPERS = None
+
+
+def _load_hdhive_app_helpers():
+    global _HDHIVE_APP_HELPERS
+    if _HDHIVE_APP_HELPERS is not None:
+        return _HDHIVE_APP_HELPERS
+    import importlib
+
+    if BASE_DIR not in sys.path:
+        sys.path.insert(0, BASE_DIR)
+    cached_app = sys.modules.get("app")
+    if cached_app is not None and not hasattr(cached_app, "__path__"):
+        sys.modules.pop("app", None)
+    web_app = importlib.import_module("app.app")
+    required = (
+        "_resolve_pansou_nested_115_urls",
+        "_requests_get",
+        "_pansou_detail_page_candidates",
+    )
+    missing = [name for name in required if not hasattr(web_app, name)]
+    if missing:
+        raise RuntimeError(f"缺少详情页解析 helper: {', '.join(missing)}")
+    _HDHIVE_APP_HELPERS = web_app
+    return web_app
+
+
 async def _add_115_offline_links_reply(event, config: dict, links: List[str], source_url: str = "") -> bool:
     offline_links = [link for link in (links or []) if _resource_link_type(link) in ('ed2k', 'magnet')]
     if not offline_links:
@@ -1139,7 +1097,7 @@ async def _resolve_hdhive_115_link(hdhive_url: str, config: dict) -> Tuple[Optio
         return None, "空链接"
     try:
         import telegram_monitor as tg_monitor
-        # Ensure resolver reads latest config for cookie / open api / base url
+        # Ensure resolver reads latest HDHive/Open API/bridge config.
         tg_monitor.current_config = config or tg_monitor.load_config()
         to_thread = getattr(asyncio, 'to_thread', None)
         if to_thread:
@@ -1148,6 +1106,41 @@ async def _resolve_hdhive_115_link(hdhive_url: str, config: dict) -> Tuple[Optio
         return await loop.run_in_executor(None, tg_monitor._resolve_hdhive_115_url_with_note_sync, hdhive_url)
     except Exception as e:
         return None, f"解析异常: {e}"
+
+
+def _sanitize_hdhive_resolve_note(note: str) -> str:
+    text = str(note or "").strip()
+    if not text:
+        return ""
+    parts = re.split(r"[；;]+", text)
+    cleaned: List[str] = []
+    for part in parts:
+        item = part.strip(" \t\r\n,，;；")
+        if not item:
+            continue
+        if "登录态失效" in item or "会话未绑定" in item or "请重新登录" in item:
+            continue
+        if item not in cleaned:
+            cleaned.append(item)
+    return "；".join(cleaned)
+
+
+async def _safe_delete_message(message) -> bool:
+    delete = getattr(message, "delete", None)
+    if not callable(delete):
+        return False
+    try:
+        await delete()
+        return True
+    except Exception:
+        logger.debug("Failed to delete Telegram message", exc_info=True)
+        return False
+
+
+async def _reply_and_delete_progress(event, text: str, progress_message):
+    reply = await event.reply(text)
+    await _safe_delete_message(progress_message)
+    return reply
 
 
 def _message_has_any_link(msg, text: str = "") -> bool:
@@ -2785,57 +2778,8 @@ async def main():
             "8. **115 转存**: 发送 115 分享链接（可带 `cid=目标目录`）\n"
             "9. **光鸭转存**: 发送光鸭分享链接（可带 `cid=目标目录` 或 `gy=光鸭目录ID`）\n"
             "10. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
-            "11. **影巢签到**: 发送 `/hdhive_checkin`\n"
-            "12. **当前积分**: 发送 `/hdhive_points`\n"
         )
         await event.respond(help_text)
-
-    async def _run_hdhive_checkin_reply(send_message, mode: str = "normal"):
-        wait_msg = "正在执行影巢签到..."
-        if mode == "gamble":
-            wait_msg = "正在执行影巢赌狗签到..."
-        msg = await send_message(wait_msg)
-        try:
-            result = await asyncio.to_thread(_hdhive_checkin_via_app_sync, mode)
-            if result.get("success"):
-                lines = [
-                    f"✅ **影巢{'赌狗' if mode == 'gamble' else ''}签到完成**",
-                    f"结果: {result.get('message') or '签到成功'}",
-                ]
-                points = result.get("points")
-                if points not in (None, ""):
-                    lines.append(f"当前积分: {points}")
-                checked_at = result.get("checked_at")
-                if checked_at:
-                    lines.append(f"时间: {checked_at}")
-                await msg.edit("\n".join(lines))
-            else:
-                await msg.edit(f"❌ **影巢签到失败**\n{result.get('message') or '未知错误'}")
-        except Exception as e:
-            logger.exception("Bot: HDHive check-in command failed")
-            await msg.edit(f"❌ **影巢签到失败**\n{type(e).__name__}: {e}")
-
-    async def _run_hdhive_points_reply(send_message):
-        msg = await send_message("正在获取影巢当前积分...")
-        try:
-            result = await asyncio.to_thread(_hdhive_points_via_app_sync)
-            if result.get("success"):
-                await msg.edit(f"💰 **影巢当前积分**\n{result.get('message')}")
-            else:
-                await msg.edit(f"❌ **获取影巢积分失败**\n{result.get('message') or '未知错误'}")
-        except Exception as e:
-            logger.exception("Bot: HDHive points command failed")
-            await msg.edit(f"❌ **获取影巢积分失败**\n{type(e).__name__}: {e}")
-
-    @client.on(events.CallbackQuery(data=b'hdhive_checkin'))
-    async def hdhive_checkin_callback_handler(event):
-        await event.answer("正在签到...")
-        await _run_hdhive_checkin_reply(lambda text: event.respond(text), mode="normal")
-
-    @client.on(events.CallbackQuery(data=b'hdhive_points'))
-    async def hdhive_points_callback_handler(event):
-        await event.answer("正在获取积分...")
-        await _run_hdhive_points_reply(lambda text: event.respond(text))
 
     @client.on(events.NewMessage(pattern='/cancel'))
     async def cancel_handler(event):
@@ -2876,8 +2820,6 @@ async def main():
             "8. **115 转存**: 发送 115 分享链接（可带 `cid=目标目录`）\n"
             "9. **光鸭转存**: 发送光鸭分享链接（可带 `cid=目标目录` 或 `gy=光鸭目录ID`）\n"
             "10. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
-            "11. **影巢签到**: 发送 `/hdhive_checkin`\n"
-            "12. **当前积分**: 发送 `/hdhive_points`\n"
         )
         await event.reply(help_text)
 
@@ -2935,21 +2877,6 @@ async def main():
         except Exception as e:
             logger.error(f"Bot: Failed to save resource request: {e}")
             await event.reply(f"❌ 提交失败: {str(e)}")
-
-    @client.on(events.NewMessage(pattern='/hdhive_checkin'))
-    async def hdhive_checkin_handler(event):
-        text = (event.text or "").strip()
-        parts = text.split()
-        mode = "normal"
-        if len(parts) > 1:
-            arg = (parts[1] or "").strip().lower()
-            if arg in ("normal", "gamble"):
-                mode = arg
-        await _run_hdhive_checkin_reply(lambda text: event.reply(text), mode=mode)
-
-    @client.on(events.NewMessage(pattern='/hdhive_points'))
-    async def hdhive_points_handler(event):
-        await _run_hdhive_points_reply(lambda text: event.reply(text))
 
     @client.on(events.NewMessage(pattern='/status'))
     async def status_handler(event):
@@ -3510,12 +3437,12 @@ async def main():
             msg = await event.reply("检测到影巢链接，正在解析为 115 分享链接...")
 
             real_url, note = await _resolve_hdhive_115_link(hdhive_link, config)
-            note_text = str(note or "").strip()
+            note_text = _sanitize_hdhive_resolve_note(note)
             if not real_url:
                 hint = ""
-                if not (config.get('hdhive_cookie') or config.get('hdhive_open_api_key')):
-                    hint = "未配置 HDHive Cookie/Open API 应用 Secret。"
-                await msg.edit(f"❌ 影巢链接解析失败。{note or ''} {hint}".strip())
+                if not config.get('hdhive_open_api_key'):
+                    hint = "未配置 HDHive Open API 应用 Secret、中转站或 Symedia 桥接。"
+                await msg.edit(f"❌ 影巢链接解析失败。{note_text} {hint}".strip())
                 return
 
             reply_link = _extract_115_share_link(real_url) or real_url
@@ -3560,12 +3487,14 @@ async def main():
                         'source_detail': note_text,
                         'fallback_content': hdhive_link,
                     }
-                    await event.reply(
+                    await _reply_and_delete_progress(
+                        event,
                         "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
-                        + _format_115_items(items)
+                        + _format_115_items(items),
+                        msg,
                     )
                 else:
-                    await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
+                    await _reply_and_delete_progress(event, "❌ 解析分享内容失败，未获取到文件列表。", msg)
                 return
 
             _log_bot_share_transfer_result(
@@ -3582,12 +3511,12 @@ async def main():
                 lines = ["✅ 转存完成", f"真实链接: {reply_link}"]
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
-                await event.reply("\n".join(lines))
+                await _reply_and_delete_progress(event, "\n".join(lines), msg)
             else:
                 lines = [f"❌ 转存失败: {result.get('message') or '未知错误'}", f"真实链接: {reply_link}"]
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
-                await event.reply("\n".join(lines))
+                await _reply_and_delete_progress(event, "\n".join(lines), msg)
             return
 
         if event.file:
@@ -4107,8 +4036,6 @@ async def main():
                 types.BotCommand("cookies_status", "检查 Cookies 状态"),
                 types.BotCommand("cookies_check", "深度检查 Cookies 可用性"),
                 types.BotCommand("movie", "影巢资源搜寻"),
-                types.BotCommand("hdhive_checkin", "影巢签到并查看积分"),
-                types.BotCommand("hdhive_points", "获取影巢当前积分"),
                 types.BotCommand("help", "使用帮助"),
                 types.BotCommand("status", "检查服务状态"),
             ],

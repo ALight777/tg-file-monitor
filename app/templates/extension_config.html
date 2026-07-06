@@ -338,14 +338,11 @@
     }
 
     .extension-danger-note {
-        border: 1px solid rgba(239, 68, 68, 0.22);
-        border-radius: 0.52rem;
-        background: rgba(254, 226, 226, 0.54);
-        color: #b91c1c;
-        font-size: 0.76rem;
+        color: #dc2626;
+        font-size: 0.78rem;
         font-weight: 800;
         line-height: 1.45;
-        padding: 0.48rem 0.58rem;
+        padding: 0;
     }
 
     .extension-token-list {
@@ -619,17 +616,10 @@
 {% set risk = config.get('download_risk_control', {}) %}
 {% set queue_alert = config.get('download_queue_alert', {}) %}
 {% set queue_throttle = config.get('download_queue_throttle', {}) %}
-{% set hdhive_ready = config.get('hdhive_symedia_bridge_enabled') or config.get('hdhive_symedia_bridge_relay_enabled') or config.get('hdhive_open_api_relay_enabled') or config.get('hdhive_cookie') or config.get('hdhive_open_api_key') or config.get('hdhive_auth', {}).get('username') %}
+{% set hdhive_ready = config.get('hdhive_symedia_bridge_enabled') or config.get('hdhive_symedia_bridge_relay_enabled') or config.get('hdhive_open_api_relay_enabled') or config.get('hdhive_open_api_key') %}
 {% set self_service_ready = config.get('self_service_enabled', False) %}
 {% set storage_ready = config.get('115_cookie') or config.get('web_115_cookie') %}
 {% set proxy_ready = telegram_proxy_ready or service_proxy_ready or downloader_proxy_ready %}
-{% set hdhive_monitor = config.get('hdhive_cookie_monitor', {}) %}
-{% set hdhive_auth = config.get('hdhive_auth', {}) %}
-{% set hdhive_checkin = config.get('hdhive_checkin', {}) %}
-{% set monitor_state = hdhive_cookie_monitor_state or {} %}
-{% set checkin_state = hdhive_checkin_state or {} %}
-{% set on_invalid = hdhive_monitor.get('on_invalid', 'notify') %}
-{% set checkin_mode = hdhive_checkin.get('mode', 'normal') %}
 {% set drama_cfg = config.get('drama_calendar', {}) %}
 {% set moviepilot_cfg = drama_cfg.get('moviepilot_sync', {}) %}
 {% set moviepilot_enabled = moviepilot_cfg.get('enabled', False) %}
@@ -662,7 +652,7 @@
     <div class="extension-hub" id="extensionHub">
         <div class="extension-grid">
             {{ plugin_card('section-startup', '启动回溯', '重启监控后回看 TV 白名单频道的最近消息', 'bi-clock-history', 'gray', config.get('startup_tv_whitelist_scan_limit', 20) ~ ' 条', config.get('startup_tv_whitelist_scan_limit', 20) | int > 0, 'service') }}
-            {{ plugin_card('section-hdhive', 'HDHive / Symedia 桥接', '授权网关、Symedia 桥接、Cookie 监测和签到', 'bi-diagram-3', 'gray', '已配置' if hdhive_ready else '待配置', hdhive_ready, 'service') }}
+            {{ plugin_card('section-hdhive', 'HDHive / Symedia 桥接', '授权网关、OpenAPI 中转和 Symedia 桥接', 'bi-diagram-3', 'gray', '已配置' if hdhive_ready else '待配置', hdhive_ready, 'service') }}
             {{ plugin_card('section-self-service', '自助观影申请', '一页提交片单申请，管理候选源和公共入口', 'bi-ticket-perforated', 'purple', '已启用' if self_service_ready else '未启用', self_service_ready, 'service') }}
             {{ plugin_card('section-drama-linkage', 'MP 联动 / TMDB 判定', 'MoviePilot 订阅同步、完结清理和 TMDB 判定', 'bi-stars', 'green', '已配置' if drama_link_ready else '未配置', drama_link_ready, 'service') }}
             {{ plugin_card('section-bot', 'Bot Token', '机器人凭证和 Bot 监控通知能力', 'bi-robot', 'cyan', '已配置' if bot_token_ready else '未配置', bot_token_ready, 'bot') }}
@@ -700,8 +690,20 @@
                     <input type="hidden" name="action" value="update_hdhive_symedia_bridge">
                     <div class="extension-muted-box">
                         <details class="extension-fold" open>
-                            <summary>外部授权网关</summary>
+                            <summary>HDHive 基础 / 外部授权网关</summary>
                             <div class="row g-2 mt-2">
+                                <div class="col-md-6">
+                                    <label for="hdhive_base_url" class="form-label">HDHive 地址</label>
+                                    <input type="text" class="form-control form-control-sm" id="hdhive_base_url"
+                                        name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://hdhive.com') }}"
+                                        placeholder="https://hdhive.com">
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="hdhive_open_api_relay_status_interval_minutes" class="form-label">中转探活间隔（分钟）</label>
+                                    <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_status_interval_minutes"
+                                        name="hdhive_open_api_relay_status_interval_minutes" min="1" step="1"
+                                        value="{{ config.get('hdhive_open_api_relay_status_interval_minutes', 60) }}">
+                                </div>
                                 <div class="col-12">
                                     <div class="form-check form-switch">
                                         <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_enabled"
@@ -730,202 +732,9 @@
                                         <label class="form-check-label small" for="hdhive_symedia_bridge_relay_token_clear">清除授权网关 Token</label>
                                     </div>
                                 </div>
-                            </div>
-                        </details>
-                    </div>
-
-                    <div class="extension-muted-box mt-3">
-                        <details class="extension-fold" open>
-                            <summary>影巢 Cookie / 登录 / 签到备用</summary>
-                            <div class="row g-2 mt-2">
-                                <div class="col-lg-5">
-                                    <div class="hdhive-pane">
-                                        <div class="hdhive-pane-title">Cookie 与账号登录</div>
-                                        <div class="mb-2">
-                                            <label for="hdhive_cookie" class="form-label">HDHive Cookie</label>
-                                            <textarea class="form-control form-control-sm" id="hdhive_cookie" name="hdhive_cookie"
-                                                rows="4" placeholder="粘贴 Cookie（key=value; key2=value2）。留空保持不变"></textarea>
-                                            <div class="form-text">
-                                                当前状态：{% if config.get('hdhive_cookie') %}<span class="text-success">已设置</span>{% else %}<span class="text-muted">未设置</span>{% endif %}
-                                            </div>
-                                        </div>
-                                        <div class="row g-2 mb-2">
-                                            <div class="col-md-7">
-                                                <label for="hdhive_base_url" class="form-label">HDHive 地址</label>
-                                                <input type="text" class="form-control form-control-sm" id="hdhive_base_url"
-                                                    name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://hdhive.com') }}"
-                                                    placeholder="https://hdhive.com">
-                                            </div>
-                                            <div class="col-md-5">
-                                                <label for="hdhive_auto_unlock_points_threshold" class="form-label">自动解锁阈值</label>
-                                                <input type="number" class="form-control form-control-sm" id="hdhive_auto_unlock_points_threshold"
-                                                    name="hdhive_auto_unlock_points_threshold" min="0" step="1"
-                                                    value="{{ config.get('hdhive_auto_unlock_points_threshold', 0) }}">
-                                            </div>
-                                        </div>
-                                        <div class="form-check form-switch mb-2">
-                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_clear"
-                                                name="hdhive_cookie_clear">
-                                            <label class="form-check-label small" for="hdhive_cookie_clear">清除 HDHive Cookie</label>
-                                        </div>
-                                        <div class="border-top pt-2 mt-2">
-                                            <div class="form-check form-switch mb-2">
-                                                <input class="form-check-input" type="checkbox" id="hdhive_auth_auto_login"
-                                                    name="hdhive_auth_auto_login" {% if hdhive_auth.get('auto_login', False) %}checked{% endif %}>
-                                                <label class="form-check-label small" for="hdhive_auth_auto_login">Cookie 真失效时自动登录刷新</label>
-                                            </div>
-                                            <div class="row g-2 mb-2">
-                                                <div class="col-sm-6">
-                                                    <label for="hdhive_auth_username" class="form-label">影巢账号</label>
-                                                    <input type="text" class="form-control form-control-sm" id="hdhive_auth_username"
-                                                        name="hdhive_auth_username" value="{{ hdhive_auth.get('username', '') }}"
-                                                        autocomplete="username" placeholder="用户名">
-                                                </div>
-                                                <div class="col-sm-6">
-                                                    <label for="hdhive_auth_password" class="form-label">影巢密码</label>
-                                                    <input type="password" class="form-control form-control-sm" id="hdhive_auth_password"
-                                                        name="hdhive_auth_password" autocomplete="new-password"
-                                                        placeholder="{% if hdhive_auth.get('password') %}已设置，留空不变{% else %}密码{% endif %}">
-                                                </div>
-                                            </div>
-                                            <div class="form-text">也可以用环境变量 HDHIVE_USERNAME / HDHIVE_PASSWORD 提供凭据。</div>
-                                        </div>
-                                        <div class="hdhive-inline-actions mt-2">
-                                            <button type="submit" class="btn btn-primary btn-sm">保存 HDHive 设置</button>
-                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestBtn">测试 API/桥接</button>
-                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestCookieBtn">测试 Cookie</button>
-                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveLoginRefreshBtn">登录刷新</button>
-                                        </div>
-                                        <div class="form-text mt-2" id="hdhiveTestResult"></div>
-                                    </div>
-                                </div>
-                                <div class="col-lg-7">
-                                    <div class="row g-2">
-                                        <div class="col-12">
-                                            <div class="hdhive-pane">
-                                                <div class="hdhive-pane-title">Cookie 监测</div>
-                                                <div class="row g-2 mb-2">
-                                                    <div class="col-md-4">
-                                                        <div class="form-check form-switch">
-                                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_monitor_enabled"
-                                                                name="hdhive_cookie_monitor_enabled" {% if hdhive_monitor.get('enabled', False) %}checked{% endif %}>
-                                                            <label class="form-check-label small" for="hdhive_cookie_monitor_enabled">启用失效监测</label>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-4">
-                                                        <div class="form-check form-switch">
-                                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_monitor_force_cookie_test"
-                                                                name="hdhive_cookie_monitor_force_cookie_test" {% if hdhive_monitor.get('force_cookie_test', True) %}checked{% endif %}>
-                                                            <label class="form-check-label small" for="hdhive_cookie_monitor_force_cookie_test">强制 Cookie 测试</label>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-4">
-                                                        <div class="form-check form-switch">
-                                                            <input class="form-check-input" type="checkbox" id="hdhive_cookie_monitor_auto_refresh"
-                                                                name="hdhive_cookie_monitor_auto_refresh" {% if hdhive_monitor.get('auto_refresh', True) %}checked{% endif %}>
-                                                            <label class="form-check-label small" for="hdhive_cookie_monitor_auto_refresh">自动写回新 Cookie</label>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div class="row g-2 mb-2">
-                                                    <div class="col-md-3">
-                                                        <label for="hdhive_cookie_monitor_interval_minutes" class="form-label">本机检测间隔（分钟）</label>
-                                                        <input type="number" class="form-control form-control-sm" id="hdhive_cookie_monitor_interval_minutes"
-                                                            name="hdhive_cookie_monitor_interval_minutes" min="1" step="1"
-                                                            value="{{ hdhive_monitor.get('interval_minutes', 60) }}">
-                                                    </div>
-                                                    <div class="col-md-3">
-                                                        <label for="hdhive_open_api_relay_status_interval_minutes" class="form-label">中转探活间隔（分钟）</label>
-                                                        <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_status_interval_minutes"
-                                                            name="hdhive_open_api_relay_status_interval_minutes" min="1" step="1"
-                                                            value="{{ config.get('hdhive_open_api_relay_status_interval_minutes', 60) }}">
-                                                    </div>
-                                                    <div class="col-md-3">
-                                                        <label for="hdhive_cookie_monitor_on_invalid" class="form-label">失效后动作</label>
-                                                        <select class="form-select form-select-sm" id="hdhive_cookie_monitor_on_invalid" name="hdhive_cookie_monitor_on_invalid">
-                                                            <option value="notify" {% if on_invalid == 'notify' %}selected{% endif %}>仅通知</option>
-                                                            <option value="switch_open_api" {% if on_invalid == 'switch_open_api' %}selected{% endif %}>切换到 Open API</option>
-                                                            <option value="clear_cookie" {% if on_invalid == 'clear_cookie' %}selected{% endif %}>清空 Cookie</option>
-                                                        </select>
-                                                    </div>
-                                                    <div class="col-md-3">
-                                                        <label for="hdhive_cookie_monitor_notify_user_ids" class="form-label">通知用户 ID</label>
-                                                        <input type="text" class="form-control form-control-sm" id="hdhive_cookie_monitor_notify_user_ids"
-                                                            name="hdhive_cookie_monitor_notify_user_ids"
-                                                            value="{{ hdhive_monitor.get('notify_user_ids', '') }}"
-                                                            placeholder="123, @admin">
-                                                    </div>
-                                                </div>
-                                                <div class="form-text mb-0">
-                                                    状态：<span class="{% if monitor_state.get('last_status') == 'ok' %}text-success{% elif monitor_state.get('last_status') %}text-danger{% else %}text-muted{% endif %}">
-                                                        {{ monitor_state.get('last_message') or '未检测' }}
-                                                    </span>
-                                                    {% if monitor_state.get('last_check_at') %}（{{ monitor_state.get('last_check_at') }}）{% endif %}
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div class="col-12">
-                                            <div class="hdhive-pane">
-                                                <div class="hdhive-pane-title">自动签到与积分</div>
-                                                <div class="row g-2 mb-2">
-                                                    <div class="col-md-4">
-                                                        <div class="form-check form-switch">
-                                                            <input class="form-check-input" type="checkbox" id="hdhive_checkin_enabled"
-                                                                name="hdhive_checkin_enabled" {% if hdhive_checkin.get('enabled', False) %}checked{% endif %}>
-                                                            <label class="form-check-label small" for="hdhive_checkin_enabled">启用自动签到</label>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-4">
-                                                        <label for="hdhive_checkin_mode" class="form-label">签到模式</label>
-                                                        <select class="form-select form-select-sm" id="hdhive_checkin_mode" name="hdhive_checkin_mode">
-                                                            <option value="normal" {% if checkin_mode == 'normal' %}selected{% endif %}>普通签到</option>
-                                                            <option value="gamble" {% if checkin_mode == 'gamble' %}selected{% endif %}>赌狗签到</option>
-                                                        </select>
-                                                    </div>
-                                                    <div class="col-md-4">
-                                                        <label for="hdhive_checkin_time" class="form-label">签到时间</label>
-                                                        <input type="time" class="form-control form-control-sm" id="hdhive_checkin_time"
-                                                            name="hdhive_checkin_time" value="{{ hdhive_checkin.get('schedule_time', '09:00') }}">
-                                                    </div>
-                                                </div>
-                                                <div class="row g-2 mb-2">
-                                                    <div class="col-md-4">
-                                                        <div class="form-check form-switch pt-1">
-                                                            <input class="form-check-input" type="checkbox" id="hdhive_checkin_run_on_start"
-                                                                name="hdhive_checkin_run_on_start" {% if hdhive_checkin.get('run_on_start', True) %}checked{% endif %}>
-                                                            <label class="form-check-label small" for="hdhive_checkin_run_on_start">重启后立即补签到</label>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-8">
-                                                        <div class="form-text pt-1">签到使用已保存的 HDHive Cookie；Open API / 中转站仅用于资源查询、解锁等功能。</div>
-                                                    </div>
-                                                </div>
-                                                <div class="mb-2">
-                                                    <label for="hdhive_checkin_notify_user_ids" class="form-label">通知用户 ID</label>
-                                                    <input type="text" class="form-control form-control-sm" id="hdhive_checkin_notify_user_ids"
-                                                        name="hdhive_checkin_notify_user_ids"
-                                                        value="{{ hdhive_checkin.get('notify_user_ids', '') }}"
-                                                        placeholder="123, @admin">
-                                                </div>
-                                                <div class="form-text mb-0">
-                                                    状态：<span class="{% if checkin_state.get('last_status') == 'ok' %}text-success{% elif checkin_state.get('last_status') and checkin_state.get('last_status') != 'disabled' %}text-danger{% else %}text-muted{% endif %}">
-                                                        {{ checkin_state.get('last_message') or '未执行' }}
-                                                    </span>
-                                                    {% if checkin_state.get('last_checkin_at') %}（{{ checkin_state.get('last_checkin_at') }}）{% endif %}
-                                                </div>
-                                                <div class="form-text">
-                                                    当前积分：<span class="fw-bold" id="hdhiveCurrentPointsValue">{{ checkin_state.get('last_points', '-') or '-' }}</span>
-                                                    ，更新时间：<span id="hdhiveCurrentPointsAt">{{ checkin_state.get('last_points_at') or '未刷新' }}</span>
-                                                    {% if checkin_state.get('next_run_at') %}，下次执行：{{ checkin_state.get('next_run_at') }}{% endif %}
-                                                </div>
-                                                <div class="hdhive-inline-actions mt-2">
-                                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveCheckinBtn">立即签到</button>
-                                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhivePointsBtn">刷新积分</button>
-                                                </div>
-                                                <div class="form-text mt-1" id="hdhiveCheckinResult"></div>
-                                            </div>
-                                        </div>
-                                    </div>
+                                <div class="col-12">
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestBtn">测试 API / 桥接</button>
+                                    <div class="form-text mt-2" id="hdhiveTestResult"></div>
                                 </div>
                             </div>
                         </details>
@@ -1202,21 +1011,13 @@
 
                     <div class="row g-2 mb-2">
                         <div class="col-md-3">
-                            <label for="self_service_cookie_check_mode" class="form-label">Cookie 校验</label>
-                            <select class="form-select form-select-sm" id="self_service_cookie_check_mode" name="self_service_cookie_check_mode">
-                                <option value="warn" {% if config.get('self_service_cookie_check_mode', 'warn') == 'warn' %}selected{% endif %}>提示</option>
-                                <option value="strict" {% if config.get('self_service_cookie_check_mode', 'warn') == 'strict' %}selected{% endif %}>严格</option>
-                                <option value="off" {% if config.get('self_service_cookie_check_mode', 'warn') == 'off' %}selected{% endif %}>不检测</option>
-                            </select>
-                        </div>
-                        <div class="col-md-3">
                             <div class="form-check form-switch mt-4">
                                 <input class="form-check-input" type="checkbox" id="pansou_enabled"
                                     name="pansou_enabled" {% if config.get('pansou_enabled', False) %}checked{% endif %}>
                                 <label class="form-check-label small" for="pansou_enabled">启用 PanSou</label>
                             </div>
                         </div>
-                        <div class="col-md-6">
+                        <div class="col-md-9">
                             <label for="pansou_base_url" class="form-label">PanSou API 地址</label>
                             <input type="text" class="form-control form-control-sm" id="pansou_base_url"
                                 name="pansou_base_url"
@@ -1743,18 +1544,8 @@
         toggleSelfServiceFields();
 
         const hdhiveTestBtn = document.getElementById('hdhiveTestBtn');
-        const hdhiveTestCookieBtn = document.getElementById('hdhiveTestCookieBtn');
-        const hdhiveLoginRefreshBtn = document.getElementById('hdhiveLoginRefreshBtn');
         const hdhiveTestResult = document.getElementById('hdhiveTestResult');
-        const hdhiveCheckinBtn = document.getElementById('hdhiveCheckinBtn');
-        const hdhiveCheckinResult = document.getElementById('hdhiveCheckinResult');
-        const hdhivePointsBtn = document.getElementById('hdhivePointsBtn');
-        const hdhiveCurrentPointsValue = document.getElementById('hdhiveCurrentPointsValue');
-        const hdhiveCurrentPointsAt = document.getElementById('hdhiveCurrentPointsAt');
-        const hdhiveCookieInput = document.getElementById('hdhive_cookie');
         const hdhiveBaseUrlInput = document.getElementById('hdhive_base_url');
-        const hdhiveAuthUsernameInput = document.getElementById('hdhive_auth_username');
-        const hdhiveAuthPasswordInput = document.getElementById('hdhive_auth_password');
         const hdhiveSymediaRelayEnabledInput = document.getElementById('hdhive_symedia_bridge_relay_enabled');
         const hdhiveSymediaRelayBaseUrlInput = document.getElementById('hdhive_symedia_bridge_relay_base_url');
         const hdhiveSymediaRelayTokenInput = document.getElementById('hdhive_symedia_bridge_relay_token');
@@ -1769,24 +1560,15 @@
         const hdhiveSymediaBridgeParentNameInput = document.getElementById('hdhive_symedia_bridge_115_parent_name');
         const setHdhiveTestButtons = (disabled) => {
             if (hdhiveTestBtn) hdhiveTestBtn.disabled = disabled;
-            if (hdhiveTestCookieBtn) hdhiveTestCookieBtn.disabled = disabled;
-            if (hdhiveLoginRefreshBtn) hdhiveLoginRefreshBtn.disabled = disabled;
         };
-        const setHdhiveCheckinButton = (disabled) => {
-            if (hdhiveCheckinBtn) hdhiveCheckinBtn.disabled = disabled;
-        };
-        const setHdhivePointsButton = (disabled) => {
-            if (hdhivePointsBtn) hdhivePointsBtn.disabled = disabled;
-        };
-        const runHdhiveTest = async (mode) => {
+        const runHdhiveTest = async () => {
             if (!hdhiveTestResult) return;
             setHdhiveTestButtons(true);
             hdhiveTestResult.textContent = '正在测试...';
             hdhiveTestResult.className = 'form-text mt-2 text-muted';
             const testPayload = {
-                mode,
+                mode: 'auto',
                 hdhive_base_url: hdhiveBaseUrlInput ? hdhiveBaseUrlInput.value : '',
-                hdhive_cookie: hdhiveCookieInput ? hdhiveCookieInput.value : '',
                 hdhive_symedia_bridge_relay_enabled: hdhiveSymediaRelayEnabledInput ? hdhiveSymediaRelayEnabledInput.checked : false,
                 hdhive_symedia_bridge_relay_base_url: hdhiveSymediaRelayBaseUrlInput ? hdhiveSymediaRelayBaseUrlInput.value : '',
                 hdhive_symedia_bridge_relay_token: hdhiveSymediaRelayTokenInput ? hdhiveSymediaRelayTokenInput.value : '',
@@ -1801,17 +1583,17 @@
                 hdhive_symedia_bridge_115_parent_name: hdhiveSymediaBridgeParentNameInput ? hdhiveSymediaBridgeParentNameInput.value : ''
             };
             try {
-                const response = await fetch("{{ url_for('api_hdhive_test_cookie') }}", {
+                const response = await fetch("{{ url_for('api_hdhive_test_connection') }}", {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(testPayload)
                 });
                 const data = await response.json();
                 if (data.success) {
-                    hdhiveTestResult.textContent = data.message || 'Cookie 可用';
+                    hdhiveTestResult.textContent = data.message || 'API / 桥接可用';
                     hdhiveTestResult.className = 'form-text mt-2 text-success';
                 } else {
-                    hdhiveTestResult.textContent = data.message || 'Cookie 无效';
+                    hdhiveTestResult.textContent = data.message || 'API / 桥接不可用';
                     hdhiveTestResult.className = 'form-text mt-2 text-danger';
                 }
                 if (data.details && Array.isArray(data.details) && data.details.length > 0) {
@@ -1826,118 +1608,7 @@
         };
         if (hdhiveTestBtn && hdhiveTestResult) {
             hdhiveTestBtn.addEventListener('click', async () => {
-                await runHdhiveTest('auto');
-            });
-        }
-        if (hdhiveTestCookieBtn && hdhiveTestResult) {
-            hdhiveTestCookieBtn.addEventListener('click', async () => {
-                await runHdhiveTest('cookie');
-            });
-        }
-        if (hdhiveLoginRefreshBtn && hdhiveTestResult) {
-            hdhiveLoginRefreshBtn.addEventListener('click', async () => {
-                setHdhiveTestButtons(true);
-                hdhiveTestResult.textContent = '正在登录刷新 Cookie...';
-                hdhiveTestResult.className = 'form-text mt-2 text-muted';
-                try {
-                    const response = await fetch("{{ url_for('api_hdhive_login_refresh') }}", {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            base_url: hdhiveBaseUrlInput ? hdhiveBaseUrlInput.value : '',
-                            username: hdhiveAuthUsernameInput ? hdhiveAuthUsernameInput.value : '',
-                            password: hdhiveAuthPasswordInput ? hdhiveAuthPasswordInput.value : ''
-                        })
-                    });
-                    const data = await response.json();
-                    if (data.success) {
-                        hdhiveTestResult.textContent = data.message || '登录刷新成功';
-                        hdhiveTestResult.className = 'form-text mt-2 text-success';
-                    } else {
-                        hdhiveTestResult.textContent = data.message || '登录刷新失败';
-                        hdhiveTestResult.className = 'form-text mt-2 text-danger';
-                    }
-                } catch (err) {
-                    hdhiveTestResult.textContent = `登录刷新失败: ${err.message}`;
-                    hdhiveTestResult.className = 'form-text mt-2 text-danger';
-                } finally {
-                    setHdhiveTestButtons(false);
-                }
-            });
-        }
-        if (hdhiveCheckinBtn && hdhiveCheckinResult) {
-            hdhiveCheckinBtn.addEventListener('click', async () => {
-                hdhiveCheckinResult.textContent = '正在签到...';
-                hdhiveCheckinResult.className = 'form-text mt-1 text-muted';
-                setHdhiveCheckinButton(true);
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 30000);
-                try {
-                    const response = await fetch("{{ url_for('api_hdhive_checkin') }}", {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({}),
-                        signal: controller.signal
-                    });
-                    const data = await response.json();
-                    if (data && data.success) {
-                        let msg = data.message || '签到成功';
-                        if (data.points !== undefined && data.points !== null && data.points !== '') {
-                            msg += ` | 当前积分: ${data.points}`;
-                            if (hdhiveCurrentPointsValue) hdhiveCurrentPointsValue.textContent = data.points;
-                        }
-                        if (data.last_checkin_at) {
-                            msg += ` | 时间: ${data.last_checkin_at}`;
-                            if (hdhiveCurrentPointsAt) hdhiveCurrentPointsAt.textContent = data.last_checkin_at;
-                        }
-                        hdhiveCheckinResult.textContent = msg;
-                        hdhiveCheckinResult.className = 'form-text mt-1 text-success';
-                    } else {
-                        hdhiveCheckinResult.textContent = (data && data.message) ? data.message : '签到失败';
-                        hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
-                    }
-                } catch (err) {
-                    hdhiveCheckinResult.textContent = err && err.name === 'AbortError'
-                        ? '签到请求超时，请先在 HDHive 网页完成人机验证后再重试'
-                        : `签到失败: ${err.message}`;
-                    hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
-                } finally {
-                    clearTimeout(timeoutId);
-                    setHdhiveCheckinButton(false);
-                }
-            });
-        }
-        if (hdhivePointsBtn && hdhiveCheckinResult) {
-            hdhivePointsBtn.addEventListener('click', async () => {
-                hdhiveCheckinResult.textContent = '正在刷新积分...';
-                hdhiveCheckinResult.className = 'form-text mt-1 text-muted';
-                setHdhivePointsButton(true);
-                try {
-                    const response = await fetch("{{ url_for('api_hdhive_points') }}", {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({})
-                    });
-                    const data = await response.json();
-                    if (data && data.success) {
-                        if (hdhiveCurrentPointsValue && data.points !== undefined && data.points !== null && data.points !== '') {
-                            hdhiveCurrentPointsValue.textContent = data.points;
-                        }
-                        if (hdhiveCurrentPointsAt && data.checked_at) {
-                            hdhiveCurrentPointsAt.textContent = data.checked_at;
-                        }
-                        hdhiveCheckinResult.textContent = data.message || '积分已刷新';
-                        hdhiveCheckinResult.className = 'form-text mt-1 text-success';
-                    } else {
-                        hdhiveCheckinResult.textContent = (data && data.message) ? data.message : '刷新积分失败';
-                        hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
-                    }
-                } catch (err) {
-                    hdhiveCheckinResult.textContent = `刷新积分失败: ${err.message}`;
-                    hdhiveCheckinResult.className = 'form-text mt-1 text-danger';
-                } finally {
-                    setHdhivePointsButton(false);
-                }
+                await runHdhiveTest();
             });
         }
 

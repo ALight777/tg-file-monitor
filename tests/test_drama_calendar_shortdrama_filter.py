@@ -1,6 +1,10 @@
 import unittest
 
 from scripts.update_drama_calendar_env import (
+    _classify_douban_subject_short_drama,
+    _extract_calendar_title_states_with_short_drama_skips,
+    _prune_douban_verified_short_drama_titles,
+    _remove_short_drama_titles_with_online_verify,
     _remove_titles_by_normalized_match,
     extract_calendar_title_states,
 )
@@ -110,6 +114,67 @@ class DramaCalendarShortDramaFilterTestCase(unittest.TestCase):
         self.assertNotIn("贵人多旺事", joined_lines)
         self.assertNotIn("浣纱录", joined_lines)
 
+    def test_extract_calendar_title_states_handles_collapsed_article_sections(self):
+        text = (
+            "【今日追剧简述】10部长剧和4部短剧更新，5部新剧待播待定档 "
+            "《灿如繁星》 桃厂更新至7-8集/共32集 "
+            "《京城奇探》 鹅厂更新至5-6集/共36集 "
+            "【热播短剧更新情况】三大视频平台共有4部更新 "
+            "《春花宴》 鹅厂更新至7-8集/共27集 "
+            "《贵人多旺事》 鹅厂更新至11-12集/共26集 "
+            "【待播&待定档的新剧整理】5部新剧待播和待定档 "
+            "张桐、何雨虹主演的电视剧《九个弹孔》7月8日央八开播"
+        )
+
+        titles, target_lines, title_states, short_drama_titles = _extract_calendar_title_states_with_short_drama_skips(
+            text=text,
+            include_keywords=["上线", "开播"],
+            post_date=None,
+            finish_keywords=["完结", "收官", "大结局"],
+            finish_exclude_keywords=["未完结"],
+        )
+
+        self.assertIn("灿如繁星", titles)
+        self.assertIn("京城奇探", titles)
+        self.assertIn("九个弹孔", titles)
+        self.assertNotIn("春花宴", titles)
+        self.assertNotIn("贵人多旺事", titles)
+        self.assertIn("灿如繁星", title_states)
+        self.assertNotIn("春花宴", title_states)
+        self.assertNotIn("灿如繁星", short_drama_titles)
+        self.assertIn("春花宴", short_drama_titles)
+        joined_lines = "\n".join(target_lines)
+        self.assertIn("灿如繁星", joined_lines)
+        self.assertNotIn("春花宴", joined_lines)
+
+    def test_extract_calendar_title_states_does_not_treat_summary_as_short_drama_section(self):
+        text = """
+【今日追剧简述】 10部长剧和4部短剧更新，5部新剧待播待定档
+《灿如繁星》 桃厂更新至7-8集/共32集
+【热播短剧更新情况】三大视频平台共有4部更新
+《春花宴》 鹅厂更新至7-8集/共27集
+【待播&待定档的新剧整理】5部新剧待播和待定档
+张桐、何雨虹主演的电视剧《九个弹孔》7月8日央八开播
+        """.strip()
+
+        titles, target_lines, title_states, short_drama_titles = _extract_calendar_title_states_with_short_drama_skips(
+            text=text,
+            include_keywords=["上线", "开播"],
+            post_date=None,
+            finish_keywords=["完结", "收官", "大结局"],
+            finish_exclude_keywords=["未完结"],
+        )
+
+        self.assertIn("灿如繁星", titles)
+        self.assertIn("九个弹孔", titles)
+        self.assertNotIn("春花宴", titles)
+        self.assertIn("灿如繁星", title_states)
+        self.assertNotIn("灿如繁星", short_drama_titles)
+        self.assertIn("春花宴", short_drama_titles)
+        joined_lines = "\n".join(target_lines)
+        self.assertIn("灿如繁星", joined_lines)
+        self.assertNotIn("春花宴", joined_lines)
+
     def test_remove_titles_by_normalized_match_cleans_short_drama_residue(self):
         kept, removed = _remove_titles_by_normalized_match(
             ["蜜语记", "贵人多旺事", "浣纱录", "长剧甲"],
@@ -118,6 +183,103 @@ class DramaCalendarShortDramaFilterTestCase(unittest.TestCase):
 
         self.assertEqual(kept, ["蜜语记", "长剧甲"])
         self.assertEqual(removed, ["贵人多旺事", "浣纱录"])
+
+    def test_douban_short_drama_classification_uses_duration_and_markers(self):
+        decision, reason = _classify_douban_subject_short_drama(
+            {
+                "title": "灿如繁星",
+                "genres": ["剧情", "运动"],
+                "durations": ["40分钟"],
+                "episodes_count": 32,
+            },
+            "灿如繁星",
+        )
+        self.assertIs(decision, False)
+        self.assertIn("40", reason)
+
+        decision, reason = _classify_douban_subject_short_drama(
+            {
+                "title": "贵人多旺事",
+                "genres": ["爱情", "古装"],
+                "durations": ["15分钟"],
+                "episodes_count": 26,
+            },
+            "贵人多旺事",
+        )
+        self.assertIs(decision, True)
+        self.assertIn("15", reason)
+
+        decision, reason = _classify_douban_subject_short_drama(
+            {
+                "title": "春花宴(短剧版)",
+                "genres": ["爱情", "短片"],
+                "durations": ["9分钟"],
+                "episodes_count": 30,
+            },
+            "春花宴",
+        )
+        self.assertIs(decision, True)
+        self.assertIn("短剧", reason)
+
+    def test_short_drama_removal_online_verify_protects_long_drama(self):
+        def verifier(title):
+            if title == "灿如繁星":
+                return False, "豆瓣单集片长 40 分钟"
+            if title == "贵人多旺事":
+                return True, "豆瓣单集片长 15 分钟"
+            return None, "豆瓣信息不足"
+
+        kept, removed, protected, confirmed = _remove_short_drama_titles_with_online_verify(
+            ["灿如繁星", "贵人多旺事", "冰淇淋的夏天", "长剧甲"],
+            ["灿如繁星", "贵人多旺事", "冰淇淋的夏天"],
+            verifier=verifier,
+        )
+
+        self.assertEqual(kept, ["灿如繁星", "长剧甲"])
+        self.assertEqual(removed, ["贵人多旺事", "冰淇淋的夏天"])
+        self.assertEqual(protected, [("灿如繁星", "豆瓣单集片长 40 分钟")])
+        self.assertEqual(confirmed, [("贵人多旺事", "豆瓣单集片长 15 分钟")])
+
+    def test_final_douban_short_drama_prune_removes_titles_not_marked_by_calendar(self):
+        def verifier(title):
+            if title == "京城奇探":
+                return True, "豆瓣单集片长 20 分钟"
+            if title == "灿如繁星":
+                return False, "豆瓣单集片长 40 分钟"
+            return None, "豆瓣信息不足"
+
+        kept, removed, protected = _prune_douban_verified_short_drama_titles(
+            ["灿如繁星", "京城奇探", "未知剧"],
+            verifier=verifier,
+            max_workers=1,
+        )
+
+        self.assertEqual(kept, ["灿如繁星", "未知剧"])
+        self.assertEqual(removed, [("京城奇探", "豆瓣单集片长 20 分钟")])
+        self.assertEqual(protected, [("灿如繁星", "豆瓣单集片长 40 分钟")])
+
+    def test_final_douban_short_drama_prune_prioritizes_current_source_titles(self):
+        checked = []
+
+        def verifier(title):
+            checked.append(title)
+            if title == "逆时追捕":
+                return True, "豆瓣单集片长 15 分钟"
+            return None, "豆瓣信息不足"
+
+        historical_titles = [f"历史剧{i}" for i in range(1, 20)]
+        kept, removed, protected = _prune_douban_verified_short_drama_titles(
+            historical_titles + ["逆时追捕"],
+            verifier=verifier,
+            priority_titles=["逆时追捕"],
+            max_titles=3,
+            max_workers=1,
+        )
+
+        self.assertIn("逆时追捕", checked)
+        self.assertNotIn("逆时追捕", kept)
+        self.assertEqual(removed, [("逆时追捕", "豆瓣单集片长 15 分钟")])
+        self.assertEqual(protected, [])
 
     def test_extract_calendar_title_states_resets_after_short_drama_section(self):
         text = """

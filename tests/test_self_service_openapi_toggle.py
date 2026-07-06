@@ -9,6 +9,21 @@ import app.app as app_module
 
 
 class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
+    def setUp(self):
+        for name in (
+            "_HDHIVE_OPEN_API_RATE_LIMIT_CACHE",
+            "_HDHIVE_OPEN_API_BACKOFF_CACHE",
+            "_OPEN_API_RESOURCES_CACHE",
+            "_OPEN_API_RESOURCES_NEGATIVE_CACHE",
+            "_HDHIVE_UNLOCK_RESULT_CACHE",
+            "_HDHIVE_UNLOCK_INFLIGHT",
+            "_SELF_SERVICE_OPEN_API_SEARCH_CACHE",
+        ):
+            try:
+                getattr(app_module, name).clear()
+            except Exception:
+                pass
+
     def _write_config(self, path: Path, **overrides):
         data = {
             "telegram": {"api_id": 1, "api_hash": "hash", "session_name": "telegram_monitor"},
@@ -39,6 +54,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                 config_path,
                 self_service_use_open_api="false",
                 self_service_open_api_no_site_fallback="off",
+                self_service_resource_provider="pansou",
                 hdhive_open_api_direct_unlock="false",
                 pansou_enabled="false",
             )
@@ -75,7 +91,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                     "self_service_notify_sender": "telegram_monitor",
                     "self_service_storage_mode": "115",
                     "self_service_search_max_results": "5",
-                    "self_service_cookie_check_mode": "off",
                     "self_service_use_open_api": "off",
                     "self_service_resource_provider": "hdhive",
                     "self_service_open_api_rate_limit_per_minute": "3",
@@ -99,7 +114,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                     sess["logged_in"] = True
 
                 response = client.post("/config", data={
-                    "action": "update_hdhive_cookie",
+                    "action": "update_hdhive_access",
                     "hdhive_base_url": "https://hdhive.com",
                     "hdhive_open_api_key": "app-secret",
                     "hdhive_open_api_client_id": "client-1",
@@ -110,10 +125,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                     "hdhive_open_api_relay_base_url": "https://relay.example",
                     "hdhive_open_api_relay_token": "htr-token",
                     "hdhive_open_api_relay_status_interval_minutes": "45",
-                    "hdhive_cookie_monitor_interval_minutes": "60",
-                    "hdhive_cookie_monitor_on_invalid": "notify",
-                    "hdhive_checkin_time": "09:00",
-                    "hdhive_checkin_mode": "normal",
                 })
 
             self.assertEqual(response.status_code, 302)
@@ -126,10 +137,10 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self.assertEqual(saved.get("hdhive_open_api_relay_token"), "htr-token")
             self.assertEqual(saved.get("hdhive_open_api_relay_status_interval_minutes"), 45)
 
-    def test_extension_config_hdhive_card_saves_cookie_backup(self):
+    def test_extension_config_hdhive_card_drops_legacy_cookie_fields(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"
-            self._write_config(config_path, hdhive_cookie="")
+            self._write_config(config_path)
 
             with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
                  patch.object(app_module, "HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE", str(Path(tmpdir) / "symedia_state.json")):
@@ -137,54 +148,41 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                 with client.session_transaction() as sess:
                     sess["logged_in"] = True
 
+                legacy_prefix = "hdhive_"
+                legacy_form = {
+                    legacy_prefix + "cookie": "session=demo;",
+                    legacy_prefix + "auto_unlock_points_threshold": "8",
+                    legacy_prefix + "auth_auto_login": "on",
+                    legacy_prefix + "auth_username": "alice",
+                    legacy_prefix + "auth_password": "secret",
+                    legacy_prefix + "cookie_monitor_enabled": "on",
+                    legacy_prefix + "cookie_monitor_force_cookie_test": "on",
+                    legacy_prefix + "cookie_monitor_auto_refresh": "on",
+                    legacy_prefix + "cookie_monitor_interval_minutes": "30",
+                    legacy_prefix + "cookie_monitor_on_invalid": "switch_open_api",
+                    legacy_prefix + "cookie_monitor_notify_user_ids": "123",
+                    legacy_prefix + "checkin_enabled": "on",
+                    legacy_prefix + "checkin_mode": "gamble",
+                    legacy_prefix + "checkin_time": "08:30",
+                    legacy_prefix + "checkin_run_on_start": "on",
+                    legacy_prefix + "checkin_notify_user_ids": "456",
+                }
                 response = client.post("/extension_config", data={
                     "action": "update_hdhive_symedia_bridge",
-                    "hdhive_cookie": "session=demo;",
                     "hdhive_base_url": "https://hdhive.example/",
-                    "hdhive_auto_unlock_points_threshold": "8",
-                    "hdhive_auth_auto_login": "on",
-                    "hdhive_auth_username": "alice",
-                    "hdhive_auth_password": "secret",
-                    "hdhive_cookie_monitor_enabled": "on",
-                    "hdhive_cookie_monitor_force_cookie_test": "on",
-                    "hdhive_cookie_monitor_auto_refresh": "on",
-                    "hdhive_cookie_monitor_interval_minutes": "30",
                     "hdhive_open_api_relay_status_interval_minutes": "90",
-                    "hdhive_cookie_monitor_on_invalid": "switch_open_api",
-                    "hdhive_cookie_monitor_notify_user_ids": "123",
-                    "hdhive_checkin_enabled": "on",
-                    "hdhive_checkin_mode": "gamble",
-                    "hdhive_checkin_time": "08:30",
-                    "hdhive_checkin_run_on_start": "on",
-                    "hdhive_checkin_notify_user_ids": "456",
+                    **legacy_form,
                 })
 
             self.assertEqual(response.status_code, 302)
             saved = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved.get("hdhive_cookie"), "session=demo;")
             self.assertEqual(saved.get("hdhive_base_url"), "https://hdhive.example")
-            self.assertEqual(saved.get("hdhive_auto_unlock_points_threshold"), 8)
-            self.assertEqual(saved.get("hdhive_auth"), {
-                "auto_login": True,
-                "username": "alice",
-                "password": "secret",
-            })
-            self.assertEqual(saved.get("hdhive_cookie_monitor"), {
-                "enabled": True,
-                "interval_minutes": 30,
-                "notify_user_ids": "123",
-                "on_invalid": "switch_open_api",
-                "force_cookie_test": True,
-                "auto_refresh": True,
-            })
             self.assertEqual(saved.get("hdhive_open_api_relay_status_interval_minutes"), 90)
-            self.assertEqual(saved.get("hdhive_checkin"), {
-                "enabled": True,
-                "mode": "gamble",
-                "schedule_time": "08:30",
-                "run_on_start": True,
-                "notify_user_ids": "456",
-            })
+            self.assertNotIn("hdhive_" + "cookie", saved)
+            self.assertNotIn("hdhive_" + "auto_unlock_points_threshold", saved)
+            self.assertNotIn("hdhive_" + "auth", saved)
+            self.assertNotIn("hdhive_" + "cookie_monitor", saved)
+            self.assertNotIn("hdhive_" + "checkin", saved)
 
     def test_extension_config_page_exposes_drama_linkage_panel(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -301,19 +299,12 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(updated.get("tmdb_min_score"), 75)
         self.assertEqual(updated.get("moviepilot_sync"), base["moviepilot_sync"])
 
-    def test_hdhive_login_refresh_accepts_inline_credentials_from_extension_form(self):
+    def test_hdhive_login_refresh_endpoint_removed(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"
-            self._write_config(config_path, hdhive_cookie="", hdhive_auth={})
+            self._write_config(config_path)
 
-            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
-                 patch.object(app_module, "_hdhive_login_with_credentials", return_value={
-                     "success": True,
-                     "status": "ok",
-                     "message": "登录成功",
-                     "cookie_refreshed": True,
-                     "refreshed_cookie": "session=new;",
-                 }) as login_mock:
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)):
                 client = app_module.app.test_client()
                 with client.session_transaction() as sess:
                     sess["logged_in"] = True
@@ -324,25 +315,17 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                     "password": "secret",
                 })
 
-            self.assertEqual(response.status_code, 200)
-            login_mock.assert_called_once()
-            self.assertEqual(login_mock.call_args.args[:3], ("https://hdhive.example", "alice", "secret"))
-            saved = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved.get("hdhive_cookie"), "session=new;")
-            self.assertEqual(saved.get("hdhive_base_url"), "https://hdhive.example")
-            self.assertEqual(saved.get("hdhive_auth"), {
-                "auto_login": False,
-                "username": "alice",
-                "password": "secret",
-            })
+            self.assertEqual(response.status_code, 404)
 
     def test_runtime_falls_back_to_hdhive_when_pansou_is_selected_but_disabled(self):
         cfg = {
             "self_service_enabled": True,
             "self_service_resource_provider": "pansou",
             "self_service_use_open_api": False,
-            "hdhive_cookie": "foo=bar",
-            "hdhive_open_api_key": "api-key",
+            "hdhive_open_api_key": "",
+            "hdhive_open_api_relay_enabled": True,
+            "hdhive_open_api_relay_base_url": "https://relay.example",
+            "hdhive_open_api_relay_token": "relay-token",
             "pansou_enabled": False,
             "pansou_base_url": "http://pansou:8888",
         }
@@ -350,7 +333,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         runtime = app_module._get_self_service_runtime(cfg)
 
         self.assertEqual(runtime.get("resource_provider"), "hdhive")
-        self.assertIs(runtime.get("use_open_api"), False)
+        self.assertIs(runtime.get("use_open_api"), True)
 
     def test_runtime_allows_open_api_relay_without_direct_key(self):
         cfg = {
@@ -500,6 +483,60 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(request_call.call_count, 2)
         self.assertEqual(time_module.sleep.call_args.args[0], 0.8)
 
+    def test_symedia_relay_client_request_writes_client_bridge_log(self):
+        ok_resp = Mock(status_code=200)
+        ok_resp.json.return_value = {"success": True, "data": []}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "relay.log"
+            with patch.object(app_module, "LOG_DIR", tmpdir), \
+                 patch.object(app_module, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(log_path)), \
+                 patch.object(app_module, "_requests_request", return_value=ok_resp):
+                resp = app_module._hdhive_symedia_bridge_relay_client_request(
+                    "https://owner.example",
+                    "hsr-token",
+                    "POST",
+                    "/discover/search_resources",
+                    json_body={"media_type": "movie", "tmdb_id": 550},
+                )
+
+            log_text = log_path.read_text(encoding="utf-8")
+
+        self.assertTrue(resp.get("success"))
+        self.assertIn("[RELAY-BRIDGE] symedia search", log_text)
+        self.assertIn("direction=client", log_text)
+        self.assertIn("path=/discover/search_resources", log_text)
+        self.assertIn("status=200", log_text)
+        self.assertIn("ok=1", log_text)
+        self.assertNotIn("hsr-token", log_text)
+
+    def test_open_api_relay_client_request_writes_client_bridge_log(self):
+        ok_resp = Mock(status_code=200)
+        ok_resp.json.return_value = {"success": True, "data": {"full_url": "https://115cdn.com/s/x?password=abcd"}}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "relay.log"
+            with patch.object(app_module, "LOG_DIR", tmpdir), \
+                 patch.object(app_module, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(log_path)), \
+                 patch.object(app_module, "_requests_request", return_value=ok_resp):
+                resp = app_module._hdhive_open_api_relay_client_request(
+                    "https://relay.example",
+                    "relay-token",
+                    "POST",
+                    "/unlock",
+                    json_body={"slug": "ABCDEFGHIJKLMNOP"},
+                )
+
+            log_text = log_path.read_text(encoding="utf-8")
+
+        self.assertTrue(resp.get("success"))
+        self.assertIn("[RELAY-BRIDGE] openapi unlock", log_text)
+        self.assertIn("direction=client", log_text)
+        self.assertIn("path=/unlock", log_text)
+        self.assertIn("status=200", log_text)
+        self.assertIn("ok=1", log_text)
+        self.assertNotIn("relay-token", log_text)
+
     def test_symedia_relay_client_request_returns_actionable_tls_error(self):
         exc = app_module.requests.exceptions.SSLError(
             "HTTPSConnectionPool(host='owner.example', port=443): "
@@ -594,6 +631,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  "data": {
                      "slug": "ABCDEFGHIJKLMNOP",
                      "url": "https://115.com/s/demo?password=abcd",
+                     "unlock_points": 88,
                  },
              }) as open_api_resolve, \
              patch.object(app_module, "_log_relay_bridge_call"):
@@ -607,6 +645,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         data = response.get_json()
         self.assertTrue(data.get("success"))
         self.assertEqual(data.get("url"), "https://115.com/s/demo?password=abcd")
+        self.assertEqual(data.get("unlock_points"), 88)
+        self.assertEqual(data.get("data", {}).get("unlock_points"), 88)
         legacy_resolve.assert_called_once()
         open_api_resolve.assert_called_once_with(
             cfg,
@@ -614,12 +654,11 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             slug="ABCDEFGHIJKLMNOP",
         )
 
-    def test_hdhive_test_api_prefers_symedia_bridge_when_ready(self):
+    def test_hdhive_test_connection_prefers_symedia_bridge_when_ready(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"
             self._write_config(
                 config_path,
-                hdhive_cookie="session=old;",
                 hdhive_open_api_key="app-secret",
                 hdhive_symedia_bridge_relay_enabled=True,
                 hdhive_symedia_bridge_relay_base_url="https://owner.example",
@@ -633,13 +672,12 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                      "message": "外部 Symedia 授权网关可用，已成功调用桥接查询接口",
                      "details": ["query:ok"],
                  }) as bridge_test, \
-                 patch.object(app_module, "_hdhive_open_api_ping") as open_api_ping, \
-                 patch.object(app_module, "_test_hdhive_cookie") as cookie_test:
+                 patch.object(app_module, "_hdhive_open_api_ping") as open_api_ping:
                 client = app_module.app.test_client()
                 with client.session_transaction() as sess:
                     sess["logged_in"] = True
 
-                response = client.post("/api/hdhive/test_cookie", json={"mode": "auto"})
+                response = client.post("/api/hdhive/test_connection", json={"mode": "auto"})
 
             self.assertEqual(response.status_code, 200)
             data = response.get_json()
@@ -647,9 +685,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self.assertIn("桥接查询接口", data.get("message", ""))
             bridge_test.assert_called_once()
             open_api_ping.assert_not_called()
-            cookie_test.assert_not_called()
 
-    def test_hdhive_test_api_uses_inline_symedia_bridge_fields(self):
+    def test_hdhive_test_connection_uses_inline_symedia_bridge_fields(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"
             self._write_config(config_path, hdhive_symedia_bridge_relay_enabled=False)
@@ -664,7 +701,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                 with client.session_transaction() as sess:
                     sess["logged_in"] = True
 
-                response = client.post("/api/hdhive/test_cookie", json={
+                response = client.post("/api/hdhive/test_connection", json={
                     "mode": "bridge",
                     "hdhive_symedia_bridge_relay_enabled": True,
                     "hdhive_symedia_bridge_relay_base_url": "https://owner.example",
@@ -792,6 +829,38 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(url, "https://115.com/s/sharecode?password=abcd")
         self.assertEqual(bridge_request.call_args.args[2], "/discover/hdhive/share/resolve")
 
+    def test_symedia_bridge_resolve_115_share_url_returns_nested_points(self):
+        payload = {
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_base_url": "http://symedia:8095",
+            "hdhive_symedia_bridge_username": "admin",
+            "hdhive_symedia_bridge_password": "secret",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+            "hdhive_symedia_bridge_transfer_mode": "local_115",
+            "hdhive_symedia_bridge_share_resolve_path": "/discover/hdhive/share/resolve",
+        }
+
+        with patch.object(
+            app_module,
+            "_symedia_bridge_request",
+            return_value={
+                "success": True,
+                "data": {
+                    "share_url": "https://115.com/s/sharecode?password=abcd",
+                    "raw": {"mode": "signed_openapi", "points": 115},
+                },
+            },
+        ):
+            ok, url, points = app_module._symedia_bridge_resolve_115_share_url(
+                "https://hdhive.com/resource/115/abc123",
+                payload,
+                return_points=True,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(url, "https://115.com/s/sharecode?password=abcd")
+        self.assertEqual(points, 115)
+
     def test_symedia_bridge_local_mode_reports_missing_share_resolver(self):
         payload = {
             "hdhive_symedia_bridge_enabled": True,
@@ -851,7 +920,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             "targets": [12345],
             "notify_targets": [12345],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电视剧",
             "year": "2026",
@@ -1283,7 +1351,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             "retry_after_seconds": 60,
         }))
 
-    def test_advanced_hdhive_cookie_search_runs_when_open_api_is_off(self):
+    def test_advanced_hdhive_site_search_runs_when_open_api_is_off(self):
         payload = {
             "request_id": "rid-advanced",
             "query": "测试影片 2026 电影",
@@ -1291,7 +1359,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             "targets": [12345],
             "notify_targets": [12345],
             "max_results": 5,
-            "hdhive_cookie": "foo=bar",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "2026",
@@ -1326,7 +1393,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(resources[0].get("slug"), "ABCDEFGHIJKLMNOP")
         self.assertEqual(resources[0].get("source_label"), "影巢")
 
-    def test_all_provider_shows_hdhive_and_pansou_cookie_candidates_when_open_api_is_off(self):
+    def test_all_provider_shows_hdhive_and_pansou_site_candidates_when_open_api_is_off(self):
         payload = {
             "request_id": "rid-all-hdhive-first",
             "query": "测试影片 2026 电影",
@@ -1334,7 +1401,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             "targets": [12345],
             "notify_targets": [12345],
             "max_results": 5,
-            "hdhive_cookie": "foo=bar",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "2026",
@@ -1377,7 +1443,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         notify_ready.assert_called_once()
         self.assertEqual(set_result.call_args[0][1], "interactive")
         detail = set_result.call_args[0][3]
-        self.assertIn("来源: 影巢 Cookie 搜索", detail)
+        self.assertIn("来源: 影巢站点搜索", detail)
         extras = set_result.call_args.kwargs.get("extras") or set_result.call_args[1].get("extras")
         resources = extras.get("resources") or []
         self.assertEqual(resources[0].get("slug"), "ABCDEFGHIJKLMNOP")
@@ -1449,7 +1515,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual([item.get("source_label") for item in resources], ["影巢", "PanSou"])
         self.assertEqual(resources[1].get("full_url"), "https://115.com/s/pansou-demo?password=abcd")
 
-    def test_all_provider_falls_back_to_pansou_when_hdhive_cookie_search_is_empty(self):
+    def test_all_provider_falls_back_to_pansou_when_site_search_is_empty(self):
         payload = {
             "request_id": "rid-all-pansou-fallback",
             "query": "测试影片 2026 电影",
@@ -1457,7 +1523,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             "targets": [12345],
             "notify_targets": [12345],
             "max_results": 5,
-            "hdhive_cookie": "foo=bar",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "2026",
@@ -1530,9 +1595,9 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self.assertFalse(payload.get("success"))
             open_api_unlock.assert_not_called()
             detail = set_result.call_args[0][3]
-            self.assertIn("HDHive Cookie", detail)
+            self.assertIn("OpenAPI", detail)
 
-    def test_manual_transfer_uses_cookie_resolver_when_open_api_is_off(self):
+    def test_manual_transfer_rejects_hdhive_without_open_api_or_bridge(self):
         import telegram_monitor
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1540,7 +1605,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=False,
-                hdhive_cookie="foo=bar",
             )
             result = {
                 "advanced_mode": True,
@@ -1569,8 +1633,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  patch.object(
                      telegram_monitor,
                      "_resolve_hdhive_115_url_with_note_sync",
-                     return_value=("https://115.com/s/demo?password=abcd", "Cookie 解析成功"),
-                 ) as cookie_resolver:
+                     return_value=("https://115.com/s/demo?password=abcd", "旧解析路径成功"),
+                 ) as legacy_resolver:
                 client = app_module.app.test_client()
                 response = client.post("/self_service_transfer", json={
                     "rid": "rid-1",
@@ -1579,14 +1643,14 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
 
             self.assertEqual(response.status_code, 200)
             payload = response.get_json()
-            self.assertTrue(payload.get("success"))
+            self.assertFalse(payload.get("success"))
             open_api_unlock.assert_not_called()
-            cookie_resolver.assert_called_once()
-            transfer.assert_called_once()
-            self.assertIn("转存成功", set_result.call_args[0][3])
-            notify_result.assert_called_once()
+            legacy_resolver.assert_not_called()
+            transfer.assert_not_called()
+            self.assertIn("OpenAPI", set_result.call_args[0][3])
+            notify_result.assert_not_called()
 
-    def test_manual_transfer_retries_cookie_when_symedia_resolver_is_unavailable(self):
+    def test_manual_transfer_uses_symedia_candidate_without_legacy_resolver(self):
         import telegram_monitor
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1594,7 +1658,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=False,
-                hdhive_cookie="foo=bar",
                 hdhive_symedia_bridge_enabled=True,
                 hdhive_symedia_bridge_base_url="http://symedia:8095",
                 hdhive_symedia_bridge_username="admin",
@@ -1630,8 +1693,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  patch.object(
                      telegram_monitor,
                      "_resolve_hdhive_115_url_with_note_sync",
-                     return_value=("https://115.com/s/demo?password=abcd", "Cookie 解析成功"),
-                 ) as cookie_resolver:
+                     return_value=("https://115.com/s/demo?password=abcd", "旧解析路径成功"),
+                 ) as legacy_resolver:
                 client = app_module.app.test_client()
                 response = client.post("/self_service_transfer", json={
                     "rid": "rid-1",
@@ -1642,13 +1705,13 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         payload = response.get_json()
         self.assertTrue(payload.get("success"))
         open_api_unlock.assert_not_called()
-        cookie_resolver.assert_called_once()
+        legacy_resolver.assert_not_called()
         transfer.assert_called_once()
-        self.assertEqual(transfer.call_args.args[0], "https://115.com/s/demo?password=abcd")
+        self.assertEqual(transfer.call_args.args[0], "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP")
         self.assertIn("转存成功", set_result.call_args[0][3])
         notify_result.assert_called_once()
 
-    def test_manual_transfer_uses_subscription_resolver_when_open_api_mode_has_only_direct_symedia(self):
+    def test_manual_transfer_uses_existing_symedia_candidate_without_subscription_resolver(self):
         import telegram_monitor
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1656,7 +1719,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=True,
-                hdhive_cookie="foo=bar",
                 hdhive_open_api_key="",
                 hdhive_open_api_relay_enabled=False,
                 hdhive_open_api_relay_base_url="",
@@ -1711,16 +1773,13 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         relay_unlock.assert_not_called()
         direct_unlock.assert_not_called()
         symedia_resolve.assert_not_called()
-        subscription_resolver.assert_called_once_with(
-            "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
-            episode_hint_text="候选资源 测试影片",
-        )
+        subscription_resolver.assert_not_called()
         transfer.assert_called_once()
-        self.assertEqual(transfer.call_args.args[0], "https://115.com/s/demo?password=abcd")
+        self.assertEqual(transfer.call_args.args[0], "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP")
         self.assertIn("转存成功", set_result.call_args[0][3])
         notify_result.assert_called_once()
 
-    def test_manual_transfer_falls_back_to_open_api_relay_when_subscription_resolver_fails(self):
+    def test_manual_transfer_falls_back_to_open_api_relay_after_symedia_miss(self):
         import telegram_monitor
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1728,7 +1787,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=True,
-                hdhive_cookie="foo=bar",
                 hdhive_open_api_key="",
                 hdhive_open_api_relay_enabled=True,
                 hdhive_open_api_relay_base_url="https://relay.example",
@@ -1775,8 +1833,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  patch.object(
                      telegram_monitor,
                      "_resolve_hdhive_115_url_with_note_sync",
-                     return_value=("", "Cookie 解析失败"),
-                 ) as cookie_resolver:
+                     return_value=("", "旧解析路径失败"),
+                 ) as legacy_resolver:
                 client = app_module.app.test_client()
                 response = client.post("/self_service_transfer", json={
                     "rid": "rid-1",
@@ -1788,14 +1846,14 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertTrue(payload.get("success"))
         relay_unlock.assert_called_once_with("https://relay.example", "htr-token", "ABCDEFGHIJKLMNOP")
         direct_unlock.assert_not_called()
-        cookie_resolver.assert_called_once()
+        legacy_resolver.assert_not_called()
         self.assertEqual(transfer.call_count, 2)
         self.assertEqual(transfer.call_args_list[0].args[0], "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP")
         self.assertEqual(transfer.call_args_list[1].args[0], "https://115.com/s/demo?password=abcd")
         self.assertIn("转存成功", set_result.call_args[0][3])
         notify_result.assert_called_once()
 
-    def test_manual_transfer_falls_back_to_official_open_api_when_subscription_resolver_fails(self):
+    def test_manual_transfer_falls_back_to_official_open_api_after_symedia_miss(self):
         import telegram_monitor
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1803,7 +1861,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=True,
-                hdhive_cookie="foo=bar",
                 hdhive_open_api_key="api-key",
                 hdhive_open_api_access_token="access-token",
                 hdhive_open_api_refresh_token="refresh-token",
@@ -1853,8 +1910,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  patch.object(
                      telegram_monitor,
                      "_resolve_hdhive_115_url_with_note_sync",
-                     return_value=("", "Cookie 解析失败"),
-                 ) as cookie_resolver:
+                     return_value=("", "旧解析路径失败"),
+                 ) as legacy_resolver:
                 client = app_module.app.test_client()
                 response = client.post("/self_service_transfer", json={
                     "rid": "rid-1",
@@ -1873,7 +1930,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         )
         relay_unlock.assert_not_called()
         symedia_resolve.assert_not_called()
-        cookie_resolver.assert_called_once()
+        legacy_resolver.assert_not_called()
         self.assertEqual(transfer.call_count, 2)
         self.assertEqual(transfer.call_args_list[0].args[0], "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP")
         self.assertEqual(transfer.call_args_list[1].args[0], "https://115.com/s/demo?password=abcd")
@@ -1888,7 +1945,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=False,
-                hdhive_cookie="foo=bar",
                 hdhive_open_api_key="api-key",
                 hdhive_open_api_access_token="access-token",
                 hdhive_open_api_refresh_token="refresh-token",
@@ -1938,8 +1994,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  patch.object(
                      telegram_monitor,
                      "_resolve_hdhive_115_url_with_note_sync",
-                     return_value=("", "Cookie 解析失败"),
-                 ) as cookie_resolver:
+                     return_value=("", "旧解析路径失败"),
+                 ) as legacy_resolver:
                 client = app_module.app.test_client()
                 response = client.post("/self_service_transfer", json={
                     "rid": "rid-1",
@@ -1958,14 +2014,14 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         )
         relay_unlock.assert_not_called()
         symedia_resolve.assert_not_called()
-        cookie_resolver.assert_called_once()
+        legacy_resolver.assert_not_called()
         self.assertEqual(transfer.call_count, 2)
         self.assertEqual(transfer.call_args_list[0].args[0], "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP")
         self.assertEqual(transfer.call_args_list[1].args[0], "https://115.com/s/demo?password=abcd")
         self.assertIn("转存成功", set_result.call_args[0][3])
         notify_result.assert_called_once()
 
-    def test_manual_transfer_falls_back_to_symedia_relay_resolve_when_subscription_resolver_fails(self):
+    def test_manual_transfer_falls_back_to_symedia_relay_resolve_after_share_miss(self):
         import telegram_monitor
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1973,7 +2029,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=True,
-                hdhive_cookie="foo=bar",
                 hdhive_open_api_key="",
                 hdhive_open_api_relay_enabled=False,
                 hdhive_open_api_relay_base_url="",
@@ -2022,8 +2077,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  patch.object(
                      telegram_monitor,
                      "_resolve_hdhive_115_url_with_note_sync",
-                     return_value=("", "Cookie 解析失败"),
-                 ) as cookie_resolver:
+                     return_value=("", "旧解析路径失败"),
+                 ) as legacy_resolver:
                 client = app_module.app.test_client()
                 response = client.post("/self_service_transfer", json={
                     "rid": "rid-1",
@@ -2034,7 +2089,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertTrue(response.get_json().get("success"))
         relay_unlock.assert_not_called()
         direct_unlock.assert_not_called()
-        cookie_resolver.assert_called_once()
+        legacy_resolver.assert_not_called()
         symedia_resolve.assert_called_once()
         self.assertEqual(symedia_resolve.call_args.args[0], "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP")
         self.assertEqual(transfer.call_count, 2)
@@ -2051,7 +2106,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self._write_config(
                 config_path,
                 self_service_use_open_api=False,
-                hdhive_cookie="foo=bar",
                 hdhive_symedia_bridge_enabled=True,
                 hdhive_symedia_bridge_base_url="http://symedia:8095",
                 hdhive_symedia_bridge_username="admin",
@@ -2086,8 +2140,8 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                  patch.object(
                      telegram_monitor,
                      "_resolve_hdhive_115_url_with_note_sync",
-                     return_value=("https://115.com/s/demo?password=abcd", "Cookie 解析成功"),
-                 ) as cookie_resolver:
+                     return_value=("https://115.com/s/demo?password=abcd", "旧解析路径成功"),
+                 ) as legacy_resolver:
                 client = app_module.app.test_client()
                 response = client.post("/self_service_transfer", json={
                     "rid": "rid-1",
@@ -2097,13 +2151,13 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json().get("success"))
         open_api_unlock.assert_not_called()
-        cookie_resolver.assert_called_once_with(hdhive_url, episode_hint_text="人间中毒 人间中毒")
+        legacy_resolver.assert_not_called()
         transfer.assert_called_once()
-        self.assertEqual(transfer.call_args.args[0], "https://115.com/s/demo?password=abcd")
+        self.assertEqual(transfer.call_args.args[0], hdhive_url)
         extras = set_result.call_args.kwargs.get("extras") or set_result.call_args[1].get("extras")
         resources = extras.get("resources") or []
         self.assertEqual(resources[0].get("last_action_status"), "success")
-        self.assertEqual(resources[0].get("full_url"), "https://115.com/s/demo?password=abcd")
+        self.assertEqual(resources[0].get("full_url"), hdhive_url)
 
     def test_self_service_request_uses_relay_instead_of_direct_open_api(self):
         payload = {

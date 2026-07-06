@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.40-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.50-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.34`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.50`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.34
+y1nf0x/tg-file-monitor:0.7.50
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,60 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.40 (2026-07-06) - Current Version
+### v0.7.50 (2026-07-06) - Current Version
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.50` and updated `latest`
+- ✅ Final short-drama verification now prioritizes titles from the current drama-calendar/Douban-domestic batch, preventing short dramas such as `逆时追捕` from being missed when historical whitelist entries hit the verification cap first
+
+### v0.7.49 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.49` and updated `latest`
+- ✅ MoviePilot linkage now syncs by drama whitelist diff: both automatic writes and manual whitelist edits can add and delete subscriptions
+- ✅ MoviePilot subscription deletion now supports both TV and movie types so web-movie entries can be removed after leaving the whitelist
+
+### v0.7.48 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.48` and updated `latest`
+- ✅ The final whitelist is now also checked with Douban short-drama verification before writing, so historical leftovers and ordinary update rows can be pruned
+- ✅ Verified that `京城奇探` (20 min) and `逆时追捕` (15 min) are removed from the final drama whitelist while `灿如繁星` (40 min) is preserved
+
+### v0.7.47 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.47` and updated `latest`
+- ✅ Added Douban online verification before short-drama pruning, using short-drama markers and per-episode duration to avoid wrongly deleting domestic long-form dramas
+- ✅ Douban verification can preserve confirmed non-short dramas, confirm short dramas, and fall back to the existing drama-calendar judgment when online metadata is insufficient
+
+### v0.7.46 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.46` and updated `latest`
+- ✅ Fixed drama-calendar summaries such as "long dramas and short dramas updated" being misclassified as short-drama sections, which could wrongly remove long dramas like `灿如繁星` from the whitelist
+- ✅ Drama-calendar parsing now separates real short-drama section headings from ordinary summary text
+
+### v0.7.45 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.45` and updated `latest`
+- ✅ Coalesced concurrent HDHive OpenAPI / relay / Symedia unlock requests by resource slug to avoid duplicate risk-control hits
+- ✅ Reused in-flight Bot forwarding resolutions for the same HDHive resource to reduce repeated unlocks
+
+### v0.7.44 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.44` and updated `latest`
+- ✅ Deleted the HDHive intermediate "resolved 115 link / starting transfer" progress message after the transfer flow finishes
+- ✅ Also clears the HDHive progress message when the transfer is duplicated, fails, or requires manual item selection
+
+### v0.7.43 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.43` and updated `latest`
+- ✅ Fixed the missing log tail reader that made transfer logs and relay bridge logs appear empty in the web UI
+- ✅ Added client-side Symedia/OpenAPI relay bridge logging with path, status, duration, and token short hash for HDHive/Symedia troubleshooting
+- ✅ Added tests for Bot transfer records and client relay bridge logs
+
+### v0.7.42 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.42` and updated `latest`
+- ✅ Removed stale "public direct link not found" text from successful HDHive Symedia bridge notes
+- ✅ Propagated nested Symedia/Relay `points` values into Bot `解锁积分` notes
+- ✅ Deleted the intermediate HDHive Bot progress message after successful transfer, leaving only the source and final success messages
+- ✅ Archived the Symedia host-side `sitecustomize.py` patch and bridge mechanism notes for future troubleshooting
+
+### v0.7.41 (2026-07-06)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.41` and updated `latest`
+- ✅ Added unlock-points display to successful HDHive link resolve notes
+- ✅ Filtered stale external bridge session notes from Bot resolve output so transfer results stay clear
+- ✅ Restored lazy loading for Bot LSP115 detail-page helpers, including detail/ed2k extraction paths
+
+### v0.7.40 (2026-07-06)
 - ✅ Synced GitHub Release source to `v0.7.40`
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.40` and updated `latest`
 - ✅ Bumped from the v0.7.39 baseline while preserving the original Symedia bridge resolve behavior
@@ -677,7 +730,7 @@ Web 界面 → 配置 → 代理配置
 ### v0.6.1 (2026-04-30)
 - ✅ 自助观影无资源判断更稳：空结果不再进入长缓存，临时风控/网络失败不缓存为无资源
 - ✅ 自助结果新增原因反馈，可区分 Open API 风控/冷却、网络异常、TMDB 未命中、筛选过滤等场景
-- ✅ Open API 解锁遇到风控/冷却/网络异常时，关闭“仅走 Open API”后可用 Cookie 兜底解析/转存
+- ✅ Open API 解锁遇到风控/冷却/网络异常时，结果页会明确反馈失败原因，不再回落到旧解析路径
 - ✅ Open API 本地限速同步官方 3 次/分钟，配置页与示例配置保持一致
 
 ### v0.6.0 (2026-04-30)
@@ -688,17 +741,17 @@ Web 界面 → 配置 → 代理配置
 - ✅ HDHive OpenAPI 资源查询增加本地参数校验与 `tv:12345`/`movie:12345` 兼容，避免无效 GET 400 消耗调用
 
 ### v0.5.98 (2026-04-30)
-- ✅ 修复 HDHive 登录刷新误匹配 Telegram 登录 Server Action，账号密码刷新 Cookie 不再报 `TelegramLoginRequest` 参数错误
+- ✅ 修复 HDHive 授权流程误匹配 Telegram 登录 Server Action 导致的参数错误
 
 ### v0.5.97 (2026-04-30)
 - ✅ HDHive 资源更新解析改为实时获取当前 115 链接，避免 slug 不变导致转存旧链接
 - ✅ HDHive OpenAPI 对齐新版文档：资源列表只查元信息，直链统一通过官方 unlock 获取
-- ✅ Cookie 监测区分站点不可达与真实失效，支持真实失效后账号密码自动登录刷新 Cookie
+- ✅ HDHive OpenAPI 授权与资源解锁错误提示继续细化，区分站点不可达与授权异常
 - ✅ 清理红包题库与旧验证码红包残留，降低镜像体积与维护噪音
 
 ### v0.5.87 (2026-04-29)
 - ✅ Bot 新增 TG 表情转 GIF：支持贴纸与自定义 emoji，自动转换并回传可下载 GIF
-- ✅ HDHive 自动签到兼容新版：扩大 `checkIn` action 提取范围，并按多个页面路径回退调用，降低 404 失败率
+- ✅ HDHive 旧签到兼容逻辑已废弃，配置入口精简为 Open API / Symedia 相关能力
 - ✅ Docker / 依赖补齐表情转换环境：新增 `libcairo2` 与 `lottie` / `Pillow` / `cairosvg`
 
 ### v0.5.82 (2026-04-28)
@@ -724,15 +777,11 @@ Web 界面 → 配置 → 代理配置
 - ✅ 文档统一为中文，并同步镜像版本标注到 `y1nf0x/tg-file-monitor:0.5.57`
 
 ### v0.5.44 (2026-04-09)
-- ✅ HDHive 签到修复定稿：保留动态 chunk 刷新获取 live `checkIn` action 的最小修复集，移除实验性的浏览器兜底代码
-- ✅ 当前站点下手动/自动签到维持可用，真实验证返回“你已经签到过了，明天再来吧”并同步当前积分
+- ✅ HDHive 旧签到与积分入口已从当前配置页移除，避免继续依赖站点登录态
 <!-- AUTO-GEN:VERSION_HISTORY:END -->
 
 ### v0.5.30 (2026-03-19)
-- ✅ 影巢自动签到恢复，兼容站点新版 Server Action 接口
-- ✅ 影巢当前积分恢复读取（从账户页数据解析）
-- ✅ 配置页新增“刷新积分”，并显示积分更新时间
-- ✅ Bot 新增 `/hdhive_checkin`、`/hdhive_points` 与 `/start` 快捷按钮
+- ✅ 影巢相关配置收敛到 Open API / Relay / Symedia 桥接与自助观影解析
 
 ### v0.5.29 (2026-03-19)
 - ✅ 追剧白名单新增《猎杀史卡佩塔》

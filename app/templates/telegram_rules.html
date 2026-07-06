@@ -336,7 +336,7 @@
 {% set summary.forwarding_count = summary.forwarding_count + 1 %}
 {% endif %}
 {% endfor %}
-{% set hdhive_enabled = config.get('hdhive_cookie') or config.get('hdhive_open_api_key') or config.get('hdhive_open_api_relay_token') or config.get('hdhive_symedia_bridge_enabled') %}
+{% set hdhive_enabled = config.get('hdhive_open_api_key') or config.get('hdhive_open_api_relay_token') or config.get('hdhive_symedia_bridge_enabled') %}
 {% set bot_token_ready = config.get('bot', {}).get('token') %}
 <div class="tg-rules-page">
     <div class="tg-config-topbar">

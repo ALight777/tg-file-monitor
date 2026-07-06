@@ -1,5 +1,6 @@
 import unittest
 import asyncio
+import json
 import os
 import tempfile
 import requests
@@ -97,6 +98,88 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
             "https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM",
         )
         self.assertEqual(bot_monitor._extract_115_share_link(text), "")
+
+    def test_hdhive_note_sanitizer_keeps_bridge_result_and_points(self):
+        note = "会话未绑定当前用户，请重新登录；Symedia 桥接：解析成功；解锁积分: 115"
+
+        cleaned = bot_monitor._sanitize_hdhive_resolve_note(note)
+
+        self.assertEqual(cleaned, "Symedia 桥接：解析成功；解锁积分: 115")
+        self.assertNotIn("登录态失效", cleaned)
+        self.assertNotIn("重新登录", cleaned)
+
+    def test_bot_share_transfer_result_writes_transfer_log(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = os.path.join(tmpdir, "transfer_records.jsonl")
+            with patch.object(bot_monitor, "TRANSFER_LOG_FILE", log_path):
+                bot_monitor._log_bot_share_transfer_result(
+                    {"success": True, "items": [{"id": "file-1", "name": "Example.mkv"}]},
+                    "https://115.com/s/example?password=abcd",
+                    target_cid="cid-1",
+                    fallback_content="Example",
+                    source="telegram_bot_hdhive",
+                    source_label="Telegram Bot 影巢转存",
+                    source_detail="Symedia 桥接：解析成功",
+                    cloud="115",
+                )
+
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+
+        self.assertEqual(len(lines), 1)
+        record = json.loads(lines[0])
+        self.assertEqual(record.get("status"), "success")
+        self.assertEqual(record.get("source"), "telegram_bot_hdhive")
+        self.assertEqual(record.get("target_cid"), "cid-1")
+        self.assertEqual(record.get("link"), "https://115.com/s/example?password=abcd")
+        self.assertIn("Example.mkv", record.get("content", ""))
+
+    def test_safe_delete_message_returns_true_on_success(self):
+        class FakeMessage:
+            def __init__(self):
+                self.deleted = False
+
+            async def delete(self):
+                self.deleted = True
+
+        msg = FakeMessage()
+        deleted = asyncio.run(bot_monitor._safe_delete_message(msg))
+
+        self.assertTrue(deleted)
+        self.assertTrue(msg.deleted)
+
+    def test_safe_delete_message_ignores_delete_failures(self):
+        class FakeMessage:
+            async def delete(self):
+                raise RuntimeError("cannot delete")
+
+        deleted = asyncio.run(bot_monitor._safe_delete_message(FakeMessage()))
+
+        self.assertFalse(deleted)
+
+    def test_reply_and_delete_progress_removes_intermediate_message(self):
+        class FakeEvent:
+            def __init__(self):
+                self.replies = []
+
+            async def reply(self, text):
+                self.replies.append(text)
+                return SimpleNamespace(message=text)
+
+        class FakeProgress:
+            def __init__(self):
+                self.deleted = False
+
+            async def delete(self):
+                self.deleted = True
+
+        event = FakeEvent()
+        progress = FakeProgress()
+        reply = asyncio.run(bot_monitor._reply_and_delete_progress(event, "最终消息", progress))
+
+        self.assertEqual(event.replies, ["最终消息"])
+        self.assertEqual(reply.message, "最终消息")
+        self.assertTrue(progress.deleted)
 
     def test_guangya_url_is_classified_before_generic_downloader(self):
         self.assertTrue(bot_monitor._is_guangya_url("https://www.guangyapan.com/s/1898927247726780509_aeWVVxu726g3waa-"))

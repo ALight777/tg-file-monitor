@@ -32,7 +32,6 @@
   "self_service_enabled": false,
   "self_service_target_user_ids": "",
   "self_service_search_max_results": 5,
-  "self_service_cookie_check_mode": "warn",
   "self_service_use_open_api": false,
   "self_service_resource_provider": "hdhive",
   "self_service_open_api_rate_limit_per_minute": 3,
@@ -79,26 +78,6 @@
   "hdhive_symedia_bridge_relay_enabled": false,
   "hdhive_symedia_bridge_relay_base_url": "",
   "hdhive_symedia_bridge_relay_token": "",
-  "hdhive_cookie_monitor": {
-    "enabled": false,
-    "interval_minutes": 60,
-    "notify_user_ids": "",
-    "on_invalid": "notify",
-    "force_cookie_test": true,
-    "auto_refresh": true
-  },
-  "hdhive_auth": {
-    "auto_login": false,
-    "username": "",
-    "password": ""
-  },
-  "hdhive_checkin": {
-    "enabled": false,
-    "mode": "normal",
-    "schedule_time": "09:00",
-    "run_on_start": true,
-    "notify_user_ids": ""
-  },
   "restricted_channels": [],
   "proxy": {
     "telegram": {},
@@ -147,8 +126,6 @@
     "recover_threshold": 0,
     "min_concurrency": 1
   },
-  "hdhive_cookie": "",
-  "hdhive_auto_unlock_points_threshold": 0,
   "drama_calendar": {
     "exclude_short_drama": true,
     "moviepilot_sync": {

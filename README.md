@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.40-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.50-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.34`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.50`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.34
+y1nf0x/tg-file-monitor:0.7.50
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,60 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.40 (2026-07-06) - 当前版本
+### v0.7.50 (2026-07-06) - 当前版本
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.50`，并同步更新 `latest`
+- ✅ 追剧白名单最终短剧复核会优先检查本轮追剧日历/豆瓣国产剧标题，避免历史白名单较多时 `逆时追捕` 这类短剧被复核上限漏判
+
+### v0.7.49 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.49`，并同步更新 `latest`
+- ✅ MoviePilot 联动按追剧白名单差集同步：自动写入和手动编辑都支持新增与删除订阅
+- ✅ MoviePilot 删除订阅支持电视剧与电影类型，避免网络电影等条目移出白名单后删不到
+
+### v0.7.48 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.48`，并同步更新 `latest`
+- ✅ 最终白名单写入前也会进行豆瓣短剧复核，可清理历史残留或普通更新行中的短剧
+- ✅ 实测《京城奇探》(20 分钟)、《逆时追捕》(15 分钟) 会从最终追剧白名单移除，《灿如繁星》(40 分钟) 保留
+
+### v0.7.47 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.47`，并同步更新 `latest`
+- ✅ 短剧剔除前增加豆瓣线上复核：按短剧标记和单集片长判断，避免国产长剧被误删
+- ✅ 豆瓣复核支持保留非短剧、确认短剧，外站信息不足时回退原有追剧日历判断
+
+### v0.7.46 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.46`，并同步更新 `latest`
+- ✅ 修复追剧日历摘要“长剧和短剧更新”被误判为短剧分区的问题，避免《灿如繁星》等长剧从白名单被误剔除
+- ✅ 追剧日历解析会正确区分真正的短剧分区标题与普通摘要文本
+
+### v0.7.45 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.45`，并同步更新 `latest`
+- ✅ 影巢 OpenAPI / 中转 / Symedia 解锁按资源 slug 合并并发请求，避免同一资源重复请求触发风控
+- ✅ 机器人转发解析同一影巢资源时复用正在解析的结果，减少重复解锁
+
+### v0.7.44 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.44`，并同步更新 `latest`
+- ✅ 影巢转存流程结束后统一删除“已解析 115 链接 / 开始转存”的中间进度消息
+- ✅ 重复接收、转存失败、需要手动选择条目时也会清理影巢中间进度消息
+
+### v0.7.43 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.43`，并同步更新 `latest`
+- ✅ 修复日志页面基础 tail 读取函数缺失导致转存日志/中转桥接日志显示为空的问题
+- ✅ Symedia/OpenAPI 中转客户端请求会写入桥接日志，记录路径、状态、耗时与 token 短 hash，便于排查影巢/Symedia 变化
+- ✅ 补充 Bot 转存记录与中转桥接客户端日志测试
+
+### v0.7.42 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.42`，并同步更新 `latest`
+- ✅ 影巢 Symedia 桥接解析成功说明不再残留“未解析到公开直链”
+- ✅ 影巢 Symedia/Relay 嵌套响应中的 `points` 会透传为 Bot `解锁积分`
+- ✅ 影巢 Bot 转存成功后自动删除中间进度消息，只保留源消息与最终成功消息
+- ✅ 归档 Symedia 主机侧 `sitecustomize.py` 补丁与桥接机制文档，便于后续排查
+
+### v0.7.41 (2026-07-06)
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.41`，并同步更新 `latest`
+- ✅ 影巢链接解析成功提示补充 `解锁积分` 展示
+- ✅ Bot 过滤外部桥接返回中的旧会话提示，避免残留说明干扰转存结果
+- ✅ 修复 Bot LSP115 详情页解析 helper 懒加载，恢复详情页/ed2k 提取路径
+
+### v0.7.40 (2026-07-06)
 - ✅ GitHub Release 同步到 `v0.7.40` 源码版本
 - ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.40`，并同步更新 `latest`
 - ✅ 在 v0.7.39 基础上顺延版本，保留 Symedia 桥接解析原有逻辑
@@ -531,12 +584,12 @@ Web 界面 → 配置 → 代理配置
 
 ### v0.7.10 (2026-06-05)
 - ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.10`，并同步更新 `latest`
-- ✅ 自助观影手动入库拿到 HDHive 资源页时，优先走项目内 Telegram 订阅同款 Cookie 解析链路获取 115 链接
+- ✅ 自助观影手动入库拿到 HDHive 资源页时，优先走 Open API / Relay / Symedia 桥接解析获取 115 链接
 - ✅ 该自助解析链路会隔离 HDHive OpenAPI/Relay/Symedia 桥接，避免解析成功前绕回失效中转
 
 ### v0.7.6 (2026-06-04)
 - ✅ Docker 镜像已发布至 `y1nf0x/tg-file-monitor:0.7.6`，并同步更新 `latest`
-- ✅ 修复 Symedia 返回影巢资源页且 `share/resolve` 不可用时，手动入库不再误走 Cookie，也不会误判为缺少官方 OpenAPI；会继续调用 Symedia 授权网关 resolve
+- ✅ 修复 Symedia 返回影巢资源页且 `share/resolve` 不可用时，手动入库不再误走旧解析路径，也不会误判为缺少官方 OpenAPI；会继续调用 Symedia 授权网关 resolve
 - ✅ Symedia 授权网关 resolve 在旧分享解析接口不可用时，会继续尝试服务端配置的 HDHive OpenAPI 中转/OAuth 解锁
 - ✅ 候选缺少 slug 但已有影巢资源链接时，也会从链接补出 slug 后继续解析入库
 
@@ -589,7 +642,7 @@ Web 界面 → 配置 → 代理配置
 - ✅ Telegram 监控与自助观影共用新版 OpenAPI token 处理逻辑，刷新后的 token 会写回配置
 
 ### v0.6.72 (2026-05-20)
-- ✅ 自助观影在“影巢 + PanSou”组合模式且关闭 Open API 时，高级交互会优先返回影巢 Cookie 搜索候选，PanSou 仅作为兜底
+- ✅ 自助观影在“影巢 + PanSou”组合模式且关闭 Open API 时，高级交互会优先返回影巢站点搜索候选，PanSou 仅作为兜底
 - ✅ PanSou 启用开关也按严格布尔解析，避免字符串 `false` 被误判为启用导致资源库分支走错
 
 ### v0.6.71 (2026-05-20)
@@ -599,8 +652,8 @@ Web 界面 → 配置 → 代理配置
 - ✅ 自助资源库误停在 PanSou 但 PanSou 未启用时，会自动回落到影巢，避免关闭 Open API 后影巢搜索被拦截
 
 ### v0.6.69 (2026-05-20)
-- ✅ 自助观影关闭 Open API 后，高级交互仍会继续使用影巢 Cookie 搜索候选资源
-- ✅ 影巢 Cookie 搜索候选支持一键入库时通过 Cookie 解析，不会绕过开关调用 Open API
+- ✅ 自助观影关闭 Open API 后，高级交互仍会继续展示影巢站点搜索候选资源
+- ✅ 影巢站点搜索候选支持一键入库时遵守 Open API 开关，不会绕过配置
 
 ### v0.6.68 (2026-05-20)
 - ✅ 自助观影 Open API 开关改为严格生效：关闭后不会被字符串配置误判为开启
@@ -678,7 +731,7 @@ Web 界面 → 配置 → 代理配置
 ### v0.6.1 (2026-04-30)
 - ✅ 自助观影无资源判断更稳：空结果不再进入长缓存，临时风控/网络失败不缓存为无资源
 - ✅ 自助结果新增原因反馈，可区分 Open API 风控/冷却、网络异常、TMDB 未命中、筛选过滤等场景
-- ✅ Open API 解锁遇到风控/冷却/网络异常时，关闭“仅走 Open API”后可用 Cookie 兜底解析/转存
+- ✅ Open API 解锁遇到风控/冷却/网络异常时，结果页会明确反馈失败原因，不再回落到旧解析路径
 - ✅ Open API 本地限速同步官方 3 次/分钟，配置页与示例配置保持一致
 
 ### v0.6.0 (2026-04-30)
@@ -689,17 +742,17 @@ Web 界面 → 配置 → 代理配置
 - ✅ HDHive OpenAPI 资源查询增加本地参数校验与 `tv:12345`/`movie:12345` 兼容，避免无效 GET 400 消耗调用
 
 ### v0.5.98 (2026-04-30)
-- ✅ 修复 HDHive 登录刷新误匹配 Telegram 登录 Server Action，账号密码刷新 Cookie 不再报 `TelegramLoginRequest` 参数错误
+- ✅ 修复 HDHive 授权流程误匹配 Telegram 登录 Server Action 导致的参数错误
 
 ### v0.5.97 (2026-04-30)
 - ✅ HDHive 资源更新解析改为实时获取当前 115 链接，避免 slug 不变导致转存旧链接
 - ✅ HDHive OpenAPI 对齐新版文档：资源列表只查元信息，直链统一通过官方 unlock 获取
-- ✅ Cookie 监测区分站点不可达与真实失效，支持真实失效后账号密码自动登录刷新 Cookie
+- ✅ HDHive OpenAPI 授权与资源解锁错误提示继续细化，区分站点不可达与授权异常
 - ✅ 清理红包题库与旧验证码红包残留，降低镜像体积与维护噪音
 
 ### v0.5.87 (2026-04-29)
 - ✅ Bot 新增 TG 表情转 GIF：支持贴纸与自定义 emoji，自动转换并回传可下载 GIF
-- ✅ HDHive 自动签到兼容新版：扩大 `checkIn` action 提取范围，并按多个页面路径回退调用，降低 404 失败率
+- ✅ HDHive 旧签到兼容逻辑已废弃，配置入口精简为 Open API / Symedia 相关能力
 - ✅ Docker / 依赖补齐表情转换环境：新增 `libcairo2` 与 `lottie` / `Pillow` / `cairosvg`
 
 ### v0.5.82 (2026-04-28)
@@ -725,15 +778,11 @@ Web 界面 → 配置 → 代理配置
 - ✅ 文档统一为中文，并同步镜像版本标注到 `y1nf0x/tg-file-monitor:0.5.57`
 
 ### v0.5.44 (2026-04-09)
-- ✅ HDHive 签到修复定稿：保留动态 chunk 刷新获取 live `checkIn` action 的最小修复集，移除实验性的浏览器兜底代码
-- ✅ 当前站点下手动/自动签到维持可用，真实验证返回“你已经签到过了，明天再来吧”并同步当前积分
+- ✅ HDHive 旧签到与积分入口已从当前配置页移除，避免继续依赖站点登录态
 <!-- AUTO-GEN:VERSION_HISTORY:END -->
 
 ### v0.5.30 (2026-03-19)
-- ✅ 影巢自动签到恢复，兼容站点新版 Server Action 接口
-- ✅ 影巢当前积分恢复读取（从账户页数据解析）
-- ✅ 配置页新增“刷新积分”，并显示积分更新时间
-- ✅ Bot 新增 `/hdhive_checkin`、`/hdhive_points` 与 `/start` 快捷按钮
+- ✅ 影巢相关配置收敛到 Open API / Relay / Symedia 桥接与自助观影解析
 
 ### v0.5.29 (2026-03-19)
 - ✅ 追剧白名单新增《猎杀史卡佩塔》

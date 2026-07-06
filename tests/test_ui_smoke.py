@@ -15,6 +15,7 @@ class UISmokeTestCase(unittest.TestCase):
             sess["logged_in"] = True
 
     def test_public_pages_render(self):
+        self._login()
         checks = [
             ("/login", 200, "Telegram 登录 / 认证"),
             ("/web_login", 200, "Web 管理登录"),
@@ -62,7 +63,6 @@ class UISmokeTestCase(unittest.TestCase):
             "notify_targets": ["@admin"],
             "effective_targets": ["@admin"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "hdhive_api_key": "api-key",
             "use_open_api": True,
             "allow_open_api_direct": False,
@@ -103,7 +103,6 @@ class UISmokeTestCase(unittest.TestCase):
             "notify_targets": ["@admin"],
             "effective_targets": ["@admin"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "hdhive_api_key": "api-key",
             "use_open_api": True,
             "allow_open_api_direct": False,
@@ -159,7 +158,6 @@ class UISmokeTestCase(unittest.TestCase):
             "notify_targets": ["@admin"],
             "effective_targets": ["@admin"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "hdhive_api_key": "api-key",
             "use_open_api": True,
             "allow_open_api_direct": False,
@@ -239,6 +237,7 @@ class UISmokeTestCase(unittest.TestCase):
         delete_mock.assert_not_called()
 
     def test_verify_code_redirects_without_auth_flow(self):
+        self._login()
         response = self.client.get("/verify_code", follow_redirects=False)
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response.headers.get("Location", "").endswith("/login"))

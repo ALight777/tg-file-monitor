@@ -1,4 +1,6 @@
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, patch
 
 import app.app as app_module
@@ -24,6 +26,14 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             pass
         try:
             app_module._HDHIVE_OPEN_API_BACKOFF_CACHE.clear()
+        except Exception:
+            pass
+        try:
+            app_module._HDHIVE_UNLOCK_RESULT_CACHE.clear()
+        except Exception:
+            pass
+        try:
+            app_module._HDHIVE_UNLOCK_INFLIGHT.clear()
         except Exception:
             pass
 
@@ -119,7 +129,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "诊疗中",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电视剧",
             "year": "",
@@ -174,7 +183,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "小敏家",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电视剧",
             "year": "",
@@ -232,7 +240,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "诊疗中",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电视剧",
             "year": "",
@@ -284,7 +291,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "Slow Horses",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电视剧",
             "year": "",
@@ -340,7 +346,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",
@@ -381,14 +386,13 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         self.assertIn("来源: Open API 直链", detail)
         open_api_unlock.assert_called_once()
 
-    def test_run_self_service_open_api_direct_unlock_uses_cookie_fallback_on_429(self):
+    def test_run_self_service_open_api_direct_unlock_does_not_use_cookie_fallback_on_429(self):
         payload = {
             "request_id": "rid-direct-cookie-fallback",
             "query": "示例片名",
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "session=demo",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",
@@ -409,14 +413,13 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         }
 
         with patch("app.app._append_self_service_log"), \
-             patch("app.app._hdhive_cookie_query_unlock_points", return_value=0), \
              patch("app.app._hdhive_open_api_unlock", return_value={
                  "success": False,
                  "code": "429",
                  "message": "Open API 请求过于频繁，请稍后重试",
              }) as open_api_unlock, \
              patch("telegram_monitor.load_config", return_value={}), \
-             patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")), \
+             patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")) as legacy_resolver, \
              patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
              patch("app.app._set_self_service_result") as set_result, \
              patch("app.app._self_service_notify_result"):
@@ -424,10 +427,12 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
 
         rid, status, message, detail = set_result.call_args[0][:4]
         self.assertEqual(rid, "rid-direct-cookie-fallback")
-        self.assertEqual(status, "success")
-        self.assertIn("资源已入库", message)
-        self.assertIn("Cookie 兜底成功", detail)
+        self.assertEqual(status, "error")
+        self.assertIn("资源未找到", message)
+        self.assertIn("Open API", detail)
+        self.assertNotIn("旧解析兜底成功", detail)
         open_api_unlock.assert_called_once()
+        legacy_resolver.assert_not_called()
 
     def test_run_self_service_open_api_direct_ignores_cached_url_and_unlocks(self):
         payload = {
@@ -436,7 +441,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电视剧",
             "year": "",
@@ -480,7 +484,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",
@@ -532,7 +535,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",
@@ -579,14 +581,13 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
         self.assertIn("来源: Open API 搜索", detail)
         open_api_unlock.assert_called_once()
 
-    def test_run_self_service_open_api_search_unlock_uses_cookie_fallback_on_network_error(self):
+    def test_run_self_service_open_api_search_unlock_does_not_use_cookie_fallback_on_network_error(self):
         payload = {
             "request_id": "rid-search-cookie-fallback",
             "query": "示例片名",
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "session=demo",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",
@@ -623,7 +624,7 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
                  "message": "timeout",
              }) as open_api_unlock, \
              patch("telegram_monitor.load_config", return_value={}), \
-             patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")), \
+             patch("telegram_monitor._resolve_hdhive_115_url_with_note_sync", return_value=("https://115.com/s/cookie?password=abcd", "自动解锁成功(0积分)")) as legacy_resolver, \
              patch("app.app._try_115_share_transfer", return_value=(True, "transfer_ok")), \
              patch("app.app._set_self_service_result") as set_result, \
              patch("app.app._self_service_notify_result"):
@@ -631,10 +632,12 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
 
         rid, status, message, detail = set_result.call_args[0][:4]
         self.assertEqual(rid, "rid-search-cookie-fallback")
-        self.assertEqual(status, "success")
-        self.assertIn("资源已入库", message)
-        self.assertIn("Cookie 兜底成功", detail)
+        self.assertEqual(status, "error")
+        self.assertIn("资源未找到", message)
+        self.assertIn("Open API", detail)
+        self.assertNotIn("旧解析兜底成功", detail)
         open_api_unlock.assert_called_once()
+        legacy_resolver.assert_not_called()
 
     def test_open_api_resources_negative_cache_avoids_repeated_400(self):
         with patch("app.app._hdhive_open_api_request", return_value={"success": False, "code": "400", "message": "bad request"}) as request_call:
@@ -643,6 +646,50 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
 
         self.assertEqual(first.get("code"), "400")
         self.assertEqual(second.get("code"), "400")
+        self.assertEqual(request_call.call_count, 1)
+
+    def test_open_api_unlock_coalesces_concurrent_same_slug(self):
+        response = {
+            "success": True,
+            "data": {
+                "slug": "ABCDEFGHIJKLMNOP",
+                "full_url": "https://115.com/s/demo?password=abcd",
+            },
+        }
+        entered_request = threading.Event()
+        release_request = threading.Event()
+
+        def _request_once(*args, **kwargs):
+            entered_request.set()
+            release_request.wait(2)
+            return response
+
+        with patch("app.app._hdhive_open_api_request", side_effect=_request_once) as request_call, \
+             patch("app.app._remember_hdhive_cached_unlocked_url"):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(
+                    app_module._hdhive_open_api_unlock,
+                    "https://hdhive.com",
+                    "api-key",
+                    "ABCDEFGHIJKLMNOP",
+                    access_token="access-token",
+                )
+                self.assertTrue(entered_request.wait(1))
+                second = pool.submit(
+                    app_module._hdhive_open_api_unlock,
+                    "https://hdhive.com",
+                    "api-key",
+                    "ABCDEFGHIJKLMNOP",
+                    access_token="access-token",
+                )
+                release_request.set()
+                first_result = first.result(timeout=3)
+                second_result = second.result(timeout=3)
+
+        self.assertTrue(first_result.get("success"))
+        self.assertTrue(second_result.get("success"))
+        self.assertEqual(first_result.get("data", {}).get("full_url"), "https://115.com/s/demo?password=abcd")
+        self.assertEqual(second_result.get("data", {}).get("full_url"), "https://115.com/s/demo?password=abcd")
         self.assertEqual(request_call.call_count, 1)
 
     def test_open_api_resources_rejects_invalid_query_without_remote_call(self):
@@ -677,7 +724,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "",
             "year": "",
@@ -717,7 +763,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",
@@ -758,7 +803,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",
@@ -795,7 +839,6 @@ class SelfServiceSeasonFallbackTestCase(unittest.TestCase):
             "title": "示例片名",
             "notify_targets": ["@tester"],
             "max_results": 5,
-            "hdhive_cookie": "",
             "base_url": "https://hdhive.com",
             "type": "电影",
             "year": "",

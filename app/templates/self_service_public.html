@@ -368,8 +368,8 @@
 
 {% block content %}
 {% set provider_label = 'PanSou' if resource_provider == 'pansou' else ('影巢 + PanSou' if resource_provider == 'all' else '影巢') %}
-{% set service_mode_label = provider_label if resource_provider == 'pansou' else (provider_label ~ ' / ' ~ ('Open API' if use_open_api else 'Cookie 解析')) %}
-{% set hdhive_ready = (use_open_api and has_open_api_key) or ((not use_open_api) and has_cookie) %}
+{% set service_mode_label = provider_label if resource_provider == 'pansou' else (provider_label ~ ' / OpenAPI / 桥接') %}
+{% set hdhive_ready = has_open_api_key %}
 {% set service_ready = (pansou_ready if resource_provider == 'pansou' else (hdhive_ready and (pansou_ready if resource_provider == 'all' else true))) %}
 <div class="ssp-page">
     <div class="card shadow-sm ssp-hero">
@@ -423,16 +423,10 @@
                         <i class="bi bi-exclamation-triangle me-2"></i>当前未启用自助观影申请功能，请联系管理员。
                     </div>
                     {% endif %}
-                    {% if resource_provider in ['hdhive', 'all'] and use_open_api %}
+                    {% if resource_provider in ['hdhive', 'all'] %}
                         {% if not has_open_api_key %}
                         <div class="alert alert-danger">
-                            <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive Open API Token、中转站或 Symedia 桥接，无法使用 API。
-                        </div>
-                        {% endif %}
-                    {% elif resource_provider in ['hdhive', 'all'] %}
-                        {% if not has_cookie %}
-                        <div class="alert alert-danger">
-                            <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive Cookie，无法自动解锁/解析。
+                            <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive OpenAPI、中转站或 Symedia 桥接，无法使用影巢搜索。
                         </div>
                         {% endif %}
                     {% endif %}

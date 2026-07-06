@@ -50,7 +50,6 @@ class EmbyGapFillTestCase(unittest.TestCase):
             "notify_targets": ["@emby_bot"],
             "effective_targets": ["@emby_bot"],
             "max_results": 5,
-            "hdhive_cookie": "cookie=a",
             "hdhive_api_key": "open-api-key",
             "use_open_api": True,
             "allow_open_api_direct": True,

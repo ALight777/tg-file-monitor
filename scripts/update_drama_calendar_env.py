@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urljoin, urlparse, parse_qs, urlencode, urlunparse
 
 import requests
@@ -25,11 +25,18 @@ DOUBAN_JAPANESE_TV_URL = "https://m.douban.com/subject_collection/tv_japanese"
 DOUBAN_DOMESTIC_TV_URL = "https://m.douban.com/subject_collection/tv_domestic"
 DOUBAN_VARIETY_SHOW_URL = "https://m.douban.com/subject_collection/tv_variety_show"
 DOUBAN_ANIMATION_URL = "https://m.douban.com/subject_collection/tv_animation"
+DOUBAN_SEARCH_API_URL = "https://m.douban.com/rexxar/api/v2/search"
+DOUBAN_SUGGEST_API_URL = "https://movie.douban.com/j/subject_suggest"
+DOUBAN_TV_DETAIL_API_URL = "https://m.douban.com/rexxar/api/v2/tv/{subject_id}"
 DOUBAN_DEFAULT_TOP_N = 20
 DEFAULT_STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "drama_calendar_state.json")
 TV_FILTERS_STATE_KEY = "tvchannel_filters.json"
 TV_FILTERS_HISTORY_SOURCE_TAG = "source_history"
 DEFAULT_TMDB_CACHE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "tmdb_tv_status_cache.json")
+SHORT_DRAMA_ONLINE_MAX_WORKERS = max(1, min(4, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_WORKERS", "1") or 1)))
+SHORT_DRAMA_ONLINE_MAX_TITLES = max(0, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_TITLES", "80") or 80))
+SHORT_DRAMA_MAX_DURATION_MINUTES = 20
+LONG_DRAMA_MIN_DURATION_MINUTES = 25
 FINISH_KEYWORDS = ("完结", "收官", "大结局")
 FINISH_EXCLUDE_KEYWORDS = (
     "未完结",
@@ -62,6 +69,16 @@ SHORT_DRAMA_SECTION_KEYWORDS = (
     "竖屏剧",
     "微剧",
 )
+SHORT_DRAMA_ONLINE_MARKERS = (
+    "短剧",
+    "微短剧",
+    "短片",
+    "短剧版",
+    "竖屏剧",
+    "小程序剧",
+    "微剧",
+)
+SECTION_HEADER_RE = re.compile(r"(【[^】]{2,80}】)")
 _TMDB_CACHE_LOCK = threading.Lock()
 _TMDB_PROXY_URL = (os.environ.get("DRAMA_TMDB_PROXY_URL") or os.environ.get("TMDB_PROXY_URL") or "").strip()
 _RETRYABLE_HTTP_STATUS_CODES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
@@ -458,6 +475,19 @@ def _is_moviepilot_tv_type(raw_type: str) -> bool:
     return False
 
 
+def _is_moviepilot_media_type(raw_type: str) -> bool:
+    value = str(raw_type or "").strip().lower()
+    if not value:
+        return False
+    if _is_moviepilot_tv_type(value):
+        return True
+    if value in ("movie", "movies", "电影"):
+        return True
+    if "电影" in value:
+        return True
+    return False
+
+
 def _remove_moviepilot_subscriptions_by_titles(
     titles: Sequence[str],
     *,
@@ -539,7 +569,7 @@ def _remove_moviepilot_subscriptions_by_titles(
     for item in subscribe_list:
         if not isinstance(item, dict):
             continue
-        if not _is_moviepilot_tv_type(item.get("type")):
+        if not _is_moviepilot_media_type(item.get("type")):
             continue
         name = str(item.get("name") or "").strip()
         norm = _normalize_title_for_match(name)
@@ -1593,7 +1623,30 @@ def _extract_calendar_title_states_with_short_drama_skips(
     finish_keywords: Sequence[str],
     finish_exclude_keywords: Sequence[str],
 ) -> Tuple[List[str], List[str], Dict[str, Dict[str, object]], List[str]]:
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    def _logical_lines(raw_text: str) -> List[str]:
+        result: List[str] = []
+        for raw_line in raw_text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parts = SECTION_HEADER_RE.split(line)
+            pending = ""
+            for part in parts:
+                chunk = (part or "").strip()
+                if not chunk:
+                    continue
+                if SECTION_HEADER_RE.fullmatch(chunk):
+                    if pending.strip():
+                        result.append(pending.strip())
+                        pending = ""
+                    result.append(chunk)
+                    continue
+                pending = f"{pending} {chunk}".strip() if pending else chunk
+            if pending.strip():
+                result.append(pending.strip())
+        return result
+
+    lines = _logical_lines(text)
     target_lines: List[str] = []
     title_states: Dict[str, Dict[str, object]] = {}
     active_section = ""
@@ -1641,14 +1694,27 @@ def _extract_calendar_title_states_with_short_drama_skips(
             return False
         if re.search(r"《[^》]+》", text_line):
             return False
+        header_match = re.match(r"^【([^】]{2,80})】", text_line)
+        if header_match:
+            header_text = header_match.group(1)
+            return any(keyword in header_text for keyword in SHORT_DRAMA_SECTION_KEYWORDS)
+        if ("长剧" in text_line) and any(keyword in text_line for keyword in SHORT_DRAMA_SECTION_KEYWORDS):
+            return False
+        keyword_pattern = "|".join(re.escape(keyword) for keyword in SHORT_DRAMA_SECTION_KEYWORDS)
         return bool(
-            re.match(r"^【[^】]{2,80}】", text_line)
-            or ("追更" in text_line)
-            or ("日历" in text_line)
-            or ("更新" in text_line)
-            or ("情况" in text_line)
-            or ("整理" in text_line)
+            re.search(rf"(?:{keyword_pattern})[^，。；:：、\s]{{0,8}}(?:追更|日历|情况|整理)", text_line)
+            or (
+                len(text_line) <= 20
+                and re.search(rf"(?:{keyword_pattern})[^，。；:：、\s]{{0,8}}更新", text_line)
+            )
         )
+
+    def _line_explicitly_marks_short_drama_title(line_text: str) -> bool:
+        text_line = str(line_text or "").strip()
+        if not text_line or not re.search(r"《[^》]+》", text_line):
+            return False
+        keyword_pattern = "|".join(re.escape(keyword) for keyword in SHORT_DRAMA_SECTION_KEYWORDS)
+        return bool(re.search(rf"(?:{keyword_pattern})[^《]{{0,12}}《[^》]+》", text_line))
 
     for line in lines:
         if _looks_like_section_header(line):
@@ -1666,7 +1732,7 @@ def _extract_calendar_title_states_with_short_drama_skips(
         if not line_titles:
             continue
 
-        line_is_short_drama_content = any(keyword in line for keyword in SHORT_DRAMA_SECTION_KEYWORDS)
+        line_is_short_drama_content = _line_explicitly_marks_short_drama_title(line)
         line_in_short_drama_section = (
             _is_short_drama_section(active_section)
             or _is_short_drama_section(line)
@@ -2007,6 +2073,21 @@ def _format_douban_top_n_label(top_n: Optional[int]) -> str:
 
 
 def fetch_douban_collection_titles(douban_url: str, *, count: int, timeout: int = 20) -> List[str]:
+    items = fetch_douban_collection_items(douban_url, count=count, timeout=timeout)
+    names: List[str] = []
+    seen: Set[str] = set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        name = _clean_extracted_title(str(it.get("title") or ""))
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def fetch_douban_collection_items(douban_url: str, *, count: int, timeout: int = 20) -> List[dict]:
     douban_url = _normalize_douban_collection_url(douban_url or "", fallback_url=DOUBAN_AMERICAN_TV_URL)
     m = re.search(r"/subject_collection/([^,\s/?#]+)", douban_url or "")
     if not m:
@@ -2032,18 +2113,7 @@ def fetch_douban_collection_titles(douban_url: str, *, count: int, timeout: int 
     items = payload.get("subject_collection_items") if isinstance(payload, dict) else None
     if not isinstance(items, list):
         return []
-
-    names: List[str] = []
-    seen: Set[str] = set()
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        name = _clean_extracted_title(str(it.get("title") or ""))
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        names.append(name)
-    return names
+    return [it for it in items if isinstance(it, dict)]
 
 
 def merge_unique(primary: Sequence[str], secondary: Sequence[str]) -> List[str]:
@@ -2097,6 +2167,408 @@ def _remove_titles_by_normalized_match(
             continue
         kept.append(title)
     return kept, removed
+
+
+def _normalize_douban_title_for_match(title: str) -> str:
+    cleaned = _clean_extracted_title(title)
+    if not cleaned:
+        return ""
+    cleaned = re.sub(
+        r"[（(][^）)]*(?:短剧版|微短剧|短剧|竖屏剧|小程序剧|剧版|版)[^）)]*[）)]",
+        "",
+        cleaned,
+    ).strip()
+    return _normalize_title_for_match(cleaned)
+
+
+def _extract_duration_minutes(raw_durations: Sequence[object]) -> Optional[int]:
+    values: List[int] = []
+    for raw in raw_durations or []:
+        text = str(raw or "")
+        if not text:
+            continue
+        for match in re.findall(r"(\d{1,3})\s*分钟", text):
+            try:
+                values.append(int(match))
+            except Exception:
+                continue
+    if not values:
+        return None
+    return min(values)
+
+
+def _extract_douban_search_targets(payload: dict) -> List[dict]:
+    targets: List[dict] = []
+
+    def _extend(raw_items):
+        if not isinstance(raw_items, list):
+            return
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            target = item.get("target")
+            if not isinstance(target, dict):
+                continue
+            target_type = str(item.get("target_type") or target.get("type") or "").strip().lower()
+            uri = str(target.get("uri") or "")
+            if target_type and target_type != "tv":
+                continue
+            if uri and "/tv/" not in uri and "douban.com/tv/" not in uri:
+                continue
+            targets.append(target)
+
+    _extend(payload.get("smart_box") if isinstance(payload, dict) else None)
+    subjects = payload.get("subjects") if isinstance(payload, dict) else None
+    if isinstance(subjects, dict):
+        _extend(subjects.get("items"))
+    return targets
+
+
+def _fetch_douban_suggest_targets(title: str, timeout: int = 8) -> List[dict]:
+    raw_title = str(title or "").strip()
+    if not raw_title:
+        return []
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Referer": "https://movie.douban.com/",
+        "Accept": "application/json,text/plain,*/*",
+    }
+    resp = requests.get(DOUBAN_SUGGEST_API_URL, params={"q": raw_title}, headers=headers, timeout=timeout)
+    resp.raise_for_status()
+    payload = resp.json() if resp.content else []
+    if not isinstance(payload, list):
+        return []
+
+    targets: List[dict] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        subject_id = str(item.get("id") or "").strip()
+        title_text = str(item.get("title") or item.get("sub_title") or "").strip()
+        if not subject_id or not title_text:
+            continue
+        targets.append(
+            {
+                "id": subject_id,
+                "title": title_text,
+                "card_subtitle": str(item.get("sub_title") or ""),
+                "uri": f"douban://douban.com/tv/{subject_id}",
+            }
+        )
+    return targets
+
+
+def _classify_douban_subject_short_drama(subject: dict, query_title: str = "") -> Tuple[Optional[bool], str]:
+    if not isinstance(subject, dict):
+        return None, "豆瓣详情为空"
+
+    raw_title = str(subject.get("title") or "").strip()
+    if query_title:
+        query_norm = _normalize_title_for_match(query_title)
+        title_norm = _normalize_douban_title_for_match(raw_title)
+        if query_norm and title_norm and query_norm != title_norm:
+            return None, f"豆瓣标题不匹配: {raw_title}"
+
+    genres = [str(item or "").strip() for item in (subject.get("genres") or []) if str(item or "").strip()]
+    card_subtitle = str(subject.get("card_subtitle") or "")
+    intro = str(subject.get("intro") or "")
+    marker_text = " ".join([raw_title, card_subtitle, " ".join(genres)])
+    marker = next((kw for kw in SHORT_DRAMA_ONLINE_MARKERS if kw and kw in marker_text), "")
+    if marker:
+        return True, f"豆瓣命中短剧标记: {marker}"
+
+    duration_minutes = _extract_duration_minutes(subject.get("durations") or [])
+    if duration_minutes is not None:
+        if duration_minutes <= SHORT_DRAMA_MAX_DURATION_MINUTES:
+            return True, f"豆瓣单集片长 {duration_minutes} 分钟"
+        if duration_minutes >= LONG_DRAMA_MIN_DURATION_MINUTES:
+            return False, f"豆瓣单集片长 {duration_minutes} 分钟"
+
+    intro_marker = next((kw for kw in ("短剧", "微短剧", "竖屏") if kw and kw in intro), "")
+    if intro_marker:
+        return True, f"豆瓣简介命中短剧标记: {intro_marker}"
+
+    return None, "豆瓣信息不足"
+
+
+def _fetch_douban_tv_detail(subject_id: str, timeout: int = 8) -> dict:
+    subject_id = str(subject_id or "").strip()
+    if not subject_id:
+        return {}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+        "Referer": "https://m.douban.com/search/",
+        "Accept": "application/json",
+    }
+    resp = requests.get(DOUBAN_TV_DETAIL_API_URL.format(subject_id=subject_id), headers=headers, timeout=timeout)
+    resp.raise_for_status()
+    payload = resp.json() if resp.content else {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _index_douban_subject_hints(items: Sequence[dict]) -> Dict[str, dict]:
+    hints: Dict[str, dict] = {}
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        title = _clean_extracted_title(str(item.get("title") or ""))
+        norm = _normalize_title_for_match(title)
+        subject_id = str(item.get("id") or "").strip()
+        if not norm or not subject_id:
+            continue
+        hints[norm] = dict(item)
+    return hints
+
+
+def _verify_short_drama_from_douban_hint(title: str, hint: dict, timeout: int = 8) -> Tuple[Optional[bool], str]:
+    raw_title = str(title or "").strip()
+    if not isinstance(hint, dict) or not raw_title:
+        return None, "豆瓣合集信息不足"
+    subject_id = str(hint.get("id") or "").strip()
+    if not subject_id:
+        return None, "豆瓣合集缺少 subject id"
+    try:
+        detail = _fetch_douban_tv_detail(subject_id, timeout=timeout)
+    except Exception as e:
+        detail = {}
+        note = f"豆瓣详情失败: {type(e).__name__}"
+    else:
+        note = ""
+    merged = dict(hint)
+    if isinstance(detail, dict):
+        merged.update(detail)
+    decision, reason = _classify_douban_subject_short_drama(merged, raw_title)
+    if decision is not None:
+        return decision, reason
+    return None, reason or note or "豆瓣合集信息不足"
+
+
+def _verify_short_drama_by_douban(title: str, timeout: int = 8) -> Tuple[Optional[bool], str]:
+    raw_title = str(title or "").strip()
+    if not raw_title:
+        return None, "标题为空"
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+        "Referer": "https://m.douban.com/search/",
+        "Accept": "application/json",
+    }
+    search_error = ""
+    try:
+        resp = requests.get(DOUBAN_SEARCH_API_URL, params={"q": raw_title}, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json() if resp.content else {}
+    except Exception as e:
+        payload = {}
+        search_error = f"豆瓣搜索失败: {type(e).__name__}"
+
+    query_norm = _normalize_title_for_match(raw_title)
+    candidates = []
+    for target in _extract_douban_search_targets(payload if isinstance(payload, dict) else {}):
+        target_title = str(target.get("title") or "").strip()
+        if not target_title:
+            continue
+        if _normalize_douban_title_for_match(target_title) != query_norm:
+            continue
+        subject_id = str(target.get("id") or "")
+        if not subject_id:
+            uri = str(target.get("uri") or "")
+            m = re.search(r"/tv/(\d+)|tv/(\d+)", uri)
+            subject_id = next((part for part in (m.groups() if m else ()) if part), "")
+        if subject_id:
+            candidates.append((subject_id, target))
+
+    if not candidates:
+        try:
+            for target in _fetch_douban_suggest_targets(raw_title, timeout=timeout):
+                target_title = str(target.get("title") or "").strip()
+                if not target_title:
+                    continue
+                if _normalize_douban_title_for_match(target_title) != query_norm:
+                    continue
+                subject_id = str(target.get("id") or "").strip()
+                if subject_id:
+                    candidates.append((subject_id, target))
+        except Exception as e:
+            if search_error:
+                return None, f"{search_error}; 豆瓣 suggest 失败: {type(e).__name__}"
+            return None, f"豆瓣 suggest 失败: {type(e).__name__}"
+
+    if not candidates:
+        return None, search_error or "豆瓣未找到精确匹配"
+
+    undecided_notes: List[str] = []
+    saw_non_short = ""
+    for subject_id, target in candidates[:3]:
+        try:
+            detail = _fetch_douban_tv_detail(subject_id, timeout=timeout)
+        except Exception as e:
+            detail = dict(target)
+            undecided_notes.append(f"{subject_id} 详情失败: {type(e).__name__}")
+        if target and detail:
+            merged = dict(target)
+            merged.update(detail)
+            detail = merged
+        elif not detail:
+            detail = dict(target)
+        decision, note = _classify_douban_subject_short_drama(detail, raw_title)
+        if decision is True:
+            return True, note
+        if decision is False and not saw_non_short:
+            saw_non_short = note
+        elif decision is None and note:
+            undecided_notes.append(note)
+
+    if saw_non_short:
+        return False, saw_non_short
+    if undecided_notes:
+        return None, "; ".join(undecided_notes[:2])
+    return None, "豆瓣信息不足"
+
+
+def _remove_short_drama_titles_with_online_verify(
+    titles: Sequence[str],
+    remove_titles: Sequence[str],
+    *,
+    verify_online: bool = True,
+    verifier: Optional[Callable[[str], Tuple[Optional[bool], str]]] = None,
+) -> Tuple[List[str], List[str], List[Tuple[str, str]], List[Tuple[str, str]]]:
+    remove_norms = {
+        _normalize_title_for_match(title)
+        for title in (remove_titles or [])
+        if _normalize_title_for_match(title)
+    }
+    if not remove_norms:
+        return list(titles or []), [], [], []
+
+    if not verify_online:
+        kept, removed = _remove_titles_by_normalized_match(titles, remove_titles)
+        return kept, removed, [], []
+
+    verifier_func = verifier or _verify_short_drama_by_douban
+    kept: List[str] = []
+    removed: List[str] = []
+    protected: List[Tuple[str, str]] = []
+    checked: List[Tuple[str, str]] = []
+    removed_norms: Set[str] = set()
+    cache: Dict[str, Tuple[Optional[bool], str]] = {}
+
+    for title in titles or []:
+        current = str(title or "").strip()
+        norm = _normalize_title_for_match(current)
+        if not norm or norm not in remove_norms:
+            kept.append(title)
+            continue
+
+        if norm not in cache:
+            cache[norm] = verifier_func(current)
+        decision, note = cache.get(norm, (None, ""))
+        note = str(note or "")
+        if decision is False:
+            kept.append(title)
+            protected.append((current, note))
+            continue
+
+        if norm not in removed_norms:
+            removed.append(current)
+            removed_norms.add(norm)
+            if decision is True:
+                checked.append((current, note))
+        # decision=None keeps the old behavior: calendar short-drama evidence still removes it.
+
+    return kept, removed, protected, checked
+
+
+def _prune_douban_verified_short_drama_titles(
+    titles: Sequence[str],
+    *,
+    verify_online: bool = True,
+    verifier: Optional[Callable[[str], Tuple[Optional[bool], str]]] = None,
+    subject_hints: Optional[Dict[str, dict]] = None,
+    priority_titles: Optional[Sequence[str]] = None,
+    max_titles: int = SHORT_DRAMA_ONLINE_MAX_TITLES,
+    max_workers: int = SHORT_DRAMA_ONLINE_MAX_WORKERS,
+) -> Tuple[List[str], List[Tuple[str, str]], List[Tuple[str, str]]]:
+    if not verify_online:
+        return list(titles or []), [], []
+
+    ordered: List[str] = []
+    seen_norms: Set[str] = set()
+
+    def _append_candidates(candidates: Sequence[str]) -> None:
+        for title in candidates or []:
+            if int(max_titles or 0) > 0 and len(ordered) >= int(max_titles or 0):
+                break
+            current = str(title or "").strip()
+            norm = _normalize_title_for_match(current)
+            if not current or not norm or norm in seen_norms:
+                continue
+            ordered.append(current)
+            seen_norms.add(norm)
+
+    # Append mode preserves historical titles first; prioritize the current source
+    # batch so short dramas in today's calendar/domestic list do not fall behind
+    # the online verification cap.
+    _append_candidates(priority_titles or [])
+    _append_candidates(titles or [])
+
+    if not ordered:
+        return list(titles or []), [], []
+
+    verifier_func = verifier or _verify_short_drama_by_douban
+    hint_map = subject_hints if isinstance(subject_hints, dict) else {}
+    results: Dict[str, Tuple[Optional[bool], str]] = {}
+
+    def _task(title: str):
+        try:
+            norm = _normalize_title_for_match(title)
+            hint = hint_map.get(norm)
+            if isinstance(hint, dict):
+                decision, note = _verify_short_drama_from_douban_hint(title, hint)
+                if decision is not None:
+                    return title, decision, str(note or "")
+            decision, note = verifier_func(title)
+            return title, decision, str(note or "")
+        except Exception as e:
+            return title, None, f"豆瓣复核异常: {type(e).__name__}"
+
+    worker_count = max(1, min(int(max_workers or 1), len(ordered)))
+    if worker_count == 1:
+        for title in ordered:
+            key, decision, note = _task(title)
+            results[_normalize_title_for_match(key)] = (decision, note)
+    else:
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="douban-short") as executor:
+            future_map = {executor.submit(_task, title): title for title in ordered}
+            for future in as_completed(future_map):
+                title = future_map[future]
+                try:
+                    key, decision, note = future.result()
+                except Exception as e:
+                    key, decision, note = title, None, f"豆瓣复核异常: {type(e).__name__}"
+                results[_normalize_title_for_match(key)] = (decision, note)
+
+    kept: List[str] = []
+    removed: List[Tuple[str, str]] = []
+    protected: List[Tuple[str, str]] = []
+    removed_norms: Set[str] = set()
+    protected_norms: Set[str] = set()
+    for title in titles or []:
+        current = str(title or "").strip()
+        norm = _normalize_title_for_match(current)
+        decision, note = results.get(norm, (None, ""))
+        note = str(note or "")
+        if decision is True:
+            if norm and norm not in removed_norms:
+                removed.append((current, note))
+                removed_norms.add(norm)
+            continue
+        kept.append(title)
+        if decision is False and norm and norm not in protected_norms:
+            protected.append((current, note))
+            protected_norms.add(norm)
+
+    return kept, removed, protected
 
 
 def _extract_env_value_by_key(env_content: str, key: str) -> str:
@@ -3073,6 +3545,7 @@ def main() -> int:
     parser.add_argument("--moviepilot-url", default="", help="MoviePilot 地址（如 http://127.0.0.1:3000）")
     parser.add_argument("--moviepilot-token", default="", help="MoviePilot API Token（等同 MP 的 API_TOKEN）")
     parser.add_argument("--moviepilot-timeout", type=int, default=15, help="MoviePilot 请求超时秒数")
+    parser.add_argument("--no-short-drama-online-verify", action="store_true", help="关闭短剧剔除前的豆瓣线上复核")
     parser.add_argument("--dump-source-titles", default="", help="输出按来源拆分的剧名 JSON（用于回填分类）")
     args = parser.parse_args()
     try:
@@ -3118,6 +3591,7 @@ def main() -> int:
         douban_titles: List[str] = []
         douban_asia_titles: List[str] = []
         douban_domestic_titles: List[str] = []
+        douban_domestic_subject_hints: Dict[str, dict] = {}
         douban_variety_titles: List[str] = []
         douban_animation_titles: List[str] = []
         calendar_source_url = ""
@@ -3505,7 +3979,17 @@ def main() -> int:
         if "douban_domestic" in selected_sources or include_all_sources:
             top_n_domestic = args.douban_domestic_top_n if args.douban_domestic_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_domestic)
-            titles = fetch_douban_collection_titles(DOUBAN_DOMESTIC_TV_URL, count=req_count, timeout=20)
+            verify_req_count = max(req_count, 50) if not bool(args.no_short_drama_online_verify) else req_count
+            domestic_items = fetch_douban_collection_items(DOUBAN_DOMESTIC_TV_URL, count=verify_req_count, timeout=20)
+            douban_domestic_subject_hints = _index_douban_subject_hints(domestic_items)
+            titles = []
+            seen_domestic_titles: Set[str] = set()
+            for it in domestic_items[:req_count]:
+                name = _clean_extracted_title(str(it.get("title") or ""))
+                if not name or name in seen_domestic_titles:
+                    continue
+                seen_domestic_titles.add(name)
+                titles.append(name)
             titles = apply_top_n(titles, int(top_n_domestic or 0))
 
             remove_days = remove_finished_after_days
@@ -3740,10 +4224,37 @@ def main() -> int:
             season_suffix_normalized_count += write_season_suffix_changes
 
         removed_short_drama_from_write: List[str] = []
+        short_drama_online_protected: List[Tuple[str, str]] = []
+        short_drama_online_confirmed: List[Tuple[str, str]] = []
+        final_online_removed_short_drama: List[Tuple[str, str]] = []
+        final_online_protected_non_short: List[Tuple[str, str]] = []
         if write_titles and calendar_short_drama_titles:
-            write_titles, removed_short_drama_from_write = _remove_titles_by_normalized_match(
+            (
+                write_titles,
+                removed_short_drama_from_write,
+                short_drama_online_protected,
+                short_drama_online_confirmed,
+            ) = _remove_short_drama_titles_with_online_verify(
                 write_titles,
                 calendar_short_drama_titles,
+                verify_online=(not bool(args.no_short_drama_online_verify)),
+            )
+
+        should_verify_final_short_drama = (
+            tv_filters_file
+            and write_titles
+            and (not bool(args.no_short_drama_online_verify))
+            and (include_all_sources or "calendar" in merge_order or "douban_domestic" in merge_order)
+        )
+        if should_verify_final_short_drama:
+            (
+                write_titles,
+                final_online_removed_short_drama,
+                final_online_protected_non_short,
+            ) = _prune_douban_verified_short_drama_titles(
+                write_titles,
+                subject_hints=douban_domestic_subject_hints,
+                priority_titles=titles,
             )
 
         final_remove_days = remove_finished_after_days
@@ -3860,6 +4371,22 @@ def main() -> int:
             print(f"[INFO] 已从白名单剔除短剧: {len(removed_short_drama_from_write)}")
             for item in removed_short_drama_from_write[:20]:
                 print(f"  - {item}")
+        if short_drama_online_protected:
+            print(f"[INFO] 豆瓣复核保留非短剧: {len(short_drama_online_protected)}")
+            for item, reason in short_drama_online_protected[:20]:
+                print(f"  - {item} [{reason}]")
+        if short_drama_online_confirmed:
+            print(f"[INFO] 豆瓣复核确认短剧: {len(short_drama_online_confirmed)}")
+            for item, reason in short_drama_online_confirmed[:20]:
+                print(f"  - {item} [{reason}]")
+        if final_online_removed_short_drama:
+            print(f"[INFO] 豆瓣复核从最终白名单移除短剧: {len(final_online_removed_short_drama)}")
+            for item, reason in final_online_removed_short_drama[:20]:
+                print(f"  - {item} [{reason}]")
+        if final_online_protected_non_short:
+            print(f"[INFO] 豆瓣复核确认保留非短剧: {len(final_online_protected_non_short)}")
+            for item, reason in final_online_protected_non_short[:20]:
+                print(f"  - {item} [{reason}]")
         if skipped_existing_titles:
             print(f"[INFO] 已跳过历史已监控剧名: {len(skipped_existing_titles)}")
             for item in skipped_existing_titles[:20]:
@@ -3959,9 +4486,13 @@ def main() -> int:
         if bool(args.moviepilot_sync):
             if args.dry_run:
                 preview_add_count = len(write_titles)
+                preview_remove_count = 0
                 if tv_filters_file:
                     preview_add_count = len(_collect_added_titles(before_tv_titles_for_write, write_titles))
+                    preview_remove_count = len(_collect_removed_titles(before_tv_titles_for_write, write_titles))
                 print(f"[DRY-RUN] 将同步 MoviePilot 新增订阅: {preview_add_count}")
+                if tv_filters_file:
+                    print(f"[DRY-RUN] 将同步 MoviePilot 删除订阅: {preview_remove_count}")
             else:
                 add_targets = added_titles_for_mp if tv_filters_file else list(titles)
                 moviepilot_result = _sync_moviepilot_subscriptions(
