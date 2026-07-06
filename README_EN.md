@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.39-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.40-orange.svg)](.)
 
 </div>
 
@@ -453,7 +453,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.39 (2026-07-05) - Current Version
+### v0.7.40 (2026-07-06) - Current Version
+- ✅ Synced GitHub Release source to `v0.7.40`
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.40` and updated `latest`
+- ✅ Bumped from the v0.7.39 baseline while preserving the original Symedia bridge resolve behavior
+- ✅ Kept the Emby Top 20 media panel as poster cards with a fixed 10 x 2 wide-screen layout and clearer rank/play-count badges
+
+### v0.7.39 (2026-07-05)
 - ✅ Synced GitHub Release source to `v0.7.39`
 - ✅ Restored the 0.7.39 baseline while preserving the original Symedia bridge resolve behavior
 - ✅ Updated the Emby Top 20 media panel to poster cards with a fixed 10 x 2 layout on wide screens

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.39-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.40-orange.svg)](.)
 
 </div>
 
@@ -454,7 +454,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.39 (2026-07-05) - 当前版本
+### v0.7.40 (2026-07-06) - 当前版本
+- ✅ GitHub Release 同步到 `v0.7.40` 源码版本
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.40`，并同步更新 `latest`
+- ✅ 在 v0.7.39 基础上顺延版本，保留 Symedia 桥接解析原有逻辑
+- ✅ Emby 管理页热门媒体 Top 20 保持海报卡片展示，宽屏固定 10 列 x 2 行，并优化排名与播放次数标识清晰度
+
+### v0.7.39 (2026-07-05)
 - ✅ GitHub Release 同步到 `v0.7.39` 源码版本
 - ✅ 恢复到 0.7.39 基础代码，保留 Symedia 桥接解析原有逻辑
 - ✅ Emby 管理页热门媒体 Top 20 改为海报卡片展示，宽屏固定 10 列 x 2 行
