@@ -18,15 +18,6 @@
             linear-gradient(135deg, rgba(255, 255, 255, 0.56), rgba(248, 250, 252, 0.3));
     }
 
-    .log-kicker {
-        margin-bottom: 0.18rem;
-        color: #b45309;
-        font-size: 0.68rem;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-    }
-
     .log-title {
         margin: 0;
         color: #0f172a;
@@ -67,27 +58,42 @@
         border-color: rgba(4, 120, 87, 0.18);
     }
 
-    .log-side-card {
-        position: sticky;
-        top: 1.1rem;
-        border: 1px solid rgba(148, 163, 184, 0.18);
+    .log-hero-actions {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 0.5rem;
+        min-width: min(100%, 34rem);
     }
 
-    .log-side-title {
-        margin-bottom: 0.7rem;
-        color: #0f172a;
-        font-size: 0.82rem;
-        font-weight: 800;
-        letter-spacing: 0.03em;
+    .log-hero-nav,
+    .log-hero-control-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 0.38rem;
     }
 
-    .log-action-stack {
-        display: grid;
-        gap: 0.55rem;
+    .log-hero-control-row form {
+        margin: 0;
     }
 
-    .log-action-stack .btn {
-        border-radius: 0.8rem;
+    .log-hero-refresh {
+        display: flex;
+        align-items: center;
+        min-height: 2rem;
+        margin: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        padding-right: 0.72rem;
+        border-radius: 999px;
+        background: rgba(248, 250, 252, 0.8);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+
+    .log-hero-control-row .btn {
+        border-radius: 999px;
+        white-space: nowrap;
     }
 
     .log-viewer-card {
@@ -97,41 +103,6 @@
     .log-viewer-title {
         font-size: 0.86rem;
         font-weight: 800;
-    }
-
-    .log-meta-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.32rem 0.6rem;
-        color: #64748b;
-        font-size: 0.72rem;
-    }
-
-    .log-inline-toolbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.72rem;
-        margin-top: 0.68rem;
-        padding: 0.52rem;
-        border-radius: 0.7rem;
-        background: rgba(248, 250, 252, 0.86);
-        border: 1px solid rgba(148, 163, 184, 0.16);
-    }
-
-    .log-inline-toolbar-main {
-        min-width: 0;
-    }
-
-    .log-inline-toolbar-actions {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        gap: 0.38rem;
-    }
-
-    .log-inline-toolbar-actions form {
-        margin: 0;
     }
 
     .log-console {
@@ -191,17 +162,17 @@
 
     .relay-log-list {
         display: grid;
-        gap: 0.42rem;
+        gap: 0.32rem;
     }
 
     .relay-log-item {
         display: grid;
-        grid-template-columns: minmax(5.8rem, 7rem) minmax(0, 1fr);
-        gap: 0.5rem;
-        padding: 0.52rem;
+        grid-template-columns: minmax(7.4rem, 8.2rem) minmax(0, 1fr);
+        gap: 0.4rem;
+        padding: 0.36rem 0.48rem;
         border: 1px solid rgba(148, 163, 184, 0.24);
         border-left: 3px solid rgba(37, 99, 235, 0.45);
-        border-radius: 0.55rem;
+        border-radius: 0.48rem;
         background: #fff;
         box-shadow: 0 5px 14px rgba(15, 23, 42, 0.035);
     }
@@ -219,24 +190,34 @@
         border-left-color: #64748b;
     }
 
+    .relay-log-item-raw .relay-log-message {
+        margin-bottom: 0.16rem;
+        color: #0f172a;
+        font-size: 0.78rem;
+        font-weight: 800;
+        overflow-wrap: anywhere;
+    }
+
     .relay-log-status {
         display: flex;
-        flex-direction: column;
-        gap: 0.28rem;
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 0.18rem;
         align-items: flex-start;
     }
 
     .relay-log-badge,
     .relay-log-level,
-    .relay-log-duration {
+    .relay-log-duration,
+    .relay-log-status-message {
         display: inline-flex;
         align-items: center;
         width: fit-content;
         max-width: 100%;
-        min-height: 1.34rem;
-        padding: 0.14rem 0.42rem;
+        min-height: 1.16rem;
+        padding: 0.08rem 0.36rem;
         border-radius: 999px;
-        font-size: 0.68rem;
+        font-size: 0.64rem;
         font-weight: 850;
         line-height: 1.2;
         white-space: normal;
@@ -281,6 +262,20 @@
         color: #991b1b;
     }
 
+    .relay-log-status-message {
+        max-width: 100%;
+        flex-basis: 100%;
+        background: transparent;
+        color: #0f172a;
+        border-color: transparent;
+        padding-left: 0;
+        padding-right: 0;
+        border-radius: 0;
+        font-size: 0.72rem;
+        font-weight: 850;
+        overflow-wrap: anywhere;
+    }
+
     .relay-log-main {
         min-width: 0;
     }
@@ -288,32 +283,23 @@
     .relay-log-headline {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.25rem 0.48rem;
+        gap: 0.16rem 0.42rem;
         align-items: center;
-        margin-bottom: 0.22rem;
+        margin-bottom: 0.12rem;
     }
 
     .relay-log-time {
         color: #64748b;
-        font-size: 0.72rem;
+        font-size: 0.68rem;
         font-variant-numeric: tabular-nums;
     }
 
     .relay-log-route {
         color: #0f172a;
-        font-size: 0.8rem;
+        font-size: 0.76rem;
         font-weight: 850;
     }
 
-    .relay-log-message {
-        margin-bottom: 0.28rem;
-        color: #0f172a;
-        font-size: 0.82rem;
-        font-weight: 800;
-        overflow-wrap: anywhere;
-    }
-
-    .relay-log-path,
     .relay-log-raw-line {
         display: block;
         width: 100%;
@@ -327,40 +313,33 @@
         overflow-wrap: anywhere;
     }
 
-    .relay-log-client {
+    .relay-log-meta {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.3rem;
-        margin-top: 0.36rem;
+        gap: 0.22rem;
+        margin: 0 0 0.16rem;
     }
 
-    .relay-log-client span,
+    .relay-log-client-chip,
     .relay-log-field,
     .relay-log-unlock-chip {
         display: inline-flex;
         align-items: center;
-        gap: 0.25rem;
+        gap: 0.2rem;
         max-width: 100%;
-        padding: 0.15rem 0.4rem;
+        padding: 0.1rem 0.34rem;
         border-radius: 999px;
         background: #f8fafc;
         color: #475569;
         border: 1px solid rgba(148, 163, 184, 0.2);
-        font-size: 0.69rem;
+        font-size: 0.65rem;
         overflow-wrap: anywhere;
     }
 
-    .relay-log-client b,
+    .relay-log-client-chip b,
     .relay-log-field b,
     .relay-log-unlock-chip b {
         color: #0f172a;
-    }
-
-    .relay-log-unlock {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.28rem;
-        margin: 0 0 0.32rem;
     }
 
     .relay-log-unlock-chip {
@@ -376,22 +355,31 @@
     }
 
     .relay-log-details {
-        margin-top: 0.34rem;
+        display: inline-flex;
+        align-items: center;
+        margin: 0;
     }
 
     .relay-log-details summary {
         width: fit-content;
         cursor: pointer;
         color: #2563eb;
-        font-size: 0.72rem;
+        font-size: 0.66rem;
         font-weight: 850;
+    }
+
+    .relay-log-details[open] {
+        display: block;
+        flex-basis: 100%;
+        width: 100%;
+        margin-top: 0.12rem;
     }
 
     .relay-log-fields {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.28rem;
-        margin: 0.35rem 0;
+        gap: 0.22rem;
+        margin: 0.22rem 0;
     }
 
     .relay-log-empty {
@@ -406,7 +394,7 @@
 
     .relay-log-filterbar {
         display: grid;
-        grid-template-columns: repeat(8, minmax(0, 1fr));
+        grid-template-columns: repeat(6, minmax(0, 1fr));
         gap: 0.42rem;
         margin-top: 0.62rem;
     }
@@ -419,22 +407,18 @@
         font-size: 0.74rem;
     }
 
-    .relay-filter-wide {
-        grid-column: span 2;
-    }
-
     .relay-filter-actions {
         display: flex;
         gap: 0.35rem;
     }
 
     @media (max-width: 1199.98px) {
-        .log-side-card {
-            position: static;
+        .log-hero-actions {
+            min-width: 0;
         }
 
         .relay-log-filterbar {
-            grid-template-columns: repeat(4, minmax(0, 1fr));
+            grid-template-columns: repeat(3, minmax(0, 1fr));
         }
     }
 
@@ -477,31 +461,28 @@
             font-size: 0.82rem;
         }
 
-        .log-meta-row {
-            gap: 0.18rem 0.48rem;
-            font-size: 0.66rem;
-        }
-
-        .log-inline-toolbar {
+        .log-hero-actions {
             align-items: stretch;
-            flex-direction: column;
-            gap: 0.48rem;
-            margin-top: 0.55rem;
-            padding: 0.48rem;
-            border-radius: 0.56rem;
         }
 
-        .log-inline-toolbar-actions {
+        .log-hero-nav,
+        .log-hero-control-row {
             display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 0.34rem;
         }
 
-        .log-inline-toolbar-actions .btn,
-        .log-inline-toolbar-actions form,
-        .log-inline-toolbar-actions form .btn {
+        .log-hero-control-row .btn,
+        .log-hero-control-row form,
+        .log-hero-control-row form .btn,
+        .log-hero-nav .btn {
             width: 100%;
             min-width: 0;
+        }
+
+        .log-hero-refresh {
+            justify-content: flex-start;
+            width: 100%;
         }
 
         .relay-log-output {
@@ -522,15 +503,14 @@
             font-size: 0.7rem;
         }
 
-        .relay-filter-wide,
         .relay-filter-actions {
             grid-column: span 2;
         }
 
         .relay-log-item {
             grid-template-columns: 1fr;
-            gap: 0.38rem;
-            padding: 0.44rem;
+            gap: 0.26rem;
+            padding: 0.34rem 0.4rem;
             border-radius: 0.5rem;
         }
 
@@ -542,10 +522,17 @@
 
         .relay-log-badge,
         .relay-log-level,
-        .relay-log-duration {
+        .relay-log-duration,
+        .relay-log-status-message {
             min-height: 1.18rem;
             padding: 0.1rem 0.34rem;
             font-size: 0.62rem;
+        }
+
+        .relay-log-status-message {
+            min-height: auto;
+            padding: 0;
+            font-size: 0.68rem;
         }
 
         .relay-log-headline {
@@ -562,25 +549,18 @@
             font-size: 0.74rem;
         }
 
-        .relay-log-message {
-            margin-bottom: 0.22rem;
-            font-size: 0.76rem;
-        }
-
-        .relay-log-path,
         .relay-log-raw-line {
             padding: 0.28rem 0.36rem;
             border-radius: 0.36rem;
             font-size: 0.66rem;
         }
 
-        .relay-log-client,
-        .relay-log-unlock,
+        .relay-log-meta,
         .relay-log-fields {
             gap: 0.22rem;
         }
 
-        .relay-log-client span,
+        .relay-log-client-chip,
         .relay-log-field,
         .relay-log-unlock-chip {
             min-width: 0;
@@ -591,19 +571,8 @@
     }
 
     @media (max-width: 575.98px) {
-        .log-hero .d-flex.flex-wrap.gap-2 {
-            display: grid !important;
-            grid-template-columns: 1fr 1fr;
-            width: 100%;
-            gap: 0.38rem !important;
-        }
-
-        .log-hero .d-flex.flex-wrap.gap-2 .btn {
-            width: 100%;
-            min-width: 0;
-        }
-
-        .log-inline-toolbar-actions {
+        .log-hero-nav,
+        .log-hero-control-row {
             grid-template-columns: 1fr;
         }
 
@@ -623,7 +592,6 @@
             grid-template-columns: 1fr;
         }
 
-        .relay-filter-wide,
         .relay-filter-actions {
             grid-column: auto;
         }
@@ -644,19 +612,37 @@
         <div class="card-body p-3">
             <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 align-items-start">
                 <div>
-                    <div class="log-kicker">审计日志</div>
                     <h2 class="log-title"><i class="bi bi-diagram-3 me-2"></i>中转桥接日志</h2>
                     <div class="log-desc">查看客户机对 OpenAPI 中转站和 Symedia 授权网关的状态探活、资源查询、解析、转存、解锁和撤销调用。</div>
                     <div class="log-chip-row">
-                        <span class="log-chip {% if auto_refresh %}is-on{% endif %}">实时刷新 {% if auto_refresh %}开启{% else %}关闭{% endif %}</span>
-                        <span class="log-chip">刷新间隔 {{ refresh_interval }}s</span>
                         <span class="log-chip">来源 中转桥接</span>
                         <span class="log-chip {% if relay_log_active_filter_count %}is-on{% endif %}">显示 {{ relay_log_filtered_total }} / {{ relay_log_total }} 条</span>
                     </div>
                 </div>
-                <div class="d-flex flex-wrap gap-2">
-                    <a href="{{ url_for('logs') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-richtext me-1"></i>日志</a>
-                    <a href="{{ url_for('extension_config') }}#section-hdhive" class="btn btn-outline-primary btn-sm"><i class="bi bi-diagram-3 me-1"></i>桥接配置</a>
+                <div class="log-hero-actions">
+                    <div class="log-hero-nav">
+                        <a href="{{ url_for('logs') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-richtext me-1"></i>日志</a>
+                        <a href="{{ url_for('extension_config') }}#section-hdhive" class="btn btn-outline-primary btn-sm"><i class="bi bi-diagram-3 me-1"></i>桥接配置</a>
+                    </div>
+                    <div class="log-hero-control-row">
+                        <div class="form-check form-switch log-hero-refresh">
+                            <input class="form-check-input" type="checkbox" id="autoRefreshToggle" {% if auto_refresh %}checked{% endif %}>
+                            <label class="form-check-label small" for="autoRefreshToggle">
+                                <i class="bi bi-arrow-clockwise"></i> 实时刷新 <span id="refreshCountdown">{{ refresh_interval }}</span>s
+                            </label>
+                        </div>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="manualRefreshBtn">
+                            <i class="bi bi-arrow-repeat me-1"></i>刷新
+                        </button>
+                        <a href="{{ url_for('download_relay_bridge_log') }}" class="btn btn-primary btn-sm">
+                            <i class="bi bi-download me-1"></i>下载全部日志
+                        </a>
+                        <form action="{{ url_for('clear_relay_bridge_log') }}" method="post">
+                            <button type="submit" class="btn btn-warning btn-sm" onclick="return confirm('确认清除中转桥接日志吗？');">
+                                <i class="bi bi-eraser me-1"></i>清空
+                            </button>
+                        </form>
+                    </div>
                 </div>
             </div>
         </div>
@@ -664,39 +650,12 @@
 
     <div class="card shadow-sm log-viewer-card">
         <div class="card-header">
-            <div class="log-viewer-title"><i class="bi bi-terminal me-2"></i>实时日志输出</div>
-            <div class="log-meta-row mt-1">
-                <span>来源: OpenAPI / Symedia 中转接口</span>
-                <span>默认定位顶部</span>
-                <span>记录 IP、路径、状态、耗时、客户端标签和解锁信息</span>
-            </div>
-            <div class="log-inline-toolbar">
-                <div class="log-inline-toolbar-main">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" id="autoRefreshToggle" {% if auto_refresh %}checked{% endif %}>
-                        <label class="form-check-label small" for="autoRefreshToggle">
-                            <i class="bi bi-arrow-clockwise"></i>实时刷新 <span id="refreshCountdown">{{ refresh_interval }}</span>s
-                        </label>
-                    </div>
-                </div>
-                <div class="log-inline-toolbar-actions">
-                    <button type="button" class="btn btn-outline-secondary btn-sm" id="manualRefreshBtn">
-                        <i class="bi bi-arrow-repeat me-1"></i>刷新
-                    </button>
-                    <a href="{{ url_for('download_relay_bridge_log') }}" class="btn btn-primary btn-sm">
-                        <i class="bi bi-download me-1"></i>下载全部日志
-                    </a>
-                    <form action="{{ url_for('clear_relay_bridge_log') }}" method="post">
-                        <button type="submit" class="btn btn-warning btn-sm" onclick="return confirm('确认清除中转桥接日志吗？');">
-                            <i class="bi bi-eraser me-1"></i>清空
-                        </button>
-                    </form>
-                </div>
-            </div>
+            <div class="log-viewer-title" data-help-content="来源: OpenAPI / Symedia 中转接口
+默认定位顶部
+记录 IP、路径、状态、耗时、客户端标签和解锁信息"><i class="bi bi-terminal me-2"></i>实时日志输出</div>
             <form class="relay-log-filterbar" method="get" action="{{ url_for('relay_bridge_log') }}">
                 <input class="form-control form-control-sm" type="date" name="start_date" value="{{ rf.get('start_date', '') }}" aria-label="开始日期">
                 <input class="form-control form-control-sm" type="date" name="end_date" value="{{ rf.get('end_date', '') }}" aria-label="结束日期">
-                <input class="form-control form-control-sm" type="text" name="ip" value="{{ rf.get('ip', '') }}" placeholder="IP" aria-label="IP">
                 <select class="form-select form-select-sm" name="client" aria-label="客户端">
                     <option value="">全部客户端</option>
                     {% for item in ro.get('clients', []) %}
@@ -715,13 +674,6 @@
                         <option value="{{ item.value }}" {% if rf.get('action') == item.value %}selected{% endif %}>{{ item.label }}</option>
                     {% endfor %}
                 </select>
-                <select class="form-select form-select-sm" name="relay" aria-label="来源">
-                    <option value="">全部来源</option>
-                    {% for item in ro.get('relays', []) %}
-                        <option value="{{ item.value }}" {% if rf.get('relay') == item.value %}selected{% endif %}>{{ item.label }}</option>
-                    {% endfor %}
-                </select>
-                <input class="form-control form-control-sm relay-filter-wide" type="search" name="q" value="{{ rf.get('q', '') }}" placeholder="关键词 / 影片 / 115 地址" aria-label="关键词">
                 <div class="relay-filter-actions">
                     <button type="submit" class="btn btn-primary btn-sm flex-fill"><i class="bi bi-funnel me-1"></i>筛选</button>
                     <a class="btn btn-outline-secondary btn-sm flex-fill" href="{{ url_for('relay_bridge_log') }}"><i class="bi bi-x-circle me-1"></i>重置</a>
@@ -755,14 +707,14 @@ function scrollToTop() {
     logContainer.scrollTop = 0;
 }
 
-function refreshLog() {
+function refreshLog(force = false) {
     const url = new URL("{{ url_for('relay_bridge_log_data') }}", window.location.origin);
     currentFilterParams.forEach((value, key) => {
         if (key !== 'last_key') {
             url.searchParams.set(key, value);
         }
     });
-    if (lastKey) {
+    if (!force && lastKey) {
         url.searchParams.set('last_key', lastKey);
     }
     fetch(url)
@@ -810,11 +762,12 @@ if (manualRefreshBtn) {
     manualRefreshBtn.addEventListener('click', function() {
         countdown = refreshInterval;
         if (refreshCountdown) refreshCountdown.textContent = countdown;
-        refreshLog();
+        refreshLog(true);
     });
 }
 
 scrollToTop();
 startAutoRefresh();
+refreshLog(true);
 </script>
 {% endblock %}

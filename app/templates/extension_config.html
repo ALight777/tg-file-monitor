@@ -24,16 +24,8 @@
         box-shadow: 0 16px 36px rgba(37, 78, 122, 0.08);
     }
 
-    .extension-kicker {
-        color: var(--ext-accent);
-        font-size: 0.72rem;
-        font-weight: 850;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-    }
-
     .extension-title {
-        margin: 0.08rem 0 0;
+        margin: 0;
         color: #17314c;
         font-size: 1.38rem;
         font-weight: 850;
@@ -555,10 +547,6 @@
             padding: 0.78rem !important;
         }
 
-        .extension-kicker {
-            font-size: 0.62rem;
-        }
-
         .extension-title {
             gap: 0.35rem;
             font-size: 1.04rem;
@@ -842,7 +830,6 @@
 <div class="extension-workbench">
     <div class="extension-top">
         <div class="p-3 p-lg-4">
-            <div class="extension-kicker">插件式入口</div>
             <h3 class="extension-title" data-help-content="扩展服务、Bot、代理和网盘风控按服务拆成卡片，进入卡片后维护对应配置。"><i class="bi bi-puzzle me-2"></i>扩展配置</h3>
             <div class="extension-filter-row">
                 <button type="button" class="extension-filter active" data-extension-filter="all">全部</button>
@@ -946,7 +933,7 @@
                     </div>
 
                     <div class="extension-muted-box mt-3">
-                        <div class="extension-danger-note mb-2">此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
+                        <div class="extension-danger-note mb-2" data-help-keep>此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
                         <details class="extension-fold">
                             <summary>Symedia 直连桥接</summary>
                             <div class="row g-2 mt-2">
@@ -1026,7 +1013,7 @@
                     </div>
 
                     <div class="extension-muted-box mt-3">
-                        <div class="extension-danger-note mb-2">此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
+                        <div class="extension-danger-note mb-2" data-help-keep>此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
                         <details class="extension-fold">
                             <summary>本机授权网关</summary>
                             <div class="row g-2 mt-2">

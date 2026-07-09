@@ -2391,6 +2391,7 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
     hdhive_url_or_slug: str,
     *,
     config_obj: Optional[dict] = None,
+    title: str = "",
 ) -> dict:
     cfg = _get_hdhive_runtime_config(config_obj)
     bridge = _get_hdhive_symedia_bridge_config(cfg)
@@ -2421,6 +2422,14 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
     clean_slug = _extract_hdhive_slug(target_url)
     if clean_slug:
         body["slug"] = clean_slug
+    clean_title = re.sub(r"\s+", " ", str(title or "")).strip()
+    if _is_generic_hdhive_title(clean_title):
+        clean_title = ""
+    if clean_title:
+        clean_title = clean_title[:220]
+        body["title"] = clean_title
+        body["request_title"] = clean_title
+        body["content"] = clean_title
     tried = []
     last_message = ""
     for path in _hdhive_symedia_bridge_share_resolve_paths(bridge):
@@ -2821,7 +2830,29 @@ def _extract_hdhive_page_title(html_text: str) -> str:
     if not title:
         return ""
     title = re.sub(r"\s*[-|_]\s*HDHive\s*$", "", title, flags=re.I).strip()
+    if _is_generic_hdhive_title(title):
+        return ""
     return title[:220]
+
+
+def _is_generic_hdhive_title(value: str) -> bool:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text:
+        return False
+    lowered = text.lower().strip(" -_|")
+    if lowered in {
+        "hdhive",
+        "hd hive",
+        "hdhive.com",
+        "www.hdhive.com",
+        "影巢",
+    }:
+        return True
+    if "attention required" in lowered and "cloudflare" in lowered:
+        return True
+    if lowered in {"just a moment", "just a moment...", "please wait", "cloudflare"}:
+        return True
+    return False
 
 
 def _fetch_hdhive_resource_title_sync(hdhive_url: str) -> str:
@@ -3088,6 +3119,7 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
         if symedia_ready:
             resp = _hdhive_symedia_bridge_resolve_115_share_url(
                 _hdhive_resource_url_for_slug(slug, base_url=base_url, pan_type=symedia_cfg.get("storage") or "115"),
+                title=episode_title or episode_hint_text,
             )
             real, note = _result_from_unlock_response(resp, "Symedia 桥接")
             if real:

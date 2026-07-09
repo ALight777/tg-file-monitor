@@ -134,6 +134,42 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(record.get("link"), "https://115.com/s/example?password=abcd")
         self.assertIn("Example.mkv", record.get("content", ""))
 
+    def test_transfer_log_title_from_message_text_removes_link_noise(self):
+        text = (
+            "片名：The Heart 2023 S02\n"
+            "https://115.com/s/example?password=abcd\n"
+            "提取码：abcd\n"
+            "cid=123456"
+        )
+
+        title = bot_monitor._transfer_log_title_from_message_text(
+            text,
+            "https://115.com/s/example?password=abcd",
+        )
+
+        self.assertEqual(title, "The Heart 2023 S02")
+
+    def test_bot_share_transfer_result_prefers_movie_title_over_file_name(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = os.path.join(tmpdir, "transfer_records.jsonl")
+            with patch.object(bot_monitor, "TRANSFER_LOG_FILE", log_path):
+                bot_monitor._log_bot_share_transfer_result(
+                    {"success": True, "items": [{"id": "file-1", "name": "The.Heart.2023.S02.2160p.WEB-DL.H.265-HiveWeb"}]},
+                    "https://115.com/s/example?password=abcd",
+                    target_cid="cid-1",
+                    fallback_content="115 分享转存",
+                    source="telegram_bot_115",
+                    source_label="Telegram Bot 115 转存",
+                    cloud="115",
+                    movie_title="The Heart 2023 S02",
+                )
+
+            with open(log_path, "r", encoding="utf-8") as f:
+                record = json.loads(f.readline())
+
+        self.assertEqual(record.get("title"), "The Heart 2023 S02")
+        self.assertIn("The.Heart.2023.S02.2160p", record.get("content", ""))
+
     def test_safe_delete_message_returns_true_on_success(self):
         class FakeMessage:
             def __init__(self):

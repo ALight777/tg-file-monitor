@@ -1261,6 +1261,18 @@
             border-radius: 0.48rem;
         }
 
+        .module-card .module-actions .btn-light {
+            background: var(--module-accent, #2563eb) !important;
+            border-color: var(--module-accent, #2563eb) !important;
+            color: #fff !important;
+            box-shadow: 0 6px 14px var(--module-glow, rgba(37, 99, 235, 0.16));
+        }
+
+        .module-card .module-actions .btn-light:hover,
+        .module-card .module-actions .btn-light:focus {
+            filter: brightness(0.96);
+        }
+
         .overview-grid,
         .status-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr));

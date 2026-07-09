@@ -18,9 +18,9 @@ import shutil
 import requests
 import copy
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
-from urllib.parse import quote_plus, quote, urlencode, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote_plus, quote, urlencode, unquote, urljoin, urlsplit, urlunsplit
 from typing import Tuple, Optional, List, Callable
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file
+from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file, has_request_context
 from telethon.sync import TelegramClient # Using sync version for simpler Flask integration
 from telethon.errors import SessionPasswordNeededError, PhoneCodeExpiredError, PhoneCodeInvalidError
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -53,7 +53,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.54"
+VERSION = "0.7.72"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -151,7 +151,7 @@ LOG_FILE_TRIM_BYTES = 5 * 1024 * 1024
 LOG_FILE_SIZE_CHECK_INTERVAL = 15
 LOG_REFRESH_INTERVAL_DEFAULT = 10
 TRANSFER_LOG_QUERY_MAX_LINES = 10000
-TRANSFER_LOG_QUERY_MAX_BYTES = 8 * 1024 * 1024
+TRANSFER_LOG_QUERY_MAX_BYTES = 64 * 1024 * 1024
 TRANSFER_LOG_PAGE_SIZE_DEFAULT = 20
 
 
@@ -194,12 +194,19 @@ HDHIVE_UNLOCK_RESULT_CACHE_TTL_SECONDS = 2 * 60 * 60
 HDHIVE_UNLOCK_INFLIGHT_WAIT_SECONDS = 180
 SELF_SERVICE_OPEN_API_SEARCH_CACHE_TTL_SECONDS = 6 * 60 * 60
 SELF_SERVICE_OPEN_API_SEARCH_MISS_CACHE_TTL_SECONDS = 5 * 60
+RELAY_BRIDGE_RESOURCE_META_CACHE_TTL_SECONDS = 24 * 60 * 60
+RELAY_BRIDGE_115_SHARE_TITLE_CACHE_TTL_SECONDS = 24 * 60 * 60
+RELAY_BRIDGE_115_SHARE_TITLE_NEGATIVE_CACHE_TTL_SECONDS = 5 * 60
+RELAY_BRIDGE_115_SHARE_TITLE_LOOKUP_TIMEOUT_SECONDS = 10
+RELAY_BRIDGE_115_SHARE_TITLE_RENDER_LOOKUP_LIMIT = 4
 _TMDB_SEARCH_CACHE_MAX_ITEMS = 1024
 _TMDB_TV_DETAIL_CACHE_MAX_ITEMS = 2048
 _OPEN_API_RESOURCES_CACHE_MAX_ITEMS = 2048
 _OPEN_API_RESOURCES_NEGATIVE_CACHE_MAX_ITEMS = 2048
 _HDHIVE_UNLOCK_RESULT_CACHE_MAX_ITEMS = 2048
 _SELF_SERVICE_OPEN_API_SEARCH_CACHE_MAX_ITEMS = 1024
+_RELAY_BRIDGE_RESOURCE_META_CACHE_MAX_ITEMS = 4096
+_RELAY_BRIDGE_115_SHARE_TITLE_CACHE_MAX_ITEMS = 2048
 
 _MESSAGE_QUEUE_LOCK = threading.Lock()
 _SELF_SERVICE_RESULT_LOCK = threading.Lock()
@@ -210,6 +217,8 @@ _OPEN_API_RESOURCES_NEGATIVE_CACHE_LOCK = threading.Lock()
 _HDHIVE_UNLOCK_RESULT_CACHE_LOCK = threading.Lock()
 _HDHIVE_UNLOCK_INFLIGHT_LOCK = threading.Lock()
 _SELF_SERVICE_OPEN_API_SEARCH_CACHE_LOCK = threading.Lock()
+_RELAY_BRIDGE_RESOURCE_META_CACHE_LOCK = threading.Lock()
+_RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK = threading.Lock()
 _PUBLIC_RATE_LIMIT_LOCK = threading.Lock()
 _EMBY_DUPLICATE_SCAN_LOCK = threading.Lock()
 _EMBY_DUPLICATE_SCAN_THREAD = None
@@ -247,6 +256,10 @@ _OPEN_API_RESOURCES_NEGATIVE_CACHE = {}
 _HDHIVE_UNLOCK_RESULT_CACHE = {}
 _HDHIVE_UNLOCK_INFLIGHT = {}
 _SELF_SERVICE_OPEN_API_SEARCH_CACHE = {}
+_RELAY_BRIDGE_RESOURCE_META_CACHE = {}
+_RELAY_BRIDGE_115_SHARE_TITLE_CACHE = {}
+_RELAY_BRIDGE_115_SHARE_TITLE_INFLIGHT = set()
+_RELAY_BRIDGE_115_SHARE_TITLE_CACHE_REV = 0
 _HDHIVE_OPEN_API_RATE_LIMIT_LOCK = threading.Lock()
 _HDHIVE_OPEN_API_RATE_LIMIT_CACHE = {}
 _HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS = 60
@@ -4188,6 +4201,778 @@ def _relay_bridge_clean_log_value(value) -> str:
     return text[:800]
 
 
+_MEDIA_TITLE_META_BOUNDARY_RE = re.compile(
+    r"(?:^|\s)(?:HiveWeb\s*)?(?:剧情简介|简介|介绍|概述|描述|分享|标签|字幕|大小|TMDB|豆瓣|导演|主演)\s*[:：].*$",
+    re.IGNORECASE,
+)
+_MEDIA_TITLE_TYPE_PREFIX_RE = re.compile(
+    r"^\s*(?:影片\s*)?[\[【](?:剧集|电影|动漫|动画|综艺|纪录片|短剧|资源)[\]】]\s*"
+)
+_MEDIA_TITLE_SEASON_TOKEN_RE = re.compile(
+    r"S\d{1,2}(?:E\d{1,3})?(?:[-_. ]?E?\d{1,3})?",
+    re.IGNORECASE,
+)
+_MEDIA_TITLE_EPISODE_TOKEN_RE = re.compile(
+    r"S\d{1,2}E\d{1,3}(?:[-_. ]?E?\d{1,3})?",
+    re.IGNORECASE,
+)
+
+
+def _relay_bridge_compact_title_text(value) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text:
+        return ""
+    text = html.unescape(text).replace("\u3000", " ").strip()
+    text = _MEDIA_TITLE_META_BOUNDARY_RE.sub("", text).strip()
+    text = _MEDIA_TITLE_TYPE_PREFIX_RE.sub("", text).strip()
+    try:
+        release_title = _transfer_log_title_from_release_name(text)
+    except Exception:
+        release_title = ""
+    if release_title:
+        text = release_title
+    text = _MEDIA_TITLE_TYPE_PREFIX_RE.sub("", text).strip()
+    return re.sub(r"\s+", " ", text).strip(" -_")
+
+
+_RELAY_BRIDGE_TITLE_KEYS = (
+    "title",
+    "name",
+    "media_title",
+    "media_name",
+    "movie_title",
+    "movie_name",
+    "resource_title",
+    "resource_name",
+    "display_title",
+    "original_title",
+    "release_name",
+    "subtitle",
+    "movieTitle",
+    "mediaTitle",
+    "resourceTitle",
+)
+_RELAY_BRIDGE_URL_KEYS = (
+    "url",
+    "resource_url",
+    "resourceUrl",
+    "share_url",
+    "shareUrl",
+    "share_link",
+    "shareLink",
+    "full_url",
+    "fullUrl",
+    "hdhive_url",
+    "hdhiveUrl",
+    "cloud_link",
+    "cloudLink",
+    "link",
+    "base_link",
+    "baseLink",
+    "download_url",
+    "downloadUrl",
+    "href",
+)
+
+
+def _is_generic_hdhive_title(value) -> bool:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text:
+        return False
+    lowered = text.lower().strip(" -_|")
+    generic_titles = {
+        "hdhive",
+        "hd hive",
+        "hdhive.com",
+        "www.hdhive.com",
+        "影巢",
+    }
+    if lowered in generic_titles:
+        return True
+    if "attention required" in lowered and "cloudflare" in lowered:
+        return True
+    if lowered in {"just a moment", "just a moment...", "please wait", "cloudflare"}:
+        return True
+    return False
+
+
+def _relay_bridge_is_title_value(value) -> bool:
+    text = _relay_bridge_compact_title_text(value)
+    if not text:
+        return False
+    if _is_generic_hdhive_title(text):
+        return False
+    lowered = text.lower()
+    if lowered.startswith(("http://", "https://")):
+        return False
+    if _normalize_hdhive_test_slug(text) == text and re.fullmatch(r"[A-Za-z0-9_-]{12,}", text):
+        return False
+    if _is_115_url(text) or _is_123_url(text) or _is_hdhive_resource_url(text):
+        return False
+    return True
+
+
+def _relay_bridge_title_from_mapping(mapping: dict) -> str:
+    if not isinstance(mapping, dict):
+        return ""
+    try:
+        title = _relay_bridge_compact_title_text(_resource_title(mapping))
+    except Exception:
+        title = ""
+    if _relay_bridge_is_title_value(title):
+        return str(title).strip()
+    for key in _RELAY_BRIDGE_TITLE_KEYS:
+        text = _relay_bridge_compact_title_text(mapping.get(key))
+        if _relay_bridge_is_title_value(text):
+            return text
+    return ""
+
+
+def _relay_bridge_meta_cache_keys_from_value(value) -> list:
+    text = str(value or "").strip()
+    if not text:
+        return []
+    keys = []
+    slug = _normalize_hdhive_test_slug(text)
+    if slug:
+        keys.append(f"slug:{slug}")
+    if text.startswith(("http://", "https://")):
+        try:
+            parsed = urlsplit(text)
+            normalized = urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), parsed.query, ""))
+            keys.append(f"url:{normalized}")
+            no_query = urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), "", ""))
+            if no_query != normalized:
+                keys.append(f"url:{no_query}")
+        except Exception:
+            keys.append(f"url:{text}")
+    return list(dict.fromkeys(keys))
+
+
+def _relay_bridge_meta_cache_keys_from_mapping(mapping: dict) -> list:
+    if not isinstance(mapping, dict):
+        return []
+    values = []
+    for key in ("slug", "resource_slug", "resourceSlug"):
+        values.append(mapping.get(key))
+    for key in _RELAY_BRIDGE_URL_KEYS:
+        values.append(mapping.get(key))
+    try:
+        values.append(_build_hdhive_full_url(mapping))
+    except Exception:
+        pass
+    try:
+        values.append(_symedia_bridge_extract_115_share_url(mapping))
+    except Exception:
+        pass
+    keys = []
+    for value in values:
+        keys.extend(_relay_bridge_meta_cache_keys_from_value(value))
+    return list(dict.fromkeys(keys))
+
+
+def _relay_bridge_remember_resource_meta(item: dict, *, fallback_title: str = "", fallback_points=None) -> None:
+    if not isinstance(item, dict):
+        return
+    fallback_title = _relay_bridge_compact_title_text(fallback_title)
+    title = _relay_bridge_title_from_mapping(item) or (fallback_title if _relay_bridge_is_title_value(fallback_title) else "")
+    unlock_points = _hdhive_open_api_extract_unlock_points(item)
+    if unlock_points is None:
+        unlock_points = _coerce_hdhive_unlock_points(fallback_points)
+    storage = str(item.get("storage") or item.get("storage_type") or item.get("pan_type") or item.get("cloud_type") or "").strip()
+    if not storage:
+        full_url = _build_hdhive_full_url(item) or _symedia_bridge_extract_115_share_url(item)
+        if full_url:
+            storage = "115" if _is_115_url(full_url) else "123" if _is_123_url(full_url) else (_symedia_bridge_storage_from_url(full_url) or "")
+    if not title and unlock_points is None and not storage:
+        return
+    meta = {
+        "title": title,
+        "unlock_points": unlock_points,
+        "storage": storage,
+    }
+    for key in _relay_bridge_meta_cache_keys_from_mapping(item):
+        _cache_set(
+            _RELAY_BRIDGE_RESOURCE_META_CACHE,
+            _RELAY_BRIDGE_RESOURCE_META_CACHE_LOCK,
+            key,
+            meta,
+            max_items=_RELAY_BRIDGE_RESOURCE_META_CACHE_MAX_ITEMS,
+        )
+
+
+def _relay_bridge_lookup_resource_meta(*values) -> dict:
+    merged = {}
+    keys = []
+    for value in values:
+        if isinstance(value, dict):
+            keys.extend(_relay_bridge_meta_cache_keys_from_mapping(value))
+        else:
+            keys.extend(_relay_bridge_meta_cache_keys_from_value(value))
+    for key in dict.fromkeys(keys):
+        meta = _cache_get(
+            _RELAY_BRIDGE_RESOURCE_META_CACHE,
+            _RELAY_BRIDGE_RESOURCE_META_CACHE_LOCK,
+            key,
+            RELAY_BRIDGE_RESOURCE_META_CACHE_TTL_SECONDS,
+        )
+        if not isinstance(meta, dict):
+            continue
+        if not merged.get("title"):
+            title = _relay_bridge_compact_title_text(meta.get("title"))
+            if _relay_bridge_is_title_value(title):
+                merged["title"] = title
+        if merged.get("unlock_points") is None and meta.get("unlock_points") is not None:
+            merged["unlock_points"] = _coerce_hdhive_unlock_points(meta.get("unlock_points"))
+        if not merged.get("storage") and meta.get("storage"):
+            merged["storage"] = str(meta.get("storage") or "").strip()
+        if merged.get("title") and merged.get("unlock_points") is not None and merged.get("storage"):
+            break
+    return merged
+
+
+def _relay_bridge_115_share_title_cache_keys(share_url: str) -> list:
+    text = str(share_url or "").strip()
+    if not text:
+        return []
+    try:
+        if not _is_115_url(text):
+            return []
+    except Exception:
+        return []
+    if "://" not in text:
+        text = "https://" + text.lstrip("/")
+    keys = []
+    try:
+        parsed = urlsplit(text)
+        scheme = (parsed.scheme or "https").lower()
+        netloc = parsed.netloc.lower()
+        path = parsed.path.rstrip("/")
+        normalized = urlunsplit((scheme, netloc, path, parsed.query, ""))
+        if normalized:
+            keys.append(f"115:{normalized}")
+        no_query = urlunsplit((scheme, netloc, path, "", ""))
+        if no_query and no_query != normalized:
+            keys.append(f"115:{no_query}")
+    except Exception:
+        keys.append(f"115:{text}")
+    return list(dict.fromkeys(keys))
+
+
+def _relay_bridge_cached_115_share_title(share_url: str) -> tuple[str, bool]:
+    keys = _relay_bridge_115_share_title_cache_keys(share_url)
+    if not keys:
+        return "", False
+    now = time.time()
+    with _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK:
+        for key in keys:
+            entry = _RELAY_BRIDGE_115_SHARE_TITLE_CACHE.get(key)
+            if not isinstance(entry, dict):
+                continue
+            value = entry.get("value")
+            value = value if isinstance(value, dict) else {}
+            title = str(value.get("title") or "").strip()
+            ttl = (
+                RELAY_BRIDGE_115_SHARE_TITLE_CACHE_TTL_SECONDS
+                if title
+                else RELAY_BRIDGE_115_SHARE_TITLE_NEGATIVE_CACHE_TTL_SECONDS
+            )
+            try:
+                expired = ttl > 0 and now - float(entry.get("ts") or 0) > ttl
+            except Exception:
+                expired = True
+            if expired:
+                _RELAY_BRIDGE_115_SHARE_TITLE_CACHE.pop(key, None)
+                continue
+            return title, True
+    return "", False
+
+
+def _relay_bridge_115_share_title_cache_rev() -> int:
+    with _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK:
+        try:
+            return int(_RELAY_BRIDGE_115_SHARE_TITLE_CACHE_REV)
+        except Exception:
+            return 0
+
+
+def _relay_bridge_remember_115_share_title(share_url: str, title: str, *, items=None, error: str = "") -> None:
+    global _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_REV
+    keys = _relay_bridge_115_share_title_cache_keys(share_url)
+    if not keys:
+        return
+    title = _relay_bridge_compact_title_text(title)
+    value = {
+        "title": title if _relay_bridge_is_title_value(title) else "",
+        "items": items if isinstance(items, list) else [],
+        "error": _relay_bridge_clean_log_value(error),
+    }
+    store_keys = keys if value["title"] else keys[:1]
+    with _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK:
+        for key in store_keys:
+            _RELAY_BRIDGE_115_SHARE_TITLE_CACHE[key] = {"ts": time.time(), "value": copy.deepcopy(value)}
+        if (
+            isinstance(_RELAY_BRIDGE_115_SHARE_TITLE_CACHE_MAX_ITEMS, int)
+            and _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_MAX_ITEMS > 0
+            and len(_RELAY_BRIDGE_115_SHARE_TITLE_CACHE) > _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_MAX_ITEMS
+        ):
+            try:
+                cache_items = sorted(
+                    _RELAY_BRIDGE_115_SHARE_TITLE_CACHE.items(),
+                    key=lambda kv: float((kv[1] or {}).get("ts") or 0),
+                    reverse=True,
+                )
+                _RELAY_BRIDGE_115_SHARE_TITLE_CACHE.clear()
+                for key, entry in cache_items[:_RELAY_BRIDGE_115_SHARE_TITLE_CACHE_MAX_ITEMS]:
+                    _RELAY_BRIDGE_115_SHARE_TITLE_CACHE[key] = entry
+            except Exception:
+                while len(_RELAY_BRIDGE_115_SHARE_TITLE_CACHE) > _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_MAX_ITEMS:
+                    try:
+                        _RELAY_BRIDGE_115_SHARE_TITLE_CACHE.pop(next(iter(_RELAY_BRIDGE_115_SHARE_TITLE_CACHE)))
+                    except Exception:
+                        break
+        _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_REV += 1
+    if value["title"]:
+        _relay_bridge_remember_resource_meta({
+            "title": value["title"],
+            "share_url": share_url,
+            "url": share_url,
+            "storage": "115",
+        })
+
+
+def _relay_bridge_title_from_share_items(items) -> str:
+    summary = _transfer_log_items_summary(items, fallback="", limit=4)
+    return _transfer_log_pick_title(summary) or summary
+
+
+def _relay_bridge_115_transfer_log_lookup_keys(value) -> list:
+    text = str(value or "").strip()
+    if not text or not _is_115_url(text):
+        return []
+    if "://" not in text:
+        text = "https://" + text.lstrip("/")
+
+    keys = []
+    try:
+        parsed = urlsplit(text)
+        scheme = (parsed.scheme or "https").lower()
+        netloc = (parsed.netloc or "").lower()
+        path = parsed.path.rstrip("/")
+        normalized = urlunsplit((scheme, netloc, path, parsed.query, ""))
+        if normalized:
+            keys.append(f"url:{normalized}")
+
+        share_code = ""
+        match = re.search(r"/s/([^/?#]+)", path)
+        if match:
+            share_code = unquote(match.group(1)).strip().lower()
+
+        receive_code = ""
+        query = parse_qs(parsed.query or "")
+        for key in ("password", "pwd", "receive_code", "code"):
+            values = query.get(key)
+            if values:
+                receive_code = str(values[0] or "").strip().lower()
+                break
+
+        if share_code and receive_code:
+            keys.append(f"share:{share_code}:{receive_code}")
+        if share_code:
+            keys.append(f"share:{share_code}")
+    except Exception:
+        keys.append(f"url:{text}")
+    return list(dict.fromkeys(keys))
+
+
+def _relay_bridge_transfer_log_record_urls(record: dict) -> list:
+    if not isinstance(record, dict):
+        return []
+    values = [
+        record.get("link"),
+        record.get("share_url"),
+        record.get("resource_url"),
+        record.get("url"),
+        record.get("full_url"),
+    ]
+    extra = record.get("extra") if isinstance(record.get("extra"), dict) else {}
+    for key in ("original_url", "link", "share_url", "resource_url", "url", "full_url"):
+        values.append(extra.get(key))
+    return [str(value or "").strip() for value in values if str(value or "").strip()]
+
+
+_RELAY_BRIDGE_115_URL_RE = re.compile(
+    r"https?://(?:share\.115\.com/\S+|(?:www\.)?115\.com/s/\S+|115cdn\.com/s/\S+)",
+    re.IGNORECASE,
+)
+
+
+def _relay_bridge_clean_url_candidate(value) -> str:
+    text = html.unescape(str(value or "")).strip()
+    for _ in range(4):
+        updated = text.replace("\\/", "/").replace("\\\\/", "/")
+        if updated == text:
+            break
+        text = updated
+    return text.strip().strip('\'"<>),，。；;、')
+
+
+def _relay_bridge_extract_115_urls_from_text(value) -> list:
+    text = str(value or "")
+    if not text:
+        return []
+    urls = []
+    for match in _RELAY_BRIDGE_115_URL_RE.finditer(text):
+        url = _relay_bridge_clean_url_candidate(match.group(0))
+        if url and _is_115_url(url):
+            urls.append(url)
+    if _is_115_url(text):
+        urls.append(_relay_bridge_clean_url_candidate(text))
+    return list(dict.fromkeys(urls))
+
+
+def _relay_bridge_iter_transfer_log_strings(value, *, max_items: int = 800):
+    seen = 0
+    stack = [value]
+    while stack and seen < max_items:
+        current = stack.pop()
+        if isinstance(current, dict):
+            stack.extend(current.values())
+            continue
+        if isinstance(current, (list, tuple, set)):
+            stack.extend(current)
+            continue
+        if isinstance(current, (str, int, float)):
+            seen += 1
+            yield str(current)
+
+
+def _relay_bridge_transfer_log_record_all_urls(record: dict) -> list:
+    urls = []
+    for value in _relay_bridge_transfer_log_record_urls(record):
+        urls.extend(_relay_bridge_extract_115_urls_from_text(value))
+    for text in _relay_bridge_iter_transfer_log_strings(record):
+        urls.extend(_relay_bridge_extract_115_urls_from_text(text))
+    return list(dict.fromkeys(urls))
+
+
+def _relay_bridge_transfer_log_title_from_raw(record: dict) -> str:
+    if not isinstance(record, dict):
+        return ""
+
+    candidates = [
+        record.get("movie_title"),
+        record.get("media_title"),
+        record.get("title"),
+        record.get("name"),
+        record.get("content"),
+    ]
+    extra = record.get("extra") if isinstance(record.get("extra"), dict) else {}
+    candidates.extend([
+        extra.get("title"),
+        extra.get("request_title"),
+        extra.get("media_title"),
+        extra.get("query"),
+        extra.get("primary"),
+    ])
+    items_summary = _transfer_log_items_summary(record.get("items"), "")
+    if items_summary:
+        candidates.append(items_summary)
+
+    title_keys = {
+        "movie_title", "media_title", "title", "name", "content", "request_title",
+        "primary", "query", "resource_title", "resource_name", "display_title",
+    }
+    stack = [extra]
+    seen = 0
+    while stack and seen < 200:
+        current = stack.pop()
+        seen += 1
+        if isinstance(current, dict):
+            for key, value in current.items():
+                if str(key or "") in title_keys:
+                    candidates.append(value)
+                if isinstance(value, (dict, list, tuple)):
+                    stack.append(value)
+        elif isinstance(current, (list, tuple)):
+            stack.extend(current)
+
+    title = _transfer_log_pick_title(*candidates)
+    return title if title != "未记录影片名" and _relay_bridge_is_title_value(title) else ""
+
+
+def _relay_bridge_raw_transfer_log_records() -> list:
+    try:
+        if not os.path.exists(TRANSFER_LOG_FILE):
+            return []
+        rows = []
+        for line in _tail_file_lines(TRANSFER_LOG_FILE, max_lines=TRANSFER_LOG_QUERY_MAX_LINES, max_bytes=TRANSFER_LOG_QUERY_MAX_BYTES):
+            text = str(line or "").strip()
+            if not text:
+                continue
+            try:
+                raw = json.loads(text)
+            except Exception:
+                continue
+            if isinstance(raw, dict):
+                rows.append(raw)
+        return list(reversed(rows))
+    except Exception:
+        return []
+
+
+def _relay_bridge_raw_transfer_log_lines() -> list:
+    try:
+        if not os.path.exists(TRANSFER_LOG_FILE):
+            return []
+        return list(reversed(_tail_file_lines(
+            TRANSFER_LOG_FILE,
+            max_lines=TRANSFER_LOG_QUERY_MAX_LINES,
+            max_bytes=TRANSFER_LOG_QUERY_MAX_BYTES,
+        )))
+    except Exception:
+        return []
+
+
+def _relay_bridge_115_share_codes_from_text(value) -> list:
+    text = html.unescape(str(value or ""))
+    if not text:
+        return []
+    codes = []
+
+    variants = [text]
+    normalized = text
+    for _ in range(4):
+        updated = normalized.replace("\\/", "/").replace("\\\\/", "/")
+        if updated == normalized:
+            break
+        normalized = updated
+        variants.append(normalized)
+
+    for current in variants:
+        if not current:
+            continue
+        if _is_115_url(current):
+            try:
+                parsed = urlsplit(current if "://" in current else "https://" + current.lstrip("/"))
+                match = re.search(r"/s/([^/?#\s\"'<>]+)", parsed.path)
+                if match:
+                    codes.append(unquote(match.group(1)).strip().lower())
+            except Exception:
+                pass
+        for match in re.finditer(
+            r"(?:115cdn\.com|(?:www\.)?115\.com)/s/([0-9A-Za-z_-]{3,})",
+            current,
+            flags=re.IGNORECASE,
+        ):
+            codes.append(str(match.group(1) or "").strip().lower())
+        if "115" in current.lower():
+            for match in re.finditer(r"/s/([0-9A-Za-z_-]{3,})", current, flags=re.IGNORECASE):
+                codes.append(str(match.group(1) or "").strip().lower())
+
+    return list(dict.fromkeys(codes))
+
+
+def _relay_bridge_transfer_log_title_from_json_line(line: str) -> str:
+    text = str(line or "").strip()
+    if not text:
+        return ""
+    try:
+        raw = json.loads(text)
+    except Exception:
+        raw = None
+    if isinstance(raw, dict):
+        title = _relay_bridge_transfer_log_title_from_raw(raw)
+        if title:
+            return title
+
+    candidates = []
+    for key in ("movie_title", "media_title", "title", "name", "content"):
+        match = re.search(rf'"{key}"\s*:\s*"((?:\\.|[^"\\])*)"', text)
+        if not match:
+            continue
+        try:
+            candidates.append(json.loads(f'"{match.group(1)}"'))
+        except Exception:
+            candidates.append(match.group(1))
+    title = _transfer_log_pick_title(*candidates)
+    return title if title != "未记录影片名" and _relay_bridge_is_title_value(title) else ""
+
+
+def _relay_bridge_transfer_log_title_by_share_code_scan(share_url: str) -> str:
+    codes = _relay_bridge_115_share_codes_from_text(share_url)
+    if not codes:
+        return ""
+    code_set = set(codes)
+    for line in _relay_bridge_raw_transfer_log_lines():
+        line_codes = set(_relay_bridge_115_share_codes_from_text(line))
+        if not (code_set & line_codes):
+            continue
+        title = _relay_bridge_transfer_log_title_from_json_line(line)
+        if title:
+            return title
+    return ""
+
+
+def _relay_bridge_transfer_log_share_code_title_index() -> dict:
+    index = {}
+
+    for line in _relay_bridge_raw_transfer_log_lines():
+        title = _relay_bridge_transfer_log_title_from_json_line(line)
+        if not title:
+            continue
+        for code in _relay_bridge_115_share_codes_from_text(line):
+            index.setdefault(code, title)
+
+    try:
+        records = _read_transfer_log_records()
+    except Exception:
+        records = []
+    for record in records or []:
+        title = str(record.get("title") or "").strip()
+        if title == "未记录影片名" or not _relay_bridge_is_title_value(title):
+            continue
+        try:
+            blob = json.dumps(record, ensure_ascii=False, default=str)
+        except Exception:
+            blob = str(record)
+        for code in _relay_bridge_115_share_codes_from_text(blob):
+            index.setdefault(code, title)
+
+    return index
+
+
+def _relay_bridge_transfer_log_title_index() -> dict:
+    index = {}
+    for code, title in _relay_bridge_transfer_log_share_code_title_index().items():
+        index.setdefault(f"code:{code}", title)
+        index.setdefault(f"share:{code}", title)
+
+    try:
+        records = _read_transfer_log_records()
+    except Exception:
+        records = []
+
+    for record in records or []:
+        title = str(record.get("title") or "").strip()
+        if title == "未记录影片名" or not _relay_bridge_is_title_value(title):
+            continue
+        for value in _relay_bridge_transfer_log_record_all_urls(record):
+            for key in _relay_bridge_115_transfer_log_lookup_keys(value):
+                index.setdefault(key, title)
+
+    for raw in _relay_bridge_raw_transfer_log_records():
+        title = _relay_bridge_transfer_log_title_from_raw(raw)
+        if not title:
+            continue
+        for value in _relay_bridge_transfer_log_record_all_urls(raw):
+            for key in _relay_bridge_115_transfer_log_lookup_keys(value):
+                index.setdefault(key, title)
+
+    for line in _relay_bridge_raw_transfer_log_lines():
+        title = _relay_bridge_transfer_log_title_from_json_line(line)
+        if not title:
+            continue
+        for code in _relay_bridge_115_share_codes_from_text(line):
+            index.setdefault(f"share:{code}", title)
+    return index
+
+
+def _relay_bridge_transfer_log_title_for_share(share_url: str, title_index: Optional[dict] = None) -> str:
+    clean_share_url = _relay_bridge_clean_url_candidate(share_url)
+    share_codes = _relay_bridge_115_share_codes_from_text(clean_share_url)
+    lookup_keys = _relay_bridge_115_transfer_log_lookup_keys(share_url)
+    if not lookup_keys and not share_codes:
+        return ""
+    index = title_index if isinstance(title_index, dict) else _relay_bridge_transfer_log_title_index()
+
+    for code in share_codes:
+        title = index.get(f"code:{code}") or index.get(f"share:{code}")
+        if title:
+            return title
+
+    for key in lookup_keys:
+        title = index.get(key)
+        if title:
+            return title
+    return _relay_bridge_transfer_log_title_by_share_code_scan(clean_share_url)
+
+
+def _relay_bridge_fetch_115_share_title(share_url: str) -> str:
+    text = str(share_url or "").strip()
+    if not text or not _is_115_url(text):
+        return ""
+    cached_title, known = _relay_bridge_cached_115_share_title(text)
+    if known:
+        return cached_title
+    if not Client115:
+        return ""
+    try:
+        cookie = _get_115_cookie(load_config())
+    except Exception:
+        cookie = ""
+    if not cookie:
+        return ""
+
+    title = ""
+    items = []
+    error = ""
+    try:
+        client = Client115(cookie=cookie)
+        inspector = getattr(client, "inspect_share_link", None)
+        if not callable(inspector):
+            error = "inspect_share_link unavailable"
+        else:
+            result = inspector(
+                text,
+                list_limit=8,
+                api_timeout_seconds=RELAY_BRIDGE_115_SHARE_TITLE_LOOKUP_TIMEOUT_SECONDS,
+            )
+            if isinstance(result, dict) and result.get("success") is True:
+                items = result.get("items") if isinstance(result.get("items"), list) else []
+                title = _relay_bridge_title_from_share_items(items)
+            elif isinstance(result, dict):
+                error = result.get("error") or result.get("message") or "inspect failed"
+            else:
+                error = "inspect returned invalid response"
+    except Exception:
+        title = ""
+        items = []
+        error = "inspect exception"
+    _relay_bridge_remember_115_share_title(text, title, items=items, error=error)
+    return title if _relay_bridge_is_title_value(title) else ""
+
+
+def _relay_bridge_schedule_115_share_title_lookup(share_url: str) -> None:
+    text = str(share_url or "").strip()
+    if not text or not _is_115_url(text):
+        return
+    _, known = _relay_bridge_cached_115_share_title(text)
+    if known:
+        return
+    keys = _relay_bridge_115_share_title_cache_keys(text)
+    if not keys:
+        return
+    inflight_key = keys[0]
+    with _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK:
+        if inflight_key in _RELAY_BRIDGE_115_SHARE_TITLE_INFLIGHT:
+            return
+        _RELAY_BRIDGE_115_SHARE_TITLE_INFLIGHT.add(inflight_key)
+
+    def _runner():
+        try:
+            _relay_bridge_fetch_115_share_title(text)
+        finally:
+            with _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK:
+                _RELAY_BRIDGE_115_SHARE_TITLE_INFLIGHT.discard(inflight_key)
+
+    try:
+        threading.Thread(target=_runner, daemon=True).start()
+    except Exception:
+        with _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK:
+            _RELAY_BRIDGE_115_SHARE_TITLE_INFLIGHT.discard(inflight_key)
+
+
 def _relay_bridge_unlock_log_fields(payload=None, *, body=None, fallback_url: str = "", slug: str = "") -> dict:
     payload = payload if isinstance(payload, dict) else {}
     body = body if isinstance(body, dict) else {}
@@ -4206,22 +4991,8 @@ def _relay_bridge_unlock_log_fields(payload=None, *, body=None, fallback_url: st
         share_url = str(fallback_url or "").strip()
 
     title = ""
-    for candidate in (
-        body,
-        data,
-        payload,
-    ):
-        try:
-            title = _resource_title(candidate)
-        except Exception:
-            title = ""
-        if title:
-            break
-        for key in ("title", "name", "media_title", "movie_title", "resource_title"):
-            text = str((candidate or {}).get(key) or "").strip()
-            if text:
-                title = text
-                break
+    for candidate in (body, data, payload):
+        title = _relay_bridge_title_from_mapping(candidate)
         if title:
             break
 
@@ -4234,6 +5005,28 @@ def _relay_bridge_unlock_log_fields(payload=None, *, body=None, fallback_url: st
         if unlock_points is not None:
             break
 
+    lookup_values = [
+        slug,
+        fallback_url,
+        share_url,
+        body,
+        data,
+        payload,
+    ]
+    meta = _relay_bridge_lookup_resource_meta(*lookup_values)
+    if not title:
+        meta_title = _relay_bridge_compact_title_text(meta.get("title"))
+        if _relay_bridge_is_title_value(meta_title):
+            title = meta_title
+    if not title and share_url and _is_115_url(share_url):
+        cached_title, known_title = _relay_bridge_cached_115_share_title(share_url)
+        if cached_title:
+            title = cached_title
+        elif not known_title and has_request_context():
+            _relay_bridge_schedule_115_share_title_lookup(share_url)
+    if unlock_points is None and meta.get("unlock_points") is not None:
+        unlock_points = _coerce_hdhive_unlock_points(meta.get("unlock_points"))
+
     storage = ""
     try:
         if share_url:
@@ -4245,6 +5038,8 @@ def _relay_bridge_unlock_log_fields(payload=None, *, body=None, fallback_url: st
                 storage = _symedia_bridge_storage_from_url(share_url)
     except Exception:
         storage = ""
+    if not storage and meta.get("storage"):
+        storage = str(meta.get("storage") or "").strip()
 
     result = {}
     slug_text = str(slug or body.get("slug") or "").strip()
@@ -4258,6 +5053,15 @@ def _relay_bridge_unlock_log_fields(payload=None, *, body=None, fallback_url: st
         result["unlock_points"] = unlock_points
     if storage:
         result["storage"] = storage
+    remember_item = {
+        "slug": slug_text,
+        "title": title,
+        "share_url": share_url,
+        "url": share_url,
+        "unlock_points": unlock_points,
+        "storage": storage,
+    }
+    _relay_bridge_remember_resource_meta(remember_item)
     return result
 
 
@@ -4416,6 +5220,14 @@ def _relay_bridge_log_cache_key(max_lines: int = LOG_TAIL_LINES, max_bytes: int 
         return f"missing:{max_lines}:{max_bytes}"
 
 
+def _transfer_log_cache_key(max_lines: int = TRANSFER_LOG_QUERY_MAX_LINES, max_bytes: int = TRANSFER_LOG_QUERY_MAX_BYTES) -> str:
+    try:
+        st = os.stat(TRANSFER_LOG_FILE)
+        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
+    except Exception:
+        return f"missing:{max_lines}:{max_bytes}"
+
+
 _RELAY_BRIDGE_ACTION_LABELS = {
     "status": "状态探活",
     "search": "搜索",
@@ -4526,7 +5338,9 @@ def _relay_bridge_status_tone(level: str, status: str, ok: str) -> str:
 
 def _relay_bridge_log_items_from_lines(lines: list) -> list:
     raw_lines = [str(line or "").rstrip("\n") for line in (lines or []) if str(line or "").strip()]
-    return [_parse_relay_bridge_log_line(line) for line in reversed(raw_lines)]
+    items = [_parse_relay_bridge_log_line(line) for line in reversed(raw_lines)]
+    max_fetches = RELAY_BRIDGE_115_SHARE_TITLE_RENDER_LOOKUP_LIMIT if has_request_context() else 0
+    return _relay_bridge_enrich_items_with_115_titles(items, max_fetches=max_fetches)
 
 
 def _relay_bridge_item_ts(item: dict) -> Optional[float]:
@@ -4561,19 +5375,48 @@ def _relay_bridge_item_is_slow(item: dict) -> bool:
         return False
 
 
+def _relay_bridge_enrich_items_with_115_titles(items: list, *, max_fetches: int = 0) -> list:
+    fetches_left = max(0, int(max_fetches or 0))
+    transfer_title_index = None
+    for item in items or []:
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+        if not fields:
+            continue
+        share_url = _relay_bridge_clean_url_candidate(fields.get("share_url") or fields.get("full_url") or fields.get("url") or "")
+        if not share_url or not _is_115_url(share_url):
+            continue
+        fields["share_url"] = share_url
+        if transfer_title_index is None:
+            transfer_title_index = _relay_bridge_transfer_log_title_index()
+        title = _relay_bridge_transfer_log_title_for_share(share_url, transfer_title_index)
+        if title and _relay_bridge_is_title_value(title):
+            fields["title"] = title
+            continue
+        if _relay_bridge_media_title_from_fields(fields):
+            continue
+        title, known = _relay_bridge_cached_115_share_title(share_url)
+        if not title and fetches_left > 0 and not known:
+            fetches_left -= 1
+            title = _relay_bridge_fetch_115_share_title(share_url)
+            known = True
+        if title and _relay_bridge_is_title_value(title):
+            fields["title"] = title
+            continue
+        if not known and has_request_context():
+            _relay_bridge_schedule_115_share_title_lookup(share_url)
+    return items
+
+
 def _relay_bridge_filters_from_args(args) -> dict:
     args = args or {}
     status = str(args.get("status") or "").strip().lower()
     if status not in ("", "success", "warning", "error", "slow", "other"):
         status = ""
     return {
-        "q": str(args.get("q") or args.get("query") or "").strip(),
         "start_date": str(args.get("start_date") or "").strip(),
         "end_date": str(args.get("end_date") or "").strip(),
-        "ip": str(args.get("ip") or "").strip(),
         "client": str(args.get("client") or "").strip(),
         "status": status,
-        "relay": str(args.get("relay") or "").strip(),
         "action": str(args.get("action") or "").strip(),
     }
 
@@ -4595,16 +5438,8 @@ def _relay_bridge_item_matches_filters(item: dict, filters: dict) -> bool:
     if end_ts is not None and (item_ts is None or item_ts > end_ts):
         return False
 
-    ip_filter = str(filters.get("ip") or "").strip().lower()
-    if ip_filter and ip_filter not in str(fields.get("ip") or "").strip().lower():
-        return False
-
     client_filter = str(filters.get("client") or "").strip()
     if client_filter and client_filter != str(fields.get("client") or "").strip():
-        return False
-
-    relay_filter = str(filters.get("relay") or "").strip().lower()
-    if relay_filter and relay_filter != str(item.get("relay") or "").strip().lower():
         return False
 
     action_filter = str(filters.get("action") or "").strip().lower()
@@ -4617,20 +5452,6 @@ def _relay_bridge_item_matches_filters(item: dict, filters: dict) -> bool:
             if not _relay_bridge_item_is_slow(item):
                 return False
         elif _relay_bridge_item_status(item) != status_filter:
-            return False
-
-    query = str(filters.get("q") or "").strip().lower()
-    if query:
-        haystack = " ".join([
-            str(item.get("raw") or ""),
-            str(item.get("timestamp") or ""),
-            str(item.get("level") or ""),
-            str(item.get("relay_label") or item.get("relay") or ""),
-            str(item.get("action_label") or item.get("action") or ""),
-            str(item.get("message") or ""),
-            " ".join(f"{key}={value}" for key, value in fields.items()),
-        ]).lower()
-        if query not in haystack:
             return False
 
     return True
@@ -4658,7 +5479,29 @@ def _relay_bridge_distinct_options(items: list, key: str, *, field: bool = False
     return [{"value": value, "label": label} for value, label in sorted(seen.items(), key=lambda item: item[1])]
 
 
-def _render_relay_bridge_log_card(item: dict, index: int) -> str:
+def _relay_bridge_first_present_field(fields: dict, keys: tuple) -> tuple[str, bool]:
+    if not isinstance(fields, dict):
+        return "", False
+    for key in keys:
+        if key not in fields:
+            continue
+        text = str(fields.get(key) if fields.get(key) is not None else "").strip()
+        if text:
+            return text, True
+    return "", False
+
+
+def _relay_bridge_media_title_from_fields(fields: dict) -> str:
+    title, _ = _relay_bridge_first_present_field(fields, _RELAY_BRIDGE_TITLE_KEYS)
+    title = _relay_bridge_compact_title_text(title)
+    return title if _relay_bridge_is_title_value(title) else ""
+
+
+def _relay_bridge_points_from_fields(fields: dict) -> tuple[str, bool]:
+    return _relay_bridge_first_present_field(fields, ("unlock_points", "points"))
+
+
+def _render_relay_bridge_log_card(item: dict, index: int, transfer_title_index: Optional[dict] = None) -> str:
     esc = lambda value: html.escape(str(value or ""), quote=True)
     if not item.get("parsed"):
         return (
@@ -4682,43 +5525,61 @@ def _render_relay_bridge_log_card(item: dict, index: int) -> str:
     status_label = status or ("成功" if ok == "1" else "失败" if ok == "0" else "-")
     if ok in ("0", "1") and status:
         status_label = f"{status} / {'成功' if ok == '1' else '失败'}"
-    share_url = str(fields.get("share_url") or fields.get("full_url") or "").strip()
+    share_url = _relay_bridge_clean_url_candidate(fields.get("share_url") or fields.get("full_url") or fields.get("url") or "")
+    if share_url:
+        fields["share_url"] = share_url
+    media_title = _relay_bridge_media_title_from_fields(fields)
+    if share_url and _is_115_url(share_url):
+        transfer_title = _relay_bridge_transfer_log_title_for_share(share_url, transfer_title_index)
+        if transfer_title and _relay_bridge_is_title_value(transfer_title):
+            media_title = transfer_title
+    points_value, points_present = _relay_bridge_points_from_fields(fields)
+    resource_action = str(item.get("action") or "").strip().lower() in {
+        "search",
+        "resources",
+        "resolve",
+        "unlock",
+        "check_resource",
+    }
     unlock_bits = [
-        ("影片", fields.get("title") or fields.get("media_title") or fields.get("resource_title") or fields.get("slug")),
-        ("115", share_url),
-        ("积分", fields.get("unlock_points") or fields.get("points")),
+        ("影片", media_title),
     ]
-    unlock_parts = []
+    if points_present or resource_action:
+        unlock_bits.append(("积分", points_value if points_present else "-"))
+    meta_parts = []
     for label, value in unlock_bits:
         text = str(value or "").strip()
         if not text:
             continue
-        display = _relay_bridge_display_value(text, 220 if label == "115" else 90)
-        if label == "115" and text.startswith(("http://", "https://")):
-            value_html = f'<a href="{esc(text)}" target="_blank" rel="noopener noreferrer">{esc(display)}</a>'
-        else:
-            value_html = esc(display)
-        unlock_parts.append(
+        value_html = esc(_relay_bridge_display_value(text, 90))
+        meta_parts.append(
             '<span class="relay-log-unlock-chip">'
             f'<b>{esc(label)}</b>{value_html}'
             '</span>'
         )
-    unlock_html = f'<div class="relay-log-unlock">{"".join(unlock_parts)}</div>' if unlock_parts else ""
     client_bits = [
         ("IP", fields.get("ip")),
         ("客户端", fields.get("client")),
         ("权限", fields.get("scope")),
         ("目标", fields.get("base")),
     ]
-    client_html = "".join(
-        f'<span><b>{esc(label)}</b>{esc(_relay_bridge_display_value(value, 64))}</span>'
-        for label, value in client_bits
-        if str(value or "").strip()
-    ) or '<span class="text-muted">无客户端标签</span>'
+    for label, value in client_bits:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        meta_parts.append(
+            '<span class="relay-log-client-chip">'
+            f'<b>{esc(label)}</b>{esc(_relay_bridge_display_value(text, 64))}'
+            '</span>'
+        )
+    meta_html = f'<div class="relay-log-meta">{"".join(meta_parts)}</div>' if meta_parts else ""
 
     hidden_fields = {
         "method", "path", "status", "ok", "duration_ms", "ip", "client", "scope", "base", "direction",
-        "title", "media_title", "resource_title", "share_url", "full_url", "unlock_points", "points",
+        "title", "media_title", "media_name", "movie_title", "movie_name",
+        "resource_title", "name", "resource_name", "display_title", "original_title",
+        "release_name", "subtitle", "movieTitle", "mediaTitle", "resourceTitle",
+        "unlock_points", "points",
     }
     detail_parts = []
     for key, value in fields.items():
@@ -4744,22 +5605,20 @@ def _render_relay_bridge_log_card(item: dict, index: int) -> str:
         '<div class="relay-log-status">'
         f'<span class="relay-log-badge is-{tone}">{esc(status_label)}</span>'
         f'<span class="relay-log-level is-{level_class}">{esc(level)}</span>'
+        f'<span class="relay-log-status-message">{esc(message)}</span>'
         '</div>'
         '<div class="relay-log-main">'
         '<div class="relay-log-headline">'
         f'<span class="relay-log-time">{esc(item.get("timestamp"))}</span>'
         f'<span class="relay-log-route">{esc(item.get("relay_label"))} · {esc(item.get("action_label"))}</span>'
         f'<span class="relay-log-duration is-{duration_tone}">{esc(duration_label)}</span>'
-        '</div>'
-        f'<div class="relay-log-message">{esc(message)}</div>'
-        f'{unlock_html}'
-        f'<code class="relay-log-path">{esc(endpoint)}</code>'
-        f'<div class="relay-log-client">{client_html}</div>'
         '<details class="relay-log-details">'
         f'<summary aria-controls="{details_id}">查看字段和原始行</summary>'
         f'<div class="relay-log-fields">{details_html}</div>'
         f'<code class="relay-log-raw-line" id="{details_id}">{esc(item.get("raw"))}</code>'
         '</details>'
+        '</div>'
+        f'{meta_html}'
         '</div>'
         '</article>'
     )
@@ -4801,7 +5660,11 @@ def _render_relay_bridge_items_output(items: list, empty_text: str = "暂无中�
         f'<span class="relay-log-summary-chip">慢请求 {slow_count}</span>'
         '</div>'
     )
-    cards = "\n".join(_render_relay_bridge_log_card(item, idx) for idx, item in enumerate(parsed_items))
+    transfer_title_index = _relay_bridge_transfer_log_title_index()
+    cards = "\n".join(
+        _render_relay_bridge_log_card(item, idx, transfer_title_index)
+        for idx, item in enumerate(parsed_items)
+    )
     return f'{summary}<div class="relay-log-list">{cards}</div>'
 
 
@@ -4828,7 +5691,6 @@ def _query_relay_bridge_log_view(args, *, max_lines: int, max_bytes: int) -> dic
         "relay_log_filtered_total": len(filtered_items),
         "relay_log_options": {
             "clients": _relay_bridge_distinct_options(all_items, "client", field=True),
-            "relays": _relay_bridge_distinct_options(all_items, "relay"),
             "actions": _relay_bridge_distinct_options(all_items, "action"),
             "statuses": [
                 {"value": "success", "label": "成功"},
@@ -4894,6 +5756,52 @@ def _transfer_log_is_probable_link(value) -> bool:
     return bool(re.match(r"^[a-z][a-z0-9+.-]*://", text, flags=re.IGNORECASE)) or text.startswith("www.")
 
 
+_TRANSFER_LOG_RELEASE_MARKER_RE = re.compile(
+    r"(?:\b(?:2160p|1080p|720p|480p|4k|8k|uhd|web[-_. ]?dl|webrip|bluray|bdrip|hdtv|remux|hdr|dv|hlg|sdr|"
+    r"hevc|avc|x26[45]|h[ ._-]?26[45]|aac|ddp\d?(?:\.\d)?|dts|atmos|truehd|flac|nf|amzn|hmax|"
+    r"50fps|60fps|10bit|8bit|s\d{1,2}e\d{1,3}(?:[-_. ]?e?\d{1,3})?)\b|hiveweb|pure@hiveweb)",
+    re.IGNORECASE,
+)
+
+
+def _transfer_log_title_from_release_name(value) -> str:
+    text = _transfer_log_clean_text(value, 260)
+    if not text or _transfer_log_is_probable_link(text):
+        return ""
+    text = _MEDIA_TITLE_META_BOUNDARY_RE.sub("", text).strip()
+    if not text:
+        return ""
+    first = re.split(r"\s*、\s*", text, maxsplit=1)[0]
+    first = re.sub(r"\s+等\s+\d+\s+项$", "", first).strip()
+    first = re.sub(r"\.(?:mkv|mp4|avi|mov|wmv|flv|ts|m2ts|iso|strm)$", "", first, flags=re.IGNORECASE)
+    normalized = re.sub(r"[._]+", " ", first)
+    normalized = re.sub(r"\s+", " ", normalized).strip(" -_")
+    normalized = re.sub(
+        rf"(?<=[^\s])(?={_MEDIA_TITLE_SEASON_TOKEN_RE.pattern}\b)",
+        " ",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    if not normalized:
+        return ""
+    pieces = []
+    for token in normalized.split(" "):
+        token = token.strip()
+        if not token:
+            continue
+        if pieces and _TRANSFER_LOG_RELEASE_MARKER_RE.search(token):
+            break
+        pieces.append(token)
+    title = " ".join(pieces).strip(" -_")
+    title = re.sub(rf"\s*{_MEDIA_TITLE_EPISODE_TOKEN_RE.pattern}\s*$", "", title, flags=re.IGNORECASE)
+    title = re.sub(r"\s+", " ", title)
+    if len(title) < 2:
+        return ""
+    if title == text:
+        return ""
+    return title
+
+
 def _transfer_log_pick_title(*values) -> str:
     for value in values:
         text = _transfer_log_clean_text(value, 260)
@@ -4901,7 +5809,14 @@ def _transfer_log_pick_title(*values) -> str:
             continue
         if _transfer_log_is_probable_link(text):
             continue
+        if _is_generic_hdhive_title(text):
+            continue
         if text.lower() in {"transfer_ok", "transfer_failed", "not_115_url", "missing_115_config"}:
+            continue
+        release_title = _transfer_log_title_from_release_name(text)
+        if release_title:
+            return release_title
+        if _MEDIA_TITLE_META_BOUNDARY_RE.search(text):
             continue
         return text
     return ""
@@ -8310,6 +9225,32 @@ def _symedia_bridge_response_message(resp: dict, fallback: str = "") -> str:
     return fallback
 
 
+def _symedia_bridge_payload_title(payload: dict) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    title = _transfer_log_pick_title(
+        payload.get("title"),
+        payload.get("request_title"),
+        payload.get("movie_title"),
+        payload.get("media_title"),
+        payload.get("name"),
+        payload.get("content"),
+        payload.get("query"),
+    )
+    return _relay_bridge_compact_title_text(title) if _relay_bridge_is_title_value(title) else ""
+
+
+def _symedia_bridge_add_title_fields(body: dict, payload: dict) -> None:
+    if not isinstance(body, dict):
+        return
+    title = _symedia_bridge_payload_title(payload)
+    if not title:
+        return
+    body.setdefault("title", title)
+    body.setdefault("request_title", title)
+    body.setdefault("content", title)
+
+
 def _symedia_bridge_resolve_115_share_url(real_url: str, payload: dict, *, return_points: bool = False):
     def _ret(ok: bool, note: str, points: Optional[int] = None):
         return (ok, note, points) if return_points else (ok, note)
@@ -8337,6 +9278,7 @@ def _symedia_bridge_resolve_115_share_url(real_url: str, payload: dict, *, retur
     }
     if slug:
         body["slug"] = slug
+    _symedia_bridge_add_title_fields(body, payload)
 
     tried = []
     last_message = ""
@@ -8517,15 +9459,21 @@ def _symedia_bridge_transfer_url(real_url: str, payload: dict, *, return_link: b
     if not bridge.get("parent_id"):
         return _ret(False, "symedia_missing_parent_id")
 
+    transfer_title = _symedia_bridge_payload_title(payload)
+    transfer_body = {
+        "cloud_type": bridge.get("cloud_type") or "channel_115",
+        "parent_id": bridge.get("parent_id") or "",
+        "url": target_url,
+    }
+    if transfer_title:
+        transfer_body["title"] = transfer_title
+        transfer_body["request_title"] = transfer_title
+
     resp = _symedia_bridge_request(
         bridge,
         "POST",
         "/telegramsearch/transfer",
-        json_body={
-            "cloud_type": bridge.get("cloud_type") or "channel_115",
-            "parent_id": bridge.get("parent_id") or "",
-            "url": target_url,
-        },
+        json_body=transfer_body,
         timeout=35,
     )
     if not isinstance(resp, dict):
@@ -9130,6 +10078,8 @@ def api_hdhive_open_api_relay_resources(media_type: str, tmdb_id: str):
     resp = resp if isinstance(resp, dict) else {"success": False, "message": "Open API 中转资源响应异常"}
     status_code = _hdhive_open_api_relay_status_code(resp)
     data = resp.get("data") if isinstance(resp.get("data"), list) else []
+    for item in data:
+        _relay_bridge_remember_resource_meta(item)
     _log_relay_bridge_call(
         "openapi",
         "resources",
@@ -9351,6 +10301,9 @@ def api_hdhive_symedia_bridge_relay_search_resources():
         resp["hdhive"] = {"items": items, "message": resp.get("message") or ""}
     status_code = _hdhive_symedia_bridge_relay_status_code(resp)
     data = resp.get("data") if isinstance(resp.get("data"), list) else []
+    fallback_title = str(body.get("title") or "").strip()
+    for item in data:
+        _relay_bridge_remember_resource_meta(item, fallback_title=fallback_title)
     _log_relay_bridge_call(
         "symedia",
         "search",
@@ -9380,6 +10333,7 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
         return err
     body = request.get_json(silent=True) if request.is_json else request.form
     body = body if isinstance(body, dict) else {}
+    request_title = _symedia_bridge_payload_title(body)
     target_url = str(
         body.get("url")
         or body.get("resource_url")
@@ -9393,13 +10347,25 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
     if not slug:
         slug = _normalize_hdhive_test_slug(target_url)
     direct_payload = _build_hdhive_symedia_bridge_direct_payload(config)
-    ok, note, unlock_points = _unpack_symedia_bridge_resolve_result(
-        _symedia_bridge_resolve_115_share_url(target_url, direct_payload, return_points=True)
-    )
-    if ok:
-        data = {"share_url": note, "url": note}
+    direct_resp = _symedia_bridge_resolve_115_share_response(target_url, direct_payload)
+    if isinstance(direct_resp, dict) and direct_resp.get("success") is True:
+        data = direct_resp.get("data") if isinstance(direct_resp.get("data"), dict) else {}
+        data = dict(data)
+        share_url = _build_hdhive_full_url(data) or _symedia_bridge_extract_115_share_url(direct_resp)
+        unlock_points = _hdhive_open_api_extract_unlock_points(data)
+        if unlock_points is None:
+            unlock_points = _hdhive_open_api_extract_unlock_points(direct_resp)
+        if share_url:
+            data["share_url"] = share_url
+            data["url"] = share_url
+            data["full_url"] = share_url
+        if slug and not str(data.get("slug") or "").strip():
+            data["slug"] = slug
         if unlock_points is not None:
             data["unlock_points"] = unlock_points
+        if request_title:
+            data.setdefault("title", request_title)
+            data.setdefault("request_title", request_title)
         _log_relay_bridge_call(
             "symedia",
             "resolve",
@@ -9410,15 +10376,37 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
             client=client,
             message="分享解析",
             has_url="1" if target_url else "0",
-            **_relay_bridge_unlock_log_fields({"success": True, "data": data}, body=body, fallback_url=note, slug=slug),
+            cached="1" if direct_resp.get("cached") else "0",
+            local_cache_hit="1" if direct_resp.get("local_cache_hit") else "0",
+            **_relay_bridge_unlock_log_fields({"success": True, "data": data}, body=body, fallback_url=share_url, slug=slug),
         )
         return jsonify({
             "success": True,
             "data": data,
-            "share_url": note,
-            "url": note,
+            "share_url": share_url,
+            "url": share_url,
+            **({"cached": True} if direct_resp.get("cached") else {}),
+            **({"local_cache_hit": True} if direct_resp.get("local_cache_hit") else {}),
             **({"unlock_points": unlock_points} if unlock_points is not None else {}),
+            **({"title": request_title} if request_title else {}),
         })
+    note = _symedia_bridge_response_message(direct_resp, "Symedia 桥接解析失败")
+    if isinstance(direct_resp, dict) and direct_resp.get("local_dedup"):
+        _log_relay_bridge_call(
+            "symedia",
+            "resolve",
+            start_ts,
+            409,
+            success=False,
+            token_hash=token_hash,
+            client=client,
+            message="同资源解锁中",
+            slug=slug,
+            title=request_title,
+            has_url="1" if target_url else "0",
+            err=note,
+        )
+        return jsonify(direct_resp), 409
     open_api_resp = _hdhive_resolve_115_via_configured_open_api(config, target_url, slug=slug)
     if isinstance(open_api_resp, dict) and open_api_resp.get("success") is True:
         data = open_api_resp.get("data") if isinstance(open_api_resp.get("data"), dict) else {}
@@ -9429,6 +10417,9 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
         result_data = {"share_url": share_url, "url": share_url, "full_url": share_url, "slug": slug or _normalize_hdhive_test_slug(target_url)}
         if unlock_points is not None:
             result_data["unlock_points"] = unlock_points
+        if request_title:
+            result_data["title"] = request_title
+            result_data["request_title"] = request_title
         _log_relay_bridge_call(
             "symedia",
             "resolve",
@@ -9448,12 +10439,13 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
             "share_url": share_url,
             "url": share_url,
             **({"unlock_points": unlock_points} if unlock_points is not None else {}),
+            **({"title": request_title} if request_title else {}),
         })
     open_api_msg = _symedia_bridge_response_message(open_api_resp, "")
     combined_note = note
     if open_api_msg:
         combined_note = f"{combined_note}；OpenAPI fallback: {open_api_msg}" if combined_note else open_api_msg
-    _log_relay_bridge_call("symedia", "resolve", start_ts, 502, success=False, token_hash=token_hash, client=client, message="分享解析失败", slug=slug, has_url="1" if target_url else "0", err=combined_note)
+    _log_relay_bridge_call("symedia", "resolve", start_ts, 502, success=False, token_hash=token_hash, client=client, message="分享解析失败", slug=slug, title=request_title, has_url="1" if target_url else "0", err=combined_note)
     return jsonify({"success": False, "code": "SYMEDIA_RELAY_RESOLVE_FAILED", "message": combined_note}), 502
 
 
@@ -12150,8 +13142,21 @@ def _try_local_115_share_transfer(real_url: str, payload: dict) -> tuple[bool, s
 def _try_115_share_transfer(real_url: str, payload: dict, log_context: Optional[dict] = None) -> tuple[bool, str]:
     started_at = time.time()
     transfer_link = str(real_url or "").strip()
+    effective_payload = dict(payload) if isinstance(payload, dict) else {}
+    context = log_context if isinstance(log_context, dict) else {}
+    context_title = _transfer_log_pick_title(
+        context.get("title"),
+        context.get("content"),
+        context.get("movie_title"),
+        context.get("media_title"),
+        context.get("query"),
+    )
+    if context_title:
+        effective_payload.setdefault("title", context_title)
+        effective_payload.setdefault("request_title", context_title)
+        effective_payload.setdefault("content", context_title)
     if real_url and _is_hdhive_resource_url(real_url):
-        symedia_result = _symedia_bridge_transfer_url(real_url, payload, return_link=True)
+        symedia_result = _symedia_bridge_transfer_url(real_url, effective_payload, return_link=True)
         if isinstance(symedia_result, tuple) and len(symedia_result) >= 3:
             symedia_ok, symedia_note, symedia_link = symedia_result[:3]
         else:
@@ -12162,7 +13167,7 @@ def _try_115_share_transfer(real_url: str, payload: dict, log_context: Optional[
         if symedia_ok or symedia_note not in ("symedia_not_configured", "not_hdhive_resource_url"):
             _record_115_transfer_attempt(
                 real_url,
-                payload,
+                effective_payload,
                 symedia_ok,
                 symedia_note,
                 started_at=started_at,
@@ -12170,10 +13175,10 @@ def _try_115_share_transfer(real_url: str, payload: dict, log_context: Optional[
                 transfer_link=transfer_link,
             )
             return symedia_ok, symedia_note
-    local_ok, local_note = _try_local_115_share_transfer(real_url, payload)
+    local_ok, local_note = _try_local_115_share_transfer(real_url, effective_payload)
     _record_115_transfer_attempt(
         real_url,
-        payload,
+        effective_payload,
         local_ok,
         local_note,
         started_at=started_at,
@@ -30462,7 +31467,13 @@ def relay_bridge_log_data():
     _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
     last_key = (request.args.get("last_key") or "").strip()
     filters = _relay_bridge_filters_from_args(request.args)
-    current_key = f"{_relay_bridge_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)}:{_relay_bridge_filter_key(filters)}"
+    current_key = (
+        f"version={VERSION}:"
+        f"{_relay_bridge_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)}"
+        f":{_relay_bridge_filter_key(filters)}"
+        f":transfer={_transfer_log_cache_key()}"
+        f":title_rev={_relay_bridge_115_share_title_cache_rev()}"
+    )
     if last_key and last_key == current_key:
         return jsonify({"changed": False, "key": current_key})
     view = _query_relay_bridge_log_view(request.args, max_lines=max_lines, max_bytes=max_bytes)
@@ -31799,6 +32810,10 @@ def self_service_transfer():
     note = ""
     full_url = ""
     transfer_payload = _build_115_transfer_payload(config)
+    if title:
+        transfer_payload["title"] = title
+        transfer_payload["request_title"] = title
+        transfer_payload["content"] = title
     should_attempt_unlock = True
     skip_symedia_candidate_retry = False
     skip_symedia_bridge_retry = False

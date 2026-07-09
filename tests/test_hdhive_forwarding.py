@@ -813,6 +813,89 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         )
         self.assertEqual(request_mock.call_args.kwargs["headers"].get("Authorization"), "Bearer hsr-token")
 
+    def test_hdhive_page_title_ignores_generic_site_titles(self):
+        self.assertEqual(telegram_monitor._extract_hdhive_page_title("<html><title>HDHive</title></html>"), "")
+        self.assertEqual(
+            telegram_monitor._extract_hdhive_page_title("<html><title>Attention Required! | Cloudflare</title></html>"),
+            "",
+        )
+        self.assertEqual(
+            telegram_monitor._extract_hdhive_page_title("<html><title>剧集| 完美婚姻的定式 (2023) - HDHive</title></html>"),
+            "剧集| 完美婚姻的定式 (2023)",
+        )
+
+    def test_symedia_bridge_relay_resolve_sends_title(self):
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.text = "{}"
+        fake_response.json.return_value = {
+            "success": True,
+            "data": {
+                "share_url": "https://115.com/s/symedia-helper?password=abcd",
+            },
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_base_url": "https://hdhive.com",
+                "hdhive_symedia_bridge_relay_enabled": True,
+                "hdhive_symedia_bridge_relay_base_url": "https://symedia-relay.example",
+                "hdhive_symedia_bridge_relay_token": "hsr-token",
+                "hdhive_symedia_bridge_cloud_type": "channel_115",
+            },
+            create=True,
+        ), tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(telegram_monitor, "LOG_DIR", tmpdir), \
+             patch.object(telegram_monitor, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(Path(tmpdir) / "relay.log")), \
+             patch("telegram_monitor._requests_request", return_value=fake_response) as request_mock:
+            result = telegram_monitor._hdhive_symedia_bridge_resolve_115_share_url(
+                "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+                title="剧集| 完美婚姻的定式 (2023)**",
+            )
+
+        self.assertTrue(result.get("success"))
+        sent_body = request_mock.call_args.kwargs["json"]
+        self.assertEqual(sent_body.get("title"), "剧集| 完美婚姻的定式 (2023)**")
+        self.assertEqual(sent_body.get("request_title"), "剧集| 完美婚姻的定式 (2023)**")
+
+    def test_symedia_bridge_relay_resolve_does_not_send_generic_hdhive_title(self):
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.text = "{}"
+        fake_response.json.return_value = {
+            "success": True,
+            "data": {
+                "share_url": "https://115.com/s/symedia-helper?password=abcd",
+            },
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_base_url": "https://hdhive.com",
+                "hdhive_symedia_bridge_relay_enabled": True,
+                "hdhive_symedia_bridge_relay_base_url": "https://symedia-relay.example",
+                "hdhive_symedia_bridge_relay_token": "hsr-token",
+                "hdhive_symedia_bridge_cloud_type": "channel_115",
+            },
+            create=True,
+        ), tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(telegram_monitor, "LOG_DIR", tmpdir), \
+             patch.object(telegram_monitor, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(Path(tmpdir) / "relay.log")), \
+             patch("telegram_monitor._requests_request", return_value=fake_response) as request_mock:
+            result = telegram_monitor._hdhive_symedia_bridge_resolve_115_share_url(
+                "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+                title="HDHIVE",
+            )
+
+        self.assertTrue(result.get("success"))
+        sent_body = request_mock.call_args.kwargs["json"]
+        self.assertNotIn("title", sent_body)
+        self.assertNotIn("request_title", sent_body)
+
     def test_symedia_bridge_relay_resolve_extracts_nested_unlock_points(self):
         fake_response = Mock()
         fake_response.status_code = 200

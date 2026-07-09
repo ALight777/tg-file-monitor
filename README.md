@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.51`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.72`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.51
+y1nf0x/tg-file-monitor:0.7.72
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,15 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.54 (2026-07-06) - 当前版本
+### v0.7.72 (2026-07-09) - 当前版本
+- ✅ GitHub Release 同步到 `v0.7.72` 源码版本
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.72`，并同步更新 `latest`
+- ✅ 中转桥接日志只在卡片摘要显示真实影片标题，自动剔除简介、分享链接、115 链接和发布组噪声；展开字段仍保留 `share_url` 便于排查
+- ✅ 影巢 OpenAPI / Symedia 桥接增强标题透传、资源元数据缓存、115 分享标题缓存和本地并发去重，减少重复解锁并让日志更容易对账
+- ✅ 115 分享链接支持只读取分享列表进行标题识别，不触发接收；转存日志也会从消息正文和 release 文件名中提取更干净的影片标题
+- ✅ 首页、配置页、文件同步页、日志页、扩展配置页和 Emby 管理页清理冗余眉标，移动端按钮和日志卡片布局更紧凑
+
+### v0.7.54 (2026-07-06)
 - ✅ GitHub Release 同步到 `v0.7.54` 源码版本
 - ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.54`，并同步更新 `latest`
 - ✅ 中转桥接日志支持按日期、IP、客户端、状态、动作、来源和关键词筛选，并可下载全部日志

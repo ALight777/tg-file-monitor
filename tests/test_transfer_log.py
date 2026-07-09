@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,3 +89,24 @@ class TransferLogTestCase(unittest.TestCase):
             self.assertEqual(records[0]["title"], "未记录影片名")
             self.assertEqual(records[0]["content"], "未记录影片名")
             self.assertEqual(records[0]["link"], "https://115.com/s/demo?password=abcd")
+
+    def test_transfer_log_compacts_release_file_name_as_title(self):
+        raw_name = "The.Heart.2023.S02.2160p.WEB-DL.50fps.AAC.HDR.H.265-HiveWeb"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "transfer_records.jsonl"
+            log_path.write_text(
+                json.dumps({
+                    "status": "success",
+                    "title": raw_name,
+                    "content": raw_name,
+                    "link": "https://115.com/s/demo?password=abcd",
+                    "source_label": "Telegram Bot 115 转存",
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(log_path)):
+                records = app_module._read_transfer_log_records()
+
+        self.assertEqual(records[0]["title"], "The Heart 2023 S02")
+        self.assertEqual(records[0]["content"], raw_name)

@@ -20,14 +20,8 @@
         color: #1d3650;
     }
 
-    .file-config-kicker {
-        color: #475569;
-        font-size: 0.72rem;
-        font-weight: 800;
-    }
-
     .file-config-title {
-        margin: 0.2rem 0 0;
+        margin: 0;
         color: #1d3650;
         font-size: 1.45rem;
         font-weight: 800;
@@ -201,12 +195,6 @@
         padding: 0.25rem 0 0.35rem;
     }
 
-    .file-global-kicker {
-        color: #64748b;
-        font-size: 0.76rem;
-        font-weight: 800;
-    }
-
     .file-global-title {
         display: flex;
         align-items: center;
@@ -377,7 +365,6 @@
 <div class="file-global-page">
     <div class="file-config-topbar">
         <div class="p-3">
-            <div class="file-config-kicker">文件同步</div>
             <h3 class="file-config-title" data-help-content="任务列表、全局设置和日志拆成独立入口，并保留同一组文件同步管理导航。"><i class="bi bi-folder-fill me-2"></i>文件同步配置中心</h3>
             <div class="file-config-chip-row">
                 <span class="file-config-chip {% if risk.get('enabled', True) %}is-on{% endif %}">风控</span>
@@ -430,7 +417,6 @@
 
     <div class="file-global-head">
         <div>
-            <div class="file-global-kicker">运行设置</div>
             <h2 class="file-global-title"><i class="bi bi-sliders"></i>浏览与追踪</h2>
         </div>
     </div>

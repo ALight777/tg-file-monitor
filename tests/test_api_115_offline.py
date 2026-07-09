@@ -375,6 +375,52 @@ class Client115OfflineTestCase(unittest.TestCase):
         self.assertEqual(fake.share_receive_calls[0][0].get("cid"), "123")
         lock_mock.assert_not_called()
 
+    def test_inspect_share_link_reads_items_without_receiving(self):
+        client = Client115(cookie="")
+        fake = _ShareP115Client()
+        client.p115_client = fake
+
+        with patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ):
+            result = client.inspect_share_link(
+                "https://115cdn.com/s/share-code?password=abcd",
+                list_limit=8,
+                api_timeout_seconds=15,
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(result.get("items")[0].get("name"), "Example.mkv")
+        self.assertEqual(fake.share_snap_calls[0][0].get("limit"), 8)
+        self.assertEqual(fake.share_snap_calls[0][1].get("timeout"), 15)
+        self.assertEqual(fake.share_receive_calls, [])
+
+    def test_inspect_share_link_reports_share_snap_failure_payload(self):
+        class FailingShareClient(_ShareP115Client):
+            def share_snap(self, payload, **kwargs):
+                self.share_snap_calls.append((dict(payload), dict(kwargs)))
+                return {"state": False, "error": "参数错误。", "errno": 990002}
+
+        client = Client115(cookie="")
+        fake = FailingShareClient()
+        client.p115_client = fake
+
+        with patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ):
+            result = client.inspect_share_link(
+                "https://115cdn.com/s/share-code?password=abcd",
+                api_timeout_seconds=15,
+            )
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "SHARE_SNAP_FAILED")
+        self.assertIn("参数错误", result.get("message") or "")
+        self.assertEqual(result.get("response", {}).get("errno"), 990002)
+        self.assertEqual(fake.share_receive_calls, [])
+
     def test_receive_share_link_reports_share_receive_timeout_from_wrapper(self):
         client = Client115(cookie="")
         fake = _ShareP115Client()

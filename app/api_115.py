@@ -10,7 +10,7 @@ import threading
 import fcntl
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import Optional, Dict, Any, Iterable
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 # 导入p115client用于文件复制
 try:
@@ -1211,6 +1211,148 @@ class Client115:
                 })
         return items
 
+    def _share_api_failure_message(self, resp: Dict[str, Any]) -> str:
+        if not isinstance(resp, dict):
+            return ""
+
+        failed = False
+        state = resp.get('state')
+        if state is False:
+            failed = True
+        elif isinstance(state, str) and state.strip().lower() in ('false', '0', 'fail', 'failed'):
+            failed = True
+
+        for key in ('errno', 'errNo', 'errcode', 'err_code'):
+            value = resp.get(key)
+            if value in (None, '', 0, '0'):
+                continue
+            failed = True
+            break
+
+        if not failed:
+            return ""
+
+        for key in ('error', 'message', 'msg', 'err_msg', 'errMsg'):
+            value = resp.get(key)
+            if value:
+                return str(value)
+        return "115 分享接口返回失败"
+
+    def _extract_share_payload(self, link: str) -> Dict[str, Any]:
+        if share_extract_payload:
+            try:
+                payload = share_extract_payload(link)
+                if isinstance(payload, dict) and payload.get('share_code'):
+                    return payload
+            except Exception:
+                pass
+        text = str(link or "").strip()
+        if not text:
+            return {}
+        share_code = ""
+        receive_code = ""
+        try:
+            parsed = urlparse(text)
+            path = parsed.path or ""
+            match = re.search(r"/s/([^/?#]+)", path)
+            if match:
+                share_code = unquote(match.group(1)).strip()
+            query = parse_qs(parsed.query or "")
+            for key in ("password", "pwd", "receive_code", "code"):
+                values = query.get(key)
+                if values:
+                    receive_code = str(values[0] or "").strip()
+                    break
+        except Exception:
+            pass
+        if not share_code:
+            match = re.search(r"\b([0-9A-Za-z][0-9A-Za-z_-]{5,})(?:\?|\b)", text)
+            if match:
+                share_code = match.group(1).strip()
+        if not receive_code:
+            match = re.search(r"(?:password|pwd|code|提取码|访问码|密码)\s*[:：=]?\s*([0-9A-Za-z#_-]{2,12})", text, re.I)
+            if match:
+                receive_code = match.group(1).strip()
+        return {"share_code": share_code, "receive_code": receive_code}
+
+    def inspect_share_link(
+        self,
+        link: str,
+        list_limit: int = 20,
+        api_timeout_seconds: int = None,
+    ) -> Dict[str, Any]:
+        try:
+            payload = self._extract_share_payload(link)
+        except Exception as e:
+            return {
+                "success": False,
+                "message": f"分享链接解析失败: {e}",
+                "error": "INVALID_SHARE_LINK",
+            }
+
+        share_code = str(payload.get("share_code") or "").strip()
+        receive_code = str(payload.get("receive_code") or "").strip()
+        if not share_code:
+            return {
+                "success": False,
+                "message": "分享链接缺少 share_code",
+                "error": "NO_SHARE_CODE",
+            }
+
+        api_timeout_seconds = self._coerce_share_api_timeout(api_timeout_seconds)
+        snap_payload = {
+            "share_code": share_code,
+            "receive_code": receive_code,
+            "cid": 0,
+            "limit": max(1, min(200, int(list_limit or 20))),
+            "offset": 0,
+        }
+        try:
+            share_snap = getattr(self.p115_client, "share_snap", None) if self.p115_client else None
+            if callable(share_snap):
+                snap_resp = self._call_share_api(
+                    "share_snap",
+                    share_snap,
+                    snap_payload,
+                    api_timeout_seconds,
+                )
+            else:
+                snap_resp = self._call_share_api_direct(
+                    "share_snap",
+                    snap_payload,
+                    api_timeout_seconds,
+                )
+            items = self._extract_share_items(snap_resp)
+            failure_message = self._share_api_failure_message(snap_resp)
+            if failure_message and not items:
+                return {
+                    "success": False,
+                    "message": f"读取分享列表失败: {failure_message}",
+                    "error": "SHARE_SNAP_FAILED",
+                    "share_code": share_code,
+                    "receive_code": receive_code,
+                    "response": snap_resp,
+                }
+            return {
+                "success": True,
+                "items": items,
+                "share_code": share_code,
+                "receive_code": receive_code,
+                "response": snap_resp,
+            }
+        except Exception as e:
+            if _p115_looks_like_timeout(e):
+                return {
+                    "success": False,
+                    "message": f"读取分享列表超时（{api_timeout_seconds}秒）",
+                    "error": "SHARE_SNAP_TIMEOUT",
+                }
+            return {
+                "success": False,
+                "message": f"读取分享列表失败: {e}",
+                "error": "SHARE_SNAP_FAILED",
+            }
+
     def _coerce_share_api_timeout(self, timeout_seconds: int = None) -> int:
         try:
             value = int(timeout_seconds or _P115_SHARE_API_CALL_TIMEOUT_SECONDS)
@@ -1297,7 +1439,7 @@ class Client115:
             }
 
         try:
-            payload = share_extract_payload(link)
+            payload = self._extract_share_payload(link)
         except Exception as e:
             return {
                 'success': False,
@@ -1332,6 +1474,14 @@ class Client115:
                     api_timeout_seconds,
                 )
                 items = self._extract_share_items(snap_resp)
+                failure_message = self._share_api_failure_message(snap_resp)
+                if failure_message and not items:
+                    return {
+                        'success': False,
+                        'message': f'读取分享列表失败: {failure_message}',
+                        'error': 'SHARE_SNAP_FAILED',
+                        'response': snap_resp,
+                    }
             except Exception as e:
                 if _p115_looks_like_timeout(e):
                     return {

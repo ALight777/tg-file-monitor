@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.51`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.72`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.51
+y1nf0x/tg-file-monitor:0.7.72
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,15 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.51 (2026-07-06) - Current Version
+### v0.7.72 (2026-07-09) - Current Version
+- ✅ Synced GitHub Release source version to `v0.7.72`
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.72` and updated `latest`
+- ✅ Relay bridge log cards now show only the real media title in the summary, stripping overview text, share-link noise, 115 links, and release tags while keeping `share_url` visible in expanded fields for troubleshooting
+- ✅ HDHive OpenAPI / Symedia bridge now carries media titles through relay requests, caches resource metadata and 115 share titles, and deduplicates local in-flight unlocks to reduce repeated upstream work
+- ✅ 115 share links can now be inspected without receiving the share, and transfer logs extract cleaner media titles from message text and release file names
+- ✅ Home, config, file sync, log, extension, and Emby management pages remove redundant eyebrow labels and tighten mobile/button/log-card layouts
+
+### v0.7.51 (2026-07-06)
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.51` and updated `latest`
 - ✅ Relay bridge logs now render as structured cards grouped by time, level, relay, action, status, duration, path, IP, and client labels
 - ✅ Relay bridge logs keep the original raw line in collapsible details and add success/warning/error/slow-request summary chips with long paths wrapping cleanly

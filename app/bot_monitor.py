@@ -142,6 +142,42 @@ def _transfer_log_is_probable_link(value) -> bool:
     return bool(re.match(r"^[a-z][a-z0-9+.-]*://", text, flags=re.IGNORECASE)) or text.startswith("www.")
 
 
+_TRANSFER_LOG_RELEASE_MARKER_RE = re.compile(
+    r"(?:\b(?:2160p|1080p|720p|480p|web[-_. ]?dl|webrip|bluray|bdrip|hdtv|remux|hdr|dv|hlg|sdr|"
+    r"hevc|avc|x26[45]|h[ ._-]?26[45]|aac|ddp\d?(?:\.\d)?|dts|atmos|truehd|flac|nf|amzn|hmax|"
+    r"50fps|60fps|10bit|8bit)\b|hiveweb|pure@hiveweb)",
+    re.IGNORECASE,
+)
+
+
+def _transfer_log_title_from_release_name(value) -> str:
+    text = _transfer_log_clean_text(value, 260)
+    if not text or _transfer_log_is_probable_link(text):
+        return ""
+    first = re.split(r"\s*、\s*", text, maxsplit=1)[0]
+    first = re.sub(r"\s+等\s+\d+\s+项$", "", first).strip()
+    first = re.sub(r"\.(?:mkv|mp4|avi|mov|wmv|flv|ts|m2ts|iso|strm)$", "", first, flags=re.IGNORECASE)
+    normalized = re.sub(r"[._]+", " ", first)
+    normalized = re.sub(r"\s+", " ", normalized).strip(" -_")
+    if not normalized:
+        return ""
+    pieces = []
+    for token in normalized.split(" "):
+        token = token.strip()
+        if not token:
+            continue
+        if pieces and _TRANSFER_LOG_RELEASE_MARKER_RE.search(token):
+            break
+        pieces.append(token)
+    title = " ".join(pieces).strip(" -_")
+    title = re.sub(r"\s+", " ", title)
+    if len(title) < 2:
+        return ""
+    if title == text:
+        return ""
+    return title
+
+
 def _transfer_log_pick_title(*values) -> str:
     for value in values:
         text = _transfer_log_clean_text(value, 260)
@@ -149,8 +185,42 @@ def _transfer_log_pick_title(*values) -> str:
             continue
         if _transfer_log_is_probable_link(text):
             continue
+        release_title = _transfer_log_title_from_release_name(text)
+        if release_title:
+            return release_title
         return text
     return ""
+
+
+def _transfer_log_title_from_message_text(text: str, *links) -> str:
+    raw = str(text or "")
+    if not raw.strip():
+        return ""
+    link_values = [str(link or "").strip() for link in links if str(link or "").strip()]
+    candidates = []
+    for line in re.split(r"[\r\n]+", raw):
+        cleaned = line
+        for link in link_values:
+            cleaned = cleaned.replace(link, " ")
+        cleaned = re.sub(r"https?://\S+", " ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\b(?:www\.)\S+", " ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\b(?:cid|gycid|gydir|gy|目录|目标)\s*[:：=]\s*(?:U_1_)?[0-9A-Za-z_-]+\b", " ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\b(?:gypath|光鸭路径|光鸭目录路径|目录路径)\s*[:：=]\s*[^\r\n]+", " ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\b(?:password|pwd|code)\s*[:：=]?\s*[0-9A-Za-z#_-]{2,12}\b", " ", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"(?:提取码|访问码|密码)\s*[:：=]?\s*[0-9A-Za-z#_-]{2,12}", " ", cleaned)
+        cleaned = re.sub(r"^[#>*\-\s]+", "", cleaned)
+        cleaned = re.sub(r"^(?:片名|影片|剧名|名称|标题|资源名|资源名称|电影|电视剧|资源)\s*[:：]\s*", "", cleaned.strip(), flags=re.IGNORECASE)
+        cleaned = _transfer_log_clean_text(cleaned.strip(" \t\r\n:：,，;；|｜-—_[]【】()（）"), 260)
+        if not cleaned:
+            continue
+        if _transfer_log_is_probable_link(cleaned):
+            continue
+        if re.fullmatch(r"[0-9A-Za-z#_-]{2,12}", cleaned):
+            continue
+        if cleaned.lower() in {"115", "115转存", "share", "link", "cid", "all", "全部"}:
+            continue
+        candidates.append(cleaned)
+    return candidates[0] if candidates else ""
 
 
 def _append_transfer_log_record(**fields) -> None:
@@ -202,6 +272,7 @@ def _log_bot_share_transfer_result(
     source_label: str = "Telegram Bot",
     source_detail: str = "",
     cloud: str = "115",
+    movie_title: str = "",
 ) -> None:
     result = result if isinstance(result, dict) else {}
     content = _transfer_log_items_summary(
@@ -209,10 +280,11 @@ def _log_bot_share_transfer_result(
         selected_ids=selected_ids or result.get("file_ids") or [],
         fallback=fallback_content or link,
     )
+    title = _transfer_log_pick_title(movie_title, result.get("title"), result.get("movie_title"), content)
     _append_transfer_log_record(
         status="success" if result.get("success") else "failed",
         success=bool(result.get("success")),
-        title=content,
+        title=title,
         content=content,
         link=link,
         source=source,
@@ -3154,6 +3226,7 @@ async def main():
                     source_label="Telegram Bot 光鸭转存",
                     source_detail="手动选择条目",
                     cloud="光鸭",
+                    movie_title=pending.get("movie_title") or "",
                 )
                 if result.get('success'):
                     await event.reply("✅ 光鸭转存完成")
@@ -3164,6 +3237,7 @@ async def main():
 
         guangya_share_link = _extract_guangya_share_link_from_message(event.message)
         if guangya_share_link:
+            message_title = _transfer_log_title_from_message_text(text, guangya_share_link)
             client_guangya, err_msg = get_guangya_client(config)
             if not client_guangya:
                 await event.reply(f"❌ 光鸭转存失败: {err_msg}")
@@ -3191,6 +3265,7 @@ async def main():
                         'link': guangya_share_link,
                         'items': items,
                         'target_cid': target_cid,
+                        'movie_title': message_title,
                     }
                     await event.reply(
                         "光鸭分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
@@ -3208,6 +3283,7 @@ async def main():
                 source="telegram_bot_guangya",
                 source_label="Telegram Bot 光鸭转存",
                 cloud="光鸭",
+                movie_title=message_title,
             )
             if result.get('success'):
                 await event.reply("✅ 光鸭转存完成")
@@ -3274,6 +3350,7 @@ async def main():
                     source_label=pending.get("source_label") or "Telegram Bot 115 转存",
                     source_detail=pending.get("source_detail") or "手动选择条目",
                     cloud="115",
+                    movie_title=pending.get("movie_title") or "",
                 )
                 if result.get('success'):
                     await event.reply("✅ 转存完成")
@@ -3284,6 +3361,7 @@ async def main():
 
         share_link = _extract_115_share_link_from_message(event.message)
         if share_link:
+            message_title = _transfer_log_title_from_message_text(text, share_link)
             target_cid = _extract_115_target_cid(text, config)
             if not target_cid:
                 await event.reply("❌ 请在消息中带上目标目录 CID，例如：`cid=123456`")
@@ -3311,6 +3389,7 @@ async def main():
                         'source': 'telegram_bot_115',
                         'source_label': 'Telegram Bot 115 转存',
                         'fallback_content': '115 分享转存',
+                        'movie_title': message_title,
                     }
                     await event.reply(
                         "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
@@ -3328,6 +3407,7 @@ async def main():
                 source="telegram_bot_115",
                 source_label="Telegram Bot 115 转存",
                 cloud="115",
+                movie_title=message_title,
             )
             if result.get('success'):
                 await event.reply("✅ 转存完成")
@@ -3360,6 +3440,7 @@ async def main():
             ('', '', ''),
         )
         if lsp115_link:
+            message_title = _transfer_log_title_from_message_text(text, lsp115_link, lsp115_source_url)
             target_cid = _extract_115_target_cid(text, config)
             client_115, err_msg = get_115_client(config)
             if not client_115:
@@ -3397,6 +3478,7 @@ async def main():
                         'source_label': 'Telegram Bot Lsp115 转存',
                         'source_detail': lsp115_source_url,
                         'fallback_content': 'Lsp115 资源转存',
+                        'movie_title': message_title,
                     }
                     await event.reply(
                         "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
@@ -3415,6 +3497,7 @@ async def main():
                 source_label="Telegram Bot Lsp115 转存",
                 source_detail=lsp115_source_url,
                 cloud="115",
+                movie_title=message_title,
             )
             if result.get('success'):
                 await event.reply("✅ 转存完成")
@@ -3433,6 +3516,7 @@ async def main():
         # --- 3.6 HDHive Link -> 115 Share Transfer ---
         hdhive_link = _extract_hdhive_link_from_message(event.message)
         if hdhive_link:
+            message_title = _transfer_log_title_from_message_text(text, hdhive_link)
             target_cid = _extract_115_target_cid(text, config)
             msg = await event.reply("检测到影巢链接，正在解析为 115 分享链接...")
 
@@ -3486,6 +3570,7 @@ async def main():
                         'source_label': 'Telegram Bot 影巢转存',
                         'source_detail': note_text,
                         'fallback_content': hdhive_link,
+                        'movie_title': message_title,
                     }
                     await _reply_and_delete_progress(
                         event,
@@ -3506,6 +3591,7 @@ async def main():
                 source_label="Telegram Bot 影巢转存",
                 source_detail=note_text,
                 cloud="115",
+                movie_title=message_title,
             )
             if result.get('success'):
                 lines = ["✅ 转存完成", f"真实链接: {reply_link}"]

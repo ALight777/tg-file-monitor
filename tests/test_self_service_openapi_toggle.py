@@ -18,6 +18,9 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             "_HDHIVE_UNLOCK_RESULT_CACHE",
             "_HDHIVE_UNLOCK_INFLIGHT",
             "_SELF_SERVICE_OPEN_API_SEARCH_CACHE",
+            "_RELAY_BRIDGE_RESOURCE_META_CACHE",
+            "_RELAY_BRIDGE_115_SHARE_TITLE_CACHE",
+            "_RELAY_BRIDGE_115_SHARE_TITLE_INFLIGHT",
         ):
             try:
                 getattr(app_module, name).clear()
@@ -654,6 +657,90 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             slug="ABCDEFGHIJKLMNOP",
         )
 
+    def test_symedia_relay_resolve_local_dedup_does_not_fallback(self):
+        cfg = {
+            "hdhive_base_url": "https://hdhive.com",
+            "hdhive_symedia_bridge_relay_server_enabled": True,
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_base_url": "http://symedia:8095",
+            "hdhive_symedia_bridge_username": "admin",
+            "hdhive_symedia_bridge_password": "secret",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+            "hdhive_open_api_relay_enabled": True,
+            "hdhive_open_api_relay_base_url": "https://relay.example",
+            "hdhive_open_api_relay_token": "htr-token",
+        }
+        local_dedup_resp = {
+            "success": False,
+            "code": "HDHIVE_UNLOCK_IN_PROGRESS",
+            "message": "同一资源正在解锁中，请稍后重试",
+            "local_dedup": True,
+        }
+
+        with patch.object(
+            app_module,
+            "_hdhive_symedia_bridge_relay_auth_context",
+            return_value=(cfg, "token-hash", {"label": "friend", "scope": "query resolve"}, None),
+        ), \
+             patch.object(app_module, "_symedia_bridge_resolve_115_share_response", return_value=local_dedup_resp) as direct_resolve, \
+             patch.object(app_module, "_hdhive_resolve_115_via_configured_open_api") as open_api_resolve, \
+             patch.object(app_module, "_log_relay_bridge_call") as log_call:
+            client = app_module.app.test_client()
+            response = client.post(
+                "/api/hdhive/symedia-relay/discover/hdhive/share/resolve",
+                json={"url": "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        data = response.get_json()
+        self.assertFalse(data.get("success"))
+        self.assertTrue(data.get("local_dedup"))
+        self.assertEqual(data.get("code"), "HDHIVE_UNLOCK_IN_PROGRESS")
+        direct_resolve.assert_called_once()
+        open_api_resolve.assert_not_called()
+        log_call.assert_called_once()
+        self.assertEqual(log_call.call_args.args[3], 409)
+
+    def test_symedia_relay_resolve_logs_request_title(self):
+        cfg = {
+            "hdhive_base_url": "https://hdhive.com",
+            "hdhive_symedia_bridge_relay_server_enabled": True,
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_base_url": "http://symedia:8095",
+            "hdhive_symedia_bridge_username": "admin",
+            "hdhive_symedia_bridge_password": "secret",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+        }
+
+        with patch.object(
+            app_module,
+            "_hdhive_symedia_bridge_relay_auth_context",
+            return_value=(cfg, "token-hash", {"label": "friend", "scope": "query resolve"}, None),
+        ), \
+             patch.object(app_module, "_symedia_bridge_resolve_115_share_response", return_value={
+                 "success": True,
+                 "data": {
+                     "share_url": "https://115.com/s/sharecode?password=abcd",
+                     "unlock_points": 6,
+                 },
+             }), \
+             patch.object(app_module, "_log_relay_bridge_call") as log_call:
+            client = app_module.app.test_client()
+            response = client.post(
+                "/api/hdhive/symedia-relay/discover/hdhive/share/resolve",
+                json={
+                    "url": "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+                    "title": "剧集| 完美婚姻的定式 (2023)**",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data.get("title"), "剧集| 完美婚姻的定式 (2023)**")
+        self.assertEqual(data.get("data", {}).get("title"), "剧集| 完美婚姻的定式 (2023)**")
+        self.assertEqual(log_call.call_args.kwargs.get("title"), "剧集| 完美婚姻的定式 (2023)**")
+        self.assertEqual(log_call.call_args.kwargs.get("share_url"), "https://115.com/s/sharecode?password=abcd")
+
     def test_hdhive_test_connection_prefers_symedia_bridge_when_ready(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"
@@ -807,6 +894,35 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         resolver.assert_called_once_with("https://hdhive.com/resource/115/abc123", payload)
         local_transfer.assert_called_once_with("https://115.com/s/sharecode?password=abcd", payload)
 
+    def test_hdhive_resource_transfer_passes_log_context_title_to_symedia_relay(self):
+        payload = {
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_relay_enabled": True,
+            "hdhive_symedia_bridge_relay_base_url": "https://owner.example",
+            "hdhive_symedia_bridge_relay_token": "hsr-token",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+            "hdhive_symedia_bridge_transfer_mode": "local_115",
+            "115_cookie": "UID=1;",
+            "115_target_cid": "cid-local",
+        }
+
+        with patch.object(app_module, "_hdhive_symedia_bridge_relay_client_request", return_value={
+            "success": True,
+            "data": {"share_url": "https://115.com/s/sharecode?password=abcd"},
+        }) as relay_request, \
+             patch.object(app_module, "_try_local_115_share_transfer", return_value=(True, "transfer_ok")), \
+             patch.object(app_module, "_append_transfer_log_record"):
+            ok, note = app_module._try_115_share_transfer(
+                "https://hdhive.com/resource/115/abc123",
+                payload,
+                log_context={"title": "剧集| 完美婚姻的定式 (2023)**"},
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(note, "transfer_ok")
+        sent_body = relay_request.call_args.kwargs["json_body"]
+        self.assertEqual(sent_body.get("title"), "剧集| 完美婚姻的定式 (2023)**")
+
     def test_symedia_bridge_resolve_115_share_url_from_configured_endpoint(self):
         payload = {
             "hdhive_symedia_bridge_enabled": True,
@@ -828,6 +944,51 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(url, "https://115.com/s/sharecode?password=abcd")
         self.assertEqual(bridge_request.call_args.args[2], "/discover/hdhive/share/resolve")
+
+    def test_symedia_bridge_resolve_115_share_url_sends_title_to_relay(self):
+        payload = {
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_relay_enabled": True,
+            "hdhive_symedia_bridge_relay_base_url": "https://owner.example",
+            "hdhive_symedia_bridge_relay_token": "hsr-token",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+            "hdhive_symedia_bridge_transfer_mode": "local_115",
+            "hdhive_symedia_bridge_share_resolve_path": "/discover/hdhive/share/resolve",
+            "title": "剧集| 完美婚姻的定式 (2023)**",
+        }
+
+        with patch.object(
+            app_module,
+            "_hdhive_symedia_bridge_relay_client_request",
+            return_value={"success": True, "data": {"share_url": "https://115.com/s/sharecode?password=abcd"}},
+        ) as relay_request:
+            ok, url = app_module._symedia_bridge_resolve_115_share_url("https://hdhive.com/resource/115/abc123", payload)
+
+        self.assertTrue(ok)
+        self.assertEqual(url, "https://115.com/s/sharecode?password=abcd")
+        sent_body = relay_request.call_args.kwargs["json_body"]
+        self.assertEqual(sent_body.get("title"), "剧集| 完美婚姻的定式 (2023)**")
+        self.assertEqual(sent_body.get("request_title"), "剧集| 完美婚姻的定式 (2023)**")
+
+    def test_symedia_bridge_payload_title_ignores_generic_hdhive_title(self):
+        self.assertEqual(app_module._symedia_bridge_payload_title({"title": "HDHIVE"}), "")
+        self.assertEqual(app_module._symedia_bridge_payload_title({"title": "Attention Required! | Cloudflare"}), "")
+        self.assertEqual(
+            app_module._symedia_bridge_payload_title({"title": "剧集| 完美婚姻的定式 (2023)**"}),
+            "剧集| 完美婚姻的定式 (2023)**",
+        )
+
+    def test_symedia_bridge_payload_title_strips_overview_noise(self):
+        noisy_title = (
+            "[剧集] 盘龙(2026)S01E01-E13 4K WEB-DL DDP2.0 HiveWeb "
+            "简介: 玉兰大陆，一个充满神奇生物与绚丽魔法的魔幻世界。"
+            "分享: 白可乐 TMDB: 283805 大小: 76.54GB 字幕: 内嵌简中"
+        )
+
+        self.assertEqual(
+            app_module._symedia_bridge_payload_title({"title": noisy_title}),
+            "盘龙(2026)",
+        )
 
     def test_symedia_bridge_resolve_115_share_url_returns_nested_points(self):
         payload = {
@@ -1165,6 +1326,79 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self.assertEqual(data.get("hdhive", {}).get("items", [])[0]["title"], "示例电影")
             search.assert_called_once()
 
+    def test_symedia_relay_resolve_reuses_cached_success_across_clients(self):
+        token_a = "hsr-client-a"
+        token_b = "hsr-client-b"
+        slug = "ABCDEFGHIJKLMNOP"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.json"
+            state_path = Path(tmpdir) / "symedia_relay_state.json"
+            log_path = Path(tmpdir) / "relay_bridge.log"
+            self._write_config(
+                config_path,
+                hdhive_base_url="https://hdhive.com",
+                hdhive_symedia_bridge_enabled=True,
+                hdhive_symedia_bridge_base_url="http://symedia:8095",
+                hdhive_symedia_bridge_username="admin",
+                hdhive_symedia_bridge_password="secret",
+                hdhive_symedia_bridge_cloud_type="channel_115",
+                hdhive_symedia_bridge_relay_server_enabled=True,
+            )
+            state_path.write_text(json.dumps({
+                "clients": [
+                    {
+                        "token_hash": app_module._hdhive_symedia_bridge_relay_token_hash(token_a),
+                        "label": "client-a",
+                        "scope": "query resolve",
+                        "created_at": "2026-07-06 00:00:00",
+                        "created_at_ts": 1,
+                        "revoked": False,
+                    },
+                    {
+                        "token_hash": app_module._hdhive_symedia_bridge_relay_token_hash(token_b),
+                        "label": "client-b",
+                        "scope": "query resolve",
+                        "created_at": "2026-07-06 00:00:00",
+                        "created_at_ts": 1,
+                        "revoked": False,
+                    },
+                ],
+                "pending": {},
+            }), encoding="utf-8")
+
+            bridge_resp = {
+                "success": True,
+                "data": {
+                    "share_url": "https://115.com/s/demo?password=abcd",
+                    "unlock_points": 0,
+                },
+            }
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
+                 patch.object(app_module, "HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE", str(state_path)), \
+                 patch.object(app_module, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(log_path)), \
+                 patch.object(app_module, "_symedia_bridge_request", return_value=bridge_resp) as bridge_request:
+                client = app_module.app.test_client()
+                first = client.post(
+                    "/api/hdhive/symedia-relay/discover/hdhive/share/resolve",
+                    json={"url": f"https://hdhive.com/resource/115/{slug}", "title": "缓存测试影片"},
+                    headers={"Authorization": f"Bearer {token_a}"},
+                )
+                second = client.post(
+                    "/api/hdhive/symedia-relay/discover/hdhive/share/resolve",
+                    json={"url": f"https://hdhive.com/resource/115/{slug}", "title": "缓存测试影片"},
+                    headers={"Authorization": f"Bearer {token_b}"},
+                )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(first.get_json().get("success"))
+        second_json = second.get_json()
+        self.assertTrue(second_json.get("success"))
+        self.assertTrue(second_json.get("cached"))
+        self.assertTrue(second_json.get("local_cache_hit"))
+        self.assertEqual(second_json.get("url"), "https://115.com/s/demo?password=abcd")
+        bridge_request.assert_called_once()
+
     def test_symedia_relay_admin_can_revoke_issued_token(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"
@@ -1330,10 +1564,13 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         lines = [
             "[2026-07-06 20:05:27] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
             "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
-            "status=200 ok=1 duration_ms=4722 ip=113.89.1.2 client=me scope=query token=abc123",
+            "status=200 ok=1 duration_ms=4722 ip=113.89.1.2 client=me scope=query "
+            "title=示例电影 share_url=https://115.com/s/demo?password=abcd unlock_points=0 "
+            "slug=7fdcd86bO1f048c8a546a8dd6d261985 token=abc123",
             "[2026-07-06 15:23:37] [ERROR] [RELAY-BRIDGE] symedia resolve 分享解析失败 "
             "method=POST path=/api/hdhive/symedia-relay/plugin/hdhive/share/resolve "
-            "status=502 ok=0 duration_ms=80108 ip=113.89.1.2 err=upstream timeout",
+            "status=502 ok=0 duration_ms=80108 ip=113.89.1.2 "
+            "slug=7fdcd86bO1f048c8a546a8dd6d261985 err=upstream timeout",
         ]
 
         html = app_module._render_relay_bridge_log_output(lines)
@@ -1346,8 +1583,362 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertIn("502 / 失败", html)
         self.assertIn("4.7s", html)
         self.assertIn("80.1s", html)
+        self.assertIn("<b>影片</b>示例电影", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn("<a href=\"https://115.com/s/demo?password=abcd\"", html)
+        self.assertIn("<b>share_url</b>https://115.com/s/demo?password=abcd", html)
+        self.assertIn("<b>积分</b>0", html)
+        self.assertNotIn("<b>影片</b>7fdcd86bO1f048c8a546a8dd6d261985", html)
+        self.assertNotIn("relay-log-path", html)
         self.assertIn("relay-log-raw-line", html)
         self.assertNotIn("<pre", html)
+
+    def test_relay_bridge_log_uses_cached_resource_title_for_resolve(self):
+        slug = "ABCDEFGHIJKLMNOP"
+        with app_module._RELAY_BRIDGE_RESOURCE_META_CACHE_LOCK:
+            app_module._RELAY_BRIDGE_RESOURCE_META_CACHE.clear()
+
+        app_module._relay_bridge_remember_resource_meta({
+            "slug": slug,
+            "title": "真实片名",
+            "full_url": f"https://hdhive.com/resource/115/{slug}",
+            "unlock_points": 12,
+            "storage_type": "115",
+        })
+
+        fields = app_module._relay_bridge_unlock_log_fields(
+            {"success": True, "data": {"share_url": "https://115.com/s/demo?password=abcd"}},
+            body={"url": f"https://hdhive.com/resource/115/{slug}"},
+            slug=slug,
+        )
+
+        self.assertEqual(fields.get("title"), "真实片名")
+        self.assertEqual(fields.get("unlock_points"), 12)
+        self.assertEqual(fields.get("share_url"), "https://115.com/s/demo?password=abcd")
+
+    def test_relay_bridge_log_uses_cached_title_for_nested_share_link(self):
+        share_url = "https://115cdn.com/s/swsllos3wye?password=32ff"
+        with app_module._RELAY_BRIDGE_RESOURCE_META_CACHE_LOCK:
+            app_module._RELAY_BRIDGE_RESOURCE_META_CACHE.clear()
+
+        app_module._relay_bridge_remember_resource_meta({
+            "title": "嵌套分享真实片名",
+            "slug": "ABCDEFGHIJKLMNOP",
+            "data": {
+                "shareUrl": share_url,
+            },
+            "raw": {
+                "unlock": {
+                    "points": 0,
+                },
+            },
+        })
+
+        fields = app_module._relay_bridge_unlock_log_fields(
+            {"success": True, "data": {"share_url": share_url}},
+            body={"url": share_url},
+        )
+
+        self.assertEqual(fields.get("title"), "嵌套分享真实片名")
+        self.assertEqual(fields.get("unlock_points"), 0)
+        self.assertEqual(fields.get("share_url"), share_url)
+
+    def test_relay_bridge_log_renders_cached_115_share_title_without_link_chip(self):
+        share_url = "https://115cdn.com/s/swsllos3wye?password=32ff"
+        app_module._relay_bridge_remember_115_share_title(share_url, "真实影片名")
+
+        html = app_module._render_relay_bridge_log_output([
+            "[2026-07-08 19:02:35] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+            "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+            f"status=200 ok=1 duration_ms=2 ip=113.89.17.114 client=一个光 scope=query share_url={share_url}"
+        ])
+
+        self.assertIn("<b>影片</b>真实影片名", html)
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+
+    def test_relay_bridge_log_displays_compact_title_without_overview(self):
+        share_url = "https://115cdn.com/s/swspanlong?password=32ff"
+        noisy_title = (
+            "[剧集] 盘龙(2026)S01E01-E13 4K WEB-DL DDP2.0 HiveWeb "
+            "简介: 玉兰大陆，一个充满神奇生物与绚丽魔法的魔幻世界。"
+            "分享: 白可乐 TMDB: 283805 大小: 76.54GB 字幕: 内嵌简中"
+        )
+
+        html = app_module._render_relay_bridge_log_output([
+            "[2026-07-09 08:36:51] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+            "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+            f"status=200 ok=1 duration_ms=4400 ip=113.89.17.114 client=一个光 scope=query title={noisy_title} "
+            f"share_url={share_url} unlock_points=0"
+        ])
+
+        self.assertIn("<b>影片</b>盘龙(2026)", html)
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+        self.assertNotIn("<b>影片</b>[剧集]", html)
+        self.assertNotIn("<b>影片</b>盘龙(2026)S01E01", html)
+        self.assertNotIn(">盘龙(2026)S01E01", html)
+
+    def test_relay_bridge_log_uses_matching_transfer_log_title_for_share_url(self):
+        share_url = "https://115cdn.com/s/swsrecent?password=32ff"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transfer_log_path = Path(tmpdir) / "transfer_records.jsonl"
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
+                app_module._append_transfer_log_record(
+                    status="success",
+                    title="转存日志真实片名",
+                    content="转存日志真实片名",
+                    link="https://115.com/s/swsrecent?password=32ff",
+                    source_label="Telegram Bot 115 转存",
+                )
+                html = app_module._render_relay_bridge_log_output([
+                    "[2026-07-08 20:01:10] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+                    "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+                    f"status=200 ok=1 duration_ms=2 ip=113.89.17.114 client=一个光 scope=query title=鬼门 share_url={share_url} token=abc123",
+                ])
+
+        self.assertIn("<b>影片</b>转存日志真实片名", html)
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+        self.assertNotIn("<b>影片</b>鬼门", html)
+
+    def test_relay_bridge_log_does_not_use_generic_hdhive_title(self):
+        share_url = "https://115cdn.com/s/swsgeneric?password=32ff"
+        html = app_module._render_relay_bridge_log_output([
+            "[2026-07-08 22:31:53] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+            "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+            f"status=200 ok=1 duration_ms=6600 ip=85.235.67.246 client=me scope=query share_url={share_url} title=HDHIVE unlock_points=6",
+        ])
+
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+        self.assertNotIn("<b>影片</b>HDHIVE", html)
+
+    def test_relay_bridge_log_uses_raw_nested_transfer_log_link(self):
+        share_url = "https://115cdn.com/s/swsl2rn3np4?password=qdO5"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transfer_log_path = Path(tmpdir) / "transfer_records.jsonl"
+            transfer_log_path.write_text(
+                json.dumps({
+                    "status": "success",
+                    "title": "剧集| 君君的太阳 (2013)**",
+                    "content": "君君的太阳 (2013)",
+                    "source_label": "Telegram Bot 影巢转存",
+                    "extra": {
+                        "symedia": {
+                            "resolved": {
+                                "share_url": "https://115.com/s/swsl2rn3np4?password=qdO5",
+                            },
+                        },
+                    },
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
+                html = app_module._render_relay_bridge_log_output([
+                    "[2026-07-08 21:44:47] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+                    "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+                    f"status=200 ok=1 duration_ms=10300 ip=85.235.67.246 client=me scope=query share_url={share_url} unlock_points=10",
+                ])
+
+        self.assertIn("<b>影片</b>剧集| 君君的太阳 (2013)**", html)
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+
+    def test_relay_bridge_log_matches_transfer_raw_text_by_share_code(self):
+        share_url = "https://115cdn.com/s/swslubw3za4?password=v138"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transfer_log_path = Path(tmpdir) / "transfer_records.jsonl"
+            transfer_log_path.write_text(
+                json.dumps({
+                    "status": "success",
+                    "title": "剧集| 完美婚姻的定式 (2023)**",
+                    "content": "完美婚姻的定式 (2023) {tmdb-230524}",
+                    "source_label": "Telegram Bot 影巢转存",
+                    "message": (
+                        "Symedia 桥接：解析成功；解锁积分: 6 "
+                        "resolved=115cdn.com\\/s\\/swslubw3za4?password=v138"
+                    ),
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
+                self.assertEqual(
+                    app_module._relay_bridge_transfer_log_title_by_share_code_scan(share_url),
+                    "剧集| 完美婚姻的定式 (2023)**",
+                )
+                html = app_module._render_relay_bridge_log_output([
+                    "[2026-07-08 22:31:53] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+                    "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+                    f"status=200 ok=1 duration_ms=6600 ip=85.235.67.246 client=me scope=query share_url={share_url} unlock_points=6",
+                ])
+
+        self.assertIn("<b>影片</b>剧集| 完美婚姻的定式 (2023)**", html)
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+
+    def test_relay_bridge_extracts_115_share_code_from_escaped_text(self):
+        self.assertEqual(
+            app_module._relay_bridge_115_share_codes_from_text(
+                '{"link":"https:\\/\\/115cdn.com\\/s\\/swslubw3za4?password=v138"}'
+            ),
+            ["swslubw3za4"],
+        )
+        self.assertEqual(
+            app_module._relay_bridge_115_share_codes_from_text(
+                "resolved=115cdn.com\\/s\\/swsl2rn3np4?password=qdO5"
+            ),
+            ["swsl2rn3np4"],
+        )
+
+    def test_relay_bridge_transfer_log_share_code_title_index(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transfer_log_path = Path(tmpdir) / "transfer_records.jsonl"
+            transfer_log_path.write_text(
+                json.dumps({
+                    "status": "success",
+                    "title": "剧集| 完美婚姻的定式 (2023)**",
+                    "link": "https:\\/\\/115cdn.com\\/s\\/swslubw3za4?password=v138",
+                    "source_label": "Telegram Bot 影巢转存",
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
+                index = app_module._relay_bridge_transfer_log_share_code_title_index()
+
+        self.assertEqual(index.get("swslubw3za4"), "剧集| 完美婚姻的定式 (2023)**")
+
+    def test_relay_bridge_log_uses_transfer_title_for_url_field(self):
+        share_url = "https://115cdn.com/s/swslubw3za4?password=v138"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transfer_log_path = Path(tmpdir) / "transfer_records.jsonl"
+            transfer_log_path.write_text(
+                json.dumps({
+                    "status": "success",
+                    "title": "剧集| 完美婚姻的定式 (2023)**",
+                    "link": "https://115cdn.com/s/swslubw3za4?password=v138",
+                    "source_label": "Telegram Bot 影巢转存",
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
+                html = app_module._render_relay_bridge_log_output([
+                    "[2026-07-08 22:31:53] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+                    "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+                    f"status=200 ok=1 duration_ms=6600 ip=85.235.67.246 client=me scope=query url={share_url}, unlock_points=6",
+                ])
+
+        self.assertIn("<b>影片</b>剧集| 完美婚姻的定式 (2023)**", html)
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+
+    def test_relay_bridge_card_render_falls_back_to_transfer_log_title(self):
+        share_url = "https://115cdn.com/s/swsl2rn3np4?password=qdO5"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transfer_log_path = Path(tmpdir) / "transfer_records.jsonl"
+            transfer_log_path.write_text(
+                json.dumps({
+                    "status": "success",
+                    "title": "剧集| 君君的太阳 (2013)**",
+                    "link": "https://115cdn.com/s/swsl2rn3np4?password=qdO5",
+                    "source_label": "Telegram Bot 影巢转存",
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            item = app_module._parse_relay_bridge_log_line(
+                "[2026-07-08 21:44:47] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+                "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+                f"status=200 ok=1 duration_ms=10300 ip=85.235.67.246 client=me scope=query share_url={share_url} unlock_points=10"
+            )
+
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
+                html = app_module._render_relay_bridge_items_output([item])
+
+        self.assertIn("<b>影片</b>剧集| 君君的太阳 (2013)**", html)
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+
+    def test_relay_bridge_log_does_not_use_neighbor_search_title_for_share_url(self):
+        share_url = "https://115cdn.com/s/swsrecent?password=32ff"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            transfer_log_path = Path(tmpdir) / "transfer_records.jsonl"
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
+                html = app_module._render_relay_bridge_log_output([
+                    "[2026-07-08 20:01:00] [INFO] [RELAY-BRIDGE] symedia search 资源搜索 "
+                    "method=POST path=/api/hdhive/symedia-relay/discover/search_resources "
+                    "status=200 ok=1 duration_ms=200 ip=113.89.17.114 client=一个光 scope=query "
+                    "title=隔壁搜索片名 items=3 token=abc123",
+                    "[2026-07-08 20:01:10] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+                    "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+                    f"status=200 ok=1 duration_ms=2 ip=113.89.17.114 client=一个光 scope=query share_url={share_url} token=abc123",
+                ])
+
+        self.assertIn(f"<b>share_url</b>{share_url}", html)
+        self.assertNotIn("<b>115</b>", html)
+        self.assertNotIn(f'<a href="{share_url}"', html)
+        first_card = html.split("</article>", 1)[0]
+        self.assertNotIn("<b>影片</b>隔壁搜索片名", first_card)
+
+    def test_relay_bridge_title_cache_revision_changes_after_remember(self):
+        before = app_module._relay_bridge_115_share_title_cache_rev()
+        app_module._relay_bridge_remember_115_share_title(
+            "https://115cdn.com/s/swsrev?password=32ff",
+            "缓存修订片名",
+        )
+
+        self.assertGreater(app_module._relay_bridge_115_share_title_cache_rev(), before)
+
+    def test_relay_bridge_log_fetches_115_share_title_for_bare_link(self):
+        share_url = "https://115cdn.com/s/swsmovie?password=32ff"
+        calls = []
+
+        class FakeClient115:
+            def __init__(self, cookie):
+                self.cookie = cookie
+
+            def inspect_share_link(self, link, list_limit=20, api_timeout_seconds=None):
+                calls.append((link, list_limit, api_timeout_seconds, self.cookie))
+                return {
+                    "success": True,
+                    "items": [
+                        {"id": "file-1", "name": "真实电影.mkv"},
+                    ],
+                }
+
+        parsed_items = app_module._relay_bridge_log_items_from_lines([
+            "[2026-07-08 19:02:35] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
+            "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
+            f"status=200 ok=1 duration_ms=2 share_url={share_url}"
+        ])
+
+        with patch.object(app_module, "Client115", FakeClient115), \
+             patch.object(app_module, "load_config", return_value={"115_cookie": "UID=1"}):
+            app_module._relay_bridge_enrich_items_with_115_titles(parsed_items, max_fetches=1)
+
+        self.assertEqual(parsed_items[0]["fields"].get("title"), "真实电影")
+        self.assertEqual(calls[0][0], share_url)
+        self.assertEqual(calls[0][3], "UID=1")
+
+    def test_relay_bridge_resource_actions_keep_points_placeholder(self):
+        html = app_module._render_relay_bridge_log_output([
+            "[2026-07-07 00:56:27] [INFO] [RELAY-BRIDGE] symedia search 资源搜索 "
+            "method=POST path=/api/hdhive/symedia-relay/discover/search_resources "
+            "status=200 ok=1 duration_ms=3000 ip=113.89.17.213 client=me scope=query title=龙门"
+        ])
+
+        self.assertIn("<b>影片</b>龙门", html)
+        self.assertIn("<b>积分</b>-", html)
+        self.assertNotIn("<b>影片</b>https://", html)
 
     def test_relay_bridge_log_parser_handles_field_values_with_spaces(self):
         parsed = app_module._parse_relay_bridge_log_line(
