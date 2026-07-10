@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.72`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.73`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.72
+y1nf0x/tg-file-monitor:0.7.73
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,14 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.72 (2026-07-09) - 当前版本
+### v0.7.73 (2026-07-10) - 当前版本
+- ✅ GitHub Release 同步到 `v0.7.73` 源码版本
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.73`，并同步更新 `latest`
+- ✅ Emby 管理新增手动海报补全，可筛选缺少封面的电影、剧集和混合库文件夹，批量生成并应用竖屏 `poster.jpg` 与横屏 `thumb.jpg`
+- ✅ 海报生成支持随机或智能视频抽帧，使用 OpenCV 优先选取人脸和人物画面，并按 `1000 × 1500` / `1920 × 1080` 标准尺寸裁切
+- ✅ 生成结果可通过 Emby API 上传并同步写入媒体侧车文件，支持 Emby 路径到容器可写路径的显式映射
+
+### v0.7.72 (2026-07-09)
 - ✅ GitHub Release 同步到 `v0.7.72` 源码版本
 - ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.72`，并同步更新 `latest`
 - ✅ 中转桥接日志只在卡片摘要显示真实影片标题，自动剔除简介、分享链接、115 链接和发布组噪声；展开字段仍保留 `share_url` 便于排查

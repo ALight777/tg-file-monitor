@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.72`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.73`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.72
+y1nf0x/tg-file-monitor:0.7.73
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,14 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.72 (2026-07-09) - Current Version
+### v0.7.73 (2026-07-10) - Current Version
+- ✅ Synced GitHub Release source version to `v0.7.73`
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.73` and updated `latest`
+- ✅ Emby management now includes manual poster completion for movies, series, and mixed-library folders, with batch generation and application of portrait `poster.jpg` and landscape `thumb.jpg` images
+- ✅ Poster generation supports random or smart video frame extraction, uses OpenCV to prioritize faces and people, and crops output to `1000 × 1500` / `1920 × 1080`
+- ✅ Generated images can be uploaded through the Emby API and written as media sidecars, with explicit mappings from Emby paths to writable container paths
+
+### v0.7.72 (2026-07-09)
 - ✅ Synced GitHub Release source version to `v0.7.72`
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.72` and updated `latest`
 - ✅ Relay bridge log cards now show only the real media title in the summary, stripping overview text, share-link noise, 115 links, and release tags while keeping `share_url` visible in expanded fields for troubleshooting

@@ -149,6 +149,12 @@
       "auto_sync_interval_minutes": 360,
       "auto_sync_cron_expr": "",
       "notify_user_ids": "",
+      "poster_path_mappings": [
+        {
+          "emby_path": "/media/光鸭",
+          "local_path": "/CloudNAS/guangya"
+        }
+      ],
       "duplicate_source_rules": [
         {
           "label": "115",

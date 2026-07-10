@@ -1,6 +1,8 @@
 # app/app.py
 import os
 import json
+import base64
+import io
 import hashlib
 import secrets
 import asyncio
@@ -53,7 +55,7 @@ try:
 except Exception:
     Client115 = None
 
-VERSION = "0.7.72"
+VERSION = "0.7.73"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -123,6 +125,17 @@ EMBY_DUPLICATE_SCAN_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_duplicate_scan_s
 EMBY_LIBRARY_NOTIFY_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_library_notify_state.json')
 EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_auto_state.json')
 EMBY_ROLE_LOCALIZATION_FAILURES_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_failures.json')
+EMBY_POSTER_PREVIEW_DIR = os.path.abspath(os.path.join(CONFIG_DIR, 'emby_poster_previews'))
+EMBY_POSTER_PREVIEW_TTL_SECONDS = 2 * 60 * 60
+EMBY_POSTER_WIDTH = 1000
+EMBY_POSTER_HEIGHT = 1500
+EMBY_POSTER_LANDSCAPE_WIDTH = 1920
+EMBY_POSTER_LANDSCAPE_HEIGHT = 1080
+EMBY_POSTER_SMART_CANDIDATE_COUNT = 4
+_EMBY_POSTER_VISION_LOCK = threading.Lock()
+_EMBY_POSTER_FACE_DETECTOR = None
+_EMBY_POSTER_PROFILE_FACE_DETECTOR = None
+_EMBY_POSTER_PERSON_DETECTOR = None
 HDHIVE_OPEN_API_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_openapi_relay_state.json')
 HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_symedia_relay_state.json')
 TV_CHANNEL_FILTERS_FILE = os.path.join(CONFIG_DIR, 'tvchannel_filters.json')
@@ -219,6 +232,7 @@ _HDHIVE_UNLOCK_INFLIGHT_LOCK = threading.Lock()
 _SELF_SERVICE_OPEN_API_SEARCH_CACHE_LOCK = threading.Lock()
 _RELAY_BRIDGE_RESOURCE_META_CACHE_LOCK = threading.Lock()
 _RELAY_BRIDGE_115_SHARE_TITLE_CACHE_LOCK = threading.Lock()
+_EMBY_POSTER_PREVIEW_LOCK = threading.Lock()
 _PUBLIC_RATE_LIMIT_LOCK = threading.Lock()
 _EMBY_DUPLICATE_SCAN_LOCK = threading.Lock()
 _EMBY_DUPLICATE_SCAN_THREAD = None
@@ -484,6 +498,8 @@ def _default_emby_gap_fill_config() -> dict:
         "duplicate_scan_max_scan_seconds": 0,
         "duplicate_scan_max_enrich_items": 0,
         "duplicate_scan_enrich_timeout_seconds": 0,
+        # Emby media path -> this process' writable mount, used for poster.jpg/thumb.jpg sidecars.
+        "poster_path_mappings": [],
         "duplicate_source_rules": [
             {"label": "115", "path": "/CloudNAS/115open/"},
             {"label": "123", "path": "/CloudNAS/123云盘/"},
@@ -16393,6 +16409,9 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         cfg.get("duplicate_source_rules"),
         use_defaults=not (isinstance(raw_cfg, dict) and "duplicate_source_rules" in raw_cfg),
     )
+    cfg["poster_path_mappings"] = _normalize_emby_poster_path_mappings(
+        cfg.get("poster_path_mappings")
+    )
 
     only_aired_raw = cfg.get("only_aired", True)
     if isinstance(only_aired_raw, str):
@@ -16802,6 +16821,75 @@ def _normalize_emby_duplicate_source_rules(raw, *, use_defaults: bool = True) ->
 def _emby_duplicate_source_rules_text(rules) -> str:
     normalized = _normalize_emby_duplicate_source_rules(rules, use_defaults=False)
     return "\n".join(f"{rule['label']}={rule['path']}" for rule in normalized)
+
+
+def _normalize_emby_poster_path_mappings(raw) -> list:
+    if isinstance(raw, str):
+        candidates = []
+        for line in raw.splitlines():
+            text = str(line or "").strip()
+            if not text or text.startswith("#"):
+                continue
+            source = ""
+            target = ""
+            for separator in ("=>", "->", "|", "="):
+                if separator in text:
+                    source, target = text.split(separator, 1)
+                    break
+            candidates.append({"emby_path": source, "local_path": target})
+    elif isinstance(raw, (list, tuple)):
+        candidates = list(raw)
+    elif isinstance(raw, dict):
+        candidates = [
+            {"emby_path": source, "local_path": target}
+            for source, target in raw.items()
+        ]
+    else:
+        candidates = []
+
+    mappings = []
+    seen = set()
+    for item in candidates:
+        if isinstance(item, dict):
+            emby_path = str(
+                item.get("emby_path")
+                or item.get("source")
+                or item.get("from")
+                or ""
+            ).strip()
+            local_path = str(
+                item.get("local_path")
+                or item.get("target")
+                or item.get("to")
+                or ""
+            ).strip()
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            emby_path = str(item[0] or "").strip()
+            local_path = str(item[1] or "").strip()
+        else:
+            continue
+        if not emby_path or not local_path:
+            continue
+        normalized_emby = emby_path.replace("\\", "/").rstrip("/") or "/"
+        normalized_local = os.path.normpath(os.path.expanduser(local_path))
+        key = normalized_emby.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        mappings.append({
+            "emby_path": normalized_emby,
+            "local_path": normalized_local,
+        })
+    mappings.sort(key=lambda item: len(item.get("emby_path") or ""), reverse=True)
+    return mappings
+
+
+def _emby_poster_path_mappings_text(mappings) -> str:
+    normalized = _normalize_emby_poster_path_mappings(mappings)
+    return "\n".join(
+        f"{item['emby_path']} => {item['local_path']}"
+        for item in normalized
+    )
 
 
 def _parse_emby_library_ids(raw) -> list:
@@ -23761,6 +23849,1652 @@ def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "", ti
     return libraries, last_err
 
 
+def _normalize_emby_poster_item_id(value) -> str:
+    item_id = str(value or "").strip()
+    if (
+        not item_id
+        or len(item_id) > 160
+        or "/" in item_id
+        or "\\" in item_id
+        or any(ord(char) < 32 for char in item_id)
+    ):
+        return ""
+    return item_id
+
+
+def _emby_item_has_primary_image(item: Optional[dict]) -> bool:
+    return _emby_item_has_image_type(item, "Primary")
+
+
+def _emby_item_has_image_type(item: Optional[dict], image_type: str) -> bool:
+    if not isinstance(item, dict):
+        return False
+    wanted_type = str(image_type or "Primary").strip() or "Primary"
+    image_tags = item.get("ImageTags")
+    if isinstance(image_tags, dict):
+        for key, value in image_tags.items():
+            if str(key or "").strip().lower() == wanted_type.lower() and str(value or "").strip():
+                return True
+    return bool(str(item.get(f"{wanted_type}ImageTag") or "").strip())
+
+
+def _normalize_emby_poster_image_mode(value) -> str:
+    normalized = str(value or "portrait").strip().lower()
+    if normalized in ("both", "dual", "all", "portrait+landscape", "portrait_landscape"):
+        return "both"
+    if normalized in ("landscape", "horizontal", "thumb", "16:9", "16x9"):
+        return "landscape"
+    return "portrait"
+
+
+def _emby_poster_image_spec(image_mode: str = "portrait") -> dict:
+    mode = _normalize_emby_poster_image_mode(image_mode)
+    if mode == "landscape":
+        return {
+            "mode": "landscape",
+            "image_type": "Thumb",
+            "filename": "thumb.jpg",
+            "alternate_filenames": ("thumb.jpg", "thumb.jpeg"),
+            "width": EMBY_POSTER_LANDSCAPE_WIDTH,
+            "height": EMBY_POSTER_LANDSCAPE_HEIGHT,
+            "label": "横屏封面",
+        }
+    return {
+        "mode": "portrait",
+        "image_type": "Primary",
+        "filename": "poster.jpg",
+        "alternate_filenames": ("poster.jpg", "poster.jpeg"),
+        "width": EMBY_POSTER_WIDTH,
+        "height": EMBY_POSTER_HEIGHT,
+        "label": "竖屏海报",
+    }
+
+
+def _emby_poster_image_specs(image_mode: str = "portrait") -> list:
+    mode = _normalize_emby_poster_image_mode(image_mode)
+    if mode == "both":
+        return [
+            _emby_poster_image_spec("portrait"),
+            _emby_poster_image_spec("landscape"),
+        ]
+    return [_emby_poster_image_spec(mode)]
+
+
+def _emby_poster_runtime_seconds(item: Optional[dict]) -> float:
+    if not isinstance(item, dict):
+        return 0.0
+    tick_values = [item.get("RunTimeTicks")]
+    media_sources = item.get("MediaSources")
+    if isinstance(media_sources, list):
+        for source in media_sources:
+            if isinstance(source, dict):
+                tick_values.append(source.get("RunTimeTicks"))
+    for raw_ticks in tick_values:
+        try:
+            ticks = float(raw_ticks or 0)
+        except Exception:
+            ticks = 0
+        if ticks > 0:
+            return ticks / 10_000_000.0
+    return 0.0
+
+
+def _emby_poster_item_summary(item: dict) -> dict:
+    media_type = str((item or {}).get("Type") or "").strip()
+    overview = re.sub(r"\s+", " ", str((item or {}).get("Overview") or "")).strip()
+    if len(overview) > 280:
+        overview = overview[:277].rstrip() + "..."
+    duration_seconds = _emby_poster_runtime_seconds(item)
+    return {
+        "id": str((item or {}).get("Id") or "").strip(),
+        "name": str((item or {}).get("Name") or "未命名媒体").strip(),
+        "year": str((item or {}).get("ProductionYear") or "").strip(),
+        "type": media_type,
+        "type_label": {
+            "Movie": "电影",
+            "Series": "剧集",
+            "Folder": "文件夹",
+        }.get(media_type, media_type or "媒体"),
+        "overview": overview,
+        "runtime_minutes": int(round(duration_seconds / 60.0)) if duration_seconds > 0 else 0,
+    }
+
+
+def _emby_folder_has_image_file(
+    item: Optional[dict],
+    emby_cfg: Optional[dict] = None,
+    image_mode: str = "portrait",
+) -> bool:
+    if not isinstance(item, dict) or str(item.get("Type") or "").strip() != "Folder":
+        return False
+    media_path = _emby_poster_storage_path(item)
+    if not media_path:
+        return False
+    image_names = {
+        str(filename or "").strip().lower()
+        for filename in _emby_poster_image_spec(image_mode)["alternate_filenames"]
+    }
+    for candidate in _emby_poster_sidecar_candidates(media_path, emby_cfg):
+        directory = str(candidate.get("path") or "").strip()
+        if not directory or not os.path.isdir(directory):
+            continue
+        try:
+            for filename in os.listdir(directory):
+                if str(filename or "").strip().lower() not in image_names:
+                    continue
+                if os.path.isfile(os.path.join(directory, filename)):
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def _emby_folder_has_poster_file(item: Optional[dict], emby_cfg: Optional[dict] = None) -> bool:
+    return _emby_folder_has_image_file(item, emby_cfg, "portrait")
+
+
+def _emby_fetch_poster_candidates(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    *,
+    library_id: str = "",
+    search_term: str = "",
+    item_type: str = "all",
+    start_index: int = 0,
+    result_limit: int = 60,
+    scan_limit: int = 2000,
+    emby_cfg: Optional[dict] = None,
+    image_mode: str = "portrait",
+) -> Tuple[dict, str]:
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {}, "Emby 用户 ID 为空"
+
+    type_value = str(item_type or "all").strip().lower()
+    image_specs = _emby_poster_image_specs(image_mode)
+    include_types = {
+        "movie": "Movie",
+        "series": "Series",
+        "folder": "Folder",
+    }.get(type_value, "Movie,Series,Folder")
+    try:
+        cursor = max(0, int(start_index or 0))
+    except Exception:
+        cursor = 0
+    try:
+        wanted = max(1, min(int(result_limit or 60), 100))
+    except Exception:
+        wanted = 60
+    try:
+        max_scanned = max(100, min(int(scan_limit or 2000), 5000))
+    except Exception:
+        max_scanned = 2000
+
+    path = f"/Users/{quote(uid, safe='')}/Items"
+    keyword = str(search_term or "").strip()[:120]
+    parent_id = _normalize_emby_poster_item_id(library_id)
+    found = []
+    scanned_count = 0
+    total_count = 0
+    exhausted = False
+    stopped_on_result_limit = False
+
+    while len(found) < wanted and scanned_count < max_scanned:
+        page_limit = min(200, max_scanned - scanned_count)
+        params = {
+            "Recursive": "true",
+            "IncludeItemTypes": include_types,
+            "Fields": "Path,ProductionYear,Overview,ImageTags,PrimaryImageAspectRatio,RunTimeTicks",
+            "EnableImages": "true",
+            "ImageTypeLimit": "1",
+            "SortBy": "SortName",
+            "SortOrder": "Ascending",
+            "Limit": str(page_limit),
+            "StartIndex": str(cursor),
+        }
+        if parent_id:
+            params["ParentId"] = parent_id
+        if keyword:
+            params["SearchTerm"] = keyword
+
+        ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=25)
+        if not ok or not isinstance(payload, dict):
+            return {}, err or "缺海报媒体查询失败"
+        page_items = payload.get("Items")
+        if not isinstance(page_items, list):
+            return {}, "Emby 媒体列表格式异常"
+        try:
+            total_count = max(total_count, int(payload.get("TotalRecordCount") or 0))
+        except Exception:
+            pass
+        if not page_items:
+            exhausted = True
+            break
+
+        page_start = cursor
+        consumed = 0
+        for raw_item in page_items:
+            consumed += 1
+            scanned_count += 1
+            if not isinstance(raw_item, dict):
+                continue
+            item_id = _normalize_emby_poster_item_id(raw_item.get("Id"))
+            if not item_id:
+                continue
+            raw_type = str(raw_item.get("Type") or "").strip()
+            missing_image_modes = []
+            for image_spec in image_specs:
+                if raw_type == "Folder":
+                    image_exists = _emby_folder_has_image_file(
+                        raw_item,
+                        emby_cfg,
+                        image_spec["mode"],
+                    )
+                else:
+                    image_exists = _emby_item_has_image_type(
+                        raw_item,
+                        image_spec["image_type"],
+                    )
+                if not image_exists:
+                    missing_image_modes.append(image_spec["mode"])
+            if not missing_image_modes:
+                continue
+            summary = _emby_poster_item_summary(raw_item)
+            summary["id"] = item_id
+            summary["missing_image_modes"] = missing_image_modes
+            found.append(summary)
+            if len(found) >= wanted:
+                cursor = page_start + consumed
+                stopped_on_result_limit = True
+                break
+
+        if stopped_on_result_limit:
+            break
+        cursor = page_start + len(page_items)
+        if total_count > 0:
+            if cursor >= total_count:
+                exhausted = True
+                break
+        elif len(page_items) < page_limit:
+            exhausted = True
+            break
+
+    has_more = not exhausted and (total_count <= 0 or cursor < total_count)
+    return {
+        "items": found,
+        "scanned_count": scanned_count,
+        "total_count": total_count,
+        "next_start_index": cursor if has_more else None,
+        "has_more": has_more,
+    }, ""
+
+
+def _emby_fetch_poster_item_detail(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    item_id: str,
+    *,
+    timeout: int = 25,
+) -> Tuple[dict, str]:
+    uid = str(user_id or "").strip()
+    iid = _normalize_emby_poster_item_id(item_id)
+    if not uid or not iid:
+        return {}, "缺少 Emby 用户 ID 或媒体 ID"
+    fields = (
+        "Path,MediaSources,MediaStreams,RunTimeTicks,ImageTags,PrimaryImageAspectRatio,"
+        "ProductionYear,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,"
+        "Container,LocationType,IsMissing"
+    )
+    candidates = [
+        (f"/Users/{quote(uid, safe='')}/Items/{quote(iid, safe='')}", {"Fields": fields}),
+        (f"/Items/{quote(iid, safe='')}", {"UserId": uid, "Fields": fields}),
+    ]
+    last_err = ""
+    for path, params in candidates:
+        ok, payload, err = _emby_request_json(
+            base_url,
+            api_key,
+            path,
+            params=params,
+            timeout=max(5, int(timeout or 25)),
+        )
+        if ok and isinstance(payload, dict):
+            return payload, ""
+        last_err = err or last_err
+    return {}, last_err or "媒体详情查询失败"
+
+
+def _emby_enrich_poster_storage_detail(
+    base_url: str,
+    api_key: str,
+    item: dict,
+) -> dict:
+    merged = dict(item or {})
+    if _emby_poster_storage_path(merged):
+        return merged
+    item_id = _normalize_emby_poster_item_id(merged.get("Id"))
+    if not item_id:
+        return merged
+    ok, payload, _ = _emby_request_json(
+        base_url,
+        api_key,
+        f"/Items/{quote(item_id, safe='')}",
+        params={
+            "Fields": "Path,MediaSources,RunTimeTicks,ImageTags,ProductionYear,Overview,Container",
+        },
+        timeout=20,
+    )
+    if not ok or not isinstance(payload, dict):
+        return merged
+    for key, value in payload.items():
+        if value not in (None, "", [], {}):
+            merged[key] = value
+    return merged
+
+
+def _emby_poster_source_is_playable(item: Optional[dict]) -> bool:
+    if not isinstance(item, dict) or not _normalize_emby_poster_item_id(item.get("Id")):
+        return False
+    if bool(item.get("IsMissing")):
+        return False
+    if str(item.get("LocationType") or "").strip().lower() == "virtual":
+        return False
+    return True
+
+
+def _emby_select_series_poster_source(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    series_id: str,
+) -> Tuple[dict, str]:
+    uid = str(user_id or "").strip()
+    sid = _normalize_emby_poster_item_id(series_id)
+    if not uid or not sid:
+        return {}, "缺少剧集 ID 或 Emby 用户 ID"
+    path = f"/Shows/{quote(sid, safe='')}/Episodes"
+    fields = (
+        "Path,MediaSources,RunTimeTicks,SeriesName,SeriesId,ParentIndexNumber,"
+        "IndexNumber,LocationType,IsMissing,Container"
+    )
+    first_params = {
+        "UserId": uid,
+        "Fields": fields,
+        "IsMissing": "false",
+        "Limit": "1",
+        "StartIndex": "0",
+    }
+    ok, payload, err = _emby_request_json(base_url, api_key, path, params=first_params, timeout=25)
+    if not ok or not isinstance(payload, dict):
+        return {}, err or "剧集分集查询失败"
+    try:
+        total = max(0, int(payload.get("TotalRecordCount") or 0))
+    except Exception:
+        total = 0
+    if total <= 0:
+        return {}, "该剧集没有可用于截帧的分集"
+
+    page_size = min(40, total)
+    max_start = max(0, total - page_size)
+    random_start = secrets.randbelow(max_start + 1) if max_start > 0 else 0
+    page_params = dict(first_params)
+    page_params["Limit"] = str(page_size)
+    page_params["StartIndex"] = str(random_start)
+    ok, page_payload, page_err = _emby_request_json(base_url, api_key, path, params=page_params, timeout=30)
+    if not ok or not isinstance(page_payload, dict):
+        return {}, page_err or "剧集分集查询失败"
+    candidates = [
+        item for item in (page_payload.get("Items") or [])
+        if _emby_poster_source_is_playable(item)
+    ]
+    if not candidates and random_start:
+        page_params["StartIndex"] = "0"
+        page_params["Limit"] = str(min(100, total))
+        ok, page_payload, page_err = _emby_request_json(base_url, api_key, path, params=page_params, timeout=30)
+        if ok and isinstance(page_payload, dict):
+            candidates = [
+                item for item in (page_payload.get("Items") or [])
+                if _emby_poster_source_is_playable(item)
+            ]
+    if not candidates:
+        return {}, "该剧集没有可用于截帧的本地分集"
+
+    picked = secrets.SystemRandom().choice(candidates)
+    detail, detail_err = _emby_fetch_poster_item_detail(
+        base_url,
+        api_key,
+        uid,
+        str(picked.get("Id") or ""),
+        timeout=30,
+    )
+    if detail:
+        return detail, ""
+    return picked, detail_err
+
+
+def _emby_select_folder_poster_source(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    folder_id: str,
+) -> Tuple[dict, str]:
+    uid = str(user_id or "").strip()
+    fid = _normalize_emby_poster_item_id(folder_id)
+    if not uid or not fid:
+        return {}, "缺少文件夹 ID 或 Emby 用户 ID"
+
+    path = f"/Users/{quote(uid, safe='')}/Items"
+    fields = (
+        "Path,MediaSources,MediaStreams,RunTimeTicks,SeriesName,SeriesId,"
+        "ParentIndexNumber,IndexNumber,LocationType,IsMissing,Container"
+    )
+    first_params = {
+        "ParentId": fid,
+        "Recursive": "true",
+        "IncludeItemTypes": "Movie,Episode,Video",
+        "Fields": fields,
+        "IsMissing": "false",
+        "SortBy": "SortName",
+        "SortOrder": "Ascending",
+        "Limit": "1",
+        "StartIndex": "0",
+    }
+    ok, payload, err = _emby_request_json(base_url, api_key, path, params=first_params, timeout=25)
+    if not ok or not isinstance(payload, dict):
+        return {}, err or "文件夹媒体查询失败"
+    first_items = payload.get("Items") if isinstance(payload.get("Items"), list) else []
+    try:
+        total = max(0, int(payload.get("TotalRecordCount") or len(first_items)))
+    except Exception:
+        total = len(first_items)
+    if total <= 0:
+        return {}, "该文件夹内没有可用于截帧的视频"
+
+    page_size = min(40, total)
+    max_start = max(0, total - page_size)
+    random_start = secrets.randbelow(max_start + 1) if max_start > 0 else 0
+    page_params = dict(first_params)
+    page_params["Limit"] = str(page_size)
+    page_params["StartIndex"] = str(random_start)
+    if total == 1 and random_start == 0 and first_items:
+        page_payload = payload
+        page_err = ""
+    else:
+        ok, page_payload, page_err = _emby_request_json(
+            base_url,
+            api_key,
+            path,
+            params=page_params,
+            timeout=30,
+        )
+        if not ok or not isinstance(page_payload, dict):
+            return {}, page_err or "文件夹媒体查询失败"
+
+    candidates = [
+        item for item in (page_payload.get("Items") or [])
+        if _emby_poster_source_is_playable(item)
+    ]
+    if not candidates and random_start:
+        page_params["StartIndex"] = "0"
+        page_params["Limit"] = str(min(100, total))
+        ok, page_payload, page_err = _emby_request_json(
+            base_url,
+            api_key,
+            path,
+            params=page_params,
+            timeout=30,
+        )
+        if ok and isinstance(page_payload, dict):
+            candidates = [
+                item for item in (page_payload.get("Items") or [])
+                if _emby_poster_source_is_playable(item)
+            ]
+    if not candidates:
+        return {}, "该文件夹内没有可用于截帧的视频"
+
+    picked = secrets.SystemRandom().choice(candidates)
+    detail, detail_err = _emby_fetch_poster_item_detail(
+        base_url,
+        api_key,
+        uid,
+        str(picked.get("Id") or ""),
+        timeout=30,
+    )
+    if detail:
+        return detail, ""
+    return picked, detail_err
+
+
+def _emby_poster_read_strm_target(path: str) -> str:
+    file_path = str(path or "").strip()
+    if not file_path or not file_path.lower().endswith(".strm") or not os.path.isfile(file_path):
+        return ""
+    try:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as handle:
+            for line in handle:
+                target = str(line or "").strip()
+                if not target:
+                    continue
+                if not urlsplit(target).scheme and not os.path.isabs(target):
+                    target = os.path.abspath(os.path.join(os.path.dirname(file_path), target))
+                return target
+    except Exception:
+        return ""
+    return ""
+
+
+def _emby_poster_stream_urls(base_url: str, api_key: str, source_item: dict) -> list:
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    item_id = _normalize_emby_poster_item_id((source_item or {}).get("Id"))
+    if not base or not token or not item_id:
+        return []
+    media_source_id = ""
+    media_sources = (source_item or {}).get("MediaSources")
+    if isinstance(media_sources, list):
+        for source in media_sources:
+            if not isinstance(source, dict):
+                continue
+            media_source_id = str(source.get("Id") or "").strip()
+            if media_source_id:
+                break
+    params = {"Static": "true", "api_key": token}
+    if media_source_id:
+        params["MediaSourceId"] = media_source_id
+    encoded_params = urlencode(params)
+    paths = [f"/Videos/{quote(item_id, safe='')}/stream"]
+    base_path = str(urlsplit(base).path or "").rstrip("/").lower()
+    if not base_path.endswith("/emby"):
+        paths.append(f"/emby/Videos/{quote(item_id, safe='')}/stream")
+    return [f"{base}{path}?{encoded_params}" for path in paths]
+
+
+def _emby_poster_media_inputs(base_url: str, api_key: str, source_item: dict) -> list:
+    raw_paths = [str((source_item or {}).get("Path") or "").strip()]
+    media_sources = (source_item or {}).get("MediaSources")
+    if isinstance(media_sources, list):
+        for source in media_sources:
+            if isinstance(source, dict):
+                raw_paths.append(str(source.get("Path") or "").strip())
+
+    inputs = []
+    seen = set()
+
+    def _remember(value: str) -> None:
+        text = str(value or "").strip()
+        if not text or text in seen:
+            return
+        seen.add(text)
+        inputs.append(text)
+
+    for raw_path in raw_paths:
+        if not raw_path:
+            continue
+        parsed = urlsplit(raw_path)
+        if parsed.scheme.lower() in ("http", "https", "rtsp", "rtmp"):
+            _remember(raw_path)
+            continue
+        if parsed.scheme.lower() == "file":
+            raw_path = unquote(parsed.path or "")
+        if not os.path.isfile(raw_path):
+            continue
+        if raw_path.lower().endswith(".strm"):
+            strm_target = _emby_poster_read_strm_target(raw_path)
+            if strm_target:
+                target_scheme = urlsplit(strm_target).scheme.lower()
+                if target_scheme in ("http", "https", "rtsp", "rtmp") or os.path.isfile(strm_target):
+                    _remember(strm_target)
+            continue
+        _remember(raw_path)
+
+    for stream_url in _emby_poster_stream_urls(base_url, api_key, source_item):
+        _remember(stream_url)
+    return inputs
+
+
+def _emby_poster_storage_path(item: Optional[dict]) -> str:
+    if not isinstance(item, dict):
+        return ""
+    item_path = str(item.get("Path") or "").strip()
+    if item_path and not urlsplit(item_path).scheme:
+        return item_path
+    media_sources = item.get("MediaSources")
+    if isinstance(media_sources, list):
+        for source in media_sources:
+            if not isinstance(source, dict):
+                continue
+            source_path = str(source.get("Path") or "").strip()
+            if source_path and not urlsplit(source_path).scheme and source_path.lower().endswith(".strm"):
+                return source_path
+    return ""
+
+
+def _emby_poster_path_remainder(media_path: str, prefix: str) -> Optional[str]:
+    normalized_path = str(media_path or "").strip().replace("\\", "/")
+    normalized_prefix = str(prefix or "").strip().replace("\\", "/").rstrip("/")
+    if not normalized_path or not normalized_prefix:
+        return None
+    path_key = normalized_path.lower()
+    prefix_key = normalized_prefix.lower()
+    if path_key == prefix_key:
+        return ""
+    if not path_key.startswith(prefix_key + "/"):
+        return None
+    return normalized_path[len(normalized_prefix):].lstrip("/")
+
+
+def _emby_poster_join_mapped_path(local_root: str, remainder: str) -> str:
+    root = os.path.abspath(os.path.expanduser(str(local_root or "").strip()))
+    if not root:
+        return ""
+    parts = [part for part in str(remainder or "").replace("\\", "/").split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        return ""
+    candidate = os.path.abspath(os.path.join(root, *parts))
+    try:
+        if os.path.commonpath([root, candidate]) != root:
+            return ""
+    except Exception:
+        return ""
+    return candidate
+
+
+def _emby_poster_sidecar_candidates(media_path: str, emby_cfg: Optional[dict]) -> list:
+    raw_path = str(media_path or "").strip()
+    if not raw_path:
+        return []
+    cfg = _normalize_emby_gap_fill_config(emby_cfg)
+    candidates = []
+    seen = set()
+
+    def _remember(path: str, source: str) -> None:
+        candidate = os.path.normpath(str(path or "").strip())
+        if not candidate:
+            return
+        key = os.path.normcase(candidate)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append({"path": candidate, "source": source})
+
+    for mapping in cfg.get("poster_path_mappings") or []:
+        remainder = _emby_poster_path_remainder(raw_path, mapping.get("emby_path") or "")
+        if remainder is None:
+            continue
+        mapped_path = _emby_poster_join_mapped_path(mapping.get("local_path") or "", remainder)
+        if mapped_path:
+            _remember(
+                mapped_path,
+                f"{mapping.get('emby_path')} => {mapping.get('local_path')}",
+            )
+
+    _remember(raw_path, "Emby 原始路径")
+
+    normalized_path = raw_path.replace("\\", "/")
+    path_parts = [part for part in normalized_path.split("/") if part]
+    for rule in cfg.get("duplicate_source_rules") or []:
+        label = str(rule.get("label") or "").strip()
+        local_root = str(rule.get("path") or "").strip()
+        if not label or not local_root:
+            continue
+        matched_index = next(
+            (index for index, part in enumerate(path_parts) if part.lower() == label.lower()),
+            None,
+        )
+        if matched_index is None:
+            continue
+        remainder = "/".join(path_parts[matched_index + 1:])
+        mapped_path = _emby_poster_join_mapped_path(local_root, remainder)
+        if mapped_path:
+            _remember(mapped_path, f"按路径来源“{label}”自动映射到 {local_root}")
+    return candidates
+
+
+def _resolve_emby_poster_sidecar_directory(
+    target_item: dict,
+    emby_cfg: Optional[dict],
+    *,
+    filename: str = "poster.jpg",
+) -> Tuple[dict, str]:
+    media_path = _emby_poster_storage_path(target_item)
+    if not media_path:
+        return {}, f"Emby 没有返回媒体路径，无法定位 {filename} 保存目录"
+    item_type = str((target_item or {}).get("Type") or "").strip()
+    attempted_directories = []
+    for candidate in _emby_poster_sidecar_candidates(media_path, emby_cfg):
+        local_media_path = str(candidate.get("path") or "").strip()
+        if not local_media_path:
+            continue
+        if item_type in ("Series", "Folder") or os.path.isdir(local_media_path):
+            directory = local_media_path
+        else:
+            directory = os.path.dirname(local_media_path)
+        if directory and directory not in attempted_directories:
+            attempted_directories.append(directory)
+        if not directory or not os.path.isdir(directory):
+            continue
+        if not os.access(directory, os.W_OK):
+            continue
+        return {
+            "directory": directory,
+            "media_path": media_path,
+            "local_media_path": local_media_path,
+            "mapping_source": candidate.get("source") or "",
+            "attempted_directories": attempted_directories,
+        }, ""
+
+    attempted_text = "、".join(attempted_directories[:3]) or "未生成候选路径"
+    return {
+        "media_path": media_path,
+        "attempted_directories": attempted_directories,
+    }, (
+        f"本程序无法写入该媒体目录。Emby 路径：{media_path}；"
+        f"已尝试：{attempted_text}。请在 Emby 配置中设置海报路径映射，并确保目录已挂载且可写"
+    )
+
+
+def _emby_file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _save_emby_poster_sidecar(
+    target_item: dict,
+    emby_cfg: Optional[dict],
+    image_bytes: bytes,
+    *,
+    image_mode: str = "portrait",
+) -> Tuple[dict, str]:
+    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
+        return {}, "封面图片为空"
+    image_spec = _emby_poster_image_spec(image_mode)
+    filename = image_spec["filename"]
+    alternate_filenames = {
+        str(value or "").strip().lower()
+        for value in image_spec["alternate_filenames"]
+    }
+    resolved, resolve_err = _resolve_emby_poster_sidecar_directory(
+        target_item,
+        emby_cfg,
+        filename=filename,
+    )
+    if resolve_err:
+        return resolved, resolve_err
+    directory = str(resolved.get("directory") or "").strip()
+    sidecar_path = os.path.join(directory, filename)
+    image_digest = hashlib.sha256(bytes(image_bytes)).hexdigest()
+    existing_path = ""
+    try:
+        for directory_filename in os.listdir(directory):
+            if str(directory_filename or "").lower() in alternate_filenames:
+                existing_path = os.path.join(directory, directory_filename)
+                break
+    except Exception as exc:
+        return resolved, f"读取媒体目录失败：{type(exc).__name__}: {exc}"
+
+    if existing_path:
+        try:
+            if _emby_file_sha256(existing_path) == image_digest:
+                result = dict(resolved)
+                result.update({
+                    "path": existing_path,
+                    "filename": os.path.basename(existing_path),
+                    "already_exists": True,
+                    "image_mode": image_spec["mode"],
+                })
+                return result, ""
+        except Exception:
+            pass
+        return resolved, f"媒体目录已经存在 {os.path.basename(existing_path)}，为避免覆盖已停止写入"
+
+    file_descriptor = None
+    try:
+        file_descriptor = os.open(
+            sidecar_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o644,
+        )
+        with os.fdopen(file_descriptor, "wb") as handle:
+            file_descriptor = None
+            handle.write(image_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except FileExistsError:
+        return resolved, f"媒体目录已经存在 {filename}，为避免覆盖已停止写入"
+    except Exception as exc:
+        if file_descriptor is not None:
+            try:
+                os.close(file_descriptor)
+            except Exception:
+                pass
+        try:
+            if os.path.isfile(sidecar_path):
+                os.remove(sidecar_path)
+        except Exception:
+            pass
+        return resolved, f"保存 {filename} 失败：{type(exc).__name__}: {exc}"
+
+    result = dict(resolved)
+    result.update({
+        "path": sidecar_path,
+        "filename": filename,
+        "already_exists": False,
+        "image_mode": image_spec["mode"],
+    })
+    return result, ""
+
+
+def _emby_random_poster_position(duration_seconds: float) -> float:
+    try:
+        duration = max(0.0, float(duration_seconds or 0))
+    except Exception:
+        duration = 0.0
+    if duration <= 0:
+        return 60.0
+    if duration <= 12:
+        return max(0.5, min(duration - 0.5, duration * 0.5))
+    low = max(2.0, duration * 0.12)
+    high = min(duration - 1.0, duration * 0.88)
+    if high <= low:
+        return max(1.0, min(duration - 1.0, duration * 0.5))
+    return secrets.SystemRandom().uniform(low, high)
+
+
+def _emby_poster_candidate_positions(
+    duration_seconds: float,
+    candidate_count: int = EMBY_POSTER_SMART_CANDIDATE_COUNT,
+) -> list:
+    try:
+        duration = max(0.0, float(duration_seconds or 0))
+    except Exception:
+        duration = 0.0
+    try:
+        count = max(2, min(int(candidate_count or EMBY_POSTER_SMART_CANDIDATE_COUNT), 6))
+    except Exception:
+        count = EMBY_POSTER_SMART_CANDIDATE_COUNT
+    randomizer = secrets.SystemRandom()
+    if duration <= 0:
+        return [15.0, 45.0, 90.0, 180.0, 300.0, 480.0][:count]
+    if duration <= 12:
+        low = max(0.5, duration * 0.12)
+        high = max(low, min(duration - 0.5, duration * 0.88))
+    else:
+        low = max(2.0, duration * 0.12)
+        high = min(duration - 1.0, duration * 0.88)
+    if high <= low:
+        return [round(_emby_random_poster_position(duration), 3)]
+    segment_width = (high - low) / float(count)
+    positions = []
+    for index in range(count):
+        segment_start = low + (segment_width * index)
+        segment_end = high if index == count - 1 else segment_start + segment_width
+        position = randomizer.uniform(segment_start, max(segment_start, segment_end))
+        positions.append(round(position, 3))
+    return positions
+
+
+def _emby_score_poster_candidate(path: str) -> dict:
+    result = {
+        "score": 0.0,
+        "face_count": 0,
+        "person_count": 0,
+        "quality_score": 0.0,
+        "selection_label": "画面质量较优",
+    }
+    file_path = str(path or "").strip()
+    if not file_path or not os.path.isfile(file_path):
+        return result
+    try:
+        import cv2
+
+        image = cv2.imread(file_path)
+        if image is None or image.size <= 0:
+            raise ValueError("OpenCV 无法读取候选图片")
+        height, width = image.shape[:2]
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        brightness = float(gray.mean())
+        contrast = float(gray.std())
+        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        saturation = float(hsv[:, :, 1].mean())
+        brightness_score = max(0.0, 1.0 - (abs(brightness - 128.0) / 128.0)) * 22.0
+        contrast_score = min(contrast / 64.0, 1.0) * 22.0
+        sharpness_score = min(sharpness / 500.0, 1.0) * 46.0
+        saturation_score = min(saturation / 110.0, 1.0) * 10.0
+        quality_score = brightness_score + contrast_score + sharpness_score + saturation_score
+        if brightness < 22.0 or brightness > 238.0:
+            quality_score -= 60.0
+
+        global _EMBY_POSTER_FACE_DETECTOR
+        global _EMBY_POSTER_PROFILE_FACE_DETECTOR
+        global _EMBY_POSTER_PERSON_DETECTOR
+        with _EMBY_POSTER_VISION_LOCK:
+            if _EMBY_POSTER_FACE_DETECTOR is None:
+                detector_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+                detector = cv2.CascadeClassifier(detector_path)
+                _EMBY_POSTER_FACE_DETECTOR = detector if not detector.empty() else False
+            if _EMBY_POSTER_PROFILE_FACE_DETECTOR is None:
+                detector_path = os.path.join(cv2.data.haarcascades, "haarcascade_profileface.xml")
+                detector = cv2.CascadeClassifier(detector_path)
+                _EMBY_POSTER_PROFILE_FACE_DETECTOR = detector if not detector.empty() else False
+
+            min_face_side = max(24, int(min(width, height) * 0.07))
+            faces = []
+            if _EMBY_POSTER_FACE_DETECTOR:
+                faces = list(_EMBY_POSTER_FACE_DETECTOR.detectMultiScale(
+                    gray,
+                    scaleFactor=1.1,
+                    minNeighbors=4,
+                    minSize=(min_face_side, min_face_side),
+                ))
+            if not faces and _EMBY_POSTER_PROFILE_FACE_DETECTOR:
+                faces = list(_EMBY_POSTER_PROFILE_FACE_DETECTOR.detectMultiScale(
+                    gray,
+                    scaleFactor=1.12,
+                    minNeighbors=4,
+                    minSize=(min_face_side, min_face_side),
+                ))
+                if not faces:
+                    flipped_faces = list(_EMBY_POSTER_PROFILE_FACE_DETECTOR.detectMultiScale(
+                        cv2.flip(gray, 1),
+                        scaleFactor=1.12,
+                        minNeighbors=4,
+                        minSize=(min_face_side, min_face_side),
+                    ))
+                    faces = [
+                        (width - int(x) - int(w), int(y), int(w), int(h))
+                        for x, y, w, h in flipped_faces
+                    ]
+
+            people = []
+            if not faces:
+                if _EMBY_POSTER_PERSON_DETECTOR is None:
+                    hog = cv2.HOGDescriptor()
+                    hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+                    _EMBY_POSTER_PERSON_DETECTOR = hog
+                people, _ = _EMBY_POSTER_PERSON_DETECTOR.detectMultiScale(
+                    image,
+                    winStride=(8, 8),
+                    padding=(8, 8),
+                    scale=1.05,
+                )
+                people = list(people)
+
+        frame_area = max(1.0, float(width * height))
+        face_count = len(faces)
+        person_count = len(people)
+        score = quality_score
+        if face_count:
+            largest_face = max(faces, key=lambda rect: int(rect[2]) * int(rect[3]))
+            face_area_ratio = (float(largest_face[2]) * float(largest_face[3])) / frame_area
+            face_center_x = float(largest_face[0]) + (float(largest_face[2]) / 2.0)
+            face_center_y = float(largest_face[1]) + (float(largest_face[3]) / 2.0)
+            center_distance = (
+                abs(face_center_x - (width / 2.0)) / max(1.0, width / 2.0)
+                + abs(face_center_y - (height / 2.0)) / max(1.0, height / 2.0)
+            ) / 2.0
+            center_bonus = max(0.0, 1.0 - center_distance) * 180.0
+            score += 10000.0 + (face_count * 500.0) + min(face_area_ratio, 0.5) * 5000.0 + center_bonus
+            selection_label = f"检测到 {face_count} 张人脸"
+        elif person_count:
+            largest_person = max(people, key=lambda rect: int(rect[2]) * int(rect[3]))
+            person_area_ratio = (float(largest_person[2]) * float(largest_person[3])) / frame_area
+            score += 5000.0 + (person_count * 280.0) + min(person_area_ratio, 0.8) * 1800.0
+            selection_label = f"检测到 {person_count} 个人物"
+        else:
+            selection_label = "未检测到明显人物，已选择画质较优画面"
+        result.update({
+            "score": round(float(score), 3),
+            "face_count": face_count,
+            "person_count": person_count,
+            "quality_score": round(float(quality_score), 3),
+            "selection_label": selection_label,
+        })
+        return result
+    except Exception:
+        try:
+            from PIL import Image, ImageStat
+            with Image.open(file_path) as image:
+                gray = image.convert("L").resize((160, 160))
+                stats = ImageStat.Stat(gray)
+                contrast = float(stats.stddev[0] if stats.stddev else 0.0)
+                brightness = float(stats.mean[0] if stats.mean else 0.0)
+                entropy = float(gray.entropy())
+            quality_score = (
+                min(contrast / 64.0, 1.0) * 40.0
+                + max(0.0, 1.0 - (abs(brightness - 128.0) / 128.0)) * 25.0
+                + min(entropy / 8.0, 1.0) * 35.0
+            )
+            result.update({
+                "score": round(quality_score, 3),
+                "quality_score": round(quality_score, 3),
+                "selection_label": "人物检测不可用，已选择画质较优画面",
+            })
+        except Exception:
+            pass
+        return result
+
+
+def _format_emby_poster_position(seconds_value: float) -> str:
+    try:
+        total_seconds = max(0, int(round(float(seconds_value or 0))))
+    except Exception:
+        total_seconds = 0
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours:d}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:d}:{seconds:02d}"
+
+
+def _emby_find_ffmpeg_executable() -> str:
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    try:
+        import imageio_ffmpeg
+        return str(imageio_ffmpeg.get_ffmpeg_exe() or "").strip()
+    except Exception:
+        return ""
+
+
+def _emby_validate_poster_image(
+    path: str,
+    *,
+    width: int = EMBY_POSTER_WIDTH,
+    height: int = EMBY_POSTER_HEIGHT,
+) -> bool:
+    file_path = str(path or "")
+    expected_width = int(width)
+    expected_height = int(height)
+    try:
+        if not file_path or os.path.getsize(file_path) < 1024:
+            return False
+        from PIL import Image
+        with Image.open(file_path) as image:
+            actual_width, actual_height = image.size
+            image.verify()
+        return actual_width == expected_width and actual_height == expected_height
+    except Exception:
+        return False
+
+
+def _emby_sanitize_ffmpeg_error(error_text: str, *, api_key: str = "") -> str:
+    text = str(error_text or "").strip()
+    token = str(api_key or "").strip()
+    if token:
+        text = text.replace(token, "***")
+    text = re.sub(r"([?&](?:api_key|X-Emby-Token)=)[^&\s]+", r"\1***", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[-500:] if text else "FFmpeg 未生成有效图片"
+
+
+def _emby_extract_poster_frame(
+    ffmpeg_path: str,
+    media_input: str,
+    output_path: str,
+    position_seconds: float,
+    *,
+    api_key: str = "",
+    timeout: int = 90,
+    width: int = EMBY_POSTER_WIDTH,
+    height: int = EMBY_POSTER_HEIGHT,
+) -> Tuple[bool, str]:
+    output_width = max(320, min(int(width or EMBY_POSTER_WIDTH), 3840))
+    output_height = max(180, min(int(height or EMBY_POSTER_HEIGHT), 3840))
+    video_filter = (
+        f"scale={output_width}:{output_height}:"
+        "force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={output_width}:{output_height}:"
+        "(in_w-out_w)/2:(in_h-out_h)/2,setsar=1"
+    )
+    command = [
+        ffmpeg_path,
+        "-y",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-ss", f"{max(0.0, float(position_seconds or 0)):.3f}",
+        "-i", media_input,
+        "-map", "0:V:0",
+        "-frames:v", "1",
+        "-vf", video_filter,
+        "-q:v", "2",
+        output_path,
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=max(15, int(timeout or 90)),
+        )
+    except subprocess.TimeoutExpired:
+        return False, "FFmpeg 截帧超时"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    if completed.returncode == 0 and _emby_validate_poster_image(
+        output_path,
+        width=output_width,
+        height=output_height,
+    ):
+        return True, ""
+    error_text = completed.stderr or completed.stdout or ""
+    return False, _emby_sanitize_ffmpeg_error(error_text, api_key=api_key)
+
+
+def _emby_poster_preview_paths(token: str) -> Tuple[str, str]:
+    preview_token = str(token or "").strip().lower()
+    if not re.fullmatch(r"[a-f0-9]{32}", preview_token):
+        return "", ""
+    return (
+        os.path.join(EMBY_POSTER_PREVIEW_DIR, f"{preview_token}.jpg"),
+        os.path.join(EMBY_POSTER_PREVIEW_DIR, f"{preview_token}.json"),
+    )
+
+
+def _prune_emby_poster_previews(now: Optional[float] = None) -> None:
+    current = float(now or time.time())
+    try:
+        os.makedirs(EMBY_POSTER_PREVIEW_DIR, exist_ok=True)
+        filenames = os.listdir(EMBY_POSTER_PREVIEW_DIR)
+    except Exception:
+        return
+    for filename in filenames:
+        path = os.path.join(EMBY_POSTER_PREVIEW_DIR, filename)
+        try:
+            age = current - os.path.getmtime(path)
+        except Exception:
+            age = EMBY_POSTER_PREVIEW_TTL_SECONDS + 1
+        if age <= EMBY_POSTER_PREVIEW_TTL_SECONDS:
+            continue
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+
+
+def _emby_poster_server_signature(base_url: str, api_key: str) -> str:
+    raw = f"{str(base_url or '').strip().rstrip('/')}|{_emby_cache_token_sig(api_key)}"
+    return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
+def _store_emby_poster_preview(token: str, metadata: dict) -> Tuple[bool, str]:
+    image_path, metadata_path = _emby_poster_preview_paths(token)
+    if not image_path or not metadata_path or not os.path.isfile(image_path):
+        return False, "海报预览文件不存在"
+    payload = dict(metadata or {})
+    payload["token"] = token
+    payload["created_at"] = float(payload.get("created_at") or time.time())
+    try:
+        with _EMBY_POSTER_PREVIEW_LOCK:
+            _prune_emby_poster_previews()
+            os.makedirs(EMBY_POSTER_PREVIEW_DIR, exist_ok=True)
+            temp_path = metadata_path + ".tmp"
+            with open(temp_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+            os.replace(temp_path, metadata_path)
+        return True, ""
+    except Exception as exc:
+        return False, f"保存预览信息失败：{type(exc).__name__}: {exc}"
+
+
+def _load_emby_poster_preview(token: str) -> Tuple[dict, str, str]:
+    image_path, metadata_path = _emby_poster_preview_paths(token)
+    if not image_path or not metadata_path:
+        return {}, "", "无效的海报预览令牌"
+    try:
+        with _EMBY_POSTER_PREVIEW_LOCK:
+            _prune_emby_poster_previews()
+            if not os.path.isfile(image_path) or not os.path.isfile(metadata_path):
+                return {}, "", "海报预览已过期，请重新截取"
+            with open(metadata_path, "r", encoding="utf-8") as handle:
+                metadata = json.load(handle)
+        if not isinstance(metadata, dict):
+            return {}, "", "海报预览信息无效"
+        created_at = float(metadata.get("created_at") or 0)
+        if created_at <= 0 or (time.time() - created_at) > EMBY_POSTER_PREVIEW_TTL_SECONDS:
+            return {}, "", "海报预览已过期，请重新截取"
+        return metadata, image_path, ""
+    except Exception as exc:
+        return {}, "", f"读取海报预览失败：{type(exc).__name__}: {exc}"
+
+
+def _update_emby_poster_preview_metadata(token: str, updates: dict) -> Tuple[dict, str]:
+    metadata, _, err = _load_emby_poster_preview(token)
+    if err:
+        return {}, err
+    metadata.update(dict(updates or {}))
+    stored, store_err = _store_emby_poster_preview(token, metadata)
+    if not stored:
+        return {}, store_err
+    return metadata, ""
+
+
+def _delete_emby_poster_preview(token: str) -> None:
+    image_path, metadata_path = _emby_poster_preview_paths(token)
+    with _EMBY_POSTER_PREVIEW_LOCK:
+        for path in (image_path, metadata_path):
+            if not path:
+                continue
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except Exception:
+                pass
+
+
+def _create_emby_poster_preview(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    target_item: dict,
+    *,
+    image_mode: str = "portrait",
+) -> Tuple[dict, str]:
+    target_id = _normalize_emby_poster_item_id((target_item or {}).get("Id"))
+    target_type = str((target_item or {}).get("Type") or "").strip()
+    image_spec = _emby_poster_image_spec(image_mode)
+    if not target_id or target_type not in ("Movie", "Series", "Folder"):
+        return {}, "仅支持电影、剧集或混合媒体库文件夹生成海报"
+    if target_type != "Folder" and _emby_item_has_image_type(target_item, image_spec["image_type"]):
+        return {}, f"该媒体已经有{image_spec['label']}，为避免误覆盖已停止操作"
+
+    source_item = target_item
+    if target_type == "Series":
+        source_item, source_err = _emby_select_series_poster_source(
+            base_url,
+            api_key,
+            user_id,
+            target_id,
+        )
+        if not source_item:
+            return {}, source_err or "该剧集没有可用于截帧的分集"
+    elif target_type == "Folder":
+        source_item, source_err = _emby_select_folder_poster_source(
+            base_url,
+            api_key,
+            user_id,
+            target_id,
+        )
+        if not source_item:
+            return {}, source_err or "该文件夹内没有可用于截帧的视频"
+
+    ffmpeg_path = _emby_find_ffmpeg_executable()
+    if not ffmpeg_path:
+        return {}, "未找到 FFmpeg，请先在运行环境中安装 FFmpeg"
+    media_inputs = _emby_poster_media_inputs(base_url, api_key, source_item)
+    if not media_inputs:
+        return {}, "无法访问媒体文件，也无法建立 Emby 视频流"
+
+    duration_seconds = _emby_poster_runtime_seconds(source_item)
+    candidate_positions = _emby_poster_candidate_positions(duration_seconds)
+    fallback_position = 5.0
+    if duration_seconds > 0:
+        fallback_position = max(1.0, min(duration_seconds * 0.05, duration_seconds - 1.0))
+    if not candidate_positions:
+        candidate_positions = [_emby_random_poster_position(duration_seconds)]
+
+    token = uuid.uuid4().hex
+    os.makedirs(EMBY_POSTER_PREVIEW_DIR, exist_ok=True)
+    image_path, _ = _emby_poster_preview_paths(token)
+    build_path = os.path.join(EMBY_POSTER_PREVIEW_DIR, f"{token}.building.jpg")
+    analysis_width = 640 if image_spec["mode"] == "landscape" else 400
+    analysis_height = 360 if image_spec["mode"] == "landscape" else 600
+    analysis_paths = []
+    last_err = ""
+    used_position = candidate_positions[0]
+    selection_info = {
+        "score": 0.0,
+        "face_count": 0,
+        "person_count": 0,
+        "quality_score": 0.0,
+        "selection_label": "已选择可读取的随机画面",
+        "candidate_count": 0,
+    }
+    generated = False
+    for input_index, media_input in enumerate(media_inputs[:4]):
+        candidate_records = []
+        for candidate_index, position in enumerate(candidate_positions):
+            analysis_path = os.path.join(
+                EMBY_POSTER_PREVIEW_DIR,
+                f"{token}.candidate-{input_index}-{candidate_index}.jpg",
+            )
+            analysis_paths.append(analysis_path)
+            try:
+                if os.path.exists(analysis_path):
+                    os.remove(analysis_path)
+            except Exception:
+                pass
+            ok, err = _emby_extract_poster_frame(
+                ffmpeg_path,
+                media_input,
+                analysis_path,
+                position,
+                api_key=api_key,
+                width=analysis_width,
+                height=analysis_height,
+            )
+            if ok:
+                analysis = _emby_score_poster_candidate(analysis_path)
+                candidate_records.append({
+                    **analysis,
+                    "position": float(position),
+                })
+            else:
+                last_err = err or last_err
+            try:
+                if os.path.exists(analysis_path):
+                    os.remove(analysis_path)
+            except Exception:
+                pass
+
+        ranked_records = sorted(
+            candidate_records,
+            key=lambda record: float(record.get("score") or 0.0),
+            reverse=True,
+        )
+        final_attempts = list(ranked_records)
+        if not final_attempts:
+            final_attempts = [{
+                "position": fallback_position,
+                "selection_label": "使用靠近片头的备用画面",
+            }]
+        if all(abs(float(record.get("position") or 0.0) - fallback_position) >= 1.0 for record in final_attempts):
+            final_attempts.append({
+                "position": fallback_position,
+                "selection_label": "使用靠近片头的备用画面",
+            })
+
+        for record in final_attempts:
+            position = float(record.get("position") or 0.0)
+            try:
+                if os.path.exists(build_path):
+                    os.remove(build_path)
+            except Exception:
+                pass
+            ok, err = _emby_extract_poster_frame(
+                ffmpeg_path,
+                media_input,
+                build_path,
+                position,
+                api_key=api_key,
+                width=image_spec["width"],
+                height=image_spec["height"],
+            )
+            if ok:
+                os.replace(build_path, image_path)
+                used_position = position
+                selection_info = {
+                    "score": round(float(record.get("score") or 0.0), 3),
+                    "face_count": int(record.get("face_count") or 0),
+                    "person_count": int(record.get("person_count") or 0),
+                    "quality_score": round(float(record.get("quality_score") or 0.0), 3),
+                    "selection_label": str(
+                        record.get("selection_label")
+                        or "已选择可读取的随机画面"
+                    ).strip(),
+                    "candidate_count": len(candidate_records),
+                }
+                generated = True
+                break
+            last_err = err or last_err
+        if generated:
+            break
+    try:
+        if os.path.exists(build_path):
+            os.remove(build_path)
+    except Exception:
+        pass
+    for analysis_path in analysis_paths:
+        try:
+            if os.path.exists(analysis_path):
+                os.remove(analysis_path)
+        except Exception:
+            pass
+    if not generated:
+        return {}, f"视频截帧失败：{last_err or 'FFmpeg 无法读取媒体'}"
+
+    source_id = _normalize_emby_poster_item_id(source_item.get("Id"))
+    source_title = _emby_media_version_title(source_item)
+    metadata = {
+        "item_id": target_id,
+        "item_name": str(target_item.get("Name") or target_id).strip(),
+        "item_type": target_type,
+        "image_mode": image_spec["mode"],
+        "image_type": image_spec["image_type"],
+        "sidecar_filename": image_spec["filename"],
+        "width": image_spec["width"],
+        "height": image_spec["height"],
+        "source_item_id": source_id,
+        "source_title": source_title,
+        "position_seconds": round(float(used_position), 3),
+        "position_label": _format_emby_poster_position(used_position),
+        "selection_label": selection_info.get("selection_label") or "",
+        "face_count": int(selection_info.get("face_count") or 0),
+        "person_count": int(selection_info.get("person_count") or 0),
+        "candidate_count": int(selection_info.get("candidate_count") or 0),
+        "selection_score": round(float(selection_info.get("score") or 0.0), 3),
+        "server_signature": _emby_poster_server_signature(base_url, api_key),
+        "created_at": time.time(),
+    }
+    stored, store_err = _store_emby_poster_preview(token, metadata)
+    if not stored:
+        try:
+            os.remove(image_path)
+        except Exception:
+            pass
+        return {}, store_err
+    metadata["token"] = token
+    return metadata, ""
+
+
+def _emby_upload_primary_image(
+    base_url: str,
+    api_key: str,
+    item_id: str,
+    image_bytes: bytes,
+    *,
+    timeout: int = 45,
+    image_type: str = "Primary",
+) -> Tuple[bool, str]:
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    iid = _normalize_emby_poster_item_id(item_id)
+    if not base or not token or not iid:
+        return False, "Emby 地址、API Key 或媒体 ID 为空"
+    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
+        return False, "封面图片为空"
+    normalized_image_type = "Thumb" if str(image_type or "").strip().lower() == "thumb" else "Primary"
+    normalized_path = f"/Items/{quote(iid, safe='')}/Images/{normalized_image_type}"
+    candidate_paths = [normalized_path, "/emby" + normalized_path]
+    encoded_image = base64.b64encode(bytes(image_bytes))
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "image/jpeg",
+        "X-Emby-Token": token,
+        "User-Agent": "tg-file-monitor/emby-poster",
+    }
+    params = {"api_key": token}
+    last_err = ""
+    for index, path in enumerate(candidate_paths):
+        try:
+            response = _requests_post(
+                f"{base}{path}",
+                params=params,
+                headers=headers,
+                data=encoded_image,
+                timeout=max(10, int(timeout or 45)),
+                proxy_scope="service",
+            )
+        except Exception as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+            continue
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status in (200, 201, 202, 204):
+            return True, ""
+        if status == 404 and index == 0:
+            last_err = "HTTP 404"
+            continue
+        body = re.sub(r"\s+", " ", str(getattr(response, "text", "") or "")).strip()[:240]
+        last_err = f"HTTP {status}: {body}" if body else f"HTTP {status}"
+    return False, last_err or "Emby 封面写入失败"
+
+
+def _emby_verify_primary_image_download(
+    base_url: str,
+    api_key: str,
+    item: dict,
+    *,
+    timeout: int = 30,
+    image_type: str = "Primary",
+    max_width: int = EMBY_POSTER_WIDTH,
+) -> Tuple[bool, str]:
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    item_id = _normalize_emby_poster_item_id((item or {}).get("Id"))
+    if not base or not token or not item_id:
+        return False, "缺少 Emby 地址、API Key 或媒体 ID"
+    normalized_image_type = "Thumb" if str(image_type or "").strip().lower() == "thumb" else "Primary"
+    image_tags = (item or {}).get("ImageTags")
+    image_tag = ""
+    if isinstance(image_tags, dict):
+        for key, value in image_tags.items():
+            if str(key or "").strip().lower() == normalized_image_type.lower():
+                image_tag = str(value or "").strip()
+                break
+    if not image_tag:
+        image_tag = str((item or {}).get(f"{normalized_image_type}ImageTag") or "").strip()
+    if not image_tag:
+        return False, f"Emby 条目没有返回 {normalized_image_type} 图片标签"
+
+    headers = {
+        "Accept": "image/jpeg,image/*;q=0.9,*/*;q=0.5",
+        "X-Emby-Token": token,
+        "User-Agent": "tg-file-monitor/emby-poster-verify",
+    }
+    params = {
+        "api_key": token,
+        "tag": image_tag,
+        "maxWidth": str(max(320, int(max_width or EMBY_POSTER_WIDTH))),
+        "quality": "95",
+    }
+    normalized_path = f"/Items/{quote(item_id, safe='')}/Images/{normalized_image_type}"
+    candidate_paths = [normalized_path]
+    base_path = str(urlsplit(base).path or "").rstrip("/").lower()
+    if not base_path.endswith("/emby"):
+        candidate_paths.append("/emby" + normalized_path)
+    last_err = ""
+    for index, path in enumerate(candidate_paths):
+        try:
+            response = _requests_get(
+                f"{base}{path}",
+                params=params,
+                headers=headers,
+                timeout=max(10, int(timeout or 30)),
+                proxy_scope="service",
+            )
+        except Exception as exc:
+            last_err = f"{type(exc).__name__}: {exc}"
+            continue
+        status = int(getattr(response, "status_code", 0) or 0)
+        if status == 404 and index == 0 and len(candidate_paths) > 1:
+            last_err = "HTTP 404"
+            continue
+        if status >= 400:
+            last_err = f"HTTP {status}"
+            continue
+        image_content = bytes(getattr(response, "content", b"") or b"")
+        if len(image_content) < 1024:
+            last_err = f"Emby 图片响应过小（{len(image_content)} bytes）"
+            continue
+        try:
+            from PIL import Image
+            with Image.open(io.BytesIO(image_content)) as image:
+                width, height = image.size
+                image.verify()
+            if width <= 0 or height <= 0:
+                last_err = "Emby 返回的图片尺寸无效"
+                continue
+        except Exception as exc:
+            last_err = f"Emby 返回的封面不是有效图片：{type(exc).__name__}: {exc}"
+            continue
+        return True, ""
+    return False, last_err or f"无法从 Emby 下载刚写入的 {normalized_image_type} 封面"
+
+
+def _emby_fetch_primary_image_info(
+    base_url: str,
+    api_key: str,
+    item_id: str,
+    *,
+    image_type: str = "Primary",
+) -> Tuple[dict, str]:
+    iid = _normalize_emby_poster_item_id(item_id)
+    if not iid:
+        return {}, "媒体 ID 无效"
+    ok, payload, err = _emby_request_json(
+        base_url,
+        api_key,
+        f"/Items/{quote(iid, safe='')}/Images",
+        timeout=20,
+    )
+    if not ok or not isinstance(payload, list):
+        return {}, err or "Emby 图片信息查询失败"
+    normalized_image_type = "Thumb" if str(image_type or "").strip().lower() == "thumb" else "Primary"
+    for image_info in payload:
+        if not isinstance(image_info, dict):
+            continue
+        found_image_type = str(
+            image_info.get("ImageType")
+            or image_info.get("Type")
+            or ""
+        ).strip()
+        if found_image_type.lower() == normalized_image_type.lower():
+            return image_info, ""
+    return {}, f"Emby 图片列表中没有 {normalized_image_type} 封面"
+
+
+def _emby_primary_image_is_media_sidecar(
+    target_item: dict,
+    image_info: dict,
+    *,
+    image_mode: str = "portrait",
+) -> bool:
+    media_path = _emby_poster_storage_path(target_item)
+    image_path = str((image_info or {}).get("Path") or "").strip()
+    if not media_path or not image_path:
+        return False
+    if urlsplit(media_path).scheme or urlsplit(image_path).scheme:
+        return False
+    image_spec = _emby_poster_image_spec(image_mode)
+    item_type = str((target_item or {}).get("Type") or "").strip()
+    image_filename = os.path.basename(image_path).strip().lower()
+    expected_filenames = {
+        str(filename or "").strip().lower()
+        for filename in image_spec["alternate_filenames"]
+    }
+    if (item_type == "Folder" or image_spec["mode"] == "landscape") and image_filename not in expected_filenames:
+        return False
+    media_directory = media_path if item_type in ("Series", "Folder") else os.path.dirname(media_path)
+    image_directory = os.path.dirname(image_path)
+    if not media_directory or not image_directory:
+        return False
+    normalized_media_dir = os.path.normcase(os.path.normpath(media_directory.replace("\\", "/")))
+    normalized_image_dir = os.path.normcase(os.path.normpath(image_directory.replace("\\", "/")))
+    return normalized_media_dir == normalized_image_dir
+
+
 def _emby_scan_option_int(raw, *, default: int, max_value: int, allow_zero: bool = True) -> int:
     value = raw
     if isinstance(value, str):
@@ -25462,6 +27196,9 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
         request.form.get("drama_emby_duplicate_source_rules") or "",
         use_defaults=False,
     )
+    emby_gap_fill["poster_path_mappings"] = _normalize_emby_poster_path_mappings(
+        request.form.get("drama_emby_poster_path_mappings") or ""
+    )
     for form_key, cfg_key, max_value in (
         ("drama_emby_duplicate_scan_max_items", "duplicate_scan_max_items", 300000),
         ("drama_emby_duplicate_scan_max_scan_seconds", "duplicate_scan_max_scan_seconds", 3600),
@@ -26088,7 +27825,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     selected_duplicate_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
     duplicate_year_filter = _emby_duplicate_year_filter_from_request_args()
     organize_filter = _emby_organize_filter_from_request_args()
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
     if (not scan_duplicates) and active_tab in ("duplicates", "organize"):
         with _EMBY_DUPLICATE_SCAN_LOCK:
             latest_duplicate_scan_state = _load_emby_duplicate_scan_state()
@@ -26112,8 +27849,8 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
             if isinstance(latest_organize_filter, dict):
                 organize_filter = _normalize_emby_organize_filter(latest_organize_filter)
     role_tab_fast_mode = active_tab == "role_localization" and not bool(scan_duplicates)
-    needs_user = active_tab in ("dashboard", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
-    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
+    needs_user = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
+    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
     needs_dashboard = active_tab == "dashboard"
     needs_playback = active_tab in ("dashboard", "playback")
     needs_reporting = active_tab == "playback"
@@ -26265,6 +28002,8 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "scan_duplicates": scan_duplicates,
         "delete_auth_configured": bool(emby_cfg.get("delete_access_token")),
         "delete_user_name": emby_cfg.get("delete_user_name") or emby_cfg.get("delete_user_id") or "",
+        "poster_path_mappings": emby_cfg.get("poster_path_mappings") or [],
+        "poster_path_mappings_text": _emby_poster_path_mappings_text(emby_cfg.get("poster_path_mappings")),
         "duplicate_source_rules": emby_cfg.get("duplicate_source_rules") or [],
         "duplicate_source_rules_text": _emby_duplicate_source_rules_text(emby_cfg.get("duplicate_source_rules")),
     }
@@ -32123,7 +33862,7 @@ def emby_manage():
     config = load_config()
     scan_duplicates = request.args.get("scan") == "duplicates"
     active_tab = request.args.get("tab") or "dashboard"
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
 
     if request.method == "POST":
         action = (request.form.get("action") or "").strip()
@@ -32389,6 +34128,411 @@ def emby_scan_status():
         "group_count": len(state.get("groups") or []) if isinstance(state.get("groups"), list) else 0,
         "updated_at": state.get("updated_at") or 0,
         "redirect_url": f"{url_for('emby_manage')}?{urlencode(query)}",
+    })
+
+
+def _resolve_emby_poster_api_runtime(config: dict) -> Tuple[dict, str]:
+    drama_cfg = (config or {}).get("drama_calendar") or {}
+    emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    if not base_url or not api_key:
+        return {}, "请先在 Emby 配置中填写地址和 API Key"
+    user_id, user_err = _emby_resolve_user_id(
+        base_url,
+        api_key,
+        emby_cfg.get("user_id") or "",
+        timeout=12,
+    )
+    if not user_id:
+        return {}, user_err or "无法解析 Emby 用户"
+    return {
+        "base_url": base_url,
+        "api_key": api_key,
+        "user_id": user_id,
+        "emby_cfg": emby_cfg,
+    }, ""
+
+
+@app.route('/api/emby/poster/items', methods=['GET'])
+@login_required
+def api_emby_poster_items():
+    runtime, runtime_err = _resolve_emby_poster_api_runtime(load_config())
+    if runtime_err:
+        return jsonify({"success": False, "message": runtime_err}), 400
+
+    raw_library_id = str(request.args.get("library_id") or "").strip()
+    if raw_library_id and not _normalize_emby_poster_item_id(raw_library_id):
+        return jsonify({"success": False, "message": "媒体库 ID 无效"}), 400
+    try:
+        start_index = max(0, int(request.args.get("start_index") or 0))
+    except Exception:
+        start_index = 0
+    try:
+        result_limit = max(1, min(int(request.args.get("limit") or 60), 100))
+    except Exception:
+        result_limit = 60
+
+    result, err = _emby_fetch_poster_candidates(
+        runtime["base_url"],
+        runtime["api_key"],
+        runtime["user_id"],
+        library_id=raw_library_id,
+        search_term=request.args.get("q") or "",
+        item_type=request.args.get("item_type") or "all",
+        start_index=start_index,
+        result_limit=result_limit,
+        emby_cfg=runtime.get("emby_cfg") or {},
+        image_mode=request.args.get("image_mode") or "portrait",
+    )
+    if err:
+        _append_emby_manage_log([
+            _emby_manage_log_line("WARN", "poster_list", "缺海报媒体查询失败", err=err)
+        ])
+        return jsonify({"success": False, "message": err}), 502
+    return jsonify({"success": True, **result})
+
+
+@app.route('/api/emby/poster/preview', methods=['POST'])
+@login_required
+def api_emby_poster_preview():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "message": "无效的 JSON 请求"}), 400
+    item_id = _normalize_emby_poster_item_id(body.get("item_id"))
+    if not item_id:
+        return jsonify({"success": False, "message": "媒体 ID 无效"}), 400
+    image_mode = _normalize_emby_poster_image_mode(body.get("image_mode"))
+    if image_mode == "both":
+        return jsonify({
+            "success": False,
+            "message": "单次预览请求必须指定竖屏或横屏类型",
+        }), 400
+    image_spec = _emby_poster_image_spec(image_mode)
+
+    runtime, runtime_err = _resolve_emby_poster_api_runtime(load_config())
+    if runtime_err:
+        return jsonify({"success": False, "message": runtime_err}), 400
+    target_item, detail_err = _emby_fetch_poster_item_detail(
+        runtime["base_url"],
+        runtime["api_key"],
+        runtime["user_id"],
+        item_id,
+    )
+    if not target_item:
+        return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 502
+    target_type = str(target_item.get("Type") or "").strip()
+    if target_type == "Folder" and _emby_folder_has_image_file(
+        target_item,
+        runtime.get("emby_cfg") or {},
+        image_mode,
+    ):
+        return jsonify({
+            "success": False,
+            "message": f"该文件夹中已经存在 {image_spec['filename']}，列表可能已过期，请重新查询。",
+        }), 409
+    if target_type != "Folder" and _emby_item_has_image_type(target_item, image_spec["image_type"]):
+        return jsonify({
+            "success": False,
+            "message": f"该媒体已经有{image_spec['label']}，列表可能已过期，请重新查询。",
+        }), 409
+
+    preview, preview_err = _create_emby_poster_preview(
+        runtime["base_url"],
+        runtime["api_key"],
+        runtime["user_id"],
+        target_item,
+        image_mode=image_mode,
+    )
+    if not preview:
+        _append_emby_manage_log([
+            _emby_manage_log_line(
+                "WARN",
+                "poster_preview",
+                "随机海报截取失败",
+                item_id=item_id,
+                title=target_item.get("Name") or item_id,
+                err=preview_err,
+            )
+        ])
+        return jsonify({"success": False, "message": preview_err or "随机海报截取失败"}), 422
+
+    preview_url = url_for("emby_poster_preview_image", token=preview["token"])
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO",
+            "poster_preview",
+            "随机海报预览已生成",
+            item_id=item_id,
+            title=preview.get("item_name") or item_id,
+            source=preview.get("source_title") or preview.get("source_item_id") or "-",
+            position=preview.get("position_label") or "-",
+            selection=preview.get("selection_label") or "-",
+        )
+    ])
+    return jsonify({
+        "success": True,
+        "token": preview["token"],
+        "preview_url": f"{preview_url}?v={int(time.time())}",
+        "position_seconds": preview.get("position_seconds") or 0,
+        "position_label": preview.get("position_label") or "",
+        "selection_label": preview.get("selection_label") or "",
+        "face_count": int(preview.get("face_count") or 0),
+        "person_count": int(preview.get("person_count") or 0),
+        "candidate_count": int(preview.get("candidate_count") or 0),
+        "source_item_id": preview.get("source_item_id") or "",
+        "source_title": preview.get("source_title") or "",
+        "image_mode": preview.get("image_mode") or image_mode,
+        "image_type": preview.get("image_type") or image_spec["image_type"],
+        "sidecar_filename": preview.get("sidecar_filename") or image_spec["filename"],
+        "width": int(preview.get("width") or image_spec["width"]),
+        "height": int(preview.get("height") or image_spec["height"]),
+    })
+
+
+@app.route('/api/emby/poster/preview/<token>.jpg', methods=['GET'])
+@login_required
+def emby_poster_preview_image(token: str):
+    _, image_path, err = _load_emby_poster_preview(token)
+    if err or not image_path:
+        return jsonify({"success": False, "message": err or "海报预览不存在"}), 404
+    response = send_file(image_path, mimetype="image/jpeg", conditional=True, max_age=0)
+    response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    return response
+
+
+@app.route('/api/emby/poster/apply', methods=['POST'])
+@login_required
+def api_emby_poster_apply():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "message": "无效的 JSON 请求"}), 400
+    token = str(body.get("token") or "").strip().lower()
+    metadata, image_path, preview_err = _load_emby_poster_preview(token)
+    if preview_err:
+        return jsonify({"success": False, "message": preview_err}), 404
+
+    runtime, runtime_err = _resolve_emby_poster_api_runtime(load_config())
+    if runtime_err:
+        return jsonify({"success": False, "message": runtime_err}), 400
+    if metadata.get("server_signature") != _emby_poster_server_signature(
+        runtime["base_url"],
+        runtime["api_key"],
+    ):
+        return jsonify({
+            "success": False,
+            "message": "Emby 连接配置已变化，请重新生成海报预览。",
+        }), 409
+
+    item_id = _normalize_emby_poster_item_id(metadata.get("item_id"))
+    requested_item_id = _normalize_emby_poster_item_id(body.get("item_id"))
+    if not item_id or (requested_item_id and requested_item_id != item_id):
+        return jsonify({"success": False, "message": "海报预览与目标媒体不匹配"}), 400
+    target_item, detail_err = _emby_fetch_poster_item_detail(
+        runtime["base_url"],
+        runtime["api_key"],
+        runtime["user_id"],
+        item_id,
+    )
+    if not target_item:
+        return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 502
+    preview_already_uploaded = bool(metadata.get("emby_applied_at"))
+    image_mode = _normalize_emby_poster_image_mode(metadata.get("image_mode"))
+    image_spec = _emby_poster_image_spec(image_mode)
+    target_type = str(target_item.get("Type") or "").strip()
+    if target_type == "Folder" and not preview_already_uploaded and _emby_folder_has_image_file(
+        target_item,
+        runtime.get("emby_cfg") or {},
+        image_mode,
+    ):
+        return jsonify({
+            "success": False,
+            "message": f"该文件夹中已经存在 {image_spec['filename']}，为避免覆盖已停止写入。",
+        }), 409
+    target_has_image = _emby_item_has_image_type(target_item, image_spec["image_type"])
+    replace_folder_image = target_type == "Folder" and not preview_already_uploaded
+    primary_image_info = {}
+    if target_has_image and not preview_already_uploaded and not replace_folder_image:
+        return jsonify({
+            "success": False,
+            "message": f"该媒体已经有{image_spec['label']}，为避免覆盖现有图片已停止写入。",
+        }), 409
+
+    try:
+        with open(image_path, "rb") as handle:
+            image_bytes = handle.read(12 * 1024 * 1024 + 1)
+    except Exception as exc:
+        return jsonify({
+            "success": False,
+            "message": f"读取海报预览失败：{type(exc).__name__}: {exc}",
+        }), 500
+    if not image_bytes or len(image_bytes) > 12 * 1024 * 1024:
+        return jsonify({"success": False, "message": "海报预览为空或超过 12MB"}), 400
+
+    if not target_has_image or replace_folder_image:
+        uploaded, upload_err = _emby_upload_primary_image(
+            runtime["base_url"],
+            runtime["api_key"],
+            item_id,
+            image_bytes,
+            image_type=image_spec["image_type"],
+        )
+        if not uploaded:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN",
+                    "poster_apply",
+                    "海报写回 Emby 失败",
+                    item_id=item_id,
+                    title=metadata.get("item_name") or item_id,
+                    err=upload_err,
+                )
+            ])
+            return jsonify({
+                "success": False,
+                "message": f"写回 Emby 失败：{upload_err or '未知错误'}",
+            }), 502
+
+        verify_item, verify_err = _emby_fetch_poster_item_detail(
+            runtime["base_url"],
+            runtime["api_key"],
+            runtime["user_id"],
+            item_id,
+        )
+        verified = bool(verify_item) and _emby_item_has_image_type(
+            verify_item,
+            image_spec["image_type"],
+        )
+        if verified:
+            verified, download_err = _emby_verify_primary_image_download(
+                runtime["base_url"],
+                runtime["api_key"],
+                verify_item,
+                image_type=image_spec["image_type"],
+                max_width=image_spec["width"],
+            )
+        else:
+            download_err = ""
+        if not verified:
+            verify_message = download_err or verify_err or f"Emby 未返回新的 {image_spec['image_type']} 图片标记"
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN",
+                    "poster_apply",
+                    "Emby 海报写入后下载校验失败",
+                    item_id=item_id,
+                    title=metadata.get("item_name") or item_id,
+                    err=verify_message,
+                )
+            ])
+            return jsonify({
+                "success": False,
+                "message": f"Emby 未确认{image_spec['label']}可用：{verify_message}",
+            }), 502
+        primary_image_info, image_info_err = _emby_fetch_primary_image_info(
+            runtime["base_url"],
+            runtime["api_key"],
+            item_id,
+            image_type=image_spec["image_type"],
+        )
+        metadata, metadata_err = _update_emby_poster_preview_metadata(token, {
+            "emby_applied_at": time.time(),
+            "emby_image_tag": ((verify_item.get("ImageTags") or {}).get(image_spec["image_type"]) or ""),
+            "emby_image_path": primary_image_info.get("Path") or "",
+        })
+        if metadata_err:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN",
+                    "poster_preview",
+                    "Emby 海报已写入，但预览重试状态保存失败",
+                    item_id=item_id,
+                    err=metadata_err,
+                )
+            ])
+        if image_info_err:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN",
+                    "poster_apply",
+                    "Emby 封面已验证，但图片落盘路径查询失败",
+                    item_id=item_id,
+                    err=image_info_err,
+                )
+            ])
+    else:
+        primary_image_info, _ = _emby_fetch_primary_image_info(
+            runtime["base_url"],
+            runtime["api_key"],
+            item_id,
+            image_type=image_spec["image_type"],
+        )
+
+    target_item = _emby_enrich_poster_storage_detail(
+        runtime["base_url"],
+        runtime["api_key"],
+        target_item,
+    )
+    if _emby_primary_image_is_media_sidecar(
+        target_item,
+        primary_image_info,
+        image_mode=image_mode,
+    ):
+        sidecar = {
+            "path": str(primary_image_info.get("Path") or "").strip(),
+            "filename": os.path.basename(str(primary_image_info.get("Path") or "")),
+            "saved_by_emby": True,
+        }
+        sidecar_err = ""
+    else:
+        sidecar, sidecar_err = _save_emby_poster_sidecar(
+            target_item,
+            runtime.get("emby_cfg") or {},
+            image_bytes,
+            image_mode=image_mode,
+        )
+    if sidecar_err:
+        _append_emby_manage_log([
+            _emby_manage_log_line(
+                "WARN",
+                "poster_sidecar",
+                "Emby 海报已更新，但媒体目录海报保存失败",
+                item_id=item_id,
+                title=metadata.get("item_name") or item_id,
+                media_path=sidecar.get("media_path") or target_item.get("Path") or "-",
+                err=sidecar_err,
+            )
+        ])
+        return jsonify({
+            "success": True,
+            "partial": True,
+            "emby_updated": True,
+            "message": f"Emby {image_spec['label']}已成功写入并通过图片校验；但 {image_spec['filename']} 未落盘：{sidecar_err}",
+            "media_path": sidecar.get("media_path") or "",
+            "attempted_directories": sidecar.get("attempted_directories") or [],
+        })
+
+    _delete_emby_poster_preview(token)
+    _append_emby_manage_log([
+        _emby_manage_log_line(
+            "INFO",
+            "poster_apply",
+            "随机截帧海报已写入 Emby",
+            item_id=item_id,
+            title=metadata.get("item_name") or item_id,
+            source=metadata.get("source_title") or metadata.get("source_item_id") or "-",
+            position=metadata.get("position_label") or "-",
+            poster_path=sidecar.get("path") or "-",
+        )
+    ])
+    return jsonify({
+        "success": True,
+        "message": f"{image_spec['label']}已写入 Emby，并保存到媒体目录：{sidecar.get('filename') or image_spec['filename']}。",
+        "item_id": item_id,
+        "poster_path": sidecar.get("path") or "",
+        "image_mode": image_mode,
+        "image_type": image_spec["image_type"],
+        "sidecar_filename": sidecar.get("filename") or image_spec["filename"],
     })
 
 
