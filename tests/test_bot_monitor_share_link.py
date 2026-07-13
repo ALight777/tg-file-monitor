@@ -324,6 +324,58 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(bot_monitor._extract_guangya_target_path("gypath=电影/华语", {}), "电影/华语")
         self.assertEqual(bot_monitor._extract_guangya_target_path("", config), "影视/电视剧")
 
+    def test_guangya_flash_json_text_accepts_object_with_target_suffix(self):
+        entries = bot_monitor._extract_guangya_flash_json_from_text(
+            '{"path":"剧集/东游记/E01.mkv","size":"2477729178","gcid":"abc123"}\n'
+            'gy=target-dir'
+        )
+        self.assertEqual(entries, [{
+            "path": "剧集/东游记/E01.mkv",
+            "size": "2477729178",
+            "gcid": "abc123",
+        }])
+
+    def test_guangya_flash_json_text_rejects_unrelated_json(self):
+        self.assertIsNone(bot_monitor._extract_guangya_flash_json_from_text('{"hello":"world"}'))
+
+    def test_guangya_flash_json_text_accepts_object_sequence_without_brackets(self):
+        entries = bot_monitor._extract_guangya_flash_json_from_text(
+            '{"path":"A.mkv","size":"100","gcid":"g1"},\n'
+            '{"path":"B.mkv","size":"200","gcid":"g2"}'
+        )
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[1]["gcid"], "g2")
+
+    def test_guangya_flash_json_bot_handler_imports_entries(self):
+        class FakeEvent:
+            file = None
+
+            def __init__(self):
+                self.replies = []
+
+            async def reply(self, text):
+                self.replies.append(text)
+
+        event = FakeEvent()
+        client = unittest.mock.Mock()
+        client.import_flash_json.return_value = {
+            "success": True,
+            "imported": 1,
+            "not_found": 0,
+            "failed": 0,
+        }
+        text = '[{"path":"剧集/东游记/E01.mkv","size":"100","gcid":"abc"}] gy=dir-1'
+        with patch.object(bot_monitor, "get_guangya_client", return_value=(client, "")), \
+             patch.object(bot_monitor, "_sync_guangya_tokens_to_config"):
+            handled = asyncio.run(bot_monitor._handle_guangya_flash_json_import(event, text, {}))
+
+        self.assertTrue(handled)
+        client.import_flash_json.assert_called_once_with(
+            [{"path": "剧集/东游记/E01.mkv", "size": "100", "gcid": "abc"}],
+            target_cid="dir-1",
+        )
+        self.assertIn("成功：1", event.replies[-1])
+
     def test_guangya_resolves_folder_path_by_walking_directories(self):
         client = ClientGuangya(access_token="token")
 

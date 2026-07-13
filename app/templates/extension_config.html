@@ -1450,6 +1450,28 @@
                     <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
                 </form>
             </div>
+            <div class="extension-form-card mt-3">
+                <form action="{{ url_for('extension_config') }}" method="post" id="guangyaFlashImportForm">
+                    <input type="hidden" name="action" value="import_guangya_flash_json">
+                    <div class="row g-2">
+                        <div class="col-12">
+                            <label for="guangya_flash_json" class="form-label">秒传 JSON 导入</label>
+                            <textarea class="form-control form-control-sm font-monospace" id="guangya_flash_json" name="guangya_flash_json" rows="8"
+                                placeholder='支持单条对象或数组，例如：[{"path":"剧集/东游记.mkv","size":"2477729178","gcid":"..."}]'></textarea>
+                            <div class="form-text">按 path 自动创建目录；仅当光鸭命中 GCID 时秒传，不会下载或上传实际文件。</div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="guangya_flash_target_cid" class="form-label">导入目标目录 ID（可选）</label>
+                            <input type="text" class="form-control form-control-sm" id="guangya_flash_target_cid" name="guangya_flash_target_cid"
+                                placeholder="留空使用上方默认目标目录；均留空则从光鸭根目录创建">
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-success btn-sm w-100 mt-2" id="guangyaFlashImportButton" onclick="return confirm('确认开始光鸭 GCID 秒传导入吗？');">
+                        导入秒传 JSON
+                    </button>
+                    <div class="alert alert-secondary py-2 px-3 mt-2 mb-0 small" id="guangyaFlashImportStatus" style="display:none;"></div>
+                </form>
+            </div>
         </div>
     </section>
 
@@ -1663,6 +1685,55 @@
 {% block scripts %}
 <script>
     document.addEventListener('DOMContentLoaded', () => {
+        const guangyaFlashImportForm = document.getElementById('guangyaFlashImportForm');
+        const guangyaFlashImportButton = document.getElementById('guangyaFlashImportButton');
+        const guangyaFlashImportStatus = document.getElementById('guangyaFlashImportStatus');
+        let guangyaFlashStatusTimer = null;
+        const renderGuangyaFlashStatus = (state) => {
+            if (!guangyaFlashImportStatus || !state || state.status === 'idle') return;
+            const total = Number(state.total || 0);
+            const processed = Number(state.processed || 0);
+            const imported = Number(state.imported || 0);
+            const notFound = Number(state.not_found || 0);
+            const failed = Number(state.failed || 0);
+            const running = !!state.running;
+            guangyaFlashImportStatus.style.display = '';
+            guangyaFlashImportStatus.className = `alert py-2 px-3 mt-2 mb-0 small ${
+                running ? 'alert-info' : state.status === 'success' ? 'alert-success' : state.status === 'warning' ? 'alert-warning' : 'alert-danger'
+            }`;
+            guangyaFlashImportStatus.textContent = running
+                ? `${state.message || '后台导入中'}（${processed}/${total}，成功 ${imported}，未命中 ${notFound}，失败 ${failed}）`
+                : (state.message || `导入完成：成功 ${imported}，未命中 ${notFound}，失败 ${failed}`);
+            if (guangyaFlashImportButton) {
+                guangyaFlashImportButton.disabled = running;
+                guangyaFlashImportButton.textContent = running ? `后台导入中 ${processed}/${total}` : '导入秒传 JSON';
+            }
+        };
+        const pollGuangyaFlashStatus = async () => {
+            try {
+                const response = await fetch("{{ url_for('api_guangya_flash_import_status') }}", { cache: 'no-store' });
+                if (response.ok) {
+                    const state = await response.json();
+                    renderGuangyaFlashStatus(state);
+                    if (state.running) {
+                        guangyaFlashStatusTimer = window.setTimeout(pollGuangyaFlashStatus, 1500);
+                    }
+                }
+            } catch (err) {
+                guangyaFlashStatusTimer = window.setTimeout(pollGuangyaFlashStatus, 3000);
+            }
+        };
+        if (guangyaFlashImportForm) {
+            guangyaFlashImportForm.addEventListener('submit', () => {
+                if (guangyaFlashStatusTimer) window.clearTimeout(guangyaFlashStatusTimer);
+                if (guangyaFlashImportButton) {
+                    guangyaFlashImportButton.disabled = true;
+                    guangyaFlashImportButton.textContent = '正在提交...';
+                }
+            });
+            pollGuangyaFlashStatus();
+        }
+
         const hub = document.getElementById('extensionHub');
         const panels = Array.from(document.querySelectorAll('.extension-panel'));
         const cards = Array.from(document.querySelectorAll('.plugin-card'));

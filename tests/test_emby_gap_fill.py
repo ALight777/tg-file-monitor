@@ -1,16 +1,23 @@
 import datetime
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import threading
+import time
+
+import app.app as app_module
 
 from app.app import (
     _extract_emby_missing_seasons,
     _extract_emby_missing_seasons_by_index_gap,
     _extract_emby_missing_seasons_from_season_items,
     _count_emby_present_episodes_by_season,
+    _emby_fetch_episode_index_bulk,
     _emby_fetch_episode_items,
     _emby_fetch_missing_episode_items_bulk,
+    _extract_emby_missing_episode_numbers_from_index,
     _normalize_emby_gap_fill_config,
+    _moviepilot_search_and_download_missing_episodes,
+    _moviepilot_torrent_episode_coverage,
     _emby_fetch_series_items,
     _prune_emby_gap_missing_items,
     _submit_emby_gap_item,
@@ -57,6 +64,271 @@ class EmbyGapFillTestCase(unittest.TestCase):
             "base_url": "https://hdhive.com",
             "tmdb_api_key": "",
         }
+
+    def test_normalize_gap_fill_accepts_moviepilot_provider(self):
+        self.assertEqual(
+            _normalize_emby_gap_fill_config({"resource_provider": "mp"}).get("resource_provider"),
+            "moviepilot",
+        )
+
+    def test_moviepilot_episode_coverage_parses_range(self):
+        coverage, season_pack = _moviepilot_torrent_episode_coverage(
+            {"title": "Example.Show.S01E02-E05.1080p.WEB-DL"},
+            1,
+        )
+        self.assertEqual(coverage, {2, 3, 4, 5})
+        self.assertFalse(season_pack)
+
+    def test_moviepilot_search_downloads_resource_covering_missing_episodes(self):
+        drama_cfg = {
+            "moviepilot_sync": {
+                "enabled": True,
+                "base_url": "http://moviepilot:3000",
+                "api_token": "mp-token",
+                "timeout_seconds": 15,
+            },
+        }
+        search_response = Mock()
+        search_response.raise_for_status.return_value = None
+        search_response.json.return_value = {
+            "success": True,
+            "data": [
+                {"title": "Example.Show.S01E01.1080p", "seeders": 50, "enclosure": "one"},
+                {"title": "Example.Show.S01E02-E04.1080p", "seeders": 10, "enclosure": "gap"},
+            ],
+        }
+        download_response = Mock()
+        download_response.status_code = 200
+        download_response.raise_for_status.return_value = None
+        download_response.json.return_value = {"success": True, "data": {"download_id": "1"}}
+        with patch("app.app.requests.get", return_value=search_response) as search_get, \
+             patch("app.app.requests.post", return_value=download_response) as download_post:
+            result = _moviepilot_search_and_download_missing_episodes(
+                drama_cfg,
+                title="Example Show",
+                year="2026",
+                season=1,
+                missing_episode_numbers=[2, 4],
+            )
+
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(result.get("downloaded"), 1)
+        self.assertEqual(search_get.call_args.kwargs["params"]["keyword"], "Example Show")
+        self.assertEqual(search_get.call_args.kwargs["timeout"], 90)
+        self.assertEqual(download_post.call_args.kwargs["json"]["torrent_in"]["enclosure"], "gap")
+        self.assertEqual(download_post.call_args.args[0], "http://moviepilot:3000/api/v1/download/add")
+
+    def test_moviepilot_search_accepts_nested_context_results(self):
+        drama_cfg = {
+            "moviepilot_sync": {
+                "enabled": True,
+                "base_url": "http://moviepilot:3000",
+                "api_token": "mp-token",
+            },
+        }
+        search_response = Mock()
+        search_response.raise_for_status.return_value = None
+        search_response.json.return_value = {
+            "success": True,
+            "data": [{
+                "torrent_info": {
+                    "title": "The Good Witch S01 2018 Complete 1080p",
+                    "description": "善良魔女传 全20集",
+                    "enclosure": "nested-torrent",
+                    "seeders": 16,
+                    "size": 10 * 1024 * 1024 * 1024,
+                },
+                "meta_info": {"tmdbid": 70818, "begin_season": 1},
+            }],
+        }
+        download_response = Mock()
+        download_response.status_code = 200
+        download_response.raise_for_status.return_value = None
+        download_response.json.return_value = {"success": True, "data": {"download_id": "nested-1"}}
+        with patch("app.app.requests.get", return_value=search_response), \
+             patch("app.app.requests.post", return_value=download_response) as download_post:
+            result = _moviepilot_search_and_download_missing_episodes(
+                drama_cfg,
+                title="善良魔女传",
+                year="2018",
+                season=1,
+                missing_episode_numbers=list(range(1, 9)),
+            )
+
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(result.get("downloaded"), 1)
+        submitted = download_post.call_args.kwargs["json"]
+        self.assertEqual(submitted.get("torrent_in", {}).get("enclosure"), "nested-torrent")
+        self.assertEqual(submitted.get("tmdbid"), 70818)
+
+    def test_moviepilot_prefers_one_full_cover_over_multiple_partial_torrents(self):
+        drama_cfg = {
+            "moviepilot_sync": {
+                "enabled": True,
+                "base_url": "http://moviepilot:3000",
+                "api_token": "mp-token",
+            },
+        }
+        search_response = Mock()
+        search_response.raise_for_status.return_value = None
+        search_response.json.return_value = {
+            "success": True,
+            "data": [
+                {"title": "Example.S01E01-E04.1080p", "enclosure": "part-1", "seeders": 100},
+                {"title": "Example.S01E05-E08.1080p", "enclosure": "part-2", "seeders": 90},
+                {"title": "Example.S01.Complete.1080p", "enclosure": "season-pack", "seeders": 1, "size": 10 * 1024 * 1024 * 1024},
+            ],
+        }
+        download_response = Mock()
+        download_response.status_code = 200
+        download_response.raise_for_status.return_value = None
+        download_response.json.return_value = {"success": True, "data": {"download_id": "one"}}
+        with patch("app.app.requests.get", return_value=search_response), \
+             patch("app.app.requests.post", return_value=download_response) as download_post:
+            result = _moviepilot_search_and_download_missing_episodes(
+                drama_cfg,
+                title="Example",
+                year="2026",
+                season=1,
+                missing_episode_numbers=list(range(1, 9)),
+            )
+
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(result.get("downloaded"), 1)
+        download_post.assert_called_once()
+        self.assertEqual(download_post.call_args.kwargs["json"]["torrent_in"]["enclosure"], "season-pack")
+
+    def test_moviepilot_prefers_precise_full_range_over_season_pack(self):
+        drama_cfg = {
+            "moviepilot_sync": {
+                "enabled": True,
+                "base_url": "http://moviepilot:3000",
+                "api_token": "mp-token",
+            },
+        }
+        search_response = Mock()
+        search_response.raise_for_status.return_value = None
+        search_response.json.return_value = {
+            "success": True,
+            "data": [
+                {"title": "Example.S01.Complete.1080p", "enclosure": "season-pack", "seeders": 100},
+                {"title": "Example.S01E01-E08.1080p", "enclosure": "exact-gap", "seeders": 2},
+            ],
+        }
+        download_response = Mock()
+        download_response.status_code = 200
+        download_response.raise_for_status.return_value = None
+        download_response.json.return_value = {"success": True, "data": {"download_id": "one"}}
+        with patch("app.app.requests.get", return_value=search_response), \
+             patch("app.app.requests.post", return_value=download_response) as download_post:
+            result = _moviepilot_search_and_download_missing_episodes(
+                drama_cfg,
+                title="Example",
+                year="2026",
+                season=1,
+                missing_episode_numbers=list(range(1, 9)),
+            )
+
+        self.assertTrue(result.get("ok"))
+        download_post.assert_called_once()
+        self.assertEqual(download_post.call_args.kwargs["json"]["torrent_in"]["enclosure"], "exact-gap")
+
+    def test_moviepilot_download_validation_error_does_not_expose_token(self):
+        drama_cfg = {
+            "moviepilot_sync": {
+                "enabled": True,
+                "base_url": "http://moviepilot:3000",
+                "api_token": "secret-mp-token",
+            },
+        }
+        search_response = Mock()
+        search_response.raise_for_status.return_value = None
+        search_response.json.return_value = {
+            "success": True,
+            "data": [{"title": "Example.S01.Complete.1080p", "enclosure": "torrent", "size": 1024 * 1024 * 1024}],
+        }
+        download_response = Mock()
+        download_response.status_code = 422
+        download_response.json.return_value = {
+            "detail": [{"loc": ["body", "torrent_in"], "msg": "Field required"}],
+        }
+        with patch("app.app.requests.get", return_value=search_response), \
+             patch("app.app.requests.post", return_value=download_response):
+            result = _moviepilot_search_and_download_missing_episodes(
+                drama_cfg,
+                title="Example",
+                year="2026",
+                season=1,
+                missing_episode_numbers=[1],
+            )
+
+        self.assertFalse(result.get("ok"))
+        self.assertIn("HTTP 422", result.get("message", ""))
+        self.assertIn("torrent_in", result.get("message", ""))
+        self.assertNotIn("secret-mp-token", result.get("message", ""))
+
+    def test_moviepilot_blocks_oversized_season_pack(self):
+        drama_cfg = {
+            "emby_gap_fill": {"moviepilot_max_torrent_size_gb": 20},
+            "moviepilot_sync": {
+                "enabled": True,
+                "base_url": "http://moviepilot:3000",
+                "api_token": "mp-token",
+            },
+        }
+        search_response = Mock()
+        search_response.raise_for_status.return_value = None
+        search_response.json.return_value = {
+            "success": True,
+            "data": [{
+                "title": "Example.S01.Complete.1080p",
+                "enclosure": "huge-pack",
+                "size": 45 * 1024 * 1024 * 1024,
+            }],
+        }
+        with patch("app.app.requests.get", return_value=search_response), \
+             patch("app.app.requests.post") as download_post:
+            result = _moviepilot_search_and_download_missing_episodes(
+                drama_cfg,
+                title="Example",
+                year="2026",
+                season=1,
+                missing_episode_numbers=[1, 2],
+            )
+
+        self.assertFalse(result.get("ok"))
+        self.assertIn("超过 20GB", result.get("message", ""))
+        download_post.assert_not_called()
+
+    def test_submit_emby_gap_item_uses_moviepilot_without_self_service_targets(self):
+        config = self._build_base_config()
+        config["drama_calendar"]["emby_gap_fill"]["resource_provider"] = "moviepilot"
+        config["drama_calendar"]["moviepilot_sync"] = {
+            "enabled": True,
+            "base_url": "http://moviepilot:3000",
+            "api_token": "mp-token",
+        }
+        runtime = {"enabled": False, "effective_targets": []}
+        with patch("app.app._get_self_service_runtime", return_value=runtime), \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data") as save_state, \
+             patch("app.app._append_emby_gap_fill_log"), \
+             patch("app.app._moviepilot_search_and_download_missing_episodes", return_value={"ok": True, "downloaded": 1, "message": "已下载"}) as mp_download, \
+             patch("app.app._run_self_service_request") as self_service:
+            result = _submit_emby_gap_item(
+                config,
+                series_id="series-1",
+                title="示例剧",
+                season=1,
+                missing_episode_numbers=[2, 4],
+                year="2026",
+            )
+
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(result["submitted_item"]["moviepilot_downloaded"], 1)
+        mp_download.assert_called_once()
+        self_service.assert_not_called()
+        save_state.assert_called_once()
 
     def test_extract_emby_missing_seasons_filters_future_and_non_missing_items(self):
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -190,6 +462,56 @@ class EmbyGapFillTestCase(unittest.TestCase):
     def test_normalize_emby_gap_fill_config_strict_missing_markers_can_be_enabled(self):
         normalized = _normalize_emby_gap_fill_config({"strict_missing_markers_only": "on"})
         self.assertTrue(bool(normalized.get("strict_missing_markers_only")))
+
+    def test_gap_fill_pause_checkpoint_blocks_and_resumes(self):
+        state_updates = []
+        app_module._EMBY_GAP_FILL_PAUSE_EVENT.clear()
+        app_module._EMBY_GAP_FILL_PAUSE_EVENT.set()
+        try:
+            with patch("app.app._set_emby_gap_fill_scheduler_state", side_effect=lambda **kwargs: state_updates.append(kwargs)), \
+                 patch("app.app._append_emby_gap_fill_log"):
+                worker = threading.Thread(
+                    target=app_module._emby_gap_fill_pause_checkpoint,
+                    args=("测试断点",),
+                    daemon=True,
+                )
+                worker.start()
+                deadline = time.time() + 2
+                while time.time() < deadline and not any(update.get("paused") for update in state_updates):
+                    time.sleep(0.01)
+
+                self.assertTrue(worker.is_alive())
+                self.assertTrue(any(update.get("paused") for update in state_updates))
+                app_module._EMBY_GAP_FILL_PAUSE_EVENT.clear()
+                worker.join(timeout=2)
+
+            self.assertFalse(worker.is_alive())
+            self.assertTrue(any(update.get("last_status") == "running" for update in state_updates))
+        finally:
+            app_module._EMBY_GAP_FILL_PAUSE_EVENT.clear()
+
+    def test_gap_fill_pause_and_resume_controls(self):
+        app_module._EMBY_GAP_FILL_PAUSE_EVENT.clear()
+        try:
+            with patch("app.app.get_emby_gap_fill_scheduler_state", return_value={"running": True, "paused": False, "task_kind": "preview"}), \
+                 patch("app.app._set_emby_gap_fill_scheduler_state") as set_state:
+                paused, pause_message = app_module._pause_emby_gap_fill_task()
+
+            self.assertTrue(paused)
+            self.assertTrue(app_module._EMBY_GAP_FILL_PAUSE_EVENT.is_set())
+            self.assertIn("暂停", pause_message)
+            self.assertTrue(set_state.call_args.kwargs.get("pause_requested"))
+
+            with patch("app.app.get_emby_gap_fill_scheduler_state", return_value={"running": True, "paused": True, "task_kind": "preview"}), \
+                 patch("app.app._set_emby_gap_fill_scheduler_state") as set_state:
+                resumed, resume_message = app_module._resume_emby_gap_fill_task()
+
+            self.assertTrue(resumed)
+            self.assertFalse(app_module._EMBY_GAP_FILL_PAUSE_EVENT.is_set())
+            self.assertIn("继续", resume_message)
+            self.assertFalse(set_state.call_args.kwargs.get("paused"))
+        finally:
+            app_module._EMBY_GAP_FILL_PAUSE_EVENT.clear()
 
     def test_tmdb_expected_episode_count_only_aired_uses_episode_air_dates(self):
         season_detail = {
@@ -351,6 +673,108 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(len(grouped.get("series-1") or []), 2)
         self.assertEqual(len(grouped.get("series-2") or []), 1)
 
+    def test_episode_index_gap_combines_internal_gap_and_virtual_row(self):
+        result = _extract_emby_missing_episode_numbers_from_index([
+            {"Id": "e1", "ParentIndexNumber": 1, "IndexNumber": 1},
+            {"Id": "e3", "ParentIndexNumber": 1, "IndexNumber": 3},
+            {"Id": "m4", "ParentIndexNumber": 1, "IndexNumber": 4, "IsMissing": True,
+             "PremiereDate": "2026-01-01T00:00:00Z"},
+        ], only_aired=True)
+        self.assertEqual(result, {1: [2, 4]})
+
+    def test_episode_index_gap_excludes_season_zero_specials(self):
+        result = _extract_emby_missing_episode_numbers_from_index([
+            {"Id": "special", "ParentIndexNumber": 0, "IndexNumber": 190, "Name": "第5季先导片"},
+            {"Id": "e1", "ParentIndexNumber": 5, "IndexNumber": 1},
+            {"Id": "e2", "ParentIndexNumber": 5, "IndexNumber": 2},
+        ], only_aired=True)
+        self.assertEqual(result, {})
+
+    def test_episode_index_gap_treats_e10_plus_as_absolute_numbering(self):
+        result = _extract_emby_missing_episode_numbers_from_index([
+            {"Id": "e10", "ParentIndexNumber": 1, "IndexNumber": 10},
+            {"Id": "e12", "ParentIndexNumber": 1, "IndexNumber": 12},
+        ], only_aired=True)
+        self.assertEqual(result, {1: [11]})
+
+    def test_episode_index_gap_ignores_isolated_high_episode_from_merged_path(self):
+        result = _extract_emby_missing_episode_numbers_from_index([
+            *[
+                {"Id": f"e{number}", "ParentIndexNumber": 1, "IndexNumber": number}
+                for number in range(1, 13)
+            ],
+            {"Id": "other-root-e197", "ParentIndexNumber": 1, "IndexNumber": 197},
+        ], only_aired=True)
+        self.assertEqual(result, {})
+
+    def test_episode_index_gap_keeps_small_high_end_gap(self):
+        result = _extract_emby_missing_episode_numbers_from_index([
+            *[
+                {"Id": f"e{number}", "ParentIndexNumber": 5, "IndexNumber": number}
+                for number in range(1, 195)
+            ],
+            {"Id": "e203", "ParentIndexNumber": 5, "IndexNumber": 203},
+        ], only_aired=True)
+        self.assertEqual(result, {5: list(range(195, 203))})
+
+    def test_episode_index_bulk_can_scope_library_without_missing_filter(self):
+        calls = []
+
+        def _fake_request(_base_url, _api_key, path, params=None, timeout=25):
+            calls.append((path, dict(params or {})))
+            return True, {"Items": [
+                {"Id": "e1", "SeriesId": "series-1", "ParentIndexNumber": 1, "IndexNumber": 1},
+            ], "TotalRecordCount": 1}, ""
+
+        with patch("app.app._emby_request_json", side_effect=_fake_request):
+            grouped, err = _emby_fetch_episode_index_bulk(
+                "http://127.0.0.1:8096", "emby-key", "user-1", ["tv-lib"]
+            )
+
+        self.assertEqual(err, "")
+        self.assertEqual(len(grouped.get("series-1") or []), 1)
+        self.assertEqual(calls[0][1].get("ParentId"), "tv-lib")
+        self.assertNotIn("IsMissing", calls[0][1])
+
+    def test_gap_fill_uses_global_episode_index_after_selected_library_filters_series(self):
+        config = self._build_base_config()
+        config["drama_calendar"]["emby_gap_fill"]["enabled"] = False
+        config["drama_calendar"]["emby_gap_fill"]["gap_fill_library_ids"] = "tv-lib"
+        series_items = [{
+            "Id": "merged-series",
+            "Name": "问心",
+            "ProductionYear": 2023,
+            "RecursiveItemCount": 40,
+        }]
+        captured_library_ids = []
+
+        def _fake_bulk(**kwargs):
+            captured_library_ids.extend(kwargs.get("library_ids") or [])
+            return {"merged-series": [
+                {"Id": f"e{number}", "SeriesId": "merged-series", "ParentIndexNumber": 2, "IndexNumber": number}
+                for number in list(range(1, 3)) + list(range(4, 6)) + list(range(7, 8)) + list(range(12, 14)) + list(range(19, 41))
+            ]}, ""
+
+        complete_items = [
+            {"Id": f"all-e{number}", "SeriesId": "merged-series", "ParentIndexNumber": 2, "IndexNumber": number}
+            for number in range(1, 41)
+        ]
+
+        with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")) as fetch_series, \
+             patch("app.app._emby_fetch_episode_index_bulk", side_effect=_fake_bulk), \
+             patch("app.app._emby_fetch_episode_items", return_value=(complete_items, "")) as fetch_complete, \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"):
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(fetch_series.call_args.args[3], ["tv-lib"])
+        self.assertEqual(captured_library_ids, [])
+        fetch_complete.assert_called_once()
+        self.assertEqual(result.get("summary", {}).get("missing"), 0)
+
     def test_emby_fetch_missing_episode_items_bulk_tries_root_items_when_user_items_empty(self):
         paths = []
 
@@ -380,9 +804,39 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(paths, ["/Users/user-1/Items", "/Items"])
         self.assertEqual(len(grouped.get("series-9") or []), 1)
 
-    def test_emby_fetch_missing_episode_items_bulk_empty_result_requires_fallback(self):
+    def test_emby_fetch_missing_episode_items_bulk_empty_result_is_valid(self):
+        paths = []
+
         def _fake_emby_request_json(_base_url, _api_key, _path, params=None, timeout=25):
+            paths.append(_path)
             return True, {"Items": [], "TotalRecordCount": 0}, ""
+
+        with patch("app.app._emby_request_json", side_effect=_fake_emby_request_json):
+            grouped, err = _emby_fetch_missing_episode_items_bulk(
+                base_url="http://127.0.0.1:8096",
+                api_key="emby-key",
+                user_id="user-1",
+                library_ids=[],
+            )
+
+        self.assertEqual(grouped, {})
+        self.assertEqual(err, "")
+        self.assertEqual(paths, ["/Users/user-1/Items", "/Items"])
+
+    def test_emby_fetch_missing_episode_items_bulk_unmarked_rows_require_fallback(self):
+        def _fake_emby_request_json(_base_url, _api_key, _path, params=None, timeout=25):
+            return True, {
+                "Items": [
+                    {
+                        "Id": "e1",
+                        "SeriesId": "series-1",
+                        "IsMissing": False,
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": 1,
+                    },
+                ],
+                "TotalRecordCount": 1,
+            }, ""
 
         with patch("app.app._emby_request_json", side_effect=_fake_emby_request_json):
             grouped, err = _emby_fetch_missing_episode_items_bulk(
@@ -418,6 +872,8 @@ class EmbyGapFillTestCase(unittest.TestCase):
 
         self.assertEqual(result.get("status"), "success")
         self.assertEqual(result.get("summary", {}).get("submitted"), 2)
+        self.assertEqual(result.get("summary", {}).get("series_with_missing"), 1)
+        self.assertEqual(result.get("summary", {}).get("missing_episodes"), 3)
         self.assertEqual(run_request.call_count, 2)
         submitted_seasons = [call.args[0].get("season") for call in run_request.call_args_list]
         self.assertEqual(submitted_seasons, ["S01", "S02"])
@@ -430,6 +886,110 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertFalse(bool(first_payload.get("advanced_mode")))
         self.assertTrue(bool(first_payload.get("allow_interactive_fallback")))
 
+    def test_run_emby_gap_fill_uses_dedicated_library_scope(self):
+        config = self._build_base_config()
+        gap_cfg = config["drama_calendar"]["emby_gap_fill"]
+        gap_cfg["library_ids"] = "global-lib"
+        gap_cfg["gap_fill_library_ids"] = "tv-lib-1,tv-lib-2"
+
+        with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=([], "")) as fetch_series, \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"):
+            _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(fetch_series.call_args.args[3], ["tv-lib-1", "tv-lib-2"])
+
+    def test_list_gap_fill_saves_selected_library_scope_before_start(self):
+        config = self._build_base_config()
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session["logged_in"] = True
+
+        with patch("app.app.load_config", return_value=config), \
+             patch("app.app.save_config") as save_config, \
+             patch("app.app._ensure_emby_gap_fill_scheduler_started"), \
+             patch("app.app._start_emby_gap_fill_background_task") as start_task:
+            response = client.post(
+                "/emby_manage",
+                data={
+                    "action": "update_emby_gap_fill_settings",
+                    "gap_fill_submit_action": "list_emby_gap_fill",
+                    "drama_emby_gap_fill_form_present": "1",
+                    "drama_emby_gap_fill_library_scope_present": "1",
+                    "drama_emby_gap_fill_library_id": ["tv-lib-1", "tv-lib-2"],
+                    "drama_emby_resource_provider": "self_service",
+                    "drama_emby_series_workers": "6",
+                    "drama_emby_max_missing_requests": "3",
+                    "drama_emby_moviepilot_max_torrent_size_gb": "80",
+                    "drama_emby_request_cooldown_hours": "0",
+                    "drama_emby_auto_sync_interval_minutes": "360",
+                },
+                follow_redirects=False,
+            )
+
+        self.assertEqual(response.status_code, 302)
+        saved_config = save_config.call_args.args[0]
+        saved_gap_cfg = saved_config["drama_calendar"]["emby_gap_fill"]
+        self.assertEqual(saved_gap_cfg.get("gap_fill_library_ids"), "tv-lib-1,tv-lib-2")
+        self.assertEqual(saved_gap_cfg.get("moviepilot_max_torrent_size_gb"), 80)
+        start_task.assert_called_once_with(trigger="manual_preview", preview_only=True)
+
+    def test_gap_fill_status_api_returns_live_progress(self):
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session["logged_in"] = True
+
+        with patch("app.app.get_emby_gap_fill_scheduler_state", return_value={
+            "running": True,
+            "paused": False,
+            "pause_requested": False,
+            "last_status": "running",
+            "last_message": "正在读取 Episode 索引",
+            "last_summary": {
+                "scanned": "120",
+                "missing": "8",
+                "series_with_missing": "6",
+                "missing_episodes": "42",
+                "pending": "8",
+                "submitted": "0",
+            },
+            "last_missing_items": [{"series_id": "series-1"}],
+        }):
+            response = client.get("/api/emby/gap_fill/status")
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload.get("running"))
+        self.assertEqual(payload.get("summary", {}).get("scanned"), "120")
+        self.assertEqual(payload.get("summary", {}).get("series_with_missing"), "6")
+        self.assertEqual(payload.get("summary", {}).get("missing_episodes"), "42")
+        self.assertEqual(payload.get("missing_item_count"), 1)
+
+    def test_gap_fill_page_renders_polling_state_without_undefined_json(self):
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session["logged_in"] = True
+
+        with patch("app.app._build_emby_manage_context", return_value={
+            "active_tab": "gap_fill",
+            "emby_cfg": {},
+            "scheduler_state": {"running": True, "last_summary": {}},
+            "emby_summary": {},
+            "missing_items": [],
+            "submitted_items": [],
+            "gap_fill_library_ids": [],
+            "gap_fill_libraries": [],
+        }):
+            response = client.get("/emby_manage?tab=gap_fill")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertIn("const initialRunning = true;", body)
+        self.assertNotIn("Object of type Undefined", body)
+
     def test_run_emby_gap_fill_large_scan_uses_bulk_missing_query(self):
         config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
         config["drama_calendar"]["emby_gap_fill"]["enabled"] = False
@@ -439,21 +999,17 @@ class EmbyGapFillTestCase(unittest.TestCase):
         ]
         bulk_missing = {
             "series-2": [
-                {
-                    "Id": "m2",
-                    "SeriesId": "series-2",
-                    "IsMissing": True,
-                    "ParentIndexNumber": 1,
-                    "IndexNumber": 4,
-                    "PremiereDate": "2026-01-01T00:00:00Z",
-                },
+                {"Id": "e1", "SeriesId": "series-2", "ParentIndexNumber": 1, "IndexNumber": 1},
+                {"Id": "e2", "SeriesId": "series-2", "ParentIndexNumber": 1, "IndexNumber": 2},
+                {"Id": "e4", "SeriesId": "series-2", "ParentIndexNumber": 1, "IndexNumber": 4},
             ],
         }
 
         with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
              patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
              patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
-             patch("app.app._emby_fetch_missing_episode_items_bulk", return_value=(bulk_missing, "")) as fetch_bulk, \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=(bulk_missing, "")) as fetch_bulk, \
+             patch("app.app._emby_fetch_episode_items") as fetch_episode_details, \
              patch("app.app._emby_fetch_missing_episode_items") as fetch_per_series, \
              patch("app.app._emby_fetch_season_items") as fetch_seasons, \
              patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
@@ -466,6 +1022,67 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(result.get("summary", {}).get("missing"), 1)
         self.assertEqual(result.get("summary", {}).get("pending"), 1)
         self.assertEqual(result.get("missing_items", [])[0].get("title"), "剧2")
+        fetch_bulk.assert_called_once()
+        fetch_episode_details.assert_not_called()
+        fetch_per_series.assert_not_called()
+        fetch_seasons.assert_not_called()
+        run_request.assert_not_called()
+
+    def test_run_emby_gap_fill_merges_same_title_across_series_ids(self):
+        config = self._build_base_config()
+        config["drama_calendar"]["emby_gap_fill"]["enabled"] = False
+        series_items = [
+            {"Id": "split-a", "Name": "仙逆", "ProductionYear": 2023},
+            {"Id": "split-b", "Name": "仙逆", "ProductionYear": 2023},
+        ]
+        episode_index = {
+            "split-a": [
+                {"Id": "e1", "SeriesId": "split-a", "ParentIndexNumber": 1, "IndexNumber": 1},
+                {"Id": "e2", "SeriesId": "split-a", "ParentIndexNumber": 1, "IndexNumber": 2},
+            ],
+            "split-b": [
+                {"Id": "e3", "SeriesId": "split-b", "ParentIndexNumber": 1, "IndexNumber": 3},
+                {"Id": "e5", "SeriesId": "split-b", "ParentIndexNumber": 1, "IndexNumber": 5},
+            ],
+        }
+
+        with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=(episode_index, "")), \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"):
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("summary", {}).get("scanned"), 2)
+        self.assertEqual(result.get("summary", {}).get("series_with_missing"), 1)
+        self.assertEqual(result.get("summary", {}).get("missing_episodes"), 1)
+        self.assertEqual(result.get("missing_items", [])[0].get("missing_episode_numbers"), [4])
+
+    def test_run_emby_gap_fill_large_scan_accepts_empty_bulk_result(self):
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["emby_gap_fill"]["enabled"] = False
+        series_items = [
+            {"Id": f"series-{idx}", "Name": f"剧{idx}", "ProductionYear": 2026}
+            for idx in range(1, 31)
+        ]
+
+        with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=({}, "")) as fetch_bulk, \
+             patch("app.app._emby_fetch_missing_episode_items") as fetch_per_series, \
+             patch("app.app._emby_fetch_season_items") as fetch_seasons, \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"), \
+             patch("app.app._run_self_service_request") as run_request:
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("summary", {}).get("scanned"), 30)
+        self.assertEqual(result.get("summary", {}).get("missing"), 0)
         fetch_bulk.assert_called_once()
         fetch_per_series.assert_not_called()
         fetch_seasons.assert_not_called()
@@ -494,7 +1111,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
         with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
              patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
              patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
-             patch("app.app._emby_fetch_missing_episode_items_bulk", return_value=({}, "HTTP 500")) as fetch_bulk, \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=({}, "HTTP 500")) as fetch_bulk, \
              patch("app.app._emby_fetch_missing_episode_items", side_effect=_fake_missing) as fetch_per_series, \
              patch("app.app._emby_fetch_season_items") as fetch_seasons, \
              patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
@@ -534,7 +1151,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
         with patch("app.app._get_self_service_runtime", return_value={"enabled": False}), \
              patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
              patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
-             patch("app.app._emby_fetch_missing_episode_items_bulk", return_value=({}, "批量查漏未返回缺失条目，回退逐剧扫描")) as fetch_bulk, \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=({}, "Episode 索引失败")) as fetch_bulk, \
              patch("app.app._emby_fetch_missing_episode_items", side_effect=_fake_missing) as fetch_per_series, \
              patch("app.app._emby_fetch_season_items") as fetch_seasons, \
              patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
@@ -574,6 +1191,49 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(result.get("status"), "success")
         self.assertEqual(result.get("summary", {}).get("submitted"), 2)
         self.assertEqual(run_request.call_count, 2)
+
+    def test_run_emby_gap_fill_automatic_submission_uses_moviepilot(self):
+        config = self._build_base_config(max_missing_requests=1)
+        config["drama_calendar"]["emby_gap_fill"]["resource_provider"] = "moviepilot"
+        config["drama_calendar"]["moviepilot_sync"] = {
+            "enabled": True,
+            "base_url": "http://moviepilot:3000",
+            "api_token": "mp-token",
+        }
+        series_items = [{"Id": "series-1", "Name": "示例剧", "ProductionYear": 2026}]
+        missing_items = [
+            {
+                "IsMissing": True,
+                "ParentIndexNumber": 1,
+                "IndexNumber": 4,
+                "PremiereDate": "2026-01-01T00:00:00Z",
+            },
+            {
+                "IsMissing": True,
+                "ParentIndexNumber": 2,
+                "IndexNumber": 7,
+                "PremiereDate": "2026-01-01T00:00:00Z",
+            },
+        ]
+        with patch("app.app._get_self_service_runtime", return_value={"enabled": False, "effective_targets": []}), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_missing_episode_items", return_value=(missing_items, "")), \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._save_emby_gap_fill_state_data"), \
+             patch("app.app._append_emby_gap_fill_log"), \
+             patch("app.app._enqueue_message"), \
+             patch("app.app._moviepilot_search_and_download_missing_episodes", return_value={"ok": True, "downloaded": 1, "message": "已下载"}) as mp_download, \
+             patch("app.app._run_self_service_request") as self_service:
+            result = _run_emby_gap_fill_once(config, trigger="manual")
+
+        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("summary", {}).get("submitted"), 1)
+        self.assertEqual(result.get("summary", {}).get("pending"), 2)
+        mp_download.assert_called_once()
+        self.assertEqual(mp_download.call_args.kwargs["season"], 1)
+        self.assertEqual(mp_download.call_args.kwargs["missing_episode_numbers"], [4])
+        self_service.assert_not_called()
 
     def test_run_emby_gap_fill_apply_publishes_missing_list_during_running(self):
         config = self._build_base_config(max_missing_requests=1)

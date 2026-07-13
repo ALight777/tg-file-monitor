@@ -579,6 +579,111 @@ def _resolve_guangya_target_cid(client_guangya, text: str, config: dict) -> Tupl
         return "", f"解析光鸭目录路径失败：{e}"
 
 
+def _normalize_guangya_flash_json_entries(payload):
+    entries = payload if isinstance(payload, list) else [payload]
+    if not entries or not all(isinstance(item, dict) for item in entries):
+        return None
+    normalized = []
+    for item in entries:
+        path = str(item.get("path") or "").strip()
+        gcid = str(item.get("gcid") or "").strip()
+        try:
+            size = int(item.get("size") or 0)
+        except Exception:
+            return None
+        if not path or not gcid or size <= 0:
+            return None
+        normalized.append({"path": path, "size": str(size), "gcid": gcid})
+    return normalized
+
+
+def _extract_guangya_flash_json_from_text(text: str):
+    raw = str(text or "").strip()
+    candidates = [raw]
+    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw, flags=re.IGNORECASE)
+    if fenced:
+        candidates.insert(0, fenced.group(1).strip())
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        fragment = candidate.rstrip().rstrip(",").strip()
+        if fragment.startswith("{") and fragment.endswith("}"):
+            try:
+                fragment_payload = json.loads(f"[{fragment}]")
+            except Exception:
+                fragment_payload = None
+            fragment_entries = _normalize_guangya_flash_json_entries(fragment_payload)
+            if fragment_entries:
+                return fragment_entries
+        for index, char in enumerate(candidate):
+            if char not in "[{":
+                continue
+            try:
+                payload, _end = decoder.raw_decode(candidate[index:])
+            except Exception:
+                continue
+            entries = _normalize_guangya_flash_json_entries(payload)
+            if entries:
+                return entries
+    return None
+
+
+async def _extract_guangya_flash_json_from_event(event, text: str):
+    entries = _extract_guangya_flash_json_from_text(text)
+    if entries:
+        return entries, ""
+    event_file = getattr(event, "file", None)
+    file_name = str(getattr(event_file, "name", "") or "").strip()
+    if not file_name.lower().endswith(".json"):
+        return None, ""
+    try:
+        content = await event.download_media(file=bytes)
+        if not isinstance(content, (bytes, bytearray)):
+            return None, "JSON 文件下载失败"
+        payload = json.loads(bytes(content).decode("utf-8-sig"))
+    except Exception as exc:
+        return None, f"JSON 文件解析失败：{type(exc).__name__}: {exc}"
+    entries = _normalize_guangya_flash_json_entries(payload)
+    if not entries:
+        return None, "JSON 文件不是有效的光鸭秒传格式（需要 path、size、gcid）"
+    return entries, ""
+
+
+async def _handle_guangya_flash_json_import(event, text: str, config: dict) -> bool:
+    entries, parse_err = await _extract_guangya_flash_json_from_event(event, text)
+    if parse_err:
+        await event.reply(f"❌ {parse_err}")
+        return True
+    if not entries:
+        return False
+    client_guangya, err_msg = get_guangya_client(config)
+    if not client_guangya:
+        await event.reply(f"❌ 光鸭秒传导入失败：{err_msg}")
+        return True
+    target_cid = _extract_guangya_target_cid(text, config)
+    target_path = _extract_guangya_target_path(text, config)
+    if not target_cid and target_path:
+        try:
+            target_cid, target_err = client_guangya.resolve_folder_path(target_path)
+        except Exception as exc:
+            target_cid, target_err = "", f"{type(exc).__name__}: {exc}"
+        if target_err:
+            await event.reply(f"❌ 解析光鸭目标目录失败：{target_err}")
+            return True
+    await event.reply(f"收到光鸭秒传 JSON，共 {len(entries)} 个文件，开始导入...")
+    try:
+        result = await asyncio.to_thread(client_guangya.import_flash_json, entries, target_cid=target_cid)
+        _sync_guangya_tokens_to_config(config, client_guangya)
+    except Exception as exc:
+        await event.reply(f"❌ 光鸭秒传导入异常：{type(exc).__name__}: {exc}")
+        return True
+    imported = int(result.get("imported") or 0)
+    not_found = int(result.get("not_found") or 0)
+    failed = int(result.get("failed") or 0)
+    icon = "✅" if not_found == 0 and failed == 0 else "⚠️"
+    await event.reply(f"{icon} 光鸭秒传导入完成\n成功：{imported}\nGCID 未命中：{not_found}\n失败：{failed}")
+    return True
+
+
 def _extract_115_share_link(text: str) -> str:
     if not text:
         return ''
@@ -3160,6 +3265,10 @@ async def main():
             return
 
         if await _handle_telegram_gif_to_gif_file_request(client, event):
+            return
+
+        # --- 3.4 Guangya GCID Flash JSON Import ---
+        if await _handle_guangya_flash_json_import(event, text, config):
             return
 
         # --- 3.45 Guangya Share Transfer Flow ---

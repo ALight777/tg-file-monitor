@@ -22,7 +22,7 @@ import copy
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from urllib.parse import parse_qs, quote_plus, quote, urlencode, unquote, urljoin, urlsplit, urlunsplit
 from typing import Tuple, Optional, List, Callable
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, session, send_file, has_request_context
+from flask import Flask, Response, render_template, request, redirect, url_for, flash, jsonify, session, send_file, has_request_context
 from telethon.sync import TelegramClient # Using sync version for simpler Flask integration
 from telethon.errors import SessionPasswordNeededError, PhoneCodeExpiredError, PhoneCodeInvalidError
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -54,8 +54,15 @@ try:
     from api_115 import Client115
 except Exception:
     Client115 = None
+try:
+    from .api_guangya import ClientGuangya
+except Exception:
+    try:
+        from api_guangya import ClientGuangya
+    except Exception:
+        ClientGuangya = None
 
-VERSION = "0.7.73"
+VERSION = "0.7.86"
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -132,6 +139,7 @@ EMBY_POSTER_HEIGHT = 1500
 EMBY_POSTER_LANDSCAPE_WIDTH = 1920
 EMBY_POSTER_LANDSCAPE_HEIGHT = 1080
 EMBY_POSTER_SMART_CANDIDATE_COUNT = 4
+EMBY_POSTER_PREVIEW_MAX_SECONDS = 30
 _EMBY_POSTER_VISION_LOCK = threading.Lock()
 _EMBY_POSTER_FACE_DETECTOR = None
 _EMBY_POSTER_PROFILE_FACE_DETECTOR = None
@@ -479,9 +487,11 @@ def _default_emby_gap_fill_config() -> dict:
         "api_key": "",
         "user_id": "",
         "library_ids": "",
+        "gap_fill_library_ids": "",
         "only_aired": True,
         "max_series": 0,
         "max_missing_requests": 3,
+        "moviepilot_max_torrent_size_gb": 50,
         "request_cooldown_hours": 24,
         "series_workers": 6,
         "auto_sync_interval_minutes": 360,
@@ -498,7 +508,7 @@ def _default_emby_gap_fill_config() -> dict:
         "duplicate_scan_max_scan_seconds": 0,
         "duplicate_scan_max_enrich_items": 0,
         "duplicate_scan_enrich_timeout_seconds": 0,
-        # Emby media path -> this process' writable mount, used for poster.jpg/thumb.jpg sidecars.
+        # Emby media path -> this process' writable mount, used for poster.jpg sidecars.
         "poster_path_mappings": [],
         "duplicate_source_rules": [
             {"label": "115", "path": "/CloudNAS/115open/"},
@@ -771,7 +781,6 @@ def load_config():
             "emby_gap_fill": _default_emby_gap_fill_config(),
             "danmu_auto_download": _default_danmu_auto_download_config(),
             "emby_role_localization": _default_emby_role_localization_config(),
-            "emby_subtitle_check": _default_emby_subtitle_check_config(),
             "emby_library_notify": _default_emby_library_notify_config(),
         }
     }
@@ -1046,6 +1055,8 @@ def load_config():
                     if isinstance(raw_emby_gap_cfg, dict):
                         merged_emby_gap_cfg = default_emby_gap_cfg.copy()
                         merged_emby_gap_cfg.update(raw_emby_gap_cfg)
+                        if "gap_fill_library_ids" not in raw_emby_gap_cfg:
+                            merged_emby_gap_cfg["gap_fill_library_ids"] = raw_emby_gap_cfg.get("library_ids") or ""
                         merged_drama["emby_gap_fill"] = merged_emby_gap_cfg
                     else:
                         merged_drama["emby_gap_fill"] = default_emby_gap_cfg
@@ -1079,14 +1090,6 @@ def load_config():
                                 if old_key in raw_emby_gap_cfg:
                                     merged_role_localization_cfg[new_key] = raw_emby_gap_cfg.get(old_key)
                     merged_drama["emby_role_localization"] = merged_role_localization_cfg
-                    default_subtitle_check_cfg = _default_emby_subtitle_check_config()
-                    raw_subtitle_check_cfg = raw_drama.get("emby_subtitle_check")
-                    if isinstance(raw_subtitle_check_cfg, dict):
-                        merged_subtitle_check_cfg = default_subtitle_check_cfg.copy()
-                        merged_subtitle_check_cfg.update(raw_subtitle_check_cfg)
-                    else:
-                        merged_subtitle_check_cfg = default_subtitle_check_cfg.copy()
-                    merged_drama["emby_subtitle_check"] = merged_subtitle_check_cfg
                     default_library_notify_cfg = _default_emby_library_notify_config()
                     raw_library_notify_cfg = raw_drama.get("emby_library_notify")
                     if isinstance(raw_library_notify_cfg, dict):
@@ -3185,6 +3188,309 @@ def _resolve_moviepilot_sync_runtime(drama_cfg: dict) -> dict:
         "api_token": api_token,
         "timeout": timeout,
     }
+
+
+def _moviepilot_torrent_episode_coverage(torrent: dict, season: int) -> tuple[set, bool]:
+    """Return explicitly covered episodes and whether this looks like a season pack."""
+    text = " ".join([
+        str((torrent or {}).get("title") or ""),
+        str((torrent or {}).get("description") or ""),
+    ]).upper()
+    target_season = max(1, int(season or 1))
+    season_matches = [int(value) for value in re.findall(r"(?<![A-Z0-9])S(?:EASON)?[ ._-]*([0-9]{1,2})(?![0-9])", text)]
+    if season_matches and target_season not in season_matches:
+        return set(), False
+
+    episodes = set()
+    # S01E02-E05 / S01E02~05 / S01E02E03 are common tracker naming forms.
+    season_blocks = list(re.finditer(r"S(?:EASON)?[ ._-]*([0-9]{1,2})", text))
+    for index, match in enumerate(season_blocks):
+        if int(match.group(1)) != target_season:
+            continue
+        end = season_blocks[index + 1].start() if index + 1 < len(season_blocks) else len(text)
+        block = text[match.end():end]
+        for range_match in re.finditer(r"(?<![A-Z])E(?:P)?[ ._-]*([0-9]{1,3})(?:[ ._-]*(?:-|~|TO)[ ._-]*(?:E(?:P)?[ ._-]*)?([0-9]{1,3}))?", block):
+            start = int(range_match.group(1))
+            finish = int(range_match.group(2) or start)
+            if 0 < start <= finish <= 999 and finish - start <= 200:
+                episodes.update(range(start, finish + 1))
+
+    # A resource that names the target season but no episode is a season pack in
+    # MoviePilot search results (for example Show.S01.1080p.WEB-DL).
+    season_pack = bool(target_season in season_matches and not episodes)
+    return episodes, season_pack
+
+
+def _moviepilot_search_and_download_missing_episodes(
+    drama_cfg: dict,
+    *,
+    title: str,
+    year: str,
+    season: int,
+    missing_episode_numbers=None,
+) -> dict:
+    """Search MoviePilot once, choose resources covering the gap, and add downloads."""
+    runtime = _resolve_moviepilot_sync_runtime(drama_cfg or {})
+    if not runtime.get("enabled"):
+        return {"ok": False, "message": "MoviePilot 同步未启用", "downloaded": 0}
+    base_url = str(runtime.get("base_url") or "").rstrip("/")
+    token = str(runtime.get("api_token") or "").strip()
+    timeout = int(runtime.get("timeout") or 15)
+    # MoviePilot title search waits for all enabled tracker searches to finish;
+    # it routinely takes much longer than lightweight subscription/API calls.
+    search_timeout = max(90, timeout)
+    if not base_url or not token:
+        return {"ok": False, "message": "MoviePilot 地址或 API Token 未配置", "downloaded": 0}
+
+    season_num = max(1, int(season or 1))
+    wanted = set(_normalize_episode_numbers(missing_episode_numbers or []))
+    gap_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
+    max_download_size_gb = int(gap_cfg.get("moviepilot_max_torrent_size_gb") or 50)
+    max_download_size_bytes = max_download_size_gb * 1024 * 1024 * 1024
+    # MoviePilot's title endpoint performs media-title recognition rather than
+    # generic full-text matching. Appending year/season can make a title that is
+    # searchable in the MP UI return no results, so mirror the UI and search by
+    # title only; season/episode filtering is applied to returned torrents below.
+    title_keyword = str(title or "").strip()
+    precise_keyword = " ".join(
+        part for part in (title_keyword, str(year or "").strip(), f"S{season_num:02d}") if part
+    )
+    search_keywords = list(dict.fromkeys([title_keyword, precise_keyword]))
+    payload = None
+    for keyword in search_keywords:
+        try:
+            response = requests.get(
+                f"{base_url}/api/v1/search/title",
+                params={"token": token, "keyword": keyword, "page": 0},
+                timeout=search_timeout,
+            )
+            response.raise_for_status()
+            candidate_payload = response.json()
+        except requests.exceptions.ReadTimeout:
+            return {
+                "ok": False,
+                "message": f"MoviePilot 搜索超过 {search_timeout} 秒仍未返回，请检查 MP 站点搜索状态",
+                "downloaded": 0,
+            }
+        except Exception as exc:
+            return {"ok": False, "message": f"MoviePilot 搜索请求失败（{type(exc).__name__}）", "downloaded": 0}
+        payload = candidate_payload
+        if (
+            isinstance(candidate_payload, dict)
+            and bool(candidate_payload.get("success", False))
+            and isinstance(candidate_payload.get("data"), list)
+            and candidate_payload.get("data")
+        ):
+            break
+    if not isinstance(payload, dict) or not bool(payload.get("success", False)):
+        message = str(payload.get("message") or "未搜索到资源") if isinstance(payload, dict) else "搜索响应格式异常"
+        return {"ok": False, "message": f"MoviePilot {message}", "downloaded": 0}
+    torrents = []
+    for item in payload.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        # MP v2 has shipped both flat TorrentInfo arrays and Context arrays
+        # containing `torrent_info`; accept both wire formats.
+        torrent = item if item.get("title") else item.get("torrent_info")
+        if not isinstance(torrent, dict) or not torrent.get("title"):
+            continue
+        normalized_torrent = dict(torrent)
+        meta_info = item.get("meta_info") if isinstance(item.get("meta_info"), dict) else {}
+        tmdb_id = meta_info.get("tmdbid")
+        if tmdb_id and not normalized_torrent.get("tmdbid"):
+            normalized_torrent["tmdbid"] = tmdb_id
+        torrents.append(normalized_torrent)
+    if not torrents:
+        return {"ok": False, "message": "MoviePilot 未搜索到资源", "downloaded": 0}
+
+    ranked = []
+    oversized_count = 0
+    unknown_pack_size_count = 0
+    for torrent in torrents:
+        coverage, season_pack = _moviepilot_torrent_episode_coverage(torrent, season_num)
+        covered_wanted = wanted & coverage
+        if wanted and not covered_wanted and not season_pack:
+            continue
+        if not wanted and not coverage and not season_pack:
+            continue
+        try:
+            seeders = int(torrent.get("seeders") or 0)
+        except Exception:
+            seeders = 0
+        try:
+            torrent_size = max(0, int(float(torrent.get("size") or 0)))
+        except Exception:
+            torrent_size = 0
+        if torrent_size > max_download_size_bytes:
+            oversized_count += 1
+            continue
+        if season_pack and torrent_size <= 0:
+            unknown_pack_size_count += 1
+            continue
+        torrent_text = " ".join([
+            str(torrent.get("title") or ""),
+            str(torrent.get("description") or ""),
+        ])
+        year_match = bool(str(year or "").strip() and str(year or "").strip() in torrent_text)
+        ranked.append((torrent, coverage, season_pack, len(covered_wanted), seeders, year_match, torrent_size))
+    if not ranked:
+        if oversized_count or unknown_pack_size_count:
+            detail_parts = []
+            if oversized_count:
+                detail_parts.append(f"{oversized_count} 个资源超过 {max_download_size_gb}GB")
+            if unknown_pack_size_count:
+                detail_parts.append(f"{unknown_pack_size_count} 个整季包大小未知")
+            return {
+                "ok": False,
+                "message": f"MoviePilot 已阻止自动下载：{'，'.join(detail_parts)}",
+                "downloaded": 0,
+            }
+        return {"ok": False, "message": f"MoviePilot 未找到匹配 S{season_num:02d} 缺集的资源", "downloaded": 0}
+    if wanted and not any(row[2] for row in ranked):
+        available = set()
+        for row in ranked:
+            available.update(row[1])
+        unavailable = wanted - available
+        if unavailable:
+            missing_label = "、".join(f"E{number:02d}" for number in sorted(unavailable)[:6])
+            return {
+                "ok": False,
+                "message": f"MoviePilot 搜索结果未覆盖全部缺集（未匹配 {missing_label}）",
+                "downloaded": 0,
+            }
+
+    selected = []
+    remaining = set(wanted)
+    if not wanted:
+        selected = [max(ranked, key=lambda row: (1 if row[2] else 0, 1 if row[5] else 0, row[4]))]
+    else:
+        def _target_coverage(row) -> set:
+            return set(wanted) if row[2] else (set(row[1]) & wanted)
+
+        def _single_quality(row) -> tuple:
+            # Prefer an explicit range that covers exactly the missing episodes;
+            # a season pack remains the fallback when no precise full cover exists.
+            extra_count = len(set(row[1]) - wanted) if not row[2] else 1000000
+            return (1 if not row[2] else 0, -extra_count, 1 if row[5] else 0, row[4])
+
+        full_cover_rows = [row for row in ranked if _target_coverage(row) >= wanted]
+        if full_cover_rows:
+            selected = [max(full_cover_rows, key=_single_quality)]
+            remaining.clear()
+        else:
+            # Exact bounded set-cover DP: find the smallest combination (up to 5)
+            # that covers all missing episodes. For identical coverage prefer less
+            # over-download, then year matches and healthier torrents.
+            states = [dict() for _ in range(6)]
+            states[0][frozenset()] = []
+
+            def _combo_quality(combo: list) -> tuple:
+                extra = sum(len(set(row[1]) - wanted) for row in combo if not row[2])
+                years = sum(1 for row in combo if row[5])
+                seeders_total = sum(row[4] for row in combo)
+                return (-extra, years, seeders_total)
+
+            def _combo_size(combo: list) -> int:
+                return sum(max(0, int(row[6] or 0)) for row in combo)
+
+            for row in ranked:
+                row_cover = frozenset(_target_coverage(row))
+                if not row_cover:
+                    continue
+                for count in range(4, -1, -1):
+                    for covered, combo in list(states[count].items()):
+                        combined = frozenset(set(covered) | set(row_cover))
+                        if combined == covered:
+                            continue
+                        candidate_combo = combo + [row]
+                        if _combo_size(candidate_combo) > max_download_size_bytes:
+                            continue
+                        existing_combo = states[count + 1].get(combined)
+                        if existing_combo is None or _combo_quality(candidate_combo) > _combo_quality(existing_combo):
+                            states[count + 1][combined] = candidate_combo
+                # Bound pathological searches with hundreds of near-duplicate
+                # torrents while keeping the broadest/best states.
+                for count in range(1, 6):
+                    if len(states[count]) > 8000:
+                        best_states = sorted(
+                            states[count].items(),
+                            key=lambda item: (len(item[0]), _combo_quality(item[1])),
+                            reverse=True,
+                        )[:8000]
+                        states[count] = dict(best_states)
+
+            for count in range(2, 6):
+                complete_combos = [
+                    combo for covered, combo in states[count].items()
+                    if set(covered) >= wanted
+                ]
+                if complete_combos:
+                    selected = max(complete_combos, key=_combo_quality)
+                    remaining.clear()
+                    break
+            if not selected:
+                return {
+                    "ok": False,
+                    "message": "MoviePilot 需要超过 5 个种子才能覆盖全部缺集，已停止自动下载",
+                    "downloaded": 0,
+                }
+
+    downloaded = 0
+    failures = []
+    for torrent, _coverage, _season_pack, _hit_count, _seeders, _year_match, _torrent_size in selected:
+        try:
+            torrent_payload = dict(torrent)
+            tmdb_id = torrent_payload.pop("tmdbid", None)
+            request_payload = {"torrent_in": torrent_payload}
+            if tmdb_id:
+                request_payload["tmdbid"] = tmdb_id
+            download_response = requests.post(
+                f"{base_url}/api/v1/download/add",
+                params={"token": token},
+                json=request_payload,
+                timeout=timeout,
+            )
+            try:
+                download_payload = download_response.json()
+            except Exception:
+                download_payload = None
+            if download_response.status_code >= 400:
+                detail = download_payload.get("detail") if isinstance(download_payload, dict) else None
+                if isinstance(detail, list):
+                    detail_parts = []
+                    for validation_item in detail[:3]:
+                        if not isinstance(validation_item, dict):
+                            continue
+                        location = ".".join(str(part) for part in (validation_item.get("loc") or []) if str(part))
+                        reason = str(validation_item.get("msg") or "参数无效")
+                        detail_parts.append(f"{location}: {reason}" if location else reason)
+                    detail_text = "；".join(detail_parts)
+                else:
+                    detail_text = str(detail or "").strip()
+                failures.append(
+                    f"HTTP {download_response.status_code}" + (f" {detail_text}" if detail_text else "")
+                )
+            elif isinstance(download_payload, dict) and bool(download_payload.get("success", False)):
+                downloaded += 1
+            else:
+                failures.append(str((download_payload or {}).get("message") or "任务添加失败"))
+        except Exception as exc:
+            # Do not include requests' exception text: it can contain the full
+            # query URL and expose the MoviePilot API token.
+            failures.append(f"请求异常（{type(exc).__name__}）")
+    if downloaded <= 0:
+        detail = failures[0] if failures else "任务添加失败"
+        return {"ok": False, "message": f"MoviePilot 下载失败：{detail}", "downloaded": 0}
+    if failures:
+        return {
+            "ok": False,
+            "message": f"MoviePilot 仅成功添加 {downloaded}/{len(selected)} 个任务，缺集未完整覆盖，稍后可重试",
+            "downloaded": downloaded,
+        }
+    message = f"MoviePilot 已添加 {downloaded} 个下载任务"
+    if remaining:
+        message += f"，仍未匹配 E{min(remaining):02d} 等 {len(remaining)} 集"
+    return {"ok": True, "message": message, "downloaded": downloaded, "remaining": sorted(remaining)}
 
 
 def _is_moviepilot_tv_type(raw_type: str) -> bool:
@@ -6468,6 +6774,8 @@ _EMBY_GAP_FILL_SCHEDULER_THREAD = None
 _EMBY_GAP_FILL_SCHEDULER_LOCK = threading.Lock()
 _EMBY_GAP_FILL_RUN_LOCK = threading.Lock()
 _EMBY_GAP_FILL_STATE_LOCK = threading.Lock()
+_EMBY_GAP_FILL_PAUSE_EVENT = threading.Event()
+_EMBY_GAP_FILL_PAUSE_LOCK = threading.Lock()
 _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT = threading.Event()
 _EMBY_ROLE_LOCALIZATION_AUTO_THREAD = None
 _EMBY_ROLE_LOCALIZATION_AUTO_LOCK = threading.Lock()
@@ -6499,6 +6807,9 @@ _DRAMA_SCHEDULER_STATE = {
 _EMBY_GAP_FILL_SCHEDULER_STATE = {
     'enabled': False,
     'running': False,
+    'paused': False,
+    'pause_requested': False,
+    'task_kind': '',
     'next_run_at': '未启用',
     'last_run_at': '',
     'last_status': '',
@@ -6506,6 +6817,8 @@ _EMBY_GAP_FILL_SCHEDULER_STATE = {
     'last_summary': {
         'scanned': '0',
         'missing': '0',
+        'series_with_missing': '0',
+        'missing_episodes': '0',
         'submitted': '0',
         'pending': '0',
     },
@@ -6562,6 +6875,38 @@ def get_emby_gap_fill_scheduler_state() -> dict:
     _ensure_emby_gap_fill_scheduler_started()
     with _EMBY_GAP_FILL_SCHEDULER_LOCK:
         return dict(_EMBY_GAP_FILL_SCHEDULER_STATE)
+
+
+def _emby_gap_fill_pause_checkpoint(stage: str = "当前进度") -> bool:
+    if not _EMBY_GAP_FILL_PAUSE_EVENT.is_set():
+        return False
+    with _EMBY_GAP_FILL_PAUSE_LOCK:
+        if not _EMBY_GAP_FILL_PAUSE_EVENT.is_set():
+            return False
+        stage_text = str(stage or "当前进度").strip() or "当前进度"
+        _set_emby_gap_fill_scheduler_state(
+            running=True,
+            paused=True,
+            pause_requested=False,
+            last_status="paused",
+            last_message=f"任务已暂停：{stage_text}。点击继续后从此处恢复。",
+        )
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [INFO] 查漏任务已暂停 stage={stage_text}"
+        ])
+        while _EMBY_GAP_FILL_PAUSE_EVENT.is_set():
+            time.sleep(0.2)
+        _set_emby_gap_fill_scheduler_state(
+            running=True,
+            paused=False,
+            pause_requested=False,
+            last_status="running",
+            last_message=f"后台继续执行：{stage_text}...",
+        )
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [INFO] 查漏任务已继续 stage={stage_text}"
+        ])
+        return True
 
 
 def _set_emby_role_localization_auto_state(**kwargs):
@@ -16390,6 +16735,9 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         "pansou": "pansou",
         "pan_sou": "pansou",
         "盘搜": "pansou",
+        "moviepilot": "moviepilot",
+        "movie_pilot": "moviepilot",
+        "mp": "moviepilot",
         "all": "all",
         "both": "all",
         "全部": "all",
@@ -16398,7 +16746,11 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     cfg["base_url"] = str(cfg.get("base_url") or "").strip().rstrip("/")
     cfg["api_key"] = str(cfg.get("api_key") or "").strip()
     cfg["user_id"] = str(cfg.get("user_id") or "").strip()
-    cfg["library_ids"] = str(cfg.get("library_ids") or "").strip()
+    cfg["library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("library_ids")))
+    gap_fill_library_ids = cfg.get("gap_fill_library_ids")
+    if not (isinstance(raw_cfg, dict) and "gap_fill_library_ids" in raw_cfg):
+        gap_fill_library_ids = cfg.get("library_ids")
+    cfg["gap_fill_library_ids"] = ",".join(_parse_emby_library_ids(gap_fill_library_ids))
     cfg["auto_sync_cron_expr"] = _normalize_cron_expr(str(cfg.get("auto_sync_cron_expr") or ""))
     cfg["notify_user_ids"] = str(cfg.get("notify_user_ids") or "").strip()
     cfg["ignore_list"] = str(cfg.get("ignore_list") or "").strip()
@@ -16445,6 +16797,12 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     except Exception:
         cfg["max_missing_requests"] = 3
     cfg["max_missing_requests"] = max(1, min(cfg["max_missing_requests"], 20))
+
+    try:
+        cfg["moviepilot_max_torrent_size_gb"] = int(cfg.get("moviepilot_max_torrent_size_gb", 50) or 50)
+    except Exception:
+        cfg["moviepilot_max_torrent_size_gb"] = 50
+    cfg["moviepilot_max_torrent_size_gb"] = max(1, min(cfg["moviepilot_max_torrent_size_gb"], 1000))
 
     cooldown_raw = cfg.get("request_cooldown_hours", 24)
     if isinstance(cooldown_raw, str):
@@ -17129,7 +17487,15 @@ def _extract_emby_missing_seasons_by_index_gap(items: list, *, only_aired: bool 
     for item in (items or []):
         if not isinstance(item, dict):
             continue
-        season = _coerce_season_int(item.get("ParentIndexNumber"))
+        raw_season = item.get("ParentIndexNumber")
+        # SyMedia excludes Emby Season 0 specials. Never infer a regular season
+        # from an S00 item's title (for example a special named "第5季先导片").
+        try:
+            if raw_season not in (None, "") and int(raw_season) == 0:
+                continue
+        except (TypeError, ValueError):
+            pass
+        season = _coerce_season_int(raw_season)
         if not season:
             season = _coerce_season_int(_extract_season_request(str(item.get("Name") or "")))
         if not season:
@@ -17392,6 +17758,73 @@ def _extract_emby_missing_episode_numbers_by_index_gap(items: list, *, only_aire
         if missing:
             missing_by_season[season] = _normalize_episode_numbers(missing)
     return dict(sorted(missing_by_season.items(), key=lambda kv: kv[0]))
+
+
+def _extract_emby_missing_episode_numbers_from_index(items: list, *, only_aired: bool = True) -> dict:
+    """Combine Emby virtual rows with gaps below each season's highest episode number."""
+    present_by_season = {}
+    missing_by_season = {}
+    future_by_season = {}
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    for item in (items or []):
+        if not isinstance(item, dict):
+            continue
+        raw_season = item.get("ParentIndexNumber")
+        try:
+            if raw_season not in (None, "") and int(raw_season) == 0:
+                continue
+        except (TypeError, ValueError):
+            pass
+        season = _coerce_season_int(raw_season)
+        if not season:
+            season = _coerce_season_int(_extract_season_request(str(item.get("Name") or "")))
+        episode = _coerce_episode_int(item.get("IndexNumber"))
+        if not episode:
+            episode = _extract_episode_index_from_name(str(item.get("Name") or ""))
+        if not season or not episode:
+            continue
+        premiere = _parse_emby_datetime(item.get("PremiereDate"))
+        if only_aired and premiere and premiere > now_utc:
+            future_by_season.setdefault(season, set()).add(episode)
+            continue
+        location_type = str(item.get("LocationType") or "").strip().lower()
+        is_missing = item.get("IsMissing") is True or location_type in ("virtual", "missing")
+        if is_missing:
+            if not only_aired or (premiere and premiere <= now_utc):
+                missing_by_season.setdefault(season, set()).add(episode)
+            continue
+        present_by_season.setdefault(season, set()).add(episode)
+
+    for season in set(present_by_season) | set(missing_by_season):
+        present = present_by_season.get(season) or set()
+        missing = missing_by_season.setdefault(season, set())
+        known = present | missing
+        if not known:
+            continue
+        sorted_known = sorted(known)
+        max_episode = sorted_known[-1]
+        # A merged Emby Series can contain one stray absolute-numbered episode
+        # under an otherwise normally numbered season (for example E01-E12 plus
+        # E197 from another library root). Do not turn that isolated high segment
+        # into hundreds of inferred gaps. Smaller gaps remain actionable.
+        for previous, current in zip(sorted_known, sorted_known[1:]):
+            if current - previous > 50:
+                max_episode = previous
+                missing = {number for number in missing if number <= max_episode}
+                missing_by_season[season] = missing
+                break
+        min_present = min(present) if present else 0
+        # SyMedia treats a season beginning at E10+ as absolute/continued
+        # numbering and only reports internal holes, not E01..first-1.
+        start_episode = 1 if (not present or min_present <= 9) else min_present
+        inferred = set(range(start_episode, max_episode + 1)) - present
+        inferred -= future_by_season.get(season) or set()
+        missing.update(inferred)
+    return {
+        season: sorted(numbers)
+        for season, numbers in sorted(missing_by_season.items(), key=lambda kv: kv[0])
+        if numbers
+    }
 
 
 def _count_emby_present_episode_numbers_by_season(items: list, *, only_aired: bool = True) -> dict:
@@ -22825,6 +23258,7 @@ def _emby_media_source_details(item: dict) -> list:
                     "audio_channels": "",
                     "container": str(version_item.get("Container") or "").strip(),
                     "size": _format_bytes_human(version_item.get("Size")),
+                    "size_bytes": version_item.get("Size") or 0,
                     "bitrate": _format_bitrate_human(version_item.get("Bitrate")),
                     "flags": [],
                     "is_primary": is_primary,
@@ -22846,20 +23280,30 @@ def _emby_media_source_details(item: dict) -> list:
         direct_path = str(item.get("Path") or "").strip()
         if not direct_path:
             return []
+        video = _emby_pick_stream(item, "Video")
+        audio = _emby_pick_stream(item, "Audio")
+        width = video.get("Width") if isinstance(video, dict) else None
+        height = video.get("Height") if isinstance(video, dict) else None
+        resolution = f"{width}x{height}" if width and height else str(video.get("DisplayTitle") or "").strip()
+        audio_channels = (
+            str(audio.get("ChannelLayout") or "").strip()
+            or (f"{audio.get('Channels')}ch" if audio.get("Channels") else "")
+        )
         return [{
             "id": "",
             "name": "默认版本",
             "path": direct_path,
-            "resolution": "",
-            "video_codec": "",
-            "audio_codec": "",
-            "audio_channels": "",
-            "container": "",
-            "size": "",
-            "bitrate": "",
-            "flags": [],
+            "resolution": resolution,
+            "video_codec": str(video.get("Codec") or "").strip().upper(),
+            "audio_codec": str(audio.get("Codec") or "").strip().upper(),
+            "audio_channels": audio_channels,
+            "container": str(item.get("Container") or "").strip(),
+            "size": _format_bytes_human(item.get("Size")),
+            "size_bytes": item.get("Size") or 0,
+            "bitrate": _format_bitrate_human(item.get("Bitrate")),
+            "flags": _emby_video_flags(item, video, audio),
             "is_primary": True,
-            "action": "none",
+            "action": "item" if str(item.get("Id") or "").strip() else "none",
             "item_id": str(item.get("Id") or "").strip(),
             "source_id": "",
         }]
@@ -22887,8 +23331,9 @@ def _emby_media_source_details(item: dict) -> list:
             "audio_codec": str(audio.get("Codec") or "").strip().upper(),
             "audio_channels": audio_channels,
             "container": str(source.get("Container") or "").strip(),
-            "size": _format_bytes_human(source.get("Size")),
-            "bitrate": _format_bitrate_human(source.get("Bitrate")),
+            "size": _format_bytes_human(source.get("Size") if source.get("Size") is not None else item.get("Size")),
+            "size_bytes": source.get("Size") if source.get("Size") is not None else (item.get("Size") or 0),
+            "bitrate": _format_bitrate_human(source.get("Bitrate") if source.get("Bitrate") is not None else item.get("Bitrate")),
             "flags": _emby_video_flags(source, video, audio),
             "is_primary": idx == 0,
             "action": "item",
@@ -22914,6 +23359,21 @@ def _emby_item_has_inline_media_versions(item: dict) -> bool:
     if not isinstance(item, dict):
         return False
     return len(_emby_collapse_strm_proxy_versions(_emby_media_source_details(item))) >= 2
+
+
+def _emby_duplicate_candidate_items(items: list) -> list:
+    """Keep inline versions and every member of a split-item duplicate set."""
+    source_items = [item for item in (items or []) if isinstance(item, dict)]
+    counts_by_key = {}
+    for item in source_items:
+        key = _emby_version_group_key(item)
+        if key:
+            counts_by_key[key] = counts_by_key.get(key, 0) + 1
+    return [
+        item for item in source_items
+        if _emby_item_has_inline_media_versions(item)
+        or counts_by_key.get(_emby_version_group_key(item), 0) >= 2
+    ]
 
 
 def _emby_is_strm_path(path: str) -> bool:
@@ -23881,7 +24341,7 @@ def _emby_item_has_image_type(item: Optional[dict], image_type: str) -> bool:
 def _normalize_emby_poster_image_mode(value) -> str:
     normalized = str(value or "portrait").strip().lower()
     if normalized in ("both", "dual", "all", "portrait+landscape", "portrait_landscape"):
-        return "both"
+        return "portrait"
     if normalized in ("landscape", "horizontal", "thumb", "16:9", "16x9"):
         return "landscape"
     return "portrait"
@@ -23892,12 +24352,12 @@ def _emby_poster_image_spec(image_mode: str = "portrait") -> dict:
     if mode == "landscape":
         return {
             "mode": "landscape",
-            "image_type": "Thumb",
-            "filename": "thumb.jpg",
-            "alternate_filenames": ("thumb.jpg", "thumb.jpeg"),
+            "image_type": "Primary",
+            "filename": "poster.jpg",
+            "alternate_filenames": ("poster.jpg", "poster.jpeg"),
             "width": EMBY_POSTER_LANDSCAPE_WIDTH,
             "height": EMBY_POSTER_LANDSCAPE_HEIGHT,
-            "label": "横屏封面",
+            "label": "横屏海报",
         }
     return {
         "mode": "portrait",
@@ -23911,13 +24371,7 @@ def _emby_poster_image_spec(image_mode: str = "portrait") -> dict:
 
 
 def _emby_poster_image_specs(image_mode: str = "portrait") -> list:
-    mode = _normalize_emby_poster_image_mode(image_mode)
-    if mode == "both":
-        return [
-            _emby_poster_image_spec("portrait"),
-            _emby_poster_image_spec("landscape"),
-        ]
-    return [_emby_poster_image_spec(mode)]
+    return [_emby_poster_image_spec(image_mode)]
 
 
 def _emby_poster_runtime_seconds(item: Optional[dict]) -> float:
@@ -23958,6 +24412,34 @@ def _emby_poster_item_summary(item: dict) -> dict:
         "overview": overview,
         "runtime_minutes": int(round(duration_seconds / 60.0)) if duration_seconds > 0 else 0,
     }
+
+
+def _emby_poster_orientation(item: Optional[dict], emby_cfg: Optional[dict] = None) -> str:
+    if not isinstance(item, dict):
+        return ""
+    if str(item.get("Type") or "").strip() == "Folder":
+        media_path = _emby_poster_storage_path(item)
+        for candidate in _emby_poster_sidecar_candidates(media_path, emby_cfg):
+            directory = str(candidate.get("path") or "").strip()
+            for filename in _emby_poster_image_spec("portrait")["alternate_filenames"]:
+                image_path = os.path.join(directory, filename)
+                if not os.path.isfile(image_path):
+                    continue
+                try:
+                    from PIL import Image
+                    with Image.open(image_path) as image:
+                        width, height = image.size
+                    return "landscape" if width > height else "portrait"
+                except Exception:
+                    continue
+        return ""
+    try:
+        aspect_ratio = float(item.get("PrimaryImageAspectRatio") or 0)
+    except Exception:
+        aspect_ratio = 0
+    if aspect_ratio > 0:
+        return "landscape" if aspect_ratio > 1 else "portrait"
+    return ""
 
 
 def _emby_folder_has_image_file(
@@ -24006,6 +24488,7 @@ def _emby_fetch_poster_candidates(
     scan_limit: int = 2000,
     emby_cfg: Optional[dict] = None,
     image_mode: str = "portrait",
+    poster_filter: str = "missing",
 ) -> Tuple[dict, str]:
     uid = str(user_id or "").strip()
     if not uid:
@@ -24013,6 +24496,9 @@ def _emby_fetch_poster_candidates(
 
     type_value = str(item_type or "all").strip().lower()
     image_specs = _emby_poster_image_specs(image_mode)
+    normalized_filter = str(poster_filter or "missing").strip().lower()
+    if normalized_filter not in ("all", "portrait", "landscape", "missing"):
+        normalized_filter = "missing"
     include_types = {
         "movie": "Movie",
         "series": "Series",
@@ -24098,11 +24584,21 @@ def _emby_fetch_poster_candidates(
                     )
                 if not image_exists:
                     missing_image_modes.append(image_spec["mode"])
-            if not missing_image_modes:
+            has_poster = not missing_image_modes
+            orientation = _emby_poster_orientation(raw_item, emby_cfg) if has_poster else ""
+            if normalized_filter == "missing" and has_poster:
+                continue
+            if normalized_filter == "all" and not has_poster:
+                continue
+            if normalized_filter in ("portrait", "landscape") and (
+                not has_poster or orientation != normalized_filter
+            ):
                 continue
             summary = _emby_poster_item_summary(raw_item)
             summary["id"] = item_id
             summary["missing_image_modes"] = missing_image_modes
+            summary["has_poster"] = has_poster
+            summary["poster_orientation"] = orientation
             found.append(summary)
             if len(found) >= wanted:
                 cursor = page_start + consumed
@@ -24606,21 +25102,51 @@ def _emby_file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def _find_emby_poster_sidecar(
+    target_item: dict,
+    emby_cfg: Optional[dict],
+    *,
+    image_mode: str = "portrait",
+) -> Tuple[dict, str]:
+    image_spec = _emby_poster_image_spec(image_mode)
+    resolved, resolve_err = _resolve_emby_poster_sidecar_directory(
+        target_item,
+        emby_cfg,
+        filename=image_spec["filename"],
+    )
+    if resolve_err:
+        return resolved, resolve_err
+    alternate_filenames = {
+        str(value or "").strip().lower()
+        for value in image_spec["alternate_filenames"]
+    }
+    directory = str(resolved.get("directory") or "").strip()
+    try:
+        for directory_filename in os.listdir(directory):
+            if str(directory_filename or "").lower() in alternate_filenames:
+                result = dict(resolved)
+                result.update({
+                    "path": os.path.join(directory, directory_filename),
+                    "filename": directory_filename,
+                })
+                return result, ""
+    except Exception as exc:
+        return resolved, f"读取媒体目录失败：{type(exc).__name__}: {exc}"
+    return {}, ""
+
+
 def _save_emby_poster_sidecar(
     target_item: dict,
     emby_cfg: Optional[dict],
     image_bytes: bytes,
     *,
     image_mode: str = "portrait",
+    replace_existing: bool = False,
 ) -> Tuple[dict, str]:
     if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
         return {}, "封面图片为空"
     image_spec = _emby_poster_image_spec(image_mode)
     filename = image_spec["filename"]
-    alternate_filenames = {
-        str(value or "").strip().lower()
-        for value in image_spec["alternate_filenames"]
-    }
     resolved, resolve_err = _resolve_emby_poster_sidecar_directory(
         target_item,
         emby_cfg,
@@ -24631,14 +25157,14 @@ def _save_emby_poster_sidecar(
     directory = str(resolved.get("directory") or "").strip()
     sidecar_path = os.path.join(directory, filename)
     image_digest = hashlib.sha256(bytes(image_bytes)).hexdigest()
-    existing_path = ""
-    try:
-        for directory_filename in os.listdir(directory):
-            if str(directory_filename or "").lower() in alternate_filenames:
-                existing_path = os.path.join(directory, directory_filename)
-                break
-    except Exception as exc:
-        return resolved, f"读取媒体目录失败：{type(exc).__name__}: {exc}"
+    existing, existing_err = _find_emby_poster_sidecar(
+        target_item,
+        emby_cfg,
+        image_mode=image_mode,
+    )
+    if existing_err:
+        return resolved, existing_err
+    existing_path = str(existing.get("path") or "").strip()
 
     if existing_path:
         try:
@@ -24653,20 +25179,25 @@ def _save_emby_poster_sidecar(
                 return result, ""
         except Exception:
             pass
-        return resolved, f"媒体目录已经存在 {os.path.basename(existing_path)}，为避免覆盖已停止写入"
+        if not replace_existing:
+            return resolved, f"媒体目录已经存在 {os.path.basename(existing_path)}，为避免覆盖已停止写入"
+        sidecar_path = existing_path
 
     file_descriptor = None
+    write_path = sidecar_path
+    temporary_path = ""
     try:
-        file_descriptor = os.open(
-            sidecar_path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-            0o644,
-        )
+        if replace_existing:
+            temporary_path = os.path.join(directory, f".{filename}.{uuid.uuid4().hex}.tmp")
+            write_path = temporary_path
+        file_descriptor = os.open(write_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(file_descriptor, "wb") as handle:
             file_descriptor = None
             handle.write(image_bytes)
             handle.flush()
             os.fsync(handle.fileno())
+        if replace_existing:
+            os.replace(write_path, sidecar_path)
     except FileExistsError:
         return resolved, f"媒体目录已经存在 {filename}，为避免覆盖已停止写入"
     except Exception as exc:
@@ -24676,8 +25207,9 @@ def _save_emby_poster_sidecar(
             except Exception:
                 pass
         try:
-            if os.path.isfile(sidecar_path):
-                os.remove(sidecar_path)
+            cleanup_path = temporary_path or sidecar_path
+            if os.path.isfile(cleanup_path):
+                os.remove(cleanup_path)
         except Exception:
             pass
         return resolved, f"保存 {filename} 失败：{type(exc).__name__}: {exc}"
@@ -24937,6 +25469,49 @@ def _emby_sanitize_ffmpeg_error(error_text: str, *, api_key: str = "") -> str:
     return text[-500:] if text else "FFmpeg 未生成有效图片"
 
 
+def _emby_poster_error_is_unplayable(error_text: str) -> bool:
+    """Return true only for errors that indicate the media stream cannot be decoded."""
+    text = str(error_text or "").strip().lower()
+    if not text:
+        return False
+    if "媒体读取超时，无法生成任何预览画面" in text:
+        return True
+    # These are operational failures and must never make a media item deletable.
+    if any(marker in text for marker in (
+        "未找到 ffmpeg",
+        "ffmpeg 截帧超时",
+        "截帧超时",
+        "保存预览",
+        "读取预览",
+        "权限",
+        "permission denied",
+        "read-only file system",
+        "http ",
+        "connection refused",
+        "timed out",
+        "timeout",
+    )):
+        return False
+    if "无法访问媒体文件，也无法建立 emby 视频流" in text:
+        return True
+    # FFmpeg's input/decode diagnostics are strong evidence that the media itself
+    # has no usable video stream. Keep this list intentionally conservative.
+    if "decoder" in text and "not found" in text:
+        return True
+    return any(marker in text for marker in (
+        "invalid data found when processing input",
+        "moov atom not found",
+        "no such file or directory",
+        "no video stream",
+        "does not contain any stream",
+        "matches no streams",
+        "could not find codec parameters",
+        "error while decoding",
+        "unknown format",
+        "invalid argument",
+    ))
+
+
 def _emby_extract_poster_frame(
     ffmpeg_path: str,
     media_input: str,
@@ -24973,10 +25548,10 @@ def _emby_extract_poster_frame(
     try:
         completed = subprocess.run(
             command,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=max(15, int(timeout or 90)),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=max(3, int(timeout or 90)),
         )
     except subprocess.TimeoutExpired:
         return False, "FFmpeg 截帧超时"
@@ -25101,13 +25676,15 @@ def _create_emby_poster_preview(
     target_item: dict,
     *,
     image_mode: str = "portrait",
+    fast_mode: bool = False,
+    allow_existing: bool = False,
 ) -> Tuple[dict, str]:
     target_id = _normalize_emby_poster_item_id((target_item or {}).get("Id"))
     target_type = str((target_item or {}).get("Type") or "").strip()
     image_spec = _emby_poster_image_spec(image_mode)
     if not target_id or target_type not in ("Movie", "Series", "Folder"):
         return {}, "仅支持电影、剧集或混合媒体库文件夹生成海报"
-    if target_type != "Folder" and _emby_item_has_image_type(target_item, image_spec["image_type"]):
+    if not allow_existing and target_type != "Folder" and _emby_item_has_image_type(target_item, image_spec["image_type"]):
         return {}, f"该媒体已经有{image_spec['label']}，为避免误覆盖已停止操作"
 
     source_item = target_item
@@ -25144,13 +25721,15 @@ def _create_emby_poster_preview(
         fallback_position = max(1.0, min(duration_seconds * 0.05, duration_seconds - 1.0))
     if not candidate_positions:
         candidate_positions = [_emby_random_poster_position(duration_seconds)]
+    if fast_mode:
+        candidate_positions = [_emby_random_poster_position(duration_seconds)]
 
     token = uuid.uuid4().hex
     os.makedirs(EMBY_POSTER_PREVIEW_DIR, exist_ok=True)
     image_path, _ = _emby_poster_preview_paths(token)
     build_path = os.path.join(EMBY_POSTER_PREVIEW_DIR, f"{token}.building.jpg")
-    analysis_width = 640 if image_spec["mode"] == "landscape" else 400
-    analysis_height = 360 if image_spec["mode"] == "landscape" else 600
+    analysis_width = image_spec["width"] if fast_mode else (640 if image_spec["mode"] == "landscape" else 400)
+    analysis_height = image_spec["height"] if fast_mode else (360 if image_spec["mode"] == "landscape" else 600)
     analysis_paths = []
     last_err = ""
     used_position = candidate_positions[0]
@@ -25163,9 +25742,27 @@ def _create_emby_poster_preview(
         "candidate_count": 0,
     }
     generated = False
+    preview_deadline = time.monotonic() + EMBY_POSTER_PREVIEW_MAX_SECONDS
+    media_read_timed_out = False
+
+    def _remaining_extract_timeout() -> int:
+        remaining = preview_deadline - time.monotonic()
+        if remaining <= 0:
+            return 0
+        return max(3, min(12, int(remaining) + 1))
+
     for input_index, media_input in enumerate(media_inputs[:4]):
+        if _remaining_extract_timeout() <= 0:
+            media_read_timed_out = True
+            break
         candidate_records = []
+        input_timed_out = False
         for candidate_index, position in enumerate(candidate_positions):
+            extract_timeout = _remaining_extract_timeout()
+            if extract_timeout <= 0:
+                media_read_timed_out = True
+                input_timed_out = True
+                break
             analysis_path = os.path.join(
                 EMBY_POSTER_PREVIEW_DIR,
                 f"{token}.candidate-{input_index}-{candidate_index}.jpg",
@@ -25182,22 +25779,49 @@ def _create_emby_poster_preview(
                 analysis_path,
                 position,
                 api_key=api_key,
+                timeout=extract_timeout,
                 width=analysis_width,
                 height=analysis_height,
             )
             if ok:
-                analysis = _emby_score_poster_candidate(analysis_path)
-                candidate_records.append({
-                    **analysis,
-                    "position": float(position),
-                })
+                if fast_mode:
+                    os.replace(analysis_path, image_path)
+                    used_position = float(position)
+                    selection_info = {
+                        "score": 0.0,
+                        "face_count": 0,
+                        "person_count": 0,
+                        "quality_score": 0.0,
+                        "selection_label": "快速随机截取画面",
+                        "candidate_count": 1,
+                    }
+                    generated = True
+                else:
+                    analysis = _emby_score_poster_candidate(analysis_path)
+                    candidate_records.append({
+                        **analysis,
+                        "position": float(position),
+                    })
             else:
                 last_err = err or last_err
+                if "截帧超时" in str(err or ""):
+                    media_read_timed_out = True
+                    input_timed_out = True
             try:
                 if os.path.exists(analysis_path):
                     os.remove(analysis_path)
             except Exception:
                 pass
+            if input_timed_out:
+                break
+            if generated:
+                break
+
+        if generated:
+            break
+
+        if input_timed_out and not candidate_records:
+            continue
 
         ranked_records = sorted(
             candidate_records,
@@ -25217,6 +25841,10 @@ def _create_emby_poster_preview(
             })
 
         for record in final_attempts:
+            extract_timeout = _remaining_extract_timeout()
+            if extract_timeout <= 0:
+                media_read_timed_out = True
+                break
             position = float(record.get("position") or 0.0)
             try:
                 if os.path.exists(build_path):
@@ -25229,6 +25857,7 @@ def _create_emby_poster_preview(
                 build_path,
                 position,
                 api_key=api_key,
+                timeout=extract_timeout,
                 width=image_spec["width"],
                 height=image_spec["height"],
             )
@@ -25249,6 +25878,9 @@ def _create_emby_poster_preview(
                 generated = True
                 break
             last_err = err or last_err
+            if "截帧超时" in str(err or ""):
+                media_read_timed_out = True
+                break
         if generated:
             break
     try:
@@ -25263,6 +25895,8 @@ def _create_emby_poster_preview(
         except Exception:
             pass
     if not generated:
+        if media_read_timed_out:
+            return {}, "媒体读取超时，无法生成任何预览画面"
         return {}, f"视频截帧失败：{last_err or 'FFmpeg 无法读取媒体'}"
 
     source_id = _normalize_emby_poster_item_id(source_item.get("Id"))
@@ -25287,6 +25921,7 @@ def _create_emby_poster_preview(
         "selection_score": round(float(selection_info.get("score") or 0.0), 3),
         "server_signature": _emby_poster_server_signature(base_url, api_key),
         "created_at": time.time(),
+        "replace_existing": bool(allow_existing),
     }
     stored, store_err = _store_emby_poster_preview(token, metadata)
     if not stored:
@@ -25817,6 +26452,7 @@ def _emby_enrich_items_with_version_details(
     max_enrich_seconds: int = 0,
     progress_cb=None,
     cancel_cb=None,
+    include_additional_parts: bool = True,
 ) -> Tuple[list, str]:
     source_items = [item for item in (items or []) if isinstance(item, dict) and str(item.get("Id") or "").strip()]
     if not source_items:
@@ -25832,7 +26468,7 @@ def _emby_enrich_items_with_version_details(
     if truncated:
         source_items = source_items[:effective_limit]
     max_workers = min(8, max(1, len(source_items)))
-    check_additional_parts = len(source_items) <= 300
+    check_additional_parts = bool(include_additional_parts) and len(source_items) <= 300
     skipped_additional_parts = False
     deadline = (time.time() + enrich_seconds) if enrich_seconds > 0 else 0
     executor = ThreadPoolExecutor(max_workers=max_workers)
@@ -25867,6 +26503,7 @@ def _emby_enrich_items_with_version_details(
             if detail:
                 merged = dict(original)
                 merged.update(detail)
+                merged["__version_detail_fetched"] = True
                 item_type = str(merged.get("Type") or "").strip().lower()
                 source_count = len(_emby_split_media_sources(merged))
                 # AdditionalParts 查询很重；全库扫描时优先返回 MediaSources 多版本结果，避免长时间卡住。
@@ -25881,7 +26518,7 @@ def _emby_enrich_items_with_version_details(
                         merged["__additional_parts"] = additional_parts
                     if parts_err and len(errors) < 5:
                         errors.append(f"{merged.get('Name') or item_id}: {parts_err}")
-                elif item_type in ("movie", "episode") and source_count <= 1:
+                elif include_additional_parts and item_type in ("movie", "episode") and source_count <= 1:
                     skipped_additional_parts = True
                 enriched_by_id[item_id] = merged
             else:
@@ -25907,7 +26544,7 @@ def _emby_enrich_items_with_version_details(
     if timed_out:
         errors.append(f"详情补全超过 {enrich_seconds} 秒，已提前返回已完成的 {completed_count}/{len(source_items)} 个结果")
     if skipped_additional_parts:
-        errors.append("候选媒体超过 300 个，已跳过逐条拆分版本补查；MediaSources 多版本仍会正常识别。可选择具体媒体库或年份后重扫以补查拆分版本")
+        errors.append("候选媒体超过 300 个，已跳过逐条拆分版本补查；MediaSources 中的重复版本仍会正常识别。可选择具体媒体库或年份后重扫以补查拆分版本")
 
     enriched = []
     for item in source_items:
@@ -26527,7 +27164,7 @@ def _parse_emby_resolution_height(text) -> int:
     return 0
 
 
-def _emby_source_matches_organize_filter(source: dict, filt: dict) -> bool:
+def _emby_source_matches_organize_filter(source: dict, filt: dict, size_counts: Optional[dict] = None) -> bool:
     filt = _normalize_emby_organize_filter(filt)
     path = str((source or {}).get("path") or "").strip()
     path_lower = path.lower()
@@ -26565,6 +27202,24 @@ def _emby_source_matches_organize_filter(source: dict, filt: dict) -> bool:
     flags = " ".join(str(value or "") for value in ((source or {}).get("flags") or [])).lower()
     for feature in filt.get("features") or []:
         feature = str(feature or "").strip().lower()
+        if feature == "duplicate-size":
+            try:
+                size_bytes = int(float((source or {}).get("size_bytes") or 0))
+            except Exception:
+                size_bytes = 0
+            if size_bytes <= 0 or not isinstance(size_counts, dict) or int(size_counts.get(size_bytes, 0) or 0) < 2:
+                return False
+        if feature == "missing-media-data":
+            has_media_info = any([
+                str((source or {}).get("resolution") or "").strip(),
+                video_codec,
+                audio_codec,
+                str((source or {}).get("audio_channels") or "").strip(),
+                str((source or {}).get("bitrate") or "").strip(),
+                flags,
+            ])
+            if has_media_info or size_gb > 0:
+                return False
         if feature == "dolby" and "dolby" not in flags:
             return False
         if feature == "not-dolby" and "dolby" in flags:
@@ -26583,8 +27238,9 @@ def _emby_source_matches_organize_filter(source: dict, filt: dict) -> bool:
 def _filter_emby_items_by_organize_rules(items: list, organize_filter: Optional[dict]) -> list:
     if not _emby_organize_filter_active(organize_filter):
         return items or []
-    kept = []
     filt = _normalize_emby_organize_filter(organize_filter)
+    item_details = []
+    size_counts = {}
     for item in items or []:
         if not isinstance(item, dict):
             continue
@@ -26597,10 +27253,21 @@ def _filter_emby_items_by_organize_rules(items: list, organize_filter: Optional[
                 "audio_codec": "",
                 "container": str(item.get("Container") or "").strip(),
                 "size": _format_bytes_human(item.get("Size")),
+                "size_bytes": item.get("Size") or 0,
                 "bitrate": _format_bitrate_human(item.get("Bitrate")),
                 "flags": [],
             }]
-        if any(_emby_source_matches_organize_filter(source, filt) for source in source_details):
+        item_details.append((item, source_details))
+        for source in source_details:
+            try:
+                size_bytes = int(float(source.get("size_bytes") or 0))
+            except Exception:
+                size_bytes = 0
+            if size_bytes > 0:
+                size_counts[size_bytes] = int(size_counts.get(size_bytes, 0) or 0) + 1
+    kept = []
+    for item, source_details in item_details:
+        if any(_emby_source_matches_organize_filter(source, filt, size_counts) for source in source_details):
             kept.append(item)
     return kept
 
@@ -26714,22 +27381,57 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
     scanned_count = len(candidate_items)
     if active_tab == "organize":
         enriched_items = candidate_items
+        organize_features = set(_normalize_emby_organize_filter(organize_filter).get("features") or [])
+        if "missing-media-data" in organize_features and candidate_items:
+            def _publish_invalid_media_progress(done: int, total: int) -> None:
+                _raise_if_emby_duplicate_scan_cancelled(scan_key)
+                _update_emby_duplicate_scan_progress(
+                    scan_key,
+                    f"正在复核疑似失效媒体 {done} / {total}...",
+                    scanned_count,
+                )
+
+            _update_emby_duplicate_scan_progress(
+                scan_key,
+                f"正在复核 {len(candidate_items)} 个疑似失效媒体的详情...",
+                scanned_count,
+            )
+            enriched_items, detail_err = _emby_enrich_items_with_version_details(
+                base_url,
+                api_key,
+                user_id,
+                candidate_items,
+                max_enrich_items=enrich_max_items,
+                max_enrich_seconds=enrich_timeout_seconds,
+                progress_cb=_publish_invalid_media_progress,
+                cancel_cb=_cancel_requested,
+                include_additional_parts=False,
+            )
+            _raise_if_emby_duplicate_scan_cancelled(scan_key)
+            confirmed_items = [
+                item for item in enriched_items
+                if isinstance(item, dict) and item.get("__version_detail_fetched") is True
+            ]
+            unconfirmed_count = max(0, len(candidate_items) - len(confirmed_items))
+            enriched_items = _filter_emby_items_by_organize_rules(confirmed_items, organize_filter)
+            if unconfirmed_count:
+                warning_parts.append(
+                    f"有 {unconfirmed_count} 个候选未完成详情复核，未将其列为疑似失效媒体"
+                )
+            if detail_err:
+                warning_parts.append(detail_err)
     else:
         enrich_candidates = candidate_items
         if len(candidate_items) > 300:
-            inline_version_candidates = [
-                item for item in candidate_items
-                if _emby_item_has_inline_media_versions(item)
-            ]
-            if inline_version_candidates:
-                skipped_count = len(candidate_items) - len(inline_version_candidates)
-                enrich_candidates = inline_version_candidates
+            duplicate_candidates = _emby_duplicate_candidate_items(candidate_items)
+            if duplicate_candidates:
+                skipped_count = len(candidate_items) - len(duplicate_candidates)
+                enrich_candidates = duplicate_candidates
                 warning_parts.append(
-                    f"电视剧大库快筛已跳过 {skipped_count} 个列表中显示为单版本的条目；"
-                    "如需深查拆分版本，请选择更小媒体库或年份后重扫"
+                    f"大库快筛已跳过 {skipped_count} 个未匹配到重复媒体的条目"
                 )
             else:
-                warning_parts.append("当前 Emby 列表接口未返回可用于快筛的多版本信息，已自动回退为完整详情扫描")
+                warning_parts.append("当前 Emby 列表接口未返回可用于媒体去重快筛的信息，已自动回退为完整详情扫描")
         effective_enrich_timeout_seconds = enrich_timeout_seconds
         if effective_enrich_timeout_seconds <= 0 and len(enrich_candidates) > 1000:
             effective_enrich_timeout_seconds = 300
@@ -26969,6 +27671,7 @@ def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
     groups_by_key = {}
     all_episode_numbers_by_group = {}
     duplicate_episode_numbers_by_group = {}
+    logical_items_by_key = {}
     for item in (items or []):
         if not isinstance(item, dict):
             continue
@@ -26982,7 +27685,31 @@ def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
     for item in (items or []):
         if not isinstance(item, dict):
             continue
-        source_details = _emby_collapse_strm_proxy_versions(_emby_media_source_details(item))
+        item_id = str(item.get("Id") or "").strip()
+        logical_key = _emby_version_group_key(item) or (f"item:{item_id}" if item_id else "")
+        if logical_key:
+            logical_items_by_key.setdefault(logical_key, []).append(item)
+
+    for logical_key, logical_items in logical_items_by_key.items():
+        if not logical_items:
+            continue
+        item = logical_items[0]
+        source_details = []
+        seen_sources = set()
+        for version_item in logical_items:
+            for detail in _emby_collapse_strm_proxy_versions(_emby_media_source_details(version_item)):
+                source_key = (
+                    str(detail.get("item_id") or "").strip(),
+                    str(detail.get("source_id") or "").strip(),
+                    str(detail.get("path") or "").strip().lower(),
+                )
+                if source_key in seen_sources:
+                    continue
+                seen_sources.add(source_key)
+                merged_detail = dict(detail)
+                if version_item is not item:
+                    merged_detail["is_primary"] = False
+                source_details.append(merged_detail)
         total_versions = len(source_details)
         if total_versions < 2:
             continue
@@ -27013,9 +27740,9 @@ def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
             if not group.get("year") and year:
                 group["year"] = year
         else:
-            group_key = item_id
+            group_key = logical_key if len(logical_items) > 1 else item_id
             group = groups_by_key.setdefault(group_key, {
-                "key": item_id,
+                "key": group_key,
                 "title": title,
                 "year": year,
                 "type": media_type,
@@ -27077,7 +27804,7 @@ def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
     return groups[:max(1, int(max_groups or 80))]
 
 
-def _build_emby_organize_groups(items: list, max_groups: int = 1000) -> list:
+def _build_emby_organize_groups(items: list, max_groups: int = 0) -> list:
     groups_by_key = {}
 
     for item in (items or []):
@@ -27098,6 +27825,7 @@ def _build_emby_organize_groups(items: list, max_groups: int = 1000) -> list:
                 "audio_channels": "",
                 "container": str(item.get("Container") or "").strip(),
                 "size": _format_bytes_human(item.get("Size")),
+                "size_bytes": item.get("Size") or 0,
                 "bitrate": _format_bitrate_human(item.get("Bitrate")),
                 "flags": [],
                 "is_primary": True,
@@ -27183,7 +27911,11 @@ def _build_emby_organize_groups(items: list, max_groups: int = 1000) -> list:
     for group in groups:
         group.pop("_sort_season", None)
         group.pop("_sort_series", None)
-    return groups[:max(1, int(max_groups or 1000))]
+    try:
+        group_limit = int(max_groups or 0)
+    except Exception:
+        group_limit = 0
+    return groups[:group_limit] if group_limit > 0 else groups
 
 
 def _emby_gap_cfg_from_form(base: dict) -> dict:
@@ -27350,6 +28082,10 @@ def _emby_subtitle_check_cfg_from_form(base: dict) -> dict:
 def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
     emby_gap_fill = _normalize_emby_gap_fill_config(base)
     emby_gap_fill["enabled"] = request.form.get("drama_emby_gap_fill_enabled") == "on"
+    if request.form.get("drama_emby_gap_fill_library_scope_present") == "1":
+        emby_gap_fill["gap_fill_library_ids"] = ",".join(
+            _parse_emby_library_ids(request.form.getlist("drama_emby_gap_fill_library_id"))
+        )
     emby_gap_fill["resource_provider"] = _normalize_emby_gap_fill_config({
         "resource_provider": request.form.get("drama_emby_resource_provider") or "self_service"
     }).get("resource_provider", "self_service")
@@ -27369,6 +28105,13 @@ def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
         )
     except Exception:
         emby_gap_fill["max_missing_requests"] = 3
+    try:
+        emby_gap_fill["moviepilot_max_torrent_size_gb"] = max(
+            1,
+            min(1000, int((request.form.get("drama_emby_moviepilot_max_torrent_size_gb") or "50").strip() or 50)),
+        )
+    except Exception:
+        emby_gap_fill["moviepilot_max_torrent_size_gb"] = 50
     try:
         emby_gap_fill["request_cooldown_hours"] = max(
             0,
@@ -27808,9 +28551,6 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         drama_cfg.get("danmu_auto_download"),
         drama_cfg.get("emby_gap_fill"),
     )
-    subtitle_cfg = _normalize_emby_subtitle_check_config(
-        drama_cfg.get("emby_subtitle_check"),
-    )
     role_localization_cfg = _normalize_emby_role_localization_config(
         drama_cfg.get("emby_role_localization"),
         drama_cfg.get("emby_gap_fill"),
@@ -27825,7 +28565,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     selected_duplicate_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
     duplicate_year_filter = _emby_duplicate_year_filter_from_request_args()
     organize_filter = _emby_organize_filter_from_request_args()
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") else "dashboard"
     if (not scan_duplicates) and active_tab in ("duplicates", "organize"):
         with _EMBY_DUPLICATE_SCAN_LOCK:
             latest_duplicate_scan_state = _load_emby_duplicate_scan_state()
@@ -27849,8 +28589,8 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
             if isinstance(latest_organize_filter, dict):
                 organize_filter = _normalize_emby_organize_filter(latest_organize_filter)
     role_tab_fast_mode = active_tab == "role_localization" and not bool(scan_duplicates)
-    needs_user = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
-    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") or bool(scan_duplicates)
+    needs_user = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
+    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
     needs_dashboard = active_tab == "dashboard"
     needs_playback = active_tab in ("dashboard", "playback")
     needs_reporting = active_tab == "playback"
@@ -27945,12 +28685,13 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
                 if str(lid or "").strip()
             ]
 
+    gap_fill_libraries = list(emby_libraries)
+
     scheduler_state = get_emby_gap_fill_scheduler_state()
     role_localization_state = get_emby_role_localization_state()
     role_localization_auto_state = get_emby_role_localization_auto_state()
     library_notify_state = get_emby_library_notify_scheduler_state()
     role_localization_failures = get_emby_role_localization_failure_items(limit=100)
-    subtitle_state = get_emby_subtitle_check_state()
     missing_items = scheduler_state.get("last_missing_items") if isinstance(scheduler_state.get("last_missing_items"), list) else []
     submitted_items = scheduler_state.get("last_submitted_items") if isinstance(scheduler_state.get("last_submitted_items"), list) else []
     emby_summary = scheduler_state.get("last_summary") if isinstance(scheduler_state.get("last_summary"), dict) else {}
@@ -27958,7 +28699,6 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     return {
         "emby_cfg": emby_cfg,
         "danmu_cfg": danmu_cfg,
-        "subtitle_cfg": subtitle_cfg,
         "role_localization_cfg": role_localization_cfg,
         "library_notify_cfg": library_notify_cfg,
         "library_notify_item_types": _parse_csv_tokens(library_notify_cfg.get("item_types")),
@@ -27967,8 +28707,10 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "base_url": base_url,
         "has_api_key": bool(api_key),
         "user_id": user_id,
+        "poster_state_scope": _emby_poster_server_signature(base_url, api_key) if base_url and api_key else "",
         "configured_library_ids": library_ids,
-        "subtitle_library_ids": _parse_emby_library_ids(subtitle_cfg.get("library_ids")),
+        "gap_fill_library_ids": _parse_emby_library_ids(emby_cfg.get("gap_fill_library_ids")),
+        "gap_fill_libraries": gap_fill_libraries,
         "emby_libraries": emby_libraries,
         "library_error": library_error,
         "selected_duplicate_library_ids": selected_duplicate_library_ids,
@@ -27990,7 +28732,6 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "role_localization_auto_state": role_localization_auto_state,
         "library_notify_state": library_notify_state,
         "role_localization_failures": role_localization_failures,
-        "subtitle_state": subtitle_state,
         "emby_summary": emby_summary,
         "missing_items": missing_items,
         "submitted_items": submitted_items,
@@ -28054,7 +28795,7 @@ def _emby_fetch_series_items(
             params = {
                 "Recursive": "true",
                 "IncludeItemTypes": "Series",
-                "Fields": "ProductionYear,Status,PremiereDate,ProviderIds",
+                "Fields": "ProductionYear,Status,PremiereDate,ProviderIds,RecursiveItemCount",
                 "SortBy": "SortName",
                 "SortOrder": "Ascending",
                 "Limit": str(limit),
@@ -28249,6 +28990,108 @@ def _emby_fetch_missing_episode_items(
     )
 
 
+def _emby_fetch_episode_index_bulk(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    library_ids: list,
+    progress_cb=None,
+) -> Tuple[dict, str]:
+    """Fetch an entire Episode index without issuing one request per series."""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {}, "Emby 用户为空"
+    parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
+    variants = [
+        ("/Items", True, "全库索引"),
+        (f"/Users/{quote(uid, safe='')}/Items", False, "用户库索引"),
+    ]
+    last_errors = []
+    for path, include_user_id, variant_label in variants:
+        grouped = {}
+        seen_keys = set()
+        errors = []
+        started_at = time.time()
+        collected = 0
+        for parent_id in parent_ids:
+            start_index = 0
+            last_signature = None
+            for page_index in range(300):
+                if time.time() - started_at > 300:
+                    errors.append(f"{variant_label}: Episode 索引查询超时")
+                    break
+                params = {
+                    "Recursive": "true",
+                    "IncludeItemTypes": "Episode",
+                    "Fields": "PremiereDate,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Name,SeriesName,SeriesId,Path",
+                    "Limit": "2000",
+                    "StartIndex": str(start_index),
+                }
+                if include_user_id:
+                    params["UserId"] = uid
+                if parent_id:
+                    params["ParentId"] = parent_id
+                ok, payload, err = _emby_request_json(base_url, api_key, path, params=params, timeout=25)
+                if not ok or not isinstance(payload, dict):
+                    errors.append(err or f"{variant_label}查询失败")
+                    break
+                items = payload.get("Items")
+                if not isinstance(items, list):
+                    errors.append(f"{variant_label}响应格式异常")
+                    break
+                if not items:
+                    break
+                signature = (
+                    len(items),
+                    str((items[0] or {}).get("Id") or ""),
+                    str((items[-1] or {}).get("Id") or ""),
+                )
+                if signature == last_signature:
+                    errors.append(f"{variant_label}分页结果重复")
+                    break
+                last_signature = signature
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    sid = str(item.get("SeriesId") or "").strip()
+                    if not sid:
+                        continue
+                    item_id = str(item.get("Id") or "").strip()
+                    dedupe_key = item_id or (
+                        sid,
+                        _coerce_season_int(item.get("ParentIndexNumber")) or 0,
+                        _coerce_episode_int(item.get("IndexNumber")) or 0,
+                        str(item.get("Name") or "").strip(),
+                    )
+                    if dedupe_key in seen_keys:
+                        continue
+                    seen_keys.add(dedupe_key)
+                    grouped.setdefault(sid, []).append(item)
+                    collected += 1
+                if progress_cb:
+                    try:
+                        progress_cb({
+                            "parent_id": parent_id,
+                            "parent_label": variant_label,
+                            "pages": page_index + 1,
+                            "collected": collected,
+                            "start_index": start_index,
+                        })
+                    except Exception:
+                        pass
+                start_index += len(items)
+                total = payload.get("TotalRecordCount")
+                if isinstance(total, int) and total >= 0:
+                    if start_index >= total:
+                        break
+                elif len(items) < 2000:
+                    break
+        if not errors:
+            return grouped, ""
+        last_errors = errors
+    return {}, " | ".join(last_errors[:3]) if last_errors else "无法读取 Emby Episode 索引"
+
+
 def _emby_fetch_missing_episode_items_bulk(
     base_url: str,
     api_key: str,
@@ -28274,10 +29117,11 @@ def _emby_fetch_missing_episode_items_bulk(
         location_type = str(item.get("LocationType") or "").strip().lower()
         return item.get("IsMissing") is True or location_type in ("virtual", "missing")
 
-    def _fetch_variant(path: str, *, include_user_id: bool, variant_label: str) -> Tuple[dict, list]:
+    def _fetch_variant(path: str, *, include_user_id: bool, variant_label: str) -> Tuple[dict, list, bool]:
         grouped = {}
         seen_keys = set()
         errors = []
+        raw_item_count = 0
         fetch_started_at = time.time()
         for parent_id in parent_ids:
             start_index = 0
@@ -28317,6 +29161,7 @@ def _emby_fetch_missing_episode_items_bulk(
                     break
                 if not items:
                     break
+                raw_item_count += len(items)
 
                 added = 0
                 for item in items:
@@ -28389,26 +29234,35 @@ def _emby_fetch_missing_episode_items_bulk(
                 if page_guard >= max_pages_per_parent:
                     errors.append(f"{parent_label}: 批量查漏分页次数过多（>{max_pages_per_parent}），已提前停止")
                     break
-        return grouped, errors
+        return grouped, errors, raw_item_count == 0 and not errors
 
     variants = [
         (f"/Users/{quote(uid, safe='')}/Items", False, "用户库"),
         ("/Items", True, "全库"),
     ]
     variant_errors = []
+    reliable_empty_variants = 0
     for path, include_user_id, variant_label in variants:
-        grouped, errors = _fetch_variant(path, include_user_id=include_user_id, variant_label=variant_label)
+        grouped, errors, reliable_empty = _fetch_variant(
+            path,
+            include_user_id=include_user_id,
+            variant_label=variant_label,
+        )
         if grouped and not errors:
             return grouped, ""
         if grouped and errors:
             variant_errors.extend(errors)
             continue
+        if reliable_empty:
+            reliable_empty_variants += 1
         if errors:
             variant_errors.extend(errors)
 
     if variant_errors:
         detail = " | ".join(variant_errors[:3])
         return {}, f"批量查漏未拿到可靠缺集结果，回退逐剧扫描: {detail}"
+    if reliable_empty_variants:
+        return {}, ""
     return {}, "批量查漏未返回缺失条目，回退逐剧扫描"
 
 
@@ -28452,9 +29306,11 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         if configured_resource_provider == "self_service"
         else configured_resource_provider
     )
-    effective_resource_provider = _normalize_self_service_resource_provider(effective_resource_provider)
+    if effective_resource_provider != "moviepilot":
+        effective_resource_provider = _normalize_self_service_resource_provider(effective_resource_provider)
     wants_hdhive_provider = effective_resource_provider in ("hdhive", "all")
     wants_pansou_provider = effective_resource_provider in ("pansou", "all")
+    wants_moviepilot_provider = effective_resource_provider == "moviepilot"
 
     result = {
         "ok": False,
@@ -28481,6 +29337,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
     }
 
     def _publish_running(message: str, *, scanned: int = 0, missing: int = 0, pending: int = 0, submitted: int = 0) -> None:
+        _emby_gap_fill_pause_checkpoint(str(message or "当前进度"))
         _set_emby_gap_fill_scheduler_state(
             running=True,
             last_status="running",
@@ -28519,10 +29376,16 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         _append_emby_gap_fill_log([f"[{now_str}] [INFO] trigger={trigger_label} mode={run_mode} Emby 补缺任务开始"])
         _publish_running("后台执行中：正在读取 Emby 剧集列表...", scanned=0, missing=0, pending=0, submitted=0)
         if not preview_only:
-            if not runtime.get("enabled"):
+            if not wants_moviepilot_provider and not runtime.get("enabled"):
                 return _return_early("error", "自助观影申请未启用，无法执行 Emby 补缺")
-            if not runtime.get("effective_targets"):
+            if not wants_moviepilot_provider and not runtime.get("effective_targets"):
                 return _return_early("error", "未配置自助观影通知用户，无法执行 Emby 补缺")
+            if wants_moviepilot_provider:
+                moviepilot_runtime = _resolve_moviepilot_sync_runtime(drama_cfg)
+                if not moviepilot_runtime.get("enabled"):
+                    return _return_early("error", "Emby 补缺选择 MoviePilot，但 MoviePilot 同步未启用")
+                if not moviepilot_runtime.get("base_url") or not moviepilot_runtime.get("api_token"):
+                    return _return_early("error", "Emby 补缺选择 MoviePilot，但未配置地址或 API Token")
             if wants_hdhive_provider:
                 if not _runtime_hdhive_open_api_ready(runtime):
                     return _return_early("error", "Emby 补缺选择影巢，但未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接")
@@ -28547,16 +29410,17 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         cooldown_seconds = cooldown_hours * 3600
         only_aired = bool(emby_cfg.get("only_aired", True))
         strict_missing_markers_only = bool(emby_cfg.get("strict_missing_markers_only", False))
-        library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids"))
+        library_ids = _parse_emby_library_ids(emby_cfg.get("gap_fill_library_ids"))
         ignore_rules = _parse_emby_gap_ignore_list(emby_cfg.get("ignore_list"))
         tmdb_validate = bool(emby_cfg.get("tmdb_validate", True))
         tmdb_api_key = str((drama_cfg.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "")).strip()
         tmdb_language = str((drama_cfg.get("tmdb_language") or "zh-CN")).strip() or "zh-CN"
-        tmdb_validation_enabled = bool(tmdb_validate and tmdb_api_key)
+        tmdb_validation_enabled = bool(tmdb_validate and tmdb_api_key and not preview_only)
         result["strict_missing_markers_only"] = bool(strict_missing_markers_only)
         result["tmdb_validation_enabled"] = bool(tmdb_validation_enabled)
 
         def _on_series_page_progress(meta: dict) -> None:
+            _emby_gap_fill_pause_checkpoint("读取 Emby 剧集列表")
             try:
                 pages = int((meta or {}).get("pages") or 0)
             except Exception:
@@ -28619,6 +29483,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
             valid_series = filtered_series
 
         total_series = len(valid_series)
+        analysis_total_series = total_series
         try:
             series_workers = int(emby_cfg.get("series_workers", 6) or 6)
         except Exception:
@@ -28685,7 +29550,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 return
             title_text = _short_progress_title(current_title, max_len=22)
             message = (
-                f"后台执行中：结果汇总 {scanned_count}/{total_series}，已发现缺季 {missing_count}，"
+                f"后台执行中：结果汇总 {scanned_count}/{analysis_total_series}，已发现缺季 {missing_count}，"
                 f"待提交 {len(candidates)}。"
             )
             if title_text:
@@ -28711,7 +29576,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     _set_emby_gap_fill_scheduler_state(last_missing_items=list(missing_items_out))
                     last_preview_sync_ts = now_progress_ts
 
-        bulk_missing_threshold = max(24, series_workers * 4)
+        bulk_episode_index_used = False
         bulk_missing_used = False
         bulk_missing_error = ""
         season_level_probe_limit = max(24, series_workers * 4)
@@ -28720,6 +29585,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         season_level_probe_skip_logged = False
 
         def _publish_bulk_missing_progress(meta: dict) -> None:
+            _emby_gap_fill_pause_checkpoint("批量读取 Episode 索引")
             try:
                 pages = int((meta or {}).get("pages") or 0)
             except Exception:
@@ -28730,7 +29596,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 collected = 0
             parent_label = str((meta or {}).get("parent_label") or "全部库").strip() or "全部库"
             _publish_running(
-                f"后台执行中：批量查漏（{parent_label} 第 {max(1, pages)} 页，已发现缺集条目 {collected}）...",
+                f"后台执行中：读取 Episode 索引（{parent_label} 第 {max(1, pages)} 页，累计 {collected} 集）...",
                 scanned=0,
                 missing=0,
                 pending=0,
@@ -28739,58 +29605,137 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
 
         fetch_results = {}
         if valid_series:
-            use_bulk_missing_scan = total_series > bulk_missing_threshold
-            if use_bulk_missing_scan:
+            def _fetch_missing_with_pause(series_id: str):
+                _emby_gap_fill_pause_checkpoint("逐剧读取缺失信息")
+                return _emby_fetch_missing_episode_items(base_url, api_key, user_id, series_id)
+
+            _publish_running(
+                f"后台执行中：正在读取 {total_series} 部剧集的 Episode 索引...",
+                scanned=0,
+                missing=0,
+                pending=0,
+                submitted=0,
+            )
+            bulk_results, bulk_err = _emby_fetch_episode_index_bulk(
+                base_url=base_url,
+                api_key=api_key,
+                user_id=user_id,
+                # The selected libraries decide which Series are scanned. Emby can
+                # merge one Series across multiple library roots (same provider ID),
+                # so scoping Episodes to the selected root creates false gaps for
+                # files stored in another root. Once the Series IDs are known, use
+                # the server-wide Episode index and retain only those Series below.
+                library_ids=[],
+                progress_cb=_publish_bulk_missing_progress,
+            )
+            if bulk_err:
+                bulk_missing_error = bulk_err
+                _append_emby_gap_fill_log([
+                    f"[{now_str}] [WARN] Episode 索引读取失败，回退逐剧查漏: {bulk_err}"
+                ])
+            else:
+                valid_sid_set = {sid for sid, _title, _production_year in valid_series}
+                bulk_episode_index_used = True
+                bulk_missing_used = True
+                indexed_episode_count = 0
+                for sid, _title, _production_year in valid_series:
+                    items = bulk_results.get(sid) if isinstance(bulk_results, dict) else None
+                    if not isinstance(items, list):
+                        items = []
+                    fetch_results[sid] = (items, "")
+                    indexed_episode_count += len(items)
+                # `/Items?IncludeItemTypes=Episode` can expose only one physical
+                # branch of an Emby-merged Series, while `/Shows/{id}/Episodes`
+                # returns every branch. Compare against RecursiveItemCount and
+                # repair only affected Series so the common path remains a single
+                # fast bulk request.
+                merged_series_repairs = []
+                for sid, title, _production_year in valid_series:
+                    series_meta = series_item_map.get(sid) if isinstance(series_item_map.get(sid), dict) else {}
+                    try:
+                        expected_episode_count = max(0, int(series_meta.get("RecursiveItemCount") or 0))
+                    except Exception:
+                        expected_episode_count = 0
+                    indexed_items = fetch_results.get(sid, ([], ""))[0] or []
+                    indexed_actual_count = sum(
+                        1 for episode in indexed_items
+                        if isinstance(episode, dict)
+                        and not bool(episode.get("IsMissing"))
+                        and str(episode.get("LocationType") or "").strip().lower() != "virtual"
+                    )
+                    if expected_episode_count > indexed_actual_count:
+                        merged_series_repairs.append((sid, title, expected_episode_count, indexed_actual_count))
+                if merged_series_repairs:
+                    _append_emby_gap_fill_log([
+                        f"[{now_str}] [INFO] 检测到 Emby 跨路径合并剧 {len(merged_series_repairs)} 部，按 Series 补全 Episode 索引"
+                    ])
+                    with ThreadPoolExecutor(max_workers=min(series_workers, len(merged_series_repairs))) as executor:
+                        repair_futures = {
+                            executor.submit(
+                                _emby_fetch_episode_items,
+                                base_url,
+                                api_key,
+                                user_id,
+                                sid,
+                            ): (sid, title, expected_count, indexed_count)
+                            for sid, title, expected_count, indexed_count in merged_series_repairs
+                        }
+                        for future in as_completed(repair_futures):
+                            sid, title, expected_count, indexed_count = repair_futures[future]
+                            try:
+                                repaired_items, repair_err = future.result()
+                            except Exception as exc:
+                                repaired_items, repair_err = [], f"{type(exc).__name__}: {exc}"
+                            if isinstance(repaired_items, list) and len(repaired_items) >= indexed_count:
+                                fetch_results[sid] = (repaired_items, repair_err or "")
+                                indexed_episode_count += max(0, len(repaired_items) - len(bulk_results.get(sid) or []))
+                            if repair_err:
+                                _append_emby_gap_fill_log([
+                                    f"[{now_str}] [WARN] 合并剧索引补全异常 title={title} expected={expected_count} indexed={indexed_count} err={repair_err}"
+                                ])
+                orphan_count = sum(
+                    len(items)
+                    for sid, items in (bulk_results.items() if isinstance(bulk_results, dict) else [])
+                    if sid not in valid_sid_set and isinstance(items, list)
+                )
+                _append_emby_gap_fill_log([
+                    f"[{now_str}] [INFO] Episode 索引完成 series={total_series} episodes={indexed_episode_count} orphan_items={orphan_count}"
+                ])
+                # SyMedia checks logical shows by title. Emby may split one show
+                # into multiple SeriesIds (for example E01-E76 and E77-E148).
+                logical_series = {}
+                for sid, title, production_year in valid_series:
+                    logical_key = _normalize_title_for_match(title) or str(title or "").strip().casefold() or sid
+                    entry = logical_series.setdefault(logical_key, {
+                        "sid": sid,
+                        "title": title,
+                        "year": production_year,
+                        "items": [],
+                    })
+                    entry["items"].extend(fetch_results.get(sid, ([], ""))[0] or [])
+                    if not entry.get("year") and production_year:
+                        entry["year"] = production_year
+                valid_series = [
+                    (entry["sid"], entry["title"], entry["year"])
+                    for entry in logical_series.values()
+                ]
+                fetch_results = {
+                    entry["sid"]: (entry["items"], "")
+                    for entry in logical_series.values()
+                }
+                analysis_total_series = len(valid_series)
                 _publish_running(
-                    f"后台执行中：正在批量查漏 {total_series} 部剧集...",
-                    scanned=0,
+                    f"后台执行中：Episode 索引完成，共 {indexed_episode_count} 集，合并为 {analysis_total_series} 部剧后开始汇总...",
+                    scanned=total_series,
                     missing=0,
                     pending=0,
                     submitted=0,
                 )
-                bulk_results, bulk_err = _emby_fetch_missing_episode_items_bulk(
-                    base_url=base_url,
-                    api_key=api_key,
-                    user_id=user_id,
-                    library_ids=library_ids,
-                    progress_cb=_publish_bulk_missing_progress,
-                )
-                if bulk_err:
-                    bulk_missing_error = bulk_err
-                    _append_emby_gap_fill_log([
-                        f"[{now_str}] [WARN] 批量查漏失败，回退逐剧查漏: {bulk_err}"
-                    ])
-                else:
-                    valid_sid_set = {sid for sid, _title, _production_year in valid_series}
-                    bulk_missing_used = True
-                    bulk_missing_count = 0
-                    for sid, _title, _production_year in valid_series:
-                        items = bulk_results.get(sid) if isinstance(bulk_results, dict) else None
-                        if not isinstance(items, list):
-                            items = []
-                        fetch_results[sid] = (items, "")
-                        bulk_missing_count += len(items)
-                    orphan_count = 0
-                    if isinstance(bulk_results, dict):
-                        orphan_count = sum(
-                            len(items)
-                            for sid, items in bulk_results.items()
-                            if sid not in valid_sid_set and isinstance(items, list)
-                        )
-                    _append_emby_gap_fill_log([
-                        f"[{now_str}] [INFO] 批量查漏完成 series={total_series} missing_episode_items={bulk_missing_count} orphan_items={orphan_count}"
-                    ])
-                    _publish_running(
-                        f"后台执行中：批量查漏完成，发现缺集条目 {bulk_missing_count}，开始汇总...",
-                        scanned=total_series,
-                        missing=0,
-                        pending=0,
-                        submitted=0,
-                    )
 
             if not bulk_missing_used and (total_series <= 1 or series_workers <= 1):
                 completed_fetch = 0
                 for sid, title, _production_year in valid_series:
+                    _emby_gap_fill_pause_checkpoint(f"读取 {title} 的缺失信息")
                     missing_items, missing_err = _emby_fetch_missing_episode_items(base_url, api_key, user_id, sid)
                     fetch_results[sid] = (missing_items, missing_err)
                     completed_fetch += 1
@@ -28812,7 +29757,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 )
                 with ThreadPoolExecutor(max_workers=series_workers) as executor:
                     future_map = {
-                        executor.submit(_emby_fetch_missing_episode_items, base_url, api_key, user_id, sid): (sid, title)
+                        executor.submit(_fetch_missing_with_pause, sid): (sid, title)
                         for sid, title, _production_year in valid_series
                     }
                     completed_fetch = 0
@@ -28846,10 +29791,11 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         )
 
         for sid, title, production_year in valid_series:
+            _emby_gap_fill_pause_checkpoint(f"汇总 {title}")
             scanned_count += 1
             _publish_summary_progress(
                 title,
-                force=(scanned_count == 1 or scanned_count == total_series),
+                force=(scanned_count == 1 or scanned_count == analysis_total_series),
             )
             missing_items, missing_err = fetch_results.get(sid, ([], "未获取到缺集结果"))
             if missing_err:
@@ -28859,7 +29805,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 ])
                 _publish_summary_progress(
                     title,
-                    force=(scanned_count == 1 or scanned_count == total_series or scanned_count % 20 == 0),
+                    force=(scanned_count == 1 or scanned_count == analysis_total_series or scanned_count % 20 == 0),
                     sync_preview=(scanned_count % 20 == 0),
                 )
                 continue
@@ -28870,7 +29816,27 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 missing_items,
                 only_aired=only_aired,
             )
-            if not strict_missing_markers_only and not missing_seasons and not missing_items:
+            if bulk_episode_index_used and not strict_missing_markers_only:
+                indexed_missing_numbers = _extract_emby_missing_episode_numbers_from_index(
+                    missing_items,
+                    only_aired=only_aired,
+                )
+                explicit_missing_total = sum(len(v) for v in missing_episode_numbers_by_season.values())
+                indexed_missing_total = sum(len(v) for v in indexed_missing_numbers.values())
+                if indexed_missing_numbers:
+                    missing_episode_numbers_by_season = indexed_missing_numbers
+                    missing_seasons = {
+                        season: len(numbers)
+                        for season, numbers in indexed_missing_numbers.items()
+                    }
+                    tmdb_validation_candidate_counts = dict(missing_seasons)
+                    inferred_missing_count += max(0, indexed_missing_total - explicit_missing_total)
+            if (
+                not bulk_episode_index_used
+                and not strict_missing_markers_only
+                and not missing_seasons
+                and not missing_items
+            ):
                 if season_level_probe_enabled:
                     season_items, season_err = _emby_fetch_season_items(
                         base_url=base_url,
@@ -28905,7 +29871,12 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                         _append_emby_gap_fill_log([
                             f"[{now_str}] [INFO] 大库扫描已跳过逐剧季度兜底 probe_limit={season_level_probe_limit} total_series={total_series}"
                         ])
-            if not strict_missing_markers_only and not missing_seasons and missing_items:
+            if (
+                not bulk_episode_index_used
+                and not strict_missing_markers_only
+                and not missing_seasons
+                and missing_items
+            ):
                 has_missing_markers = any(
                     isinstance(item, dict) and (
                         item.get("IsMissing") is True or
@@ -28993,6 +29964,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                             tmdb_sorted_seasons = sorted(tmdb_candidate_seasons)
                             tmdb_season_total = len(tmdb_sorted_seasons)
                             for season_idx, season_num in enumerate(tmdb_sorted_seasons, start=1):
+                                _emby_gap_fill_pause_checkpoint(f"校验 {title} S{season_num:02d}")
                                 if season_num <= 0:
                                     continue
                                 _publish_summary_progress(
@@ -29116,10 +30088,11 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
 
             _publish_summary_progress(
                 title,
-                force=(scanned_count == 1 or scanned_count == total_series or scanned_count % 20 == 0),
+                force=(scanned_count == 1 or scanned_count == analysis_total_series or scanned_count % 20 == 0),
                 sync_preview=(scanned_count % 20 == 0),
             )
 
+        scanned_count = total_series
         candidates.sort(
             key=lambda item: (
                 -int(item.get("missing_episodes") or 0),
@@ -29134,6 +30107,15 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 int(item.get("season") or 0),
             )
         )
+        series_with_missing = len({
+            str(item.get("series_id") or "").strip()
+            for item in missing_items_out
+            if str(item.get("series_id") or "").strip()
+        })
+        missing_episode_total = sum(
+            max(0, int(item.get("missing_episodes") or 0))
+            for item in missing_items_out
+        )
 
         # Publish discovered missing list immediately so the modal can show details
         # while the background task is still submitting requests.
@@ -29143,6 +30125,11 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         submitted = []
         if not preview_only:
             submit_target_count = len(candidates)
+            if wants_moviepilot_provider:
+                # MP downloads consume local disk immediately. Submit only one
+                # missing season per scan so the downloader cannot be flooded by
+                # a large-library gap report.
+                submit_target_count = min(submit_target_count, 1)
             _publish_running(
                 f"后台执行中：查漏完成，准备提交 {submit_target_count} 条补缺任务...",
                 scanned=scanned_count,
@@ -29151,6 +30138,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 submitted=0,
             )
             for item in candidates[:submit_target_count]:
+                _emby_gap_fill_pause_checkpoint("提交补缺任务")
                 season = int(item.get("season") or 0)
                 if season <= 0:
                     continue
@@ -29166,6 +30154,40 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 missing_note = f"缺失 {int(item.get('missing_episodes') or 0)} 集"
                 if missing_episode_label:
                     missing_note += f"：{missing_episode_label}"
+                if wants_moviepilot_provider:
+                    mp_result = _moviepilot_search_and_download_missing_episodes(
+                        drama_cfg,
+                        title=title,
+                        year=year,
+                        season=season,
+                        missing_episode_numbers=missing_episode_numbers,
+                    )
+                    if not mp_result.get("ok"):
+                        submit_errors += 1
+                        _append_emby_gap_fill_log([
+                            f"[{now_str}] [ERROR] MoviePilot 补缺失败 title={title} season={season_label} err={mp_result.get('message') or '未知错误'}"
+                        ])
+                        continue
+                    key = _build_emby_gap_key(item.get("series_id") or "", season)
+                    requested_map[key] = now_ts
+                    submitted.append({
+                        "series_id": str(item.get("series_id") or "").strip(),
+                        "title": title,
+                        "season": int(season),
+                        "season_label": season_label,
+                        "missing_episodes": int(item.get("missing_episodes") or 0),
+                        "missing_episode_numbers": missing_episode_numbers,
+                        "missing_episode_label": missing_episode_label,
+                        "moviepilot_downloaded": int(mp_result.get("downloaded") or 0),
+                    })
+                    _publish_running(
+                        f"后台执行中：MoviePilot 已提交补缺 {len(submitted)}/{submit_target_count}。",
+                        scanned=scanned_count,
+                        missing=missing_count,
+                        pending=len(candidates),
+                        submitted=len(submitted),
+                    )
+                    continue
                 request_id = uuid.uuid4().hex
                 payload = {
                     "query": query,
@@ -29255,6 +30277,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 "summary": {
                     "scanned": scanned_count,
                     "missing": missing_count,
+                    "series_with_missing": series_with_missing,
+                    "missing_episodes": missing_episode_total,
                     "submitted": len(submitted),
                     "pending": len(candidates),
                     "ignored": ignored_skipped,
@@ -29276,9 +30300,15 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
             status = "error"
 
         if preview_only:
-            message = f"扫描 {scanned_count} 部剧，发现缺季 {missing_count}，待提交 {len(candidates)}"
+            message = (
+                f"扫描 {scanned_count} 部剧，缺集剧 {series_with_missing} 部，"
+                f"缺季 {missing_count}，共缺 {missing_episode_total} 集，待提交 {len(candidates)}"
+            )
         else:
-            message = f"扫描 {scanned_count} 部剧，发现缺季 {missing_count}，已提交 {len(submitted)}"
+            message = (
+                f"扫描 {scanned_count} 部剧，缺集剧 {series_with_missing} 部，"
+                f"缺季 {missing_count}，共缺 {missing_episode_total} 集，已提交 {len(submitted)}"
+            )
             remaining_count = max(0, len(candidates) - len(submitted))
             if remaining_count > 0:
                 message += f"，剩余待提交 {remaining_count}（本次有失败或中断）"
@@ -29314,12 +30344,13 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
 
         log_lines = [
             f"[{now_str}] [INFO] trigger={trigger_label} mode={run_mode} scanned={scanned_count} missing={missing_count} "
+            f"series_with_missing={series_with_missing} missing_episodes={missing_episode_total} "
             f"pending={len(candidates)} submitted={len(submitted)} cooldown_skipped={cooldown_skipped} ignored={ignored_skipped} "
             f"inferred_missing={inferred_missing_count} api_errors={api_errors} submit_errors={submit_errors} "
             f"tmdb_checked_series={tmdb_checked_series} tmdb_conflicts={tmdb_conflicts} "
             f"tmdb_validation_enabled={str(bool(tmdb_validation_enabled)).lower()} "
             f"strict_missing={str(bool(strict_missing_markers_only)).lower()} "
-            f"missing_fetch_mode={'bulk' if bulk_missing_used else 'per_series'} "
+            f"missing_fetch_mode={'episode_index' if bulk_episode_index_used else ('bulk' if bulk_missing_used else 'per_series')} "
             f"bulk_missing_error={bulk_missing_error or '-'} "
             f"season_level_probe_skipped={int(season_level_probe_skipped)} "
             f"resource_provider={effective_resource_provider} "
@@ -29360,6 +30391,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         result["summary"] = {
             "scanned": scanned_count,
             "missing": missing_count,
+            "series_with_missing": series_with_missing,
+            "missing_episodes": missing_episode_total,
             "submitted": len(submitted),
             "pending": len(candidates),
             "ignored": ignored_skipped,
@@ -29437,11 +30470,6 @@ def _submit_emby_gap_item(
         }
 
     runtime = _get_self_service_runtime(config if isinstance(config, dict) else {})
-    if not runtime.get("enabled"):
-        return {"ok": False, "status": "error", "message": "自助观影申请未启用，无法提交补缺"}
-    if not runtime.get("effective_targets"):
-        return {"ok": False, "status": "error", "message": "未配置自助观影通知用户，无法提交补缺"}
-
     drama_cfg = config.get("drama_calendar") if isinstance(config, dict) else {}
     if not isinstance(drama_cfg, dict):
         drama_cfg = {}
@@ -29452,9 +30480,21 @@ def _submit_emby_gap_item(
         if configured_resource_provider == "self_service"
         else configured_resource_provider
     )
-    effective_resource_provider = _normalize_self_service_resource_provider(effective_resource_provider)
+    if effective_resource_provider != "moviepilot":
+        effective_resource_provider = _normalize_self_service_resource_provider(effective_resource_provider)
     wants_hdhive_provider = effective_resource_provider in ("hdhive", "all")
     wants_pansou_provider = effective_resource_provider in ("pansou", "all")
+    wants_moviepilot_provider = effective_resource_provider == "moviepilot"
+    if not wants_moviepilot_provider and not runtime.get("enabled"):
+        return {"ok": False, "status": "error", "message": "自助观影申请未启用，无法提交补缺"}
+    if not wants_moviepilot_provider and not runtime.get("effective_targets"):
+        return {"ok": False, "status": "error", "message": "未配置自助观影通知用户，无法提交补缺"}
+    if wants_moviepilot_provider:
+        moviepilot_runtime = _resolve_moviepilot_sync_runtime(drama_cfg)
+        if not moviepilot_runtime.get("enabled"):
+            return {"ok": False, "status": "error", "message": "Emby 补缺选择 MoviePilot，但 MoviePilot 同步未启用"}
+        if not moviepilot_runtime.get("base_url") or not moviepilot_runtime.get("api_token"):
+            return {"ok": False, "status": "error", "message": "Emby 补缺选择 MoviePilot，但未配置地址或 API Token"}
     if wants_hdhive_provider:
         if not _runtime_hdhive_open_api_ready(runtime):
             return {"ok": False, "status": "error", "message": "Emby 补缺选择影巢，但未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接"}
@@ -29496,6 +30536,40 @@ def _submit_emby_gap_item(
     missing_note = f"缺失 {miss_count} 集"
     if missing_episode_label:
         missing_note += f"：{missing_episode_label}"
+    if wants_moviepilot_provider:
+        mp_result = _moviepilot_search_and_download_missing_episodes(
+            drama_cfg,
+            title=show_title,
+            year=show_year,
+            season=season_num,
+            missing_episode_numbers=missing_numbers,
+        )
+        if not mp_result.get("ok"):
+            _append_emby_gap_fill_log([
+                f"[{now_str}] [ERROR] MoviePilot 手动补缺失败 title={show_title} season={season_label} err={mp_result.get('message') or '未知错误'}"
+            ])
+            return {"ok": False, "status": "error", "message": str(mp_result.get("message") or "MoviePilot 补缺失败")}
+        requested_map[key] = now_ts
+        state["requested"] = requested_map
+        _save_emby_gap_fill_state_data(state)
+        _append_emby_gap_fill_log([
+            f"[{now_str}] [INFO] trigger={trigger_label} moviepilot_submit title={show_title} season={season_label} miss={miss_count} episodes={missing_episode_label or '-'} downloads={int(mp_result.get('downloaded') or 0)}"
+        ])
+        return {
+            "ok": True,
+            "status": "success",
+            "message": f"{show_title} {season_label}：{mp_result.get('message')}",
+            "submitted_item": {
+                "series_id": sid,
+                "season": season_num,
+                "season_label": season_label,
+                "title": show_title,
+                "missing_episodes": miss_count,
+                "missing_episode_numbers": missing_numbers,
+                "missing_episode_label": missing_episode_label,
+                "moviepilot_downloaded": int(mp_result.get("downloaded") or 0),
+            },
+        }
     request_id = uuid.uuid4().hex
     payload = {
         "query": query,
@@ -29620,12 +30694,15 @@ def _should_preserve_previous_emby_missing_items(result: dict, previous_items: l
 
 
 def _update_emby_gap_fill_state_from_result(result: dict) -> tuple[str, str]:
+    _EMBY_GAP_FILL_PAUSE_EVENT.clear()
     status = str((result or {}).get("status") or "error").strip().lower() or "error"
     message = str((result or {}).get("message") or "").strip() or "执行完成"
     summary_raw = (result or {}).get("summary") if isinstance((result or {}).get("summary"), dict) else {}
     summary_state = {
         "scanned": str(summary_raw.get("scanned", 0) or 0),
         "missing": str(summary_raw.get("missing", 0) or 0),
+        "series_with_missing": str(summary_raw.get("series_with_missing", 0) or 0),
+        "missing_episodes": str(summary_raw.get("missing_episodes", 0) or 0),
         "submitted": str(summary_raw.get("submitted", 0) or 0),
         "pending": str(summary_raw.get("pending", 0) or 0),
         "ignored": str(summary_raw.get("ignored", 0) or 0),
@@ -29655,6 +30732,9 @@ def _update_emby_gap_fill_state_from_result(result: dict) -> tuple[str, str]:
         next_run_at=current_state.get("next_run_at", "未启用"),
         enabled=current_state.get("enabled", False),
         running=False,
+        paused=False,
+        pause_requested=False,
+        task_kind="",
     )
     return status, message
 
@@ -29664,10 +30744,16 @@ def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = F
     run_mode = "preview" if preview_only else "apply"
     now_str = _format_scheduler_ts(time.time())
     current_state = get_emby_gap_fill_scheduler_state()
+    if current_state.get("running"):
+        return
+    _EMBY_GAP_FILL_PAUSE_EVENT.clear()
     running_message = "后台执行中：Emby 查漏预览..." if preview_only else "后台执行中：Emby 自动补缺..."
     _set_emby_gap_fill_scheduler_state(
         enabled=current_state.get("enabled", False),
         running=True,
+        paused=False,
+        pause_requested=False,
+        task_kind=run_mode,
         last_status="running",
         last_message=running_message,
         schedule_mode=current_state.get("schedule_mode", "interval"),
@@ -29724,6 +30810,45 @@ def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = F
     ).start()
 
 
+def _pause_emby_gap_fill_task() -> tuple[bool, str]:
+    state = get_emby_gap_fill_scheduler_state()
+    if not state.get("running"):
+        return False, "当前没有正在运行的查漏任务。"
+    if str(state.get("task_kind") or "") not in ("preview", "apply"):
+        return False, "当前任务不支持暂停。"
+    if state.get("paused") or state.get("pause_requested"):
+        return False, "查漏任务已经暂停或正在暂停。"
+    _EMBY_GAP_FILL_PAUSE_EVENT.set()
+    _set_emby_gap_fill_scheduler_state(
+        running=True,
+        paused=False,
+        pause_requested=True,
+        last_status="pausing",
+        last_message="正在等待当前请求完成，随后暂停...",
+    )
+    return True, "已请求暂停，当前请求完成后会保留进度。"
+
+
+def _resume_emby_gap_fill_task() -> tuple[bool, str]:
+    state = get_emby_gap_fill_scheduler_state()
+    if not state.get("running"):
+        return False, "当前没有可继续的查漏任务。"
+    if str(state.get("task_kind") or "") not in ("preview", "apply"):
+        return False, "当前任务不支持继续。"
+    if not (_EMBY_GAP_FILL_PAUSE_EVENT.is_set() or state.get("paused") or state.get("pause_requested")):
+        return False, "查漏任务当前未暂停。"
+    _EMBY_GAP_FILL_PAUSE_EVENT.clear()
+    _set_emby_gap_fill_scheduler_state(
+        running=True,
+        task_kind=str(state.get("task_kind") or ""),
+        paused=False,
+        pause_requested=False,
+        last_status="running",
+        last_message="正在从暂停位置继续执行...",
+    )
+    return True, "查漏任务已继续执行。"
+
+
 def _start_emby_gap_item_background_task(
     *,
     series_id: str,
@@ -29752,6 +30877,9 @@ def _start_emby_gap_item_background_task(
     _set_emby_gap_fill_scheduler_state(
         enabled=current_state.get("enabled", False),
         running=True,
+        paused=False,
+        pause_requested=False,
+        task_kind="item",
         last_status="running",
         last_message=running_message,
         schedule_mode=current_state.get("schedule_mode", "interval"),
@@ -29803,6 +30931,9 @@ def _start_emby_gap_item_background_task(
             next_run_at=state_now.get("next_run_at", "未启用"),
             enabled=state_now.get("enabled", False),
             running=False,
+            paused=False,
+            pause_requested=False,
+            task_kind="",
         )
 
     threading.Thread(
@@ -30028,7 +31159,7 @@ def _emby_gap_fill_scheduler_loop():
             str(emby_cfg.get("base_url") or ""),
             bool(emby_cfg.get("api_key")),
             str(emby_cfg.get("user_id") or ""),
-            str(emby_cfg.get("library_ids") or ""),
+            str(emby_cfg.get("gap_fill_library_ids") or ""),
             int(emby_cfg.get("max_series") or 0),
             int(emby_cfg.get("max_missing_requests") or 3),
             int(emby_cfg.get("request_cooldown_hours", 24)),
@@ -30038,6 +31169,10 @@ def _emby_gap_fill_scheduler_loop():
             last_signature = signature
             if enabled:
                 next_run_ts = time.time() + 5
+
+        if _EMBY_GAP_FILL_RUN_LOCK.locked():
+            _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.wait(2)
+            continue
 
         if not enabled:
             _set_emby_gap_fill_scheduler_state(
@@ -30078,7 +31213,14 @@ def _emby_gap_fill_scheduler_loop():
             _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
             continue
 
-        _set_emby_gap_fill_scheduler_state(enabled=True, running=True)
+        _EMBY_GAP_FILL_PAUSE_EVENT.clear()
+        _set_emby_gap_fill_scheduler_state(
+            enabled=True,
+            running=True,
+            paused=False,
+            pause_requested=False,
+            task_kind="apply",
+        )
         try:
             result = _run_emby_gap_fill_once(config, trigger="scheduler")
         except Exception as e:
@@ -30104,6 +31246,8 @@ def _emby_gap_fill_scheduler_loop():
         summary_state = {
             "scanned": str(summary.get("scanned", 0) or 0),
             "missing": str(summary.get("missing", 0) or 0),
+            "series_with_missing": str(summary.get("series_with_missing", 0) or 0),
+            "missing_episodes": str(summary.get("missing_episodes", 0) or 0),
             "submitted": str(summary.get("submitted", 0) or 0),
             "pending": str(summary.get("pending", 0) or 0),
             "ignored": str(summary.get("ignored", 0) or 0),
@@ -30132,6 +31276,9 @@ def _emby_gap_fill_scheduler_loop():
         _set_emby_gap_fill_scheduler_state(
             enabled=True,
             running=False,
+            paused=False,
+            pause_requested=False,
+            task_kind="",
             last_run_at=_format_scheduler_ts(time.time()),
             last_status=status,
             last_message=message,
@@ -30141,7 +31288,14 @@ def _emby_gap_fill_scheduler_loop():
             next_run_at=_format_scheduler_ts(next_run_ts),
         )
 
-    _set_emby_gap_fill_scheduler_state(running=False, next_run_at="已停止")
+    _EMBY_GAP_FILL_PAUSE_EVENT.clear()
+    _set_emby_gap_fill_scheduler_state(
+        running=False,
+        paused=False,
+        pause_requested=False,
+        task_kind="",
+        next_run_at="已停止",
+    )
 
 
 def start_emby_gap_fill_scheduler():
@@ -31783,6 +32937,34 @@ def manage_config():
             else:
                 flash("光鸭云盘配置已更新！启动 Bot 监控后将使用新配置。", "success")
 
+        elif action == 'import_guangya_flash_json':
+            anchor = 'section-guangya'
+            raw_json = (request.form.get('guangya_flash_json') or '').strip()
+            target_cid = (request.form.get('guangya_flash_target_cid') or config.get('guangya_target_cid') or '').strip()
+            if ClientGuangya is None:
+                flash("光鸭组件不可用，无法导入秒传 JSON。", "error")
+            elif not raw_json:
+                flash("请粘贴秒传 JSON。", "warning")
+            elif not (config.get('guangya_access_token') or '').strip():
+                flash("请先保存光鸭 Access Token。", "warning")
+            else:
+                try:
+                    entries = _parse_guangya_flash_json_text(raw_json)
+                except json.JSONDecodeError as exc:
+                    flash(f"秒传 JSON 格式错误：第 {exc.lineno} 行第 {exc.colno} 列。", "error")
+                else:
+                    started, import_state = _start_guangya_flash_import_background_task(
+                        entries,
+                        access_token=config.get('guangya_access_token') or '',
+                        refresh_token=config.get('guangya_refresh_token') or '',
+                        target_cid=target_cid,
+                        target_path=config.get('guangya_target_path') or '',
+                    )
+                    if started:
+                        flash(f"光鸭秒传已转入后台，共 {int(import_state.get('total') or 0)} 条。", "success")
+                    else:
+                        flash("已有光鸭秒传任务正在运行，请等待完成后再提交。", "warning")
+
         elif action == 'update_filename_blacklist':
             blacklist_str = request.form.get('filename_blacklist_keywords', '')
             blacklist = [k.strip() for k in blacklist_str.split(',') if k.strip()]
@@ -31901,6 +33083,147 @@ def _extension_config_redirect(anchor: str = ""):
     return redirect(target)
 
 
+def _parse_guangya_flash_json_text(raw_json: str):
+    text = str(raw_json or "").strip()
+    if not text:
+        raise json.JSONDecodeError("empty input", text, 0)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as original_error:
+        # Some export tools emit comma-separated JSON objects without the outer
+        # array brackets. Accept that common JSON-fragment format as a list.
+        fragment = text.rstrip().rstrip(",").strip()
+        if fragment.startswith("{") and fragment.endswith("}"):
+            try:
+                return json.loads(f"[{fragment}]")
+            except json.JSONDecodeError:
+                pass
+        raise original_error
+
+
+_GUANGYA_FLASH_IMPORT_LOCK = threading.Lock()
+_GUANGYA_FLASH_IMPORT_STATE = {
+    "job_id": "",
+    "status": "idle",
+    "running": False,
+    "total": 0,
+    "processed": 0,
+    "imported": 0,
+    "not_found": 0,
+    "failed": 0,
+    "message": "",
+    "started_at": 0.0,
+    "finished_at": 0.0,
+}
+
+
+def _get_guangya_flash_import_state() -> dict:
+    with _GUANGYA_FLASH_IMPORT_LOCK:
+        return dict(_GUANGYA_FLASH_IMPORT_STATE)
+
+
+def _set_guangya_flash_import_state(**fields) -> dict:
+    with _GUANGYA_FLASH_IMPORT_LOCK:
+        _GUANGYA_FLASH_IMPORT_STATE.update(fields)
+        return dict(_GUANGYA_FLASH_IMPORT_STATE)
+
+
+def _start_guangya_flash_import_background_task(
+    entries,
+    *,
+    access_token: str,
+    refresh_token: str = "",
+    target_cid: str = "",
+    target_path: str = "",
+) -> tuple[bool, dict]:
+    total = len(entries) if isinstance(entries, list) else 1
+    job_id = uuid.uuid4().hex
+    with _GUANGYA_FLASH_IMPORT_LOCK:
+        if _GUANGYA_FLASH_IMPORT_STATE.get("running"):
+            return False, dict(_GUANGYA_FLASH_IMPORT_STATE)
+        _GUANGYA_FLASH_IMPORT_STATE.update({
+            "job_id": job_id,
+            "status": "running",
+            "running": True,
+            "total": total,
+            "processed": 0,
+            "imported": 0,
+            "not_found": 0,
+            "failed": 0,
+            "message": f"正在后台导入，共 {total} 条...",
+            "started_at": time.time(),
+            "finished_at": 0.0,
+        })
+        state = dict(_GUANGYA_FLASH_IMPORT_STATE)
+
+    def _worker() -> None:
+        try:
+            client = ClientGuangya(
+                access_token=access_token,
+                refresh_token=refresh_token,
+                timeout=30,
+            )
+            resolved_cid = str(target_cid or "").strip()
+            if not resolved_cid and str(target_path or "").strip():
+                _set_guangya_flash_import_state(message="正在解析光鸭目标目录...")
+                resolved_cid, target_err = client.resolve_folder_path(target_path)
+                if target_err:
+                    raise RuntimeError(f"解析光鸭默认目标路径失败：{target_err}")
+
+            def _progress(snapshot: dict) -> None:
+                processed = int(snapshot.get("processed") or 0)
+                input_total = int(snapshot.get("input_total") or total)
+                _set_guangya_flash_import_state(
+                    total=input_total,
+                    processed=processed,
+                    imported=int(snapshot.get("imported") or 0),
+                    not_found=int(snapshot.get("not_found") or 0),
+                    failed=int(snapshot.get("failed") or 0),
+                    message=f"后台导入中：{processed}/{input_total}",
+                )
+
+            result = client.import_flash_json(
+                entries,
+                target_cid=resolved_cid,
+                progress_cb=_progress,
+            )
+            imported = int(result.get("imported") or 0)
+            not_found = int(result.get("not_found") or 0)
+            failed = int(result.get("failed") or 0)
+            status = "success" if not_found == 0 and failed == 0 else "warning"
+            _set_guangya_flash_import_state(
+                status=status,
+                running=False,
+                total=total,
+                processed=total,
+                imported=imported,
+                not_found=not_found,
+                failed=failed,
+                message=f"导入完成：成功 {imported}，GCID 未命中 {not_found}，失败 {failed}。",
+                finished_at=time.time(),
+            )
+        except Exception as exc:
+            _set_guangya_flash_import_state(
+                status="error",
+                running=False,
+                message=f"导入异常：{type(exc).__name__}: {exc}",
+                finished_at=time.time(),
+            )
+
+    threading.Thread(
+        target=_worker,
+        name=f"guangya-flash-import-{job_id[:8]}",
+        daemon=True,
+    ).start()
+    return True, state
+
+
+@app.route('/api/guangya/flash_import/status')
+@login_required
+def api_guangya_flash_import_status():
+    return jsonify(_get_guangya_flash_import_state())
+
+
 @app.route('/extension_config', methods=['GET', 'POST'])
 @login_required
 def extension_config():
@@ -31956,6 +33279,34 @@ def extension_config():
                 flash("光鸭云盘配置已更新，Bot 监控已自动重启并应用新配置。", "success")
             else:
                 flash("光鸭云盘配置已更新！启动 Bot 监控后将使用新配置。", "success")
+
+        elif action == 'import_guangya_flash_json':
+            anchor = 'section-guangya'
+            raw_json = (request.form.get('guangya_flash_json') or '').strip()
+            target_cid = (request.form.get('guangya_flash_target_cid') or config.get('guangya_target_cid') or '').strip()
+            if ClientGuangya is None:
+                flash("光鸭组件不可用，无法导入秒传 JSON。", "error")
+            elif not raw_json:
+                flash("请粘贴秒传 JSON。", "warning")
+            elif not (config.get('guangya_access_token') or '').strip():
+                flash("请先保存光鸭 Access Token。", "warning")
+            else:
+                try:
+                    entries = _parse_guangya_flash_json_text(raw_json)
+                except json.JSONDecodeError as exc:
+                    flash(f"秒传 JSON 格式错误：第 {exc.lineno} 行第 {exc.colno} 列。", "error")
+                else:
+                    started, import_state = _start_guangya_flash_import_background_task(
+                        entries,
+                        access_token=config.get('guangya_access_token') or '',
+                        refresh_token=config.get('guangya_refresh_token') or '',
+                        target_cid=target_cid,
+                        target_path=config.get('guangya_target_path') or '',
+                    )
+                    if started:
+                        flash(f"光鸭秒传已转入后台，共 {int(import_state.get('total') or 0)} 条。页面会自动显示进度。", "success")
+                    else:
+                        flash("已有光鸭秒传任务正在运行，请等待完成后再提交。", "warning")
 
         elif action == 'update_self_service':
             anchor = 'section-self-service'
@@ -32512,6 +33863,8 @@ def drama_calendar_settings():
             if regex_value:
                 new_whitelist.append(regex_value)
 
+            added_custom_titles_for_mp = _collect_added_titles(titles, merged_titles)
+            custom_save_ok = True
             if new_whitelist != whitelist:
                 drama = data.get('drama') if isinstance(data, dict) else {}
                 if not isinstance(drama, dict):
@@ -32521,6 +33874,7 @@ def drama_calendar_settings():
                 if _save_tv_channel_filters(data):
                     flash(f'已新增自定义分类：{raw_name}（{len(existing)} 条）', 'success')
                 else:
+                    custom_save_ok = False
                     flash('写入 tvchannel_filters.json 失败。', 'error')
                     return redirect(url_for('drama_calendar_settings'))
             else:
@@ -32537,6 +33891,15 @@ def drama_calendar_settings():
             source_titles_state[tv_abs] = env_entry
             state['source_titles'] = source_titles_state
             _save_drama_calendar_state(state)
+            if custom_save_ok and added_custom_titles_for_mp:
+                try:
+                    _sync_added_titles_to_moviepilot(
+                        added_custom_titles_for_mp,
+                        config.get('drama_calendar', {}) if isinstance(config, dict) else {},
+                        trigger='tv-custom-add',
+                    )
+                except Exception:
+                    pass
 
         elif action == 'update_drama_env_titles':
             group_ids = request.form.getlist('env_group_id')
@@ -32754,6 +34117,17 @@ def drama_calendar_settings():
                     save_ok = True
                     added_titles_for_mp = _collect_added_titles(current_titles, titles)
                     removed_titles_for_mp = _collect_removed_titles(current_titles, titles)
+                    # Custom groups may have been created before MoviePilot sync
+                    # support was added. Confirm every current custom title on
+                    # each save; MoviePilot's subscribe endpoint is idempotent.
+                    custom_titles_for_mp = []
+                    for source_tag, source_titles in per_source_titles.items():
+                        if _is_custom_source_tag(source_tag) and isinstance(source_titles, list):
+                            custom_titles_for_mp.extend(source_titles)
+                    confirm_titles_for_mp = _collect_added_titles(
+                        [],
+                        list(added_titles_for_mp) + custom_titles_for_mp,
+                    )
                     if new_whitelist == current_whitelist:
                         flash('未检测到变更。', 'info')
                     else:
@@ -32774,10 +34148,10 @@ def drama_calendar_settings():
                             ])
 
                     if save_ok:
-                        if added_titles_for_mp:
+                        if confirm_titles_for_mp:
                             try:
                                 _sync_added_titles_to_moviepilot(
-                                    added_titles_for_mp,
+                                    confirm_titles_for_mp,
                                     config.get('drama_calendar', {}) if isinstance(config, dict) else {},
                                     trigger='tv-edit',
                                 )
@@ -33862,10 +35236,14 @@ def emby_manage():
     config = load_config()
     scan_duplicates = request.args.get("scan") == "duplicates"
     active_tab = request.args.get("tab") or "dashboard"
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu", "subtitle") else "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") else "dashboard"
 
     if request.method == "POST":
-        action = (request.form.get("action") or "").strip()
+        action = (
+            request.form.get("gap_fill_submit_action")
+            or request.form.get("action")
+            or ""
+        ).strip()
         if action == "update_emby_settings":
             drama_cfg = config.setdefault("drama_calendar", {})
             drama_cfg["emby_gap_fill"] = _emby_gap_cfg_from_form(drama_cfg.get("emby_gap_fill"))
@@ -33895,18 +35273,13 @@ def emby_manage():
             ])
             flash("弹幕自动下载配置已保存。", "success")
             return redirect(url_for("emby_manage", tab="danmu"))
-        if action == "update_emby_subtitle_check_settings":
-            drama_cfg = config.setdefault("drama_calendar", {})
-            drama_cfg["emby_subtitle_check"] = _emby_subtitle_check_cfg_from_form(
-                drama_cfg.get("emby_subtitle_check"),
-            )
-            config["drama_calendar"] = drama_cfg
-            save_config(config)
-            _append_emby_manage_log([
-                _emby_manage_log_line("INFO", "subtitle_check", "电视剧字幕检查配置已保存")
-            ])
-            flash("电视剧字幕检查配置已保存。", "success")
-            return redirect(url_for("emby_manage", tab="subtitle"))
+        if action in (
+            "update_emby_subtitle_check_settings",
+            "run_emby_subtitle_check",
+            "stop_emby_subtitle_check",
+        ):
+            flash("电视剧字幕检查功能已移除。", "info")
+            return redirect(url_for("emby_manage", tab="dashboard"))
         if action == "update_emby_gap_fill_settings":
             drama_cfg = config.setdefault("drama_calendar", {})
             drama_cfg["emby_gap_fill"] = _emby_gap_fill_cfg_from_form(drama_cfg.get("emby_gap_fill"))
@@ -33932,7 +35305,26 @@ def emby_manage():
             ])
             flash("角色中文化配置已保存。", "success")
             return redirect(url_for("emby_manage", tab="role_localization"))
+        if action == "pause_emby_gap_fill":
+            changed, message = _pause_emby_gap_fill_task()
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO" if changed else "WARN", "gap_fill", message, operation="pause")
+            ])
+            flash(message, "warning" if changed else "info")
+            return redirect(url_for("emby_manage", tab="gap_fill"))
+        if action == "resume_emby_gap_fill":
+            changed, message = _resume_emby_gap_fill_task()
+            _append_emby_manage_log([
+                _emby_manage_log_line("INFO" if changed else "WARN", "gap_fill", message, operation="resume")
+            ])
+            flash(message, "success" if changed else "info")
+            return redirect(url_for("emby_manage", tab="gap_fill"))
         if action == "run_emby_gap_fill":
+            if request.form.get("drama_emby_gap_fill_form_present") == "1":
+                drama_cfg = config.setdefault("drama_calendar", {})
+                drama_cfg["emby_gap_fill"] = _emby_gap_fill_cfg_from_form(drama_cfg.get("emby_gap_fill"))
+                config["drama_calendar"] = drama_cfg
+                save_config(config)
             _ensure_emby_gap_fill_scheduler_started()
             _start_emby_gap_fill_background_task(trigger="manual", preview_only=False)
             _append_emby_manage_log([
@@ -33941,6 +35333,11 @@ def emby_manage():
             flash("Emby 自动补缺任务已提交后台执行，请稍后查看状态区与日志。", "info")
             return redirect(url_for("emby_manage", tab="gap_fill"))
         if action == "list_emby_gap_fill":
+            if request.form.get("drama_emby_gap_fill_form_present") == "1":
+                drama_cfg = config.setdefault("drama_calendar", {})
+                drama_cfg["emby_gap_fill"] = _emby_gap_fill_cfg_from_form(drama_cfg.get("emby_gap_fill"))
+                config["drama_calendar"] = drama_cfg
+                save_config(config)
             _ensure_emby_gap_fill_scheduler_started()
             _start_emby_gap_fill_background_task(trigger="manual_preview", preview_only=True)
             _append_emby_manage_log([
@@ -34075,30 +35472,6 @@ def emby_manage():
             stopped = _stop_emby_role_localization()
             flash("已请求停止角色中文化任务。" if stopped else "当前没有正在运行的角色中文化任务。", "warning" if stopped else "info")
             return redirect(url_for("emby_manage", tab="role_localization"))
-        if action == "run_emby_subtitle_check":
-            selected_library_ids = _parse_emby_library_ids(request.form.getlist("subtitle_library_id"))
-            started = _start_emby_subtitle_check_background(
-                config,
-                selected_library_ids=selected_library_ids,
-                trigger="manual",
-            )
-            _append_emby_manage_log([
-                _emby_manage_log_line(
-                    "INFO" if started else "WARN",
-                    "subtitle_check",
-                    "手动提交电视剧字幕检查" if started else "电视剧字幕检查已有任务运行",
-                    libraries=",".join(selected_library_ids) or "all",
-                )
-            ])
-            if started:
-                flash("电视剧字幕检查任务已提交后台执行，请稍后刷新查看状态。", "info")
-            else:
-                flash("当前已有电视剧字幕检查任务正在运行。", "warning")
-            return redirect(url_for("emby_manage", tab="subtitle"))
-        if action == "stop_emby_subtitle_check":
-            stopped = _stop_emby_subtitle_check()
-            flash("已请求停止电视剧字幕检查任务。" if stopped else "当前没有正在运行的电视剧字幕检查任务。", "warning" if stopped else "info")
-            return redirect(url_for("emby_manage", tab="subtitle"))
         if action in ("scan_duplicates", "stop_emby_scan", "save_emby_delete_auth", "bulk_delete_emby_versions", "delete_emby_item", "delete_emby_alternate_sources"):
             return _handle_emby_media_post(config, action)
     context = _build_emby_manage_context(config, scan_duplicates=scan_duplicates, active_tab=active_tab)
@@ -34128,6 +35501,30 @@ def emby_scan_status():
         "group_count": len(state.get("groups") or []) if isinstance(state.get("groups"), list) else 0,
         "updated_at": state.get("updated_at") or 0,
         "redirect_url": f"{url_for('emby_manage')}?{urlencode(query)}",
+    })
+
+
+@app.route('/api/emby/gap_fill/status')
+@login_required
+def emby_gap_fill_status():
+    state = get_emby_gap_fill_scheduler_state()
+    summary = state.get("last_summary") if isinstance(state.get("last_summary"), dict) else {}
+    return jsonify({
+        "running": bool(state.get("running")),
+        "paused": bool(state.get("paused")),
+        "pause_requested": bool(state.get("pause_requested")),
+        "status": str(state.get("last_status") or "idle"),
+        "message": str(state.get("last_message") or ""),
+        "summary": {
+            "scanned": str(summary.get("scanned", 0) or 0),
+            "missing": str(summary.get("missing", 0) or 0),
+            "series_with_missing": str(summary.get("series_with_missing", 0) or 0),
+            "missing_episodes": str(summary.get("missing_episodes", 0) or 0),
+            "submitted": str(summary.get("submitted", 0) or 0),
+            "pending": str(summary.get("pending", 0) or 0),
+        },
+        "missing_item_count": len(state.get("last_missing_items") or [])
+        if isinstance(state.get("last_missing_items"), list) else 0,
     })
 
 
@@ -34172,6 +35569,10 @@ def api_emby_poster_items():
         result_limit = max(1, min(int(request.args.get("limit") or 60), 100))
     except Exception:
         result_limit = 60
+    try:
+        scan_limit = max(100, min(int(request.args.get("scan_limit") or 2000), 5000))
+    except Exception:
+        scan_limit = 2000
 
     result, err = _emby_fetch_poster_candidates(
         runtime["base_url"],
@@ -34182,8 +35583,10 @@ def api_emby_poster_items():
         item_type=request.args.get("item_type") or "all",
         start_index=start_index,
         result_limit=result_limit,
+        scan_limit=scan_limit,
         emby_cfg=runtime.get("emby_cfg") or {},
         image_mode=request.args.get("image_mode") or "portrait",
+        poster_filter=request.args.get("poster_filter") or "missing",
     )
     if err:
         _append_emby_manage_log([
@@ -34203,12 +35606,8 @@ def api_emby_poster_preview():
     if not item_id:
         return jsonify({"success": False, "message": "媒体 ID 无效"}), 400
     image_mode = _normalize_emby_poster_image_mode(body.get("image_mode"))
-    if image_mode == "both":
-        return jsonify({
-            "success": False,
-            "message": "单次预览请求必须指定竖屏或横屏类型",
-        }), 400
     image_spec = _emby_poster_image_spec(image_mode)
+    replace_existing = body.get("replace_existing") is True
 
     runtime, runtime_err = _resolve_emby_poster_api_runtime(load_config())
     if runtime_err:
@@ -34222,7 +35621,7 @@ def api_emby_poster_preview():
     if not target_item:
         return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 502
     target_type = str(target_item.get("Type") or "").strip()
-    if target_type == "Folder" and _emby_folder_has_image_file(
+    if not replace_existing and target_type == "Folder" and _emby_folder_has_image_file(
         target_item,
         runtime.get("emby_cfg") or {},
         image_mode,
@@ -34231,7 +35630,7 @@ def api_emby_poster_preview():
             "success": False,
             "message": f"该文件夹中已经存在 {image_spec['filename']}，列表可能已过期，请重新查询。",
         }), 409
-    if target_type != "Folder" and _emby_item_has_image_type(target_item, image_spec["image_type"]):
+    if not replace_existing and target_type != "Folder" and _emby_item_has_image_type(target_item, image_spec["image_type"]):
         return jsonify({
             "success": False,
             "message": f"该媒体已经有{image_spec['label']}，列表可能已过期，请重新查询。",
@@ -34243,6 +35642,8 @@ def api_emby_poster_preview():
         runtime["user_id"],
         target_item,
         image_mode=image_mode,
+        fast_mode=body.get("fast_mode") is True,
+        allow_existing=replace_existing,
     )
     if not preview:
         _append_emby_manage_log([
@@ -34255,7 +35656,11 @@ def api_emby_poster_preview():
                 err=preview_err,
             )
         ])
-        return jsonify({"success": False, "message": preview_err or "随机海报截取失败"}), 422
+        return jsonify({
+            "success": False,
+            "message": preview_err or "随机海报截取失败",
+            "deletable": _emby_poster_error_is_unplayable(preview_err),
+        }), 422
 
     preview_url = url_for("emby_poster_preview_image", token=preview["token"])
     _append_emby_manage_log([
@@ -34287,6 +35692,86 @@ def api_emby_poster_preview():
         "sidecar_filename": preview.get("sidecar_filename") or image_spec["filename"],
         "width": int(preview.get("width") or image_spec["width"]),
         "height": int(preview.get("height") or image_spec["height"]),
+    })
+
+
+@app.route('/api/emby/poster/current/<item_id>.jpg', methods=['GET'])
+@login_required
+def emby_poster_current_image(item_id: str):
+    iid = _normalize_emby_poster_item_id(item_id)
+    if not iid:
+        return jsonify({"success": False, "message": "媒体 ID 无效"}), 400
+    runtime, runtime_err = _resolve_emby_poster_api_runtime(load_config())
+    if runtime_err:
+        return jsonify({"success": False, "message": runtime_err}), 400
+    item, detail_err = _emby_fetch_poster_item_detail(
+        runtime["base_url"], runtime["api_key"], runtime["user_id"], iid,
+    )
+    if not item:
+        return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 404
+    if str(item.get("Type") or "").strip() == "Folder":
+        media_path = _emby_poster_storage_path(item)
+        for candidate in _emby_poster_sidecar_candidates(media_path, runtime.get("emby_cfg") or {}):
+            directory = str(candidate.get("path") or "").strip()
+            for filename in _emby_poster_image_spec("portrait")["alternate_filenames"]:
+                image_path = os.path.join(directory, filename)
+                if os.path.isfile(image_path):
+                    return send_file(image_path, mimetype="image/jpeg", conditional=True, max_age=60)
+    base = runtime["base_url"].rstrip("/")
+    path = f"/Items/{quote(iid, safe='')}/Images/Primary"
+    try:
+        response = _requests_get(
+            f"{base}{path}",
+            params={"api_key": runtime["api_key"], "maxWidth": "600", "quality": "90"},
+            headers={"X-Emby-Token": runtime["api_key"], "Accept": "image/*"},
+            timeout=20,
+            proxy_scope="service",
+        )
+    except Exception as exc:
+        return jsonify({"success": False, "message": f"读取现有海报失败：{exc}"}), 502
+    if int(getattr(response, "status_code", 0) or 0) >= 400:
+        return jsonify({"success": False, "message": "Emby 现有海报读取失败"}), 502
+    content = bytes(getattr(response, "content", b"") or b"")
+    if not content or len(content) > 12 * 1024 * 1024:
+        return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
+    return Response(content, mimetype=str((getattr(response, "headers", {}) or {}).get("Content-Type") or "image/jpeg"))
+
+
+@app.route('/api/emby/poster/delete', methods=['POST'])
+@login_required
+def api_emby_poster_delete():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "message": "无效的 JSON 请求"}), 400
+    item_id = _normalize_emby_poster_item_id(body.get("item_id"))
+    if not item_id:
+        return jsonify({"success": False, "message": "媒体 ID 无效"}), 400
+    config = load_config()
+    runtime, runtime_err = _resolve_emby_poster_api_runtime(config)
+    if runtime_err:
+        return jsonify({"success": False, "message": runtime_err}), 400
+    target_item, detail_err = _emby_fetch_poster_item_detail(
+        runtime["base_url"],
+        runtime["api_key"],
+        runtime["user_id"],
+        item_id,
+    )
+    if not target_item:
+        return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 502
+    target_type = str(target_item.get("Type") or "").strip().lower()
+    if target_type != "movie":
+        return jsonify({"success": False, "message": "仅允许删除无法预览的电影媒体，剧集和文件夹请单独处理"}), 400
+    ok, err = _delete_emby_version_via_emby(
+        config,
+        action="item",
+        item_id=item_id,
+    )
+    if not ok:
+        return jsonify({"success": False, "message": err or "删除 Emby 媒体失败", "item_id": item_id}), 400
+    return jsonify({
+        "success": True,
+        "message": f"已删除无法预览的电影：{target_item.get('Name') or item_id}",
+        "item_id": item_id,
     })
 
 
@@ -34337,22 +35822,26 @@ def api_emby_poster_apply():
     if not target_item:
         return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 502
     preview_already_uploaded = bool(metadata.get("emby_applied_at"))
+    replace_existing = body.get("replace_existing") is True
     image_mode = _normalize_emby_poster_image_mode(metadata.get("image_mode"))
     image_spec = _emby_poster_image_spec(image_mode)
     target_type = str(target_item.get("Type") or "").strip()
-    if target_type == "Folder" and not preview_already_uploaded and _emby_folder_has_image_file(
+    if not replace_existing and target_type == "Folder" and not preview_already_uploaded and _emby_folder_has_image_file(
         target_item,
         runtime.get("emby_cfg") or {},
         image_mode,
     ):
         return jsonify({
             "success": False,
-            "message": f"该文件夹中已经存在 {image_spec['filename']}，为避免覆盖已停止写入。",
+            "conflict": "poster_exists",
+            "can_replace": True,
+            "existing_filename": image_spec["filename"],
+            "message": f"该文件夹中已经存在 {image_spec['filename']}，请选择覆盖或跳过。",
         }), 409
     target_has_image = _emby_item_has_image_type(target_item, image_spec["image_type"])
     replace_folder_image = target_type == "Folder" and not preview_already_uploaded
     primary_image_info = {}
-    if target_has_image and not preview_already_uploaded and not replace_folder_image:
+    if target_has_image and not preview_already_uploaded and not replace_folder_image and not replace_existing:
         return jsonify({
             "success": False,
             "message": f"该媒体已经有{image_spec['label']}，为避免覆盖现有图片已停止写入。",
@@ -34369,7 +35858,45 @@ def api_emby_poster_apply():
     if not image_bytes or len(image_bytes) > 12 * 1024 * 1024:
         return jsonify({"success": False, "message": "海报预览为空或超过 12MB"}), 400
 
-    if not target_has_image or replace_folder_image:
+    target_item = _emby_enrich_poster_storage_detail(
+        runtime["base_url"],
+        runtime["api_key"],
+        target_item,
+    )
+    if not replace_existing:
+        existing_sidecar, existing_sidecar_err = _find_emby_poster_sidecar(
+            target_item,
+            runtime.get("emby_cfg") or {},
+            image_mode=image_mode,
+        )
+        existing_path = str(existing_sidecar.get("path") or "").strip()
+        same_sidecar = False
+        if existing_path:
+            try:
+                same_sidecar = _emby_file_sha256(existing_path) == hashlib.sha256(image_bytes).hexdigest()
+            except Exception:
+                same_sidecar = False
+        if existing_path and not same_sidecar:
+            existing_filename = existing_sidecar.get("filename") or os.path.basename(existing_path)
+            return jsonify({
+                "success": False,
+                "conflict": "poster_exists",
+                "can_replace": True,
+                "existing_filename": existing_filename,
+                "message": f"媒体目录已经存在 {existing_filename}，请选择覆盖或跳过。",
+            }), 409
+        if existing_sidecar_err:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN",
+                    "poster_sidecar",
+                    "媒体目录海报预检失败，将在 Emby 写入后重试落盘",
+                    item_id=item_id,
+                    err=existing_sidecar_err,
+                )
+            ])
+
+    if not target_has_image or replace_folder_image or (replace_existing and not preview_already_uploaded):
         uploaded, upload_err = _emby_upload_primary_image(
             runtime["base_url"],
             runtime["api_key"],
@@ -34468,12 +35995,7 @@ def api_emby_poster_apply():
             image_type=image_spec["image_type"],
         )
 
-    target_item = _emby_enrich_poster_storage_detail(
-        runtime["base_url"],
-        runtime["api_key"],
-        target_item,
-    )
-    if _emby_primary_image_is_media_sidecar(
+    if not replace_existing and _emby_primary_image_is_media_sidecar(
         target_item,
         primary_image_info,
         image_mode=image_mode,
@@ -34490,6 +36012,7 @@ def api_emby_poster_apply():
             runtime.get("emby_cfg") or {},
             image_bytes,
             image_mode=image_mode,
+            replace_existing=replace_existing,
         )
     if sidecar_err:
         _append_emby_manage_log([
@@ -34503,6 +36026,15 @@ def api_emby_poster_apply():
                 err=sidecar_err,
             )
         ])
+        if "媒体目录已经存在" in sidecar_err:
+            return jsonify({
+                "success": False,
+                "conflict": "poster_exists",
+                "can_replace": True,
+                "existing_filename": image_spec["filename"],
+                "emby_updated": True,
+                "message": f"媒体目录已经存在 {image_spec['filename']}，请选择覆盖或跳过。",
+            }), 409
         return jsonify({
             "success": True,
             "partial": True,

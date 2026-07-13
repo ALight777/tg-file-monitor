@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import app.app as app_module
 
@@ -44,6 +45,23 @@ class EmbyDuplicateGroupsTestCase(unittest.TestCase):
         enrich_candidates = inline_version_candidates or items
         self.assertEqual(len(inline_version_candidates), 0)
         self.assertEqual(len(enrich_candidates), 301)
+
+    def test_split_movie_versions_are_fast_filter_candidates(self):
+        items = [
+            {
+                "Id": f"movie-{idx}",
+                "Type": "Movie",
+                "Name": "志愿军：浴血和平",
+                "ProductionYear": 2025,
+                "ProviderIds": {"Tmdb": "12345"},
+                "MediaSources": [{"Id": f"src-{idx}", "Path": f"/media/version-{idx}.mkv"}],
+            }
+            for idx in range(2)
+        ]
+
+        candidates = app_module._emby_duplicate_candidate_items(items)
+
+        self.assertEqual([item.get("Id") for item in candidates], ["movie-0", "movie-1"])
 
     def test_duplicate_groups_merge_episodes_by_season(self):
         groups = app_module._build_emby_duplicate_groups([
@@ -138,6 +156,62 @@ class EmbyDuplicateGroupsTestCase(unittest.TestCase):
         self.assertEqual(movie_group.get("item_count"), 1)
         self.assertEqual(movie_group.get("count"), 2)
 
+    def test_duplicate_groups_merge_split_movie_items_by_provider_id(self):
+        items = [
+            {
+                "Id": f"movie-{idx}",
+                "Type": "Movie",
+                "Name": "志愿军：浴血和平",
+                "ProductionYear": 2025,
+                "ProviderIds": {"Tmdb": "12345"},
+                "MediaSources": [{
+                    "Id": f"src-{idx}",
+                    "Name": "4K" if idx else "1080p",
+                    "Path": f"/media/version-{idx}.mkv",
+                }],
+            }
+            for idx in range(2)
+        ]
+
+        groups = app_module._build_emby_duplicate_groups(items)
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0].get("item_count"), 1)
+        self.assertEqual(groups[0].get("count"), 2)
+        sources = groups[0]["items"][0]["sources"]
+        self.assertEqual({source.get("item_id") for source in sources}, {"movie-0", "movie-1"})
+
+    def test_duplicate_groups_merge_split_movie_items_by_title_and_year(self):
+        items = [
+            {
+                "Id": f"movie-{idx}",
+                "Type": "Movie",
+                "Name": "Same Movie",
+                "ProductionYear": 2025,
+                "Path": f"/media/same-movie-{idx}.mkv",
+            }
+            for idx in range(2)
+        ]
+
+        groups = app_module._build_emby_duplicate_groups(items)
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0].get("count"), 2)
+
+    def test_duplicate_groups_do_not_merge_same_title_from_different_years(self):
+        items = [
+            {
+                "Id": f"movie-{year}",
+                "Type": "Movie",
+                "Name": "Same Movie",
+                "ProductionYear": year,
+                "Path": f"/media/same-movie-{year}.mkv",
+            }
+            for year in (2024, 2025)
+        ]
+
+        self.assertEqual(app_module._build_emby_duplicate_groups(items), [])
+
     def test_organize_filter_matches_media_source_rules(self):
         items = [
             {
@@ -185,6 +259,135 @@ class EmbyDuplicateGroupsTestCase(unittest.TestCase):
         })
 
         self.assertEqual([item.get("Id") for item in filtered], ["movie-4k-dv"])
+
+    def test_organize_filter_finds_media_without_details_and_size(self):
+        invalid = {
+            "Id": "invalid-1",
+            "Type": "Movie",
+            "Name": "失效媒体",
+            "Path": "/CloudNAS/123/invalid.mp4",
+            "MediaSources": [{
+                "Id": "invalid-source",
+                "Path": "/CloudNAS/123/invalid.mp4",
+                "Size": 0,
+                "MediaStreams": [],
+            }],
+        }
+        valid_by_stream = {
+            "Id": "valid-stream",
+            "Type": "Movie",
+            "Name": "有媒体流",
+            "MediaSources": [{
+                "Id": "valid-stream-source",
+                "Path": "/media/valid-stream.mp4",
+                "Size": 0,
+                "MediaStreams": [{"Type": "Video", "Codec": "h264", "Width": 1920, "Height": 1080}],
+            }],
+        }
+        valid_by_size = {
+            "Id": "valid-size",
+            "Type": "Movie",
+            "Name": "有文件大小",
+            "Path": "/media/valid-size.mp4",
+            "Size": 1024 * 1024,
+        }
+
+        filtered = app_module._filter_emby_items_by_organize_rules(
+            [invalid, valid_by_stream, valid_by_size],
+            {"features": ["missing-media-data"]},
+        )
+
+        self.assertEqual([item.get("Id") for item in filtered], ["invalid-1"])
+
+    def test_organize_filter_finds_exact_duplicate_file_sizes(self):
+        shared_size = 7_654_321_987
+        items = [
+            {
+                "Id": "same-a",
+                "Type": "Movie",
+                "Name": "相同大小 A",
+                "MediaSources": [{"Id": "source-a", "Path": "/media/a.mkv", "Size": shared_size}],
+            },
+            {
+                "Id": "same-b",
+                "Type": "Movie",
+                "Name": "相同大小 B",
+                "MediaSources": [{"Id": "source-b", "Path": "/media/b.mkv", "Size": shared_size}],
+            },
+            {
+                "Id": "unique",
+                "Type": "Movie",
+                "Name": "唯一大小",
+                "MediaSources": [{"Id": "source-c", "Path": "/media/c.mkv", "Size": shared_size + 1}],
+            },
+            {
+                "Id": "unknown-size",
+                "Type": "Movie",
+                "Name": "无大小",
+                "MediaSources": [{"Id": "source-d", "Path": "/media/d.mkv", "Size": 0}],
+            },
+        ]
+
+        filtered = app_module._filter_emby_items_by_organize_rules(
+            items,
+            {"features": ["duplicate-size"]},
+        )
+
+        self.assertEqual([item.get("Id") for item in filtered], ["same-a", "same-b"])
+
+    def test_direct_path_media_keeps_root_details_and_can_be_deleted(self):
+        details = app_module._emby_media_source_details({
+            "Id": "movie-direct",
+            "Type": "Movie",
+            "Path": "/media/direct.mp4",
+            "Size": 2 * 1024 * 1024,
+            "Bitrate": 5_000_000,
+            "Container": "mp4",
+            "MediaStreams": [{"Type": "Video", "Codec": "h264", "Width": 1280, "Height": 720}],
+        })
+
+        self.assertEqual(details[0].get("resolution"), "1280x720")
+        self.assertEqual(details[0].get("video_codec"), "H264")
+        self.assertTrue(details[0].get("size"))
+        self.assertEqual(details[0].get("action"), "item")
+
+    def test_organize_groups_are_not_truncated_at_one_thousand(self):
+        items = [
+            {
+                "Id": f"movie-{idx}",
+                "Type": "Movie",
+                "Name": f"Movie {idx}",
+                "Path": f"/media/movie-{idx}.mp4",
+            }
+            for idx in range(1005)
+        ]
+
+        groups = app_module._build_emby_organize_groups(items)
+
+        self.assertEqual(len(groups), 1005)
+
+    def test_invalid_media_enrichment_marks_confirmed_without_additional_parts(self):
+        item = {
+            "Id": "invalid-1",
+            "Type": "Movie",
+            "Name": "失效媒体",
+            "Path": "/media/invalid.mp4",
+        }
+        detail = dict(item)
+
+        with patch.object(app_module, "_emby_fetch_item_detail_for_versions", return_value=(detail, "")), \
+             patch.object(app_module, "_emby_fetch_additional_parts_for_versions") as fetch_parts:
+            enriched, error = app_module._emby_enrich_items_with_version_details(
+                "http://emby",
+                "key",
+                "user",
+                [item],
+                include_additional_parts=False,
+            )
+
+        self.assertEqual(error, "")
+        self.assertTrue(enriched[0].get("__version_detail_fetched"))
+        fetch_parts.assert_not_called()
 
     def test_organize_scan_key_includes_rule_filter(self):
         first = app_module._emby_duplicate_scan_key("organize", ["lib"], {}, {"min_height": 1080})

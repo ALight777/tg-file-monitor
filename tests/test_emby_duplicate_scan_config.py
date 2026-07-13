@@ -71,17 +71,20 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
         self.assertEqual(cfg.get("max_missing_requests"), 7)
 
     def test_gap_fill_form_preserves_emby_connection_options(self):
-        form = MultiDict({
-            "drama_emby_gap_fill_enabled": "on",
-            "drama_emby_resource_provider": "hdhive",
-            "drama_emby_ignore_list": "Skip Me",
-            "drama_emby_notify_user_ids": "42",
-            "drama_emby_max_series": "30",
-            "drama_emby_series_workers": "5",
-            "drama_emby_max_missing_requests": "6",
-            "drama_emby_request_cooldown_hours": "2",
-            "drama_emby_auto_sync_interval_minutes": "90",
-        })
+        form = MultiDict([
+            ("drama_emby_gap_fill_library_scope_present", "1"),
+            ("drama_emby_gap_fill_library_id", "lib-tv-1"),
+            ("drama_emby_gap_fill_library_id", "lib-tv-2"),
+            ("drama_emby_gap_fill_enabled", "on"),
+            ("drama_emby_resource_provider", "hdhive"),
+            ("drama_emby_ignore_list", "Skip Me"),
+            ("drama_emby_notify_user_ids", "42"),
+            ("drama_emby_max_series", "30"),
+            ("drama_emby_series_workers", "5"),
+            ("drama_emby_max_missing_requests", "6"),
+            ("drama_emby_request_cooldown_hours", "2"),
+            ("drama_emby_auto_sync_interval_minutes", "90"),
+        ])
         base = {
             "base_url": "http://emby",
             "api_key": "key",
@@ -95,10 +98,31 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
         self.assertEqual(cfg.get("base_url"), "http://emby")
         self.assertEqual(cfg.get("api_key"), "key")
         self.assertEqual(cfg.get("library_ids"), "lib1")
+        self.assertEqual(cfg.get("gap_fill_library_ids"), "lib-tv-1,lib-tv-2")
         self.assertEqual(cfg.get("duplicate_scan_max_items"), 5000)
         self.assertTrue(cfg.get("enabled"))
         self.assertEqual(cfg.get("resource_provider"), "hdhive")
         self.assertEqual(cfg.get("max_series"), 30)
+
+    def test_gap_fill_library_scope_migrates_from_global_scope(self):
+        inherited = app_module._normalize_emby_gap_fill_config({"library_ids": "lib1,lib2"})
+        explicit_all = app_module._normalize_emby_gap_fill_config({
+            "library_ids": "lib1,lib2",
+            "gap_fill_library_ids": "",
+        })
+
+        self.assertEqual(inherited.get("gap_fill_library_ids"), "lib1,lib2")
+        self.assertEqual(explicit_all.get("gap_fill_library_ids"), "")
+
+    def test_gap_fill_form_preserves_library_scope_when_library_list_unavailable(self):
+        with app_module.app.test_request_context("/emby", method="POST", data={
+            "drama_emby_gap_fill_enabled": "on",
+        }):
+            cfg = app_module._emby_gap_fill_cfg_from_form({
+                "gap_fill_library_ids": "lib-tv-1",
+            })
+
+        self.assertEqual(cfg.get("gap_fill_library_ids"), "lib-tv-1")
 
     def test_role_localization_uses_separate_config_with_legacy_fallback(self):
         legacy_gap_cfg = {

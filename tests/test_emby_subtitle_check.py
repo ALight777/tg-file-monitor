@@ -1,10 +1,43 @@
 import unittest
+from unittest.mock import patch
 from werkzeug.datastructures import MultiDict
 
 import app.app as app_module
 
 
 class EmbySubtitleCheckTestCase(unittest.TestCase):
+    def setUp(self):
+        self.client = app_module.app.test_client()
+        with self.client.session_transaction() as session:
+            session["logged_in"] = True
+
+    def test_subtitle_check_tab_is_removed(self):
+        with patch.object(app_module, "load_config", return_value={}):
+            response = self.client.get("/emby_manage?tab=subtitle")
+
+        body = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("📊 数据看板", body)
+        self.assertNotIn("电视剧字幕检查", body)
+        self.assertNotIn("tab=subtitle", body)
+
+    def test_legacy_subtitle_actions_do_not_run(self):
+        with patch.object(app_module, "load_config", return_value={}), \
+             patch.object(app_module, "_start_emby_subtitle_check_background") as start_mock, \
+             patch.object(app_module, "_stop_emby_subtitle_check") as stop_mock, \
+             patch.object(app_module, "save_config") as save_mock:
+            response = self.client.post(
+                "/emby_manage",
+                data={"action": "run_emby_subtitle_check"},
+                follow_redirects=False,
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("tab=dashboard", response.headers.get("Location", ""))
+        start_mock.assert_not_called()
+        stop_mock.assert_not_called()
+        save_mock.assert_not_called()
+
     def test_normalize_emby_subtitle_check_config(self):
         cfg = app_module._normalize_emby_subtitle_check_config(
             {

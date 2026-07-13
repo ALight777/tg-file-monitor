@@ -141,6 +141,7 @@
       "api_key": "",
       "user_id": "",
       "library_ids": "",
+      "gap_fill_library_ids": "",
       "ignore_list": "",
       "only_aired": true,
       "max_series": 0,
@@ -211,17 +212,6 @@
       "auto_interval_minutes": 5,
       "auto_recent_limit": 30,
       "auto_excluded_library_ids": ""
-    },
-    "emby_subtitle_check": {
-      "enabled": false,
-      "auto_download": true,
-      "library_ids": "",
-      "max_series": 0,
-      "max_episodes_per_series": 0,
-      "max_episodes_total": 3000,
-      "request_timeout_seconds": 20,
-      "search_languages": "chi,zho,zh-CN,zh-TW,zh",
-      "prefer_perfect_match": true
     }
   }
 }

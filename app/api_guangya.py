@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 
 import requests
@@ -325,6 +326,143 @@ class ClientGuangya:
             if not parent_id:
                 return "", f"光鸭目录缺少 ID：{part}"
         return parent_id, ""
+
+    def ensure_folder_path(self, folder_path: str, parent_id: str = "") -> Tuple[str, str]:
+        parts = [
+            part.strip()
+            for part in re.split(r"[\\/]+", str(folder_path or "").strip().strip("/\\"))
+            if part.strip()
+        ]
+        current_parent = str(parent_id or "").strip()
+        for part in parts:
+            data = self.fs_files(parent_id=current_parent)
+            if not self._ok(data):
+                return "", self._message(data, f"读取目录失败：{part}")
+            matched_id = ""
+            part_aliases = self._folder_name_aliases(part)
+            for raw in self._extract_items(data):
+                item = self._normalize_item(raw)
+                if item.get("is_dir") and self._folder_name_aliases(item.get("name") or "").intersection(part_aliases):
+                    matched_id = str(item.get("id") or "").strip()
+                    break
+            if not matched_id:
+                created = self._post(
+                    "/userres/v1/file/create_dir",
+                    {"parentId": current_parent, "dirName": part, "failIfNameExist": True},
+                )
+                if not self._ok(created) and str(created.get("code")) != "159":
+                    return "", self._message(created, f"创建目录失败：{part}")
+                payload = created.get("data") if isinstance(created.get("data"), dict) else {}
+                matched_id = str(payload.get("fileId") or payload.get("id") or "").strip()
+                if not matched_id:
+                    refreshed = self.fs_files(parent_id=current_parent)
+                    for raw in self._extract_items(refreshed):
+                        item = self._normalize_item(raw)
+                        if item.get("is_dir") and self._folder_name_aliases(item.get("name") or "").intersection(part_aliases):
+                            matched_id = str(item.get("id") or "").strip()
+                            break
+            if not matched_id:
+                return "", f"光鸭目录缺少 ID：{part}"
+            current_parent = matched_id
+        return current_parent, ""
+
+    def flash_import_file(self, *, parent_id: str, file_name: str, size: int, gcid: str) -> dict:
+        if not self.access_token:
+            return {"success": False, "message": "未配置光鸭 Access Token"}
+        file_name = str(file_name or "").strip()
+        gcid = str(gcid or "").strip()
+        try:
+            file_size = int(size or 0)
+        except Exception:
+            file_size = 0
+        if not file_name or file_size <= 0 or not gcid:
+            return {"success": False, "message": "秒传条目缺少文件名、size 或 gcid"}
+        task_data = self._post(
+            "/userres/v1/get_res_center_token",
+            {
+                "capacity": 2,
+                "name": file_name,
+                "res": {"fileSize": file_size},
+                "parentId": str(parent_id or "").strip(),
+            },
+        )
+        payload = task_data.get("data") if isinstance(task_data.get("data"), dict) else {}
+        task_id = str(payload.get("taskId") or "").strip()
+        if not task_id:
+            return {"success": False, "message": self._message(task_data, "创建光鸭上传任务失败")}
+        flash_data = self._post(
+            "/userres/v1/check_can_flash_upload",
+            {"taskId": task_id, "gcid": gcid},
+        )
+        flash_payload = flash_data.get("data") if isinstance(flash_data.get("data"), dict) else {}
+        if not bool(flash_payload.get("canFlashUpload")):
+            try:
+                self._post("/userres/v1/file/delete_upload_task", {"taskIds": [task_id]})
+            except Exception:
+                pass
+            return {"success": False, "not_found": True, "message": "光鸭未命中该 GCID，无法秒传"}
+        final_task_id = str(flash_payload.get("taskId") or task_id).strip()
+        for _ in range(30):
+            status_data = self._post("/userres/v1/file/get_info_by_task_id", {"taskId": final_task_id})
+            if isinstance(status_data.get("data"), dict):
+                return {"success": True, "message": "光鸭秒传完成", "data": status_data.get("data")}
+            if str(status_data.get("code")) not in ("145", "146", "155", "163"):
+                return {"success": False, "message": self._message(status_data, "光鸭秒传确认失败")}
+            time.sleep(1)
+        return {"success": False, "message": "光鸭秒传确认超时"}
+
+    @staticmethod
+    def _flash_import_target_path(path: str) -> str:
+        """Drop library/year prefixes while keeping the media folder itself."""
+        normalized = str(path or "").strip().replace("\\", "/").strip("/")
+        parts = [part for part in normalized.split("/") if part]
+        for index, part in enumerate(parts[:-1]):
+            if re.search(r"\{(?:tmdb|tvdb|imdb)-[^{}]+\}", part, re.IGNORECASE):
+                return "/".join(parts[index:])
+        return "/".join(parts)
+
+    def import_flash_json(self, entries, *, target_cid: str = "", progress_cb=None) -> dict:
+        raw_entries = entries if isinstance(entries, list) else [entries]
+        result = {"success": True, "total": 0, "imported": 0, "not_found": 0, "failed": 0, "items": []}
+        folder_cache = {"": str(target_cid or "").strip()}
+        for position, raw in enumerate(raw_entries, 1):
+            if not isinstance(raw, dict):
+                result["failed"] += 1
+                result["items"].append({"success": False, "message": "条目不是 JSON 对象"})
+                if callable(progress_cb):
+                    progress_cb({**result, "processed": position, "input_total": len(raw_entries)})
+                continue
+            result["total"] += 1
+            path = self._flash_import_target_path(raw.get("path"))
+            file_name = path.rsplit("/", 1)[-1] if path else ""
+            folder_path = path.rsplit("/", 1)[0] if "/" in path else ""
+            parent_id = folder_cache.get(folder_path)
+            if parent_id is None:
+                parent_id, folder_err = self.ensure_folder_path(folder_path, parent_id=target_cid)
+                if not parent_id and folder_path:
+                    result["failed"] += 1
+                    result["items"].append({"path": path, "success": False, "message": folder_err})
+                    if callable(progress_cb):
+                        progress_cb({**result, "processed": position, "input_total": len(raw_entries)})
+                    continue
+                folder_cache[folder_path] = parent_id
+            item_result = self.flash_import_file(
+                parent_id=parent_id or target_cid,
+                file_name=file_name,
+                size=raw.get("size"),
+                gcid=raw.get("gcid"),
+            )
+            result["items"].append({"path": path, **item_result})
+            if item_result.get("success"):
+                result["imported"] += 1
+            elif item_result.get("not_found"):
+                result["not_found"] += 1
+            else:
+                result["failed"] += 1
+            if callable(progress_cb):
+                progress_cb({**result, "processed": position, "input_total": len(raw_entries)})
+        result["success"] = result["failed"] == 0 and result["not_found"] == 0
+        return result
 
     def _share_access_token(self, share_id: str, code: str = "") -> Tuple[str, str]:
         data = self._public_post(

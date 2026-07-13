@@ -61,6 +61,30 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertEqual(params["IncludeItemTypes"], "Movie,Series,Folder")
         self.assertIn("ImageTags", params["Fields"])
 
+    def test_fetch_all_posters_and_filter_by_orientation(self):
+        payload = {
+            "TotalRecordCount": 3,
+            "Items": [
+                {"Id": "portrait", "Name": "竖向", "Type": "Movie", "ImageTags": {"Primary": "p"}, "PrimaryImageAspectRatio": 0.667},
+                {"Id": "landscape", "Name": "横向", "Type": "Movie", "ImageTags": {"Primary": "l"}, "PrimaryImageAspectRatio": 1.778},
+                {"Id": "missing", "Name": "缺失", "Type": "Movie"},
+            ],
+        }
+        with patch.object(app_module, "_emby_request_json", return_value=(True, payload, "")):
+            all_result, all_err = app_module._emby_fetch_poster_candidates(
+                "http://emby:8096", "key", "user-1", poster_filter="all",
+            )
+            landscape_result, landscape_err = app_module._emby_fetch_poster_candidates(
+                "http://emby:8096", "key", "user-1", poster_filter="landscape",
+            )
+
+        self.assertEqual(all_err, "")
+        self.assertEqual(landscape_err, "")
+        self.assertEqual([item["id"] for item in all_result["items"]], ["portrait", "landscape"])
+        self.assertEqual([item["id"] for item in landscape_result["items"]], ["landscape"])
+        self.assertEqual(all_result["items"][0]["poster_orientation"], "portrait")
+        self.assertEqual(all_result["items"][1]["poster_orientation"], "landscape")
+
     def test_fetch_poster_candidates_supports_mixed_library_folders(self):
         payload = {
             "TotalRecordCount": 1,
@@ -130,16 +154,16 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
             ["folder-parent", "folder-child-missing"],
         )
 
-    def test_landscape_candidates_check_thumb_instead_of_primary(self):
+    def test_landscape_candidates_check_primary_poster(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             folder_missing_thumb = os.path.join(temp_dir, "缺横屏")
             folder_with_thumb = os.path.join(temp_dir, "已有横屏")
             os.makedirs(folder_missing_thumb)
             os.makedirs(folder_with_thumb)
             with open(os.path.join(folder_missing_thumb, "poster.jpg"), "wb") as handle:
-                handle.write(b"portrait-only")
+                handle.write(b"existing-poster")
             with open(os.path.join(folder_with_thumb, "thumb.jpg"), "wb") as handle:
-                handle.write(b"landscape")
+                handle.write(b"legacy-thumb")
             payload = {
                 "TotalRecordCount": 4,
                 "Items": [
@@ -181,10 +205,10 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertEqual(
             [item["id"] for item in result["items"]],
-            ["movie-primary-only", "folder-missing-thumb"],
+            ["movie-with-thumb", "folder-with-thumb"],
         )
 
-    def test_both_mode_candidates_report_only_missing_image_modes(self):
+    def test_legacy_both_mode_falls_back_to_portrait(self):
         payload = {
             "TotalRecordCount": 3,
             "Items": [
@@ -219,9 +243,8 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
             )
 
         self.assertEqual(err, "")
-        self.assertEqual([item["id"] for item in result["items"]], ["missing-both", "missing-thumb"])
-        self.assertEqual(result["items"][0]["missing_image_modes"], ["portrait", "landscape"])
-        self.assertEqual(result["items"][1]["missing_image_modes"], ["landscape"])
+        self.assertEqual([item["id"] for item in result["items"]], ["missing-both"])
+        self.assertEqual(result["items"][0]["missing_image_modes"], ["portrait"])
 
     def test_select_folder_poster_source_uses_descendant_video(self):
         folder_payload = {
@@ -356,6 +379,59 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertEqual(preview["selection_label"], "检测到 1 张人脸")
         self.assertEqual(extract_mock.call_args_list[-1].args[3], 200.0)
 
+    def test_create_preview_stops_retrying_positions_after_media_timeout(self):
+        target = {"Id": "movie-timeout", "Name": "失效影片", "Type": "Movie"}
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(app_module, "EMBY_POSTER_PREVIEW_DIR", temp_dir), \
+             patch.object(app_module, "_emby_find_ffmpeg_executable", return_value="/usr/bin/ffmpeg"), \
+             patch.object(app_module, "_emby_poster_media_inputs", return_value=["http://emby/video"]), \
+             patch.object(app_module, "_emby_poster_runtime_seconds", return_value=1000), \
+             patch.object(app_module, "_emby_poster_candidate_positions", return_value=[100.0, 200.0, 300.0]), \
+             patch.object(app_module, "_emby_extract_poster_frame", return_value=(False, "FFmpeg 截帧超时")) as extract_mock:
+            preview, err = app_module._create_emby_poster_preview(
+                "http://emby:8096",
+                "secret",
+                "user-1",
+                target,
+            )
+
+        self.assertEqual(preview, {})
+        self.assertEqual(err, "媒体读取超时，无法生成任何预览画面")
+        self.assertEqual(extract_mock.call_count, 1)
+        self.assertLessEqual(extract_mock.call_args.kwargs["timeout"], 12)
+
+    def test_create_preview_fast_mode_extracts_only_one_full_size_frame(self):
+        target = {"Id": "movie-fast", "Name": "快速预览", "Type": "Movie"}
+
+        def fake_extract(_ffmpeg, _media_input, output_path, _position, **_kwargs):
+            with open(output_path, "wb") as handle:
+                handle.write(b"fast-frame")
+            return True, ""
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(app_module, "EMBY_POSTER_PREVIEW_DIR", temp_dir), \
+             patch.object(app_module, "_emby_find_ffmpeg_executable", return_value="/usr/bin/ffmpeg"), \
+             patch.object(app_module, "_emby_poster_media_inputs", return_value=["http://emby/video"]), \
+             patch.object(app_module, "_emby_poster_runtime_seconds", return_value=1000), \
+             patch.object(app_module, "_emby_random_poster_position", return_value=321.0), \
+             patch.object(app_module, "_emby_extract_poster_frame", side_effect=fake_extract) as extract_mock, \
+             patch.object(app_module, "_emby_score_poster_candidate") as score_mock:
+            preview, err = app_module._create_emby_poster_preview(
+                "http://emby:8096",
+                "secret",
+                "user-1",
+                target,
+                fast_mode=True,
+            )
+
+        self.assertEqual(err, "")
+        self.assertEqual(preview["position_seconds"], 321.0)
+        self.assertEqual(preview["selection_label"], "快速随机截取画面")
+        self.assertEqual(extract_mock.call_count, 1)
+        self.assertEqual(extract_mock.call_args.kwargs["width"], app_module.EMBY_POSTER_WIDTH)
+        self.assertEqual(extract_mock.call_args.kwargs["height"], app_module.EMBY_POSTER_HEIGHT)
+        score_mock.assert_not_called()
+
     def test_stream_url_encodes_token_and_media_source(self):
         urls = app_module._emby_poster_stream_urls(
             "http://emby:8096",
@@ -434,7 +510,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
             with open(result["path"], "rb") as handle:
                 self.assertEqual(handle.read(), b"folder-jpeg")
 
-    def test_save_landscape_sidecar_uses_thumb_filename(self):
+    def test_save_landscape_sidecar_uses_poster_filename(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             item = {
                 "Id": "folder-1",
@@ -450,8 +526,24 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
             )
 
             self.assertEqual(err, "")
-            self.assertEqual(result["filename"], "thumb.jpg")
-            self.assertEqual(result["path"], os.path.join(temp_dir, "thumb.jpg"))
+            self.assertEqual(result["filename"], "poster.jpg")
+            self.assertEqual(result["path"], os.path.join(temp_dir, "poster.jpg"))
+
+    def test_save_sidecar_can_explicitly_replace_existing_poster(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            poster_path = os.path.join(temp_dir, "poster.jpg")
+            with open(poster_path, "wb") as handle:
+                handle.write(b"old-poster")
+            item = {"Id": "movie-1", "Type": "Movie", "Path": os.path.join(temp_dir, "movie.strm")}
+
+            result, err = app_module._save_emby_poster_sidecar(
+                item, {}, b"new-poster", image_mode="landscape", replace_existing=True,
+            )
+
+            self.assertEqual(err, "")
+            self.assertEqual(result["path"], poster_path)
+            with open(poster_path, "rb") as handle:
+                self.assertEqual(handle.read(), b"new-poster")
 
     def test_folder_poster_detection_uses_path_mapping(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -673,7 +765,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
              patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
              patch.object(app_module, "_emby_fetch_poster_candidates", return_value=(result, "")) as fetch_mock:
             response = self.client.get(
-                "/api/emby/poster/items?item_type=movie&image_mode=landscape"
+                "/api/emby/poster/items?item_type=movie&image_mode=landscape&poster_filter=portrait&scan_limit=450"
             )
 
         self.assertEqual(response.status_code, 200)
@@ -681,6 +773,8 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertTrue(payload["success"])
         self.assertEqual(payload["items"][0]["id"], "movie-1")
         self.assertEqual(fetch_mock.call_args.kwargs["image_mode"], "landscape")
+        self.assertEqual(fetch_mock.call_args.kwargs["poster_filter"], "portrait")
+        self.assertEqual(fetch_mock.call_args.kwargs["scan_limit"], 450)
 
     def test_preview_api_allows_folder_with_emby_primary_but_without_poster_file(self):
         runtime = {
@@ -724,13 +818,43 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         payload = response.get_json()
         self.assertTrue(payload["success"])
         self.assertEqual(payload["image_mode"], "landscape")
-        self.assertEqual(payload["image_type"], "Thumb")
-        self.assertEqual(payload["sidecar_filename"], "thumb.jpg")
+        self.assertEqual(payload["image_type"], "Primary")
+        self.assertEqual(payload["sidecar_filename"], "poster.jpg")
         self.assertEqual(payload["selection_label"], "检测到 2 张人脸")
         self.assertEqual(payload["face_count"], 2)
         self.assertEqual(payload["candidate_count"], 4)
         create_mock.assert_called_once()
         self.assertEqual(create_mock.call_args.kwargs["image_mode"], "landscape")
+
+    def test_preview_failure_marks_only_unplayable_media_as_deletable(self):
+        runtime = {
+            "base_url": "http://emby:8096",
+            "api_key": "secret",
+            "user_id": "user-1",
+            "emby_cfg": {},
+        }
+        target = {"Id": "movie-1", "Name": "损坏电影", "Type": "Movie"}
+        cases = (
+            ("视频截帧失败：moov atom not found", True),
+            ("无法访问媒体文件，也无法建立 Emby 视频流", True),
+            ("媒体读取超时，无法生成任何预览画面", True),
+            ("未找到 FFmpeg，请先在运行环境中安装 FFmpeg", False),
+            ("视频截帧失败：FFmpeg 截帧超时", False),
+            ("保存预览信息失败：Permission denied", False),
+        )
+        for message, expected in cases:
+            with self.subTest(message=message), \
+                 patch.object(app_module, "load_config", return_value={}), \
+                 patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
+                 patch.object(app_module, "_emby_fetch_poster_item_detail", return_value=(target, "")), \
+                 patch.object(app_module, "_create_emby_poster_preview", return_value=({}, message)):
+                response = self.client.post(
+                    "/api/emby/poster/preview",
+                    json={"item_id": "movie-1", "image_mode": "portrait"},
+                )
+
+            self.assertEqual(response.status_code, 422)
+            self.assertEqual(response.get_json().get("deletable"), expected)
 
     def test_apply_api_writes_preview_then_removes_cache(self):
         runtime = {
@@ -784,6 +908,113 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         sidecar_mock.assert_called_once()
         self.assertEqual(upload_mock.call_args.args[3], b"jpeg-content")
         delete_mock.assert_called_once_with("a" * 32)
+
+    def test_apply_api_prompts_for_existing_sidecar_before_updating_emby(self):
+        runtime = {
+            "base_url": "http://emby:8096",
+            "api_key": "secret",
+            "user_id": "user-1",
+            "emby_cfg": {},
+        }
+        metadata = {
+            "item_id": "movie-1",
+            "item_name": "测试电影",
+            "server_signature": app_module._emby_poster_server_signature(
+                runtime["base_url"], runtime["api_key"]
+            ),
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            image_path = os.path.join(temp_dir, "preview.jpg")
+            poster_path = os.path.join(temp_dir, "poster.jpg")
+            with open(image_path, "wb") as handle:
+                handle.write(b"new-poster")
+            with open(poster_path, "wb") as handle:
+                handle.write(b"old-poster")
+            target = {
+                "Id": "movie-1",
+                "Name": "测试电影",
+                "Type": "Movie",
+                "Path": os.path.join(temp_dir, "movie.strm"),
+                "ImageTags": {},
+            }
+            with patch.object(app_module, "load_config", return_value={}), \
+                 patch.object(app_module, "_load_emby_poster_preview", return_value=(metadata, image_path, "")), \
+                 patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
+                 patch.object(app_module, "_emby_fetch_poster_item_detail", return_value=(target, "")), \
+                 patch.object(app_module, "_emby_upload_primary_image", return_value=(True, "")) as upload_mock:
+                response = self.client.post(
+                    "/api/emby/poster/apply",
+                    json={"token": "b" * 32, "item_id": "movie-1"},
+                )
+
+        self.assertEqual(response.status_code, 409)
+        payload = response.get_json()
+        self.assertEqual(payload["conflict"], "poster_exists")
+        self.assertTrue(payload["can_replace"])
+        self.assertEqual(payload["existing_filename"], "poster.jpg")
+        upload_mock.assert_not_called()
+
+    def test_apply_api_can_replace_sidecar_after_conflict_confirmation(self):
+        runtime = {
+            "base_url": "http://emby:8096",
+            "api_key": "secret",
+            "user_id": "user-1",
+            "emby_cfg": {},
+        }
+        metadata = {
+            "item_id": "movie-1",
+            "item_name": "测试电影",
+            "server_signature": app_module._emby_poster_server_signature(
+                runtime["base_url"], runtime["api_key"]
+            ),
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            image_path = os.path.join(temp_dir, "preview.jpg")
+            poster_path = os.path.join(temp_dir, "poster.jpg")
+            with open(image_path, "wb") as handle:
+                handle.write(b"new-poster")
+            with open(poster_path, "wb") as handle:
+                handle.write(b"old-poster")
+            target = {
+                "Id": "movie-1",
+                "Name": "测试电影",
+                "Type": "Movie",
+                "Path": os.path.join(temp_dir, "movie.strm"),
+                "ImageTags": {},
+            }
+            verified_target = {**target, "ImageTags": {"Primary": "new-primary"}}
+            with patch.object(app_module, "load_config", return_value={}), \
+                 patch.object(app_module, "_load_emby_poster_preview", return_value=(metadata, image_path, "")), \
+                 patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
+                 patch.object(
+                     app_module,
+                     "_emby_fetch_poster_item_detail",
+                     side_effect=[(target, ""), (verified_target, "")],
+                 ), \
+                 patch.object(app_module, "_emby_upload_primary_image", return_value=(True, "")), \
+                 patch.object(app_module, "_emby_verify_primary_image_download", return_value=(True, "")), \
+                 patch.object(
+                     app_module,
+                     "_emby_fetch_primary_image_info",
+                     return_value=({"ImageType": "Primary", "Path": "/config/metadata/poster.jpg"}, ""),
+                 ), \
+                 patch.object(app_module, "_update_emby_poster_preview_metadata", return_value=(metadata, "")), \
+                 patch.object(app_module, "_delete_emby_poster_preview"):
+                response = self.client.post(
+                    "/api/emby/poster/apply",
+                    json={
+                        "token": "b" * 32,
+                        "item_id": "movie-1",
+                        "replace_existing": True,
+                    },
+                )
+
+            with open(poster_path, "rb") as handle:
+                saved_poster = handle.read()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["success"])
+        self.assertEqual(saved_poster, b"new-poster")
 
     def test_apply_api_replaces_folder_emby_primary_when_poster_file_is_missing(self):
         runtime = {
@@ -850,7 +1081,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         sidecar_mock.assert_called_once()
         delete_mock.assert_called_once_with("f" * 32)
 
-    def test_apply_api_landscape_uses_thumb_and_thumb_sidecar(self):
+    def test_apply_api_landscape_uses_primary_and_poster_sidecar(self):
         runtime = {
             "base_url": "http://emby:8096",
             "api_key": "secret",
@@ -862,8 +1093,8 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
             "item_name": "横屏测试",
             "item_type": "Movie",
             "image_mode": "landscape",
-            "image_type": "Thumb",
-            "sidecar_filename": "thumb.jpg",
+            "image_type": "Primary",
+            "sidecar_filename": "poster.jpg",
             "server_signature": app_module._emby_poster_server_signature(
                 runtime["base_url"], runtime["api_key"]
             ),
@@ -877,14 +1108,11 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
                 "Name": "横屏测试",
                 "Type": "Movie",
                 "Path": "/media/movie.strm",
-                "ImageTags": {"Primary": "portrait-existing"},
+                "ImageTags": {},
             }
             verified_target = {
                 **target,
-                "ImageTags": {
-                    "Primary": "portrait-existing",
-                    "Thumb": "new-thumb",
-                },
+                "ImageTags": {"Primary": "new-primary"},
             }
             with patch.object(app_module, "load_config", return_value={}), \
                  patch.object(app_module, "_load_emby_poster_preview", return_value=(metadata, image_path, "")), \
@@ -897,14 +1125,14 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
                  patch.object(
                      app_module,
                      "_save_emby_poster_sidecar",
-                     return_value=({"path": "/media/thumb.jpg", "filename": "thumb.jpg"}, ""),
+                     return_value=({"path": "/media/poster.jpg", "filename": "poster.jpg"}, ""),
                  ) as sidecar_mock, \
                  patch.object(app_module, "_emby_upload_primary_image", return_value=(True, "")) as upload_mock, \
                  patch.object(app_module, "_emby_verify_primary_image_download", return_value=(True, "")) as verify_mock, \
                  patch.object(
                      app_module,
                      "_emby_fetch_primary_image_info",
-                     return_value=({"ImageType": "Thumb", "Path": "/config/metadata/thumb.jpg"}, ""),
+                     return_value=({"ImageType": "Primary", "Path": "/config/metadata/poster.jpg"}, ""),
                  ), \
                  patch.object(app_module, "_update_emby_poster_preview_metadata", return_value=(metadata, "")), \
                  patch.object(app_module, "_delete_emby_poster_preview"):
@@ -915,8 +1143,8 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["success"])
-        self.assertEqual(upload_mock.call_args.kwargs["image_type"], "Thumb")
-        self.assertEqual(verify_mock.call_args.kwargs["image_type"], "Thumb")
+        self.assertEqual(upload_mock.call_args.kwargs["image_type"], "Primary")
+        self.assertEqual(verify_mock.call_args.kwargs["image_type"], "Primary")
         self.assertEqual(sidecar_mock.call_args.kwargs["image_mode"], "landscape")
 
     def test_apply_api_keeps_emby_image_when_sidecar_directory_is_unavailable(self):
@@ -984,6 +1212,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
             "emby_libraries": [{"id": "lib-1", "name": "电影", "type": "movies"}],
             "duplicate_scan_state": {},
             "duplicate_scan_status_url": "",
+            "poster_state_scope": "poster-scope-1",
         }
         with patch.object(app_module, "load_config", return_value={}), \
              patch.object(app_module, "_build_emby_manage_context", return_value=context):
@@ -992,22 +1221,121 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         body = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
         self.assertIn('id="embyPosterPanel"', body)
+        self.assertIn('data-poster-scope="poster-scope-1"', body)
         self.assertIn('id="embyPosterSearchForm"', body)
         self.assertIn("海报补全", body)
         self.assertIn("1000 × 1500", body)
-        self.assertIn("保存 poster.jpg 或 thumb.jpg", body)
+        self.assertIn("横竖屏均保存为 poster.jpg", body)
+        self.assertIn("已有 poster.jpg 可选择覆盖或跳过", body)
+        self.assertIn("本批次全部覆盖", body)
+        self.assertIn("本批次全部跳过", body)
+        self.assertIn("conflictPolicy = { value: 'ask' }", body)
+        self.assertIn("跳过 ${skipped} 个", body)
         self.assertIn('id="embyPosterImageMode"', body)
-        self.assertIn("竖屏 + 横屏同时生成（推荐）", body)
-        self.assertIn("横屏封面 · 1920 × 1080", body)
-        self.assertIn("保存两种封面", body)
+        self.assertIn('id="embyPosterFilter"', body)
+        self.assertIn("所有已有海报", body)
+        self.assertIn("所有竖向海报", body)
+        self.assertIn("所有横向海报", body)
+        self.assertNotIn("竖屏 + 横屏同时生成", body)
+        self.assertIn("生成横向海报 · 1920 × 1080", body)
         self.assertIn("emby-poster-preview-switch", body)
         self.assertIn("智能优先人脸和人物", body)
         self.assertIn("仅混合库文件夹", body)
         self.assertIn("页面不会自动扫描", body)
         self.assertIn('id="embyPosterSelectAll"', body)
+        self.assertIn("全选当前页", body)
+        self.assertIn('id="embyPosterSelectAllResults"', body)
+        self.assertIn("全选全部结果", body)
+        self.assertIn("function getSelectedPosterEntries()", body)
+        self.assertIn("getPosterCardForBatch", body)
+        self.assertIn("return Array.from(renderedItems.entries());", body)
         self.assertIn('id="embyPosterBatchPreview"', body)
         self.assertIn('id="embyPosterBatchApply"', body)
+        self.assertIn('id="embyPosterDeleteFailed"', body)
+        self.assertIn("deleteUnplayableMedia", body)
+        self.assertIn("仅删除无法生成任何预览的电影媒体", body)
+        self.assertIn('id="embyPosterPagination"', body)
+        self.assertIn('id="embyPosterPagePrevious"', body)
+        self.assertIn('id="embyPosterPageNext"', body)
+        self.assertIn('id="embyPosterPageInfo"', body)
+        self.assertIn("每页最多 50 个结果", body)
+        self.assertIn("const posterPageSize = 50", body)
+        self.assertIn("function renderPosterPage({ scrollToPage = false } = {})", body)
+        self.assertIn("function goToPosterPage(page, { scrollToPage = true } = {})", body)
+        self.assertIn("posterItemStates.set(itemId, snapshot)", body)
+        self.assertIn('id="embyPosterTitleLocator"', body)
+        self.assertIn('id="embyPosterTitleKeyword"', body)
+        self.assertLess(body.index('id="embyPosterBulkBar"'), body.index('id="embyPosterTitleLocator"'))
+        self.assertLess(body.index('id="embyPosterTitleLocator"'), body.index('id="embyPosterBatchPreview"'))
+        self.assertIn("结果内查找标题", body)
+        self.assertIn("function locatePosterTitle(direction = 1)", body)
+        self.assertIn("page: Math.floor(order / posterPageSize) + 1", body)
+        self.assertIn("card.dataset.itemTitle = item.name || ''", body)
+        self.assertIn("scrollIntoView({ behavior: 'smooth', block: 'center'", body)
+        self.assertIn('id="embyPosterPauseButton"', body)
+        self.assertIn("扫描中可暂停，先补全已找到结果", body)
+        self.assertIn("切换页面后保留本次扫描和预览", body)
+        self.assertIn("继续扫描剩余媒体", body)
+        self.assertIn("activePosterListController.abort()", body)
+        self.assertIn("query.set('scan_limit', '500')", body)
+        self.assertIn("扫描已暂停，可先补全已找到的", body)
+        self.assertIn("暂停生成", body)
+        self.assertIn("继续生成预览", body)
+        self.assertIn("activeBatchPreviewController.abort()", body)
+        self.assertIn("批量预览已暂停", body)
+        self.assertIn("signal: previewController?.signal || null", body)
+        self.assertIn("fastMode: true", body)
+        self.assertIn("fast_mode: Boolean(fastMode)", body)
+        self.assertIn("const batchPreviewConcurrency = 3", body)
+        self.assertIn("3 路并发生成预览", body)
+        self.assertIn("await Promise.all(Array.from({ length: workerCount }", body)
+        self.assertIn("window.sessionStorage.setItem(posterStateStorageKey", body)
+        self.assertIn("restorePosterState()", body)
+        self.assertIn("window.addEventListener('pagehide', () => {", body)
+        self.assertIn("页面切换时扫描已暂停", body)
+        self.assertIn("snapshot: () => ({", body)
+        self.assertIn("previewUnplayable", body)
+        self.assertIn("error.deletable = Boolean(payload.deletable)", body)
         self.assertEqual(body.count("loadPosterItems(true, true);"), 1)
+
+    def test_poster_delete_allows_movie(self):
+        runtime = {
+            "base_url": "http://emby",
+            "api_key": "key",
+            "user_id": "user-1",
+            "emby_cfg": {},
+        }
+        with patch.object(app_module, "load_config", return_value={"drama_calendar": {"emby_gap_fill": {}}}) as load_config, \
+             patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
+             patch.object(app_module, "_emby_fetch_poster_item_detail", return_value=({"Id": "movie-1", "Name": "坏文件", "Type": "Movie"}, "")), \
+             patch.object(app_module, "_delete_emby_version_via_emby", return_value=(True, "")) as delete_mock:
+            response = self.client.post("/api/emby/poster/delete", json={"item_id": "movie-1"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json().get("success"))
+        load_config.assert_called_once()
+        delete_mock.assert_called_once_with(
+            {"drama_calendar": {"emby_gap_fill": {}}},
+            action="item",
+            item_id="movie-1",
+        )
+
+    def test_poster_delete_rejects_series(self):
+        runtime = {
+            "base_url": "http://emby",
+            "api_key": "key",
+            "user_id": "user-1",
+            "emby_cfg": {},
+        }
+        with patch.object(app_module, "load_config", return_value={}), \
+             patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
+             patch.object(app_module, "_emby_fetch_poster_item_detail", return_value=({"Id": "series-1", "Name": "整部剧", "Type": "Series"}, "")), \
+             patch.object(app_module, "_delete_emby_version_via_emby") as delete_mock:
+            response = self.client.post("/api/emby/poster/delete", json={"item_id": "series-1"})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(response.get_json().get("success"))
+        delete_mock.assert_not_called()
 
 
 if __name__ == "__main__":

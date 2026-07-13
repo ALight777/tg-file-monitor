@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.73`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.86`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.73
+y1nf0x/tg-file-monitor:0.7.86
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,10 +453,40 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.73 (2026-07-10) - Current Version
+### v0.7.86 (2026-07-13) - Current Version
+- ✅ Synced the GitHub Release and source version to `v0.7.86`; Docker image `y1nf0x/tg-file-monitor:0.7.86` is published and `latest` now points to it
+- ✅ Emby gap filling now has an independent library scope, pause/resume controls, live progress, bulk Episode-index scanning, improved missing-episode detection, aired-date validation, and suspicious-empty-result protection
+- ✅ Gap filling can search MoviePilot and download resources covering missing episodes, prioritizing precise full coverage with season-pack size limits, token redaction, and submission safeguards
+- ✅ Emby poster management can scan existing portrait or landscape posters, convert orientation, restore cross-page state, and delete confirmed unplayable movie items that cannot produce a preview
+- ✅ Emby duplicate and organize scans now better handle split movie versions, season-level episode grouping, equal-size file filtering, and complete scans of large libraries
+- ✅ Guangya now supports flash-upload JSON imports from the Web UI and Telegram Bot, including automatic media-folder creation, background progress, and unmatched-GCID counts
+- ✅ Saving custom drama categories synchronizes both newly added and existing titles to MoviePilot for consistent category and subscription state
+
+### v0.7.77 (2026-07-10)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.77` and updated `latest`
+- ✅ Poster-completion scan results now use frontend pagination with at most 50 rendered cards per page, avoiding heavy all-at-once browser rendering
+- ✅ In-result title location now searches across all paged results and automatically jumps to, highlights, and scrolls to matches on other pages
+
+### v0.7.76 (2026-07-10)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.76` and updated `latest`
+- ✅ The poster-completion page now restores filters, scan progress, scanned items, and existing previews after navigating away and back
+- ✅ Scans or batch previews that were running when the page was left are restored as paused and can continue from the saved progress
+
+### v0.7.75 (2026-07-10)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.75` and updated `latest`
+- ✅ Batch poster-preview generation can now be paused and resumed while preserving completed and partially generated previews
+- ✅ Resuming automatically reuses existing previews and continues from unfinished items
+
+### v0.7.74 (2026-07-10)
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.74` and updated `latest`
+- ✅ Emby poster scanning can now be paused and resumed from its cursor so already scanned items can be completed individually or in batches first
+- ✅ Removed the TV subtitle-check page, navigation entry, and legacy action submissions from Emby management
+
+### v0.7.73 (2026-07-10)
 - ✅ Synced GitHub Release source version to `v0.7.73`
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.73` and updated `latest`
-- ✅ Emby management now includes manual poster completion for movies, series, and mixed-library folders, with batch generation and application of portrait `poster.jpg` and landscape `thumb.jpg` images
+- ✅ Emby management now includes manual poster completion for movies, series, and mixed-library folders, with generated images saved as `poster.jpg`; orientation is determined by image dimensions
+- ✅ Poster management can list all existing posters, filter portrait or landscape images, and convert orientation for one or multiple posters
 - ✅ Poster generation supports random or smart video frame extraction, uses OpenCV to prioritize faces and people, and crops output to `1000 × 1500` / `1920 × 1080`
 - ✅ Generated images can be uploaded through the Emby API and written as media sidecars, with explicit mappings from Emby paths to writable container paths
 
