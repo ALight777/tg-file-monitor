@@ -1,12 +1,20 @@
 [
   {
+    "version": "0.7.89",
+    "date": "2026-07-13",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.89",
+    "changes": [
+      "首页更新日志生成时保留最新修复，自动跳过旧版本中语义重复的修复说明",
+      "去重采用保守的文本相似度与包含关系判定，同一功能的不同新增能力仍会分别保留"
+    ]
+  },
+  {
     "version": "0.7.88",
     "date": "2026-07-13",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.88",
     "changes": [
       "首页更新日志接入完整版本历史，默认展示最近 5 个版本，并可一键展开或收起全部记录",
-      "发布历史由 README 自动生成结构化 JSON，避免首页日志与文档内容分别维护后出现不一致",
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.88，并同步更新 latest"
+      "发布历史由 README 自动生成结构化 JSON，避免首页日志与文档内容分别维护后出现不一致"
     ]
   },
   {
@@ -15,8 +23,7 @@
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.87",
     "changes": [
       "首页控制台新增“更新日志”入口，可在弹窗内按版本查看发布日期、具体变更和 GitHub Release 链接",
-      "更新日志首批收录 v0.7.87 与 v0.7.86，后续版本可通过统一的结构化记录继续追加",
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.87，并同步更新 latest"
+      "更新日志首批收录 v0.7.87 与 v0.7.86，后续版本可通过统一的结构化记录继续追加"
     ]
   },
   {
@@ -24,7 +31,6 @@
     "date": "2026-07-13",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.86",
     "changes": [
-      "GitHub Release 与源码版本同步到 v0.7.86；Docker 镜像 y1nf0x/tg-file-monitor:0.7.86 已发布并同步更新 latest",
       "Emby 查漏补缺新增独立媒体库范围、暂停/继续、实时进度和批量 Episode 索引扫描，并改进缺集识别、已播出校验及异常空结果保护",
       "查漏补缺可直接使用 MoviePilot 搜索并下载覆盖缺集的资源，优先精确全集结果，并提供整季包大小上限、令牌脱敏和提交保护",
       "Emby 海报管理支持扫描已有横向/竖向海报、方向转换、跨页状态恢复，以及删除确认无法生成预览的电影条目",
@@ -38,7 +44,6 @@
     "date": "2026-07-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.77",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.77，并同步更新 latest",
       "海报补全扫描结果改为前端分页展示，每页最多渲染 50 个卡片，避免大量结果一次性撑爆浏览器",
       "结果内标题定位支持跨分页查找，命中其他页时自动切页、高亮并滚动到影片卡片"
     ]
@@ -48,7 +53,6 @@
     "date": "2026-07-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.76",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.76，并同步更新 latest",
       "海报补全页面会在切换页面后恢复筛选条件、扫描进度、已扫描条目和已有预览",
       "离开页面时仍在进行的扫描或批量预览会恢复为暂停状态，可从断点继续处理"
     ]
@@ -58,7 +62,6 @@
     "date": "2026-07-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.75",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.75，并同步更新 latest",
       "海报批量生成预览支持暂停和继续，暂停时保留已生成及部分生成结果",
       "暂停后继续生成会自动跳过已有预览，并从未完成条目继续"
     ]
@@ -68,7 +71,6 @@
     "date": "2026-07-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.74",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.74，并同步更新 latest",
       "Emby 海报扫描支持暂停和断点继续，可先单个或批量补全已扫描条目",
       "Emby 管理移除电视剧字幕检查页面、导航入口与旧操作提交"
     ]
@@ -78,8 +80,6 @@
     "date": "2026-07-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.73",
     "changes": [
-      "GitHub Release 同步到 v0.7.73 源码版本",
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.73，并同步更新 latest",
       "Emby 管理新增手动海报补全，可筛选缺少封面的电影、剧集和混合库文件夹，批量生成并应用 poster.jpg；横竖方向由图片尺寸决定",
       "海报管理支持显示所有已有海报，按竖向或横向筛选，并对单个或多个海报批量转换方向",
       "海报生成支持随机或智能视频抽帧，使用 OpenCV 优先选取人脸和人物画面，并按 1000 × 1500 / 1920 × 1080 标准尺寸裁切",
@@ -91,8 +91,6 @@
     "date": "2026-07-09",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.72",
     "changes": [
-      "GitHub Release 同步到 v0.7.72 源码版本",
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.72，并同步更新 latest",
       "中转桥接日志只在卡片摘要显示真实影片标题，自动剔除简介、分享链接、115 链接和发布组噪声；展开字段仍保留 share_url 便于排查",
       "影巢 OpenAPI / Symedia 桥接增强标题透传、资源元数据缓存、115 分享标题缓存和本地并发去重，减少重复解锁并让日志更容易对账",
       "115 分享链接支持只读取分享列表进行标题识别，不触发接收；转存日志也会从消息正文和 release 文件名中提取更干净的影片标题",
@@ -104,8 +102,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.54",
     "changes": [
-      "GitHub Release 同步到 v0.7.54 源码版本",
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.54，并同步更新 latest",
       "中转桥接日志支持按日期、IP、客户端、状态、动作、来源和关键词筛选，并可下载全部日志",
       "中转桥接日志记录并展示解锁影片、115 地址和解锁积分，便于核对任意客户端的转存行为",
       "影巢 OpenAPI / Symedia 解锁缓存复用增强，同一资源可复用已解锁 115 地址，减少重复请求上游",
@@ -117,7 +113,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.51",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.51，并同步更新 latest",
       "中转桥接日志改为结构化卡片视图，按时间、级别、接口、动作、状态、耗时、路径、IP 和客户端标签分组展示",
       "中转桥接日志保留原始行折叠详情，并增加成功、警告、错误、慢请求摘要，长路径自动换行更易读"
     ]
@@ -127,7 +122,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.50",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.50，并同步更新 latest",
       "追剧白名单最终短剧复核会优先检查本轮追剧日历/豆瓣国产剧标题，避免历史白名单较多时 逆时追捕 这类短剧被复核上限漏判"
     ]
   },
@@ -136,7 +130,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.49",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.49，并同步更新 latest",
       "MoviePilot 联动按追剧白名单差集同步：自动写入和手动编辑都支持新增与删除订阅",
       "MoviePilot 删除订阅支持电视剧与电影类型，避免网络电影等条目移出白名单后删不到"
     ]
@@ -146,7 +139,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.48",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.48，并同步更新 latest",
       "最终白名单写入前也会进行豆瓣短剧复核，可清理历史残留或普通更新行中的短剧",
       "实测《京城奇探》(20 分钟)、《逆时追捕》(15 分钟) 会从最终追剧白名单移除，《灿如繁星》(40 分钟) 保留"
     ]
@@ -156,7 +148,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.47",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.47，并同步更新 latest",
       "短剧剔除前增加豆瓣线上复核：按短剧标记和单集片长判断，避免国产长剧被误删",
       "豆瓣复核支持保留非短剧、确认短剧，外站信息不足时回退原有追剧日历判断"
     ]
@@ -166,7 +157,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.46",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.46，并同步更新 latest",
       "修复追剧日历摘要“长剧和短剧更新”被误判为短剧分区的问题，避免《灿如繁星》等长剧从白名单被误剔除",
       "追剧日历解析会正确区分真正的短剧分区标题与普通摘要文本"
     ]
@@ -176,7 +166,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.45",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.45，并同步更新 latest",
       "影巢 OpenAPI / 中转 / Symedia 解锁按资源 slug 合并并发请求，避免同一资源重复请求触发风控",
       "机器人转发解析同一影巢资源时复用正在解析的结果，减少重复解锁"
     ]
@@ -186,7 +175,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.44",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.44，并同步更新 latest",
       "影巢转存流程结束后统一删除“已解析 115 链接 / 开始转存”的中间进度消息",
       "重复接收、转存失败、需要手动选择条目时也会清理影巢中间进度消息"
     ]
@@ -196,7 +184,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.43",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.43，并同步更新 latest",
       "修复日志页面基础 tail 读取函数缺失导致转存日志/中转桥接日志显示为空的问题",
       "Symedia/OpenAPI 中转客户端请求会写入桥接日志，记录路径、状态、耗时与 token 短 hash，便于排查影巢/Symedia 变化",
       "补充 Bot 转存记录与中转桥接客户端日志测试"
@@ -207,7 +194,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.42",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.42，并同步更新 latest",
       "影巢 Symedia 桥接解析成功说明不再残留“未解析到公开直链”",
       "影巢 Symedia/Relay 嵌套响应中的 points 会透传为 Bot 解锁积分",
       "影巢 Bot 转存成功后自动删除中间进度消息，只保留源消息与最终成功消息",
@@ -219,7 +205,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.41",
     "changes": [
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.41，并同步更新 latest",
       "影巢链接解析成功提示补充 解锁积分 展示",
       "Bot 过滤外部桥接返回中的旧会话提示，避免残留说明干扰转存结果",
       "修复 Bot LSP115 详情页解析 helper 懒加载，恢复详情页/ed2k 提取路径"
@@ -230,9 +215,6 @@
     "date": "2026-07-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.40",
     "changes": [
-      "GitHub Release 同步到 v0.7.40 源码版本",
-      "Docker 镜像发布至 y1nf0x/tg-file-monitor:0.7.40，并同步更新 latest",
-      "在 v0.7.39 基础上顺延版本，保留 Symedia 桥接解析原有逻辑",
       "Emby 管理页热门媒体 Top 20 保持海报卡片展示，宽屏固定 10 列 x 2 行，并优化排名与播放次数标识清晰度"
     ]
   },
@@ -241,7 +223,6 @@
     "date": "2026-07-05",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.39",
     "changes": [
-      "GitHub Release 同步到 v0.7.39 源码版本",
       "恢复到 0.7.39 基础代码，保留 Symedia 桥接解析原有逻辑",
       "Emby 管理页热门媒体 Top 20 改为海报卡片展示，宽屏固定 10 列 x 2 行",
       "海报排名改为左上角浅底深色字，播放次数改为右下角醒目标识"
@@ -252,7 +233,6 @@
     "date": "2026-07-04",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.34",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.34，并同步更新 latest",
       "115 分享转存遇到上游 HTTP 405 时会自动重建请求会话和缓存客户端后重试，减少必须手动重启服务的情况",
       "升级 115 相关依赖版本，适配 115 上游接口变更后的分享转存与秒传检测链路",
       "追剧日历优化豆瓣来源默认抓取范围、季数后缀归一化和历史订阅源保留逻辑"
@@ -263,7 +243,6 @@
     "date": "2026-07-04",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.32",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.32，并同步更新 latest",
       "追剧日历自动剔除 blog.922928.de 短剧专区和待播段内标记为短剧的条目，避免写入白名单订阅"
     ]
   },
@@ -272,7 +251,6 @@
     "date": "2026-06-26",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.30",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.30，并同步更新 latest",
       "115 分享转存读取列表遇到偶发 HTTP 405 时，会自动回退到直接 Web API 请求后继续转存"
     ]
   },
@@ -281,7 +259,6 @@
     "date": "2026-06-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.23",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.23，并同步更新 latest",
       "修复 Gunicorn/Docker 启动时未自动启动 Emby 入库通知调度器的问题，重启后新入库推送会随后台任务一起恢复"
     ]
   },
@@ -290,7 +267,6 @@
     "date": "2026-06-09",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.22",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.22，并同步更新 latest",
       "Emby 入库微信通知新增剧集逻辑去重，同一集洗版替换后即使 Emby 生成新 ID 也不会重复推送"
     ]
   },
@@ -299,7 +275,6 @@
     "date": "2026-06-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.20",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.20，并同步更新 latest",
       "Instagram / Threads 等视频上传 Telegram 前会修正全范围色彩为 BT.709 limited range，减少上传后画面被错误解释导致偏暗的问题"
     ]
   },
@@ -308,7 +283,6 @@
     "date": "2026-06-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.19",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.19，并同步更新 latest",
       "Instagram 敏感/不适合部分受众内容会显示平台内容受限提示，避免误导为 Cookies 缺失"
     ]
   },
@@ -317,7 +291,6 @@
     "date": "2026-06-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.18",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.18，并同步更新 latest",
       "Cookies 合并会保留 Netscape #HttpOnly_ 行，避免 Instagram sessionid 等登录态被误当注释丢弃"
     ]
   },
@@ -326,7 +299,6 @@
     "date": "2026-06-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.17",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.17，并同步更新 latest",
       "修复 Instagram / Threads 等非 YouTube 下载需要登录态时，Bot 误提示“YouTube 需要登录态”的问题"
     ]
   },
@@ -335,7 +307,6 @@
     "date": "2026-06-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.16",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.16，并同步更新 latest",
       "WxPusher HTML 推送补齐深色模式兜底样式，避免微信深色模式下正文文字不可见"
     ]
   },
@@ -344,7 +315,6 @@
     "date": "2026-06-07",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.15",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.15，并同步更新 latest",
       "Emby 新入库微信通知支持剧集按季聚合等待，减少连续分集刷屏",
       "Emby 入库消息升级为带封面的 HTML 推送，并在电影/剧集标题与正文中显示年份"
     ]
@@ -354,7 +324,6 @@
     "date": "2026-06-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.14",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.14，并同步更新 latest",
       "Emby 新入库影片支持通过 WxPusher 实时通知多个指定微信用户，覆盖 115、自助观影、MoviePilot、手动拷贝等所有进入 Emby 的渠道"
     ]
   },
@@ -363,7 +332,6 @@
     "date": "2026-06-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.13",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.13，并同步更新 latest",
       "PanSou/Lsp115 候选会保留 Telegram 消息块和 telegra 详情页里的体积信息，自助观影列表可显示 2.18 TB、48.66 GB 等体积"
     ]
   },
@@ -372,7 +340,6 @@
     "date": "2026-06-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.12",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.12，并同步更新 latest",
       "自助观影搜索结果增加资源体积显示，兼容接口体积字段和标题中的 48.66GB / 1.2T 等格式"
     ]
   },
@@ -390,7 +357,6 @@
     "date": "2026-06-05",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.10",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.10，并同步更新 latest",
       "自助观影手动入库拿到 HDHive 资源页时，优先走 Open API / Relay / Symedia 桥接解析获取 115 链接",
       "该自助解析链路会隔离 HDHive OpenAPI/Relay/Symedia 桥接，避免解析成功前绕回失效中转"
     ]
@@ -400,7 +366,6 @@
     "date": "2026-06-04",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.6",
     "changes": [
-      "Docker 镜像已发布至 y1nf0x/tg-file-monitor:0.7.6，并同步更新 latest",
       "修复 Symedia 返回影巢资源页且 share/resolve 不可用时，手动入库不再误走旧解析路径，也不会误判为缺少官方 OpenAPI；会继续调用 Symedia 授权网关 resolve",
       "Symedia 授权网关 resolve 在旧分享解析接口不可用时，会继续尝试服务端配置的 HDHive OpenAPI 中转/OAuth 解锁",
       "候选缺少 slug 但已有影巢资源链接时，也会从链接补出 slug 后继续解析入库"
@@ -1338,8 +1303,7 @@
     "date": "2026-03-09",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.4.21",
     "changes": [
-      "修复 Web 端版本显示未同步问题：统一更新页面版本变量为 0.4.21",
-      "补丁发布：同步 Docker 镜像与页面显示版本，避免“镜像版本/页面版本”不一致"
+      "修复 Web 端版本显示未同步问题：统一更新页面版本变量为 0.4.21"
     ]
   },
   {

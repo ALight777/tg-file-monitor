@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.7.88"
+VERSION = "0.7.89"
 
 
 def _load_release_history() -> tuple:
@@ -95,7 +95,7 @@ def _load_release_history() -> tuple:
         "version": VERSION,
         "date": "2026-07-13",
         "url": f"https://github.com/yinfox/tg-file-monitor/releases/tag/v{VERSION}",
-        "changes": ("首页更新日志已支持查看完整版本历史。",),
+        "changes": ("首页更新日志已支持过滤重复修复记录。",),
     },)
 
 
