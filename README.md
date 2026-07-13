@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.86`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.87`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.86
+y1nf0x/tg-file-monitor:0.7.87
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.86 (2026-07-13) - 当前版本
+### v0.7.87 (2026-07-13) - 当前版本
+- ✅ 首页控制台新增“更新日志”入口，可在弹窗内按版本查看发布日期、具体变更和 GitHub Release 链接
+- ✅ 更新日志首批收录 `v0.7.87` 与 `v0.7.86`，后续版本可通过统一的结构化记录继续追加
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.87`，并同步更新 `latest`
+
+### v0.7.86 (2026-07-13)
 - ✅ GitHub Release 与源码版本同步到 `v0.7.86`；Docker 镜像 `y1nf0x/tg-file-monitor:0.7.86` 已发布并同步更新 `latest`
 - ✅ Emby 查漏补缺新增独立媒体库范围、暂停/继续、实时进度和批量 Episode 索引扫描，并改进缺集识别、已播出校验及异常空结果保护
 - ✅ 查漏补缺可直接使用 MoviePilot 搜索并下载覆盖缺集的资源，优先精确全集结果，并提供整季包大小上限、令牌脱敏和提交保护

@@ -62,7 +62,32 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.7.86"
+VERSION = "0.7.87"
+RELEASE_HISTORY = (
+    {
+        "version": VERSION,
+        "date": "2026-07-13",
+        "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.87",
+        "changes": (
+            "首页控制台新增“更新日志”入口，可直接查看当前及近期版本的具体更新内容。",
+            "更新日志按版本分组展示发布日期、变更列表和对应的 GitHub Release 链接。",
+        ),
+    },
+    {
+        "version": "0.7.86",
+        "date": "2026-07-13",
+        "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.86",
+        "changes": (
+            "Emby 查漏补缺新增独立媒体库范围、暂停与继续、实时进度和批量 Episode 索引扫描，并改进缺集识别、已播出校验及异常空结果保护。",
+            "查漏补缺可直接使用 MoviePilot 搜索并下载覆盖缺集的资源，优先精确全集结果，并提供整季包大小上限、令牌脱敏和提交保护。",
+            "Emby 海报管理支持扫描已有横向或竖向海报、方向转换、跨页状态恢复，以及删除确认无法生成预览的电影条目。",
+            "Emby 重复媒体与整理扫描改进分离电影版本、剧集季度聚合、同尺寸文件筛选和大媒体库完整扫描。",
+            "光鸭新增 Web 与 Telegram Bot 秒传 JSON 导入，可自动创建媒体目录、显示后台进度并统计未命中 GCID 的条目。",
+            "自定义追剧分类保存时同步新增和已有标题到 MoviePilot，保持分类与订阅状态一致。",
+        ),
+    },
+)
+CURRENT_RELEASE_NOTES = RELEASE_HISTORY[0]
 VERSION_CHECK_TTL_SECONDS = 6 * 60 * 60
 VERSION_CHECK_TIMEOUT_SECONDS = 4
 VERSION_CHECK_DEFAULT_GITHUB_REPO = "yinfox/tg-file-monitor"
@@ -333,7 +358,11 @@ TELEGRAM_SESSION_NAME = "telegram_monitor" # This must match what telegram_monit
 
 @app.context_processor
 def inject_version():
-    return dict(version=VERSION)
+    return dict(
+        version=VERSION,
+        current_release=CURRENT_RELEASE_NOTES,
+        release_history=RELEASE_HISTORY,
+    )
 
 
 def _normalize_self_service_storage_mode(mode) -> str:

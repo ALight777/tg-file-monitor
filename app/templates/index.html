@@ -393,6 +393,126 @@
         text-decoration: none;
     }
 
+    .home-release-notes-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.24rem;
+        min-height: 24px;
+        padding: 0.16rem 0.65rem;
+        border: 1px solid rgba(16, 185, 129, 0.24);
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.09);
+        color: #047857;
+        font-size: 0.7rem;
+        font-weight: 800;
+        line-height: 1;
+        white-space: nowrap;
+        transition: all 0.2s ease;
+    }
+
+    .home-release-notes-button:hover,
+    .home-release-notes-button:focus {
+        border-color: rgba(16, 185, 129, 0.46);
+        background: rgba(16, 185, 129, 0.16);
+        color: #065f46;
+    }
+
+    .release-notes-modal .modal-content {
+        overflow: hidden;
+        border: 1px solid rgba(15, 23, 42, 0.1);
+        border-radius: 8px;
+        box-shadow: 0 24px 70px rgba(15, 23, 42, 0.2);
+    }
+
+    .release-notes-modal .modal-header {
+        align-items: flex-start;
+        padding: 1.15rem 1.25rem 1rem;
+        border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+        background: #f8fafc;
+    }
+
+    .release-notes-title {
+        margin: 0;
+        color: #0f172a;
+        font-size: 1rem;
+        font-weight: 850;
+    }
+
+    .release-notes-meta {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        margin-top: 0.42rem;
+        color: #64748b;
+        font-size: 0.76rem;
+    }
+
+    .release-notes-version {
+        padding: 0.18rem 0.48rem;
+        border: 1px solid rgba(37, 99, 235, 0.18);
+        border-radius: 4px;
+        background: rgba(37, 99, 235, 0.08);
+        color: #1d4ed8;
+        font-weight: 800;
+    }
+
+    .release-notes-list {
+        display: grid;
+        gap: 0;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .release-notes-section + .release-notes-section {
+        margin-top: 0.35rem;
+        padding-top: 0.85rem;
+        border-top: 2px solid rgba(15, 23, 42, 0.08);
+    }
+
+    .release-notes-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.55rem 0 0.2rem;
+    }
+
+    .release-notes-section-date {
+        color: #64748b;
+        font-size: 0.74rem;
+        white-space: nowrap;
+    }
+
+    .release-notes-item {
+        display: grid;
+        grid-template-columns: 24px minmax(0, 1fr);
+        gap: 0.65rem;
+        padding: 0.82rem 0;
+        border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+        color: #334155;
+        font-size: 0.84rem;
+        line-height: 1.65;
+    }
+
+    .release-notes-item:last-child {
+        border-bottom: 0;
+    }
+
+    .release-notes-item i {
+        margin-top: 0.15rem;
+        color: #059669;
+        font-size: 1rem;
+    }
+
+    .release-notes-modal .modal-footer {
+        justify-content: space-between;
+        padding: 0.8rem 1.25rem;
+        border-top: 1px solid rgba(15, 23, 42, 0.08);
+        background: #f8fafc;
+    }
+
     .home-clear-auth {
         display: inline-flex;
         align-items: center;
@@ -1423,6 +1543,12 @@
                         </div>
 
                         <div class="home-toolbar-item">
+                            <button type="button" class="home-release-notes-button" data-bs-toggle="modal" data-bs-target="#releaseNotesModal">
+                                <i class="bi bi-journal-text"></i><span>更新日志</span>
+                            </button>
+                        </div>
+
+                        <div class="home-toolbar-item">
                             <a href="{{ url_for('logout') }}" class="home-clear-auth" onclick="return confirm('确认清除 Telegram 认证吗？');">
                                 <i class="bi bi-box-arrow-right"></i><span>清除认证</span>
                             </a>
@@ -1638,6 +1764,52 @@
             <div class="module-actions">
                 <a href="{{ url_for('drama_calendar_settings') }}" class="btn btn-light btn-sm">配置</a>
                 <a href="{{ url_for('drama_calendar_log') }}" class="btn btn-outline-light btn-sm">日志</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade release-notes-modal" id="releaseNotesModal" tabindex="-1" aria-labelledby="releaseNotesModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <div>
+                        <h2 class="release-notes-title" id="releaseNotesModalLabel">
+                            <i class="bi bi-journal-richtext me-2"></i>版本更新日志
+                        </h2>
+                        <div class="release-notes-meta">
+                            <span>当前版本 v{{ version }}</span>
+                            <span>共 {{ release_history|length }} 个版本</span>
+                        </div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+                </div>
+                <div class="modal-body px-4 py-2">
+                    {% for release in release_history %}
+                    <section class="release-notes-section">
+                        <div class="release-notes-section-head">
+                            <span class="release-notes-version">v{{ release.version }}</span>
+                            <span class="release-notes-section-date"><i class="bi bi-calendar3 me-1"></i>{{ release.date }}</span>
+                        </div>
+                    <ul class="release-notes-list">
+                        {% for change in release.changes %}
+                        <li class="release-notes-item">
+                            <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+                            <span>{{ change }}</span>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                        <div class="pb-2 text-end">
+                            <a href="{{ release.url }}" class="small text-decoration-none" target="_blank" rel="noopener">
+                                GitHub Release <i class="bi bi-box-arrow-up-right ms-1"></i>
+                            </a>
+                        </div>
+                    </section>
+                    {% endfor %}
+                </div>
+                <div class="modal-footer">
+                    <span class="small text-muted">tg-file-monitor</span>
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">关闭</button>
+                </div>
             </div>
         </div>
     </div>
