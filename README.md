@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.87`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.88`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.87
+y1nf0x/tg-file-monitor:0.7.88
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.87 (2026-07-13) - 当前版本
+### v0.7.88 (2026-07-13) - 当前版本
+- ✅ 首页更新日志接入完整版本历史，默认展示最近 5 个版本，并可一键展开或收起全部记录
+- ✅ 发布历史由 README 自动生成结构化 JSON，避免首页日志与文档内容分别维护后出现不一致
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.88`，并同步更新 `latest`
+
+### v0.7.87 (2026-07-13)
 - ✅ 首页控制台新增“更新日志”入口，可在弹窗内按版本查看发布日期、具体变更和 GitHub Release 链接
 - ✅ 更新日志首批收录 `v0.7.87` 与 `v0.7.86`，后续版本可通过统一的结构化记录继续追加
 - ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.87`，并同步更新 `latest`

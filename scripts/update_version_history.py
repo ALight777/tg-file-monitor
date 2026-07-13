@@ -8,6 +8,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -82,10 +83,30 @@ def _replace_block(text: str, new_block: str) -> str:
     return f"{before}{START_MARK}\n{new_block}\n{END_MARK}{after}"
 
 
+def _build_json_history(entries: Dict[str, Dict[str, object]]) -> List[Dict[str, object]]:
+    history: List[Dict[str, object]] = []
+    for ver in sorted(entries.keys(), key=_semver_key, reverse=True):
+        data = entries[ver]
+        changes = []
+        for bullet in data.get("bullets") or []:
+            change = re.sub(r"^-\s+(?:✅\s*)?", "", str(bullet)).replace("`", "").strip()
+            if change:
+                changes.append(change)
+        history.append({
+            "version": ver,
+            "date": str(data.get("date") or ""),
+            "url": f"https://github.com/yinfox/tg-file-monitor/releases/tag/v{ver}",
+            "changes": changes,
+        })
+    return history
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--readme", default="README.md", help="README file to update")
     parser.add_argument("--max", type=int, default=8, help="Max entries to include")
+    parser.add_argument("--json-output", default="", help="Write the full release history as JSON")
+    parser.add_argument("--json-only", action="store_true", help="Only generate JSON; do not rewrite README")
     args = parser.parse_args()
 
     readme_path = Path(args.readme)
@@ -94,10 +115,17 @@ def main() -> int:
     if not entries:
         raise SystemExit("No release entries found (### vX.Y.Z ...).")
 
-    current_label = "当前版本" if "版本历史" in text else "Current"
-    new_block = _build_block(entries, max_entries=max(1, args.max), current_label=current_label)
-    updated = _replace_block(text, new_block)
-    readme_path.write_text(updated, encoding="utf-8")
+    if args.json_output:
+        json_path = Path(args.json_output)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        history = _build_json_history(entries)
+        json_path.write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if not args.json_only:
+        current_label = "当前版本" if "版本历史" in text else "Current"
+        new_block = _build_block(entries, max_entries=max(1, args.max), current_label=current_label)
+        updated = _replace_block(text, new_block)
+        readme_path.write_text(updated, encoding="utf-8")
     return 0
 
 
