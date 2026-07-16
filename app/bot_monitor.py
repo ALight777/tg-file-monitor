@@ -2245,6 +2245,30 @@ async def _receive_115_offline_link_with_timeout(client_115, config: dict, link:
         }
 
 
+async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **kwargs) -> dict:
+    """Route a resolved HDHive link to 115 share receive or 115 offline add."""
+    link_type = _resource_link_type(link)
+    if link_type in ('ed2k', 'magnet'):
+        return await _receive_115_offline_link_with_timeout(
+            client_115,
+            config,
+            link,
+            **kwargs,
+        )
+    if link_type == '115':
+        return await _receive_115_share_link_auto_all(
+            client_115,
+            config,
+            link,
+            **kwargs,
+        )
+    return {
+        "success": False,
+        "message": "影巢解析结果不是可转存的 115、ed2k 或 magnet 链接。",
+        "error": "HDHIVE_RESOLVED_LINK_UNSUPPORTED",
+    }
+
+
 def _extract_bot_id_from_token(bot_token: str) -> Optional[int]:
     """Extract bot id prefix from token like '<bot_id>:<secret>' for validation."""
     if not bot_token or ':' not in bot_token:
@@ -3622,12 +3646,12 @@ async def main():
             )
             return
 
-        # --- 3.6 HDHive Link -> 115 Share Transfer ---
+        # --- 3.6 HDHive Link -> 115 Share / Offline Transfer ---
         hdhive_link = _extract_hdhive_link_from_message(event.message)
         if hdhive_link:
             message_title = _transfer_log_title_from_message_text(text, hdhive_link)
             target_cid = _extract_115_target_cid(text, config)
-            msg = await event.reply("检测到影巢链接，正在解析为 115 分享链接...")
+            msg = await event.reply("检测到影巢链接，正在解析资源直链...")
 
             real_url, note = await _resolve_hdhive_115_link(hdhive_link, config)
             note_text = _sanitize_hdhive_resolve_note(note)
@@ -3639,36 +3663,48 @@ async def main():
                 return
 
             reply_link = _extract_115_share_link(real_url) or real_url
+            link_type = _resource_link_type(reply_link)
+            link_label = _resource_link_label(link_type)
             client_115, err_msg = get_115_client(config)
             if not client_115:
-                lines = ["✅ 已解析 115 链接:", reply_link]
+                lines = [f"✅ 已解析 {link_label} 链接:", reply_link]
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
-                lines.extend(["", f"⚠️ 未自动转存：{err_msg}", "如需转存，请配置 115 Cookie 并发送 `cid=目标目录`。"])
+                lines.extend(["", f"⚠️ 未自动转存：{err_msg}", "如需转存，请配置 115 Cookie 和目标目录 CID。"])
                 await msg.edit("\n".join(lines))
                 return
 
             if not target_cid:
-                lines = ["✅ 已解析 115 链接:", reply_link]
+                lines = [f"✅ 已解析 {link_label} 链接:", reply_link]
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
                 lines.extend(["", "⚠️ 未自动转存：请在消息中带上 `cid=目标目录`。"])
                 await msg.edit("\n".join(lines))
                 return
 
-            lines = ["✅ 已解析 115 链接:", reply_link]
+            if link_type not in ('115', 'ed2k', 'magnet'):
+                lines = ["❌ 影巢解析结果不支持自动转存", f"真实链接: {reply_link}"]
+                if note_text:
+                    lines.append(f"解析说明: {note_text}")
+                await msg.edit("\n".join(lines))
+                return
+
+            lines = [f"✅ 已解析 {link_label} 链接:", reply_link]
             if note_text:
                 lines.append(f"解析说明: {note_text}")
             lines.append("")
-            lines.append("开始转存到 115 ...")
+            if link_type in ('ed2k', 'magnet'):
+                lines.append("正在添加到 115 离线任务...")
+            else:
+                lines.append("开始转存到 115 ...")
             await msg.edit("\n".join(lines))
-            result = await _receive_115_share_link_auto_all(
+            result = await _receive_hdhive_resolved_link(
                 client_115,
                 config,
                 reply_link,
                 target_cid=target_cid,
             )
-            if result.get('need_select'):
+            if link_type == '115' and result.get('need_select'):
                 items = result.get('items') or []
                 if items:
                     PENDING_115_SHARE[sender_id] = {
@@ -3697,13 +3733,18 @@ async def main():
                 target_cid=target_cid,
                 fallback_content=hdhive_link,
                 source="telegram_bot_hdhive",
-                source_label="Telegram Bot 影巢转存",
+                source_label=(
+                    "Telegram Bot 影巢离线转存"
+                    if link_type in ('ed2k', 'magnet')
+                    else "Telegram Bot 影巢转存"
+                ),
                 source_detail=note_text,
-                cloud="115",
+                cloud="115_offline" if link_type in ('ed2k', 'magnet') else "115",
                 movie_title=message_title,
             )
             if result.get('success'):
-                lines = ["✅ 转存完成", f"真实链接: {reply_link}"]
+                success_label = "✅ 115 离线任务已添加" if link_type in ('ed2k', 'magnet') else "✅ 转存完成"
+                lines = [success_label, f"真实链接: {reply_link}"]
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
                 await _reply_and_delete_progress(event, "\n".join(lines), msg)

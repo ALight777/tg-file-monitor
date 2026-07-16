@@ -5,7 +5,7 @@ import os
 import tempfile
 import requests
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from app import bot_monitor
 from app.api_guangya import ClientGuangya, GuangyaAuthError
@@ -606,6 +606,35 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(result.get("error"), "SHARE_RECEIVE_TIMEOUT")
         self.assertIsNone(cached_after)
         self.assertIsNone(cookie_after)
+
+    def test_hdhive_ed2k_result_uses_115_offline_instead_of_share_receive(self):
+        ed2k_url = "ed2k://|file|Example.mkv|123456|ABCDEF1234567890ABCDEF1234567890|/"
+        offline_result = {"success": True, "message": "✅ 离线任务已添加"}
+
+        with patch.object(
+            bot_monitor,
+            "_receive_115_offline_link_with_timeout",
+            new=AsyncMock(return_value=offline_result),
+        ) as offline_receive, patch.object(
+            bot_monitor,
+            "_receive_115_share_link_auto_all",
+            new=AsyncMock(side_effect=AssertionError("ed2k must not use share receive")),
+        ) as share_receive:
+            result = asyncio.run(bot_monitor._receive_hdhive_resolved_link(
+                object(),
+                {"115_transfer_timeout_seconds": 90},
+                ed2k_url,
+                target_cid="U_1_123456",
+            ))
+
+        self.assertTrue(result.get("success"))
+        offline_receive.assert_awaited_once_with(
+            unittest.mock.ANY,
+            {"115_transfer_timeout_seconds": 90},
+            ed2k_url,
+            target_cid="U_1_123456",
+        )
+        share_receive.assert_not_awaited()
 
     def test_115_share_405_rebuilds_cached_client_and_retries_once(self):
         class FakeClient:

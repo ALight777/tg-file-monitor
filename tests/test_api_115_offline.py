@@ -18,6 +18,15 @@ class _OfflineP115Client:
         return {"state": True, "errno": 0}
 
 
+class _CloudDownloadP115Client:
+    def __init__(self):
+        self.calls = []
+
+    def clouddownload_task_add_url(self, payload):
+        self.calls.append(dict(payload))
+        return {"state": True, "errno": 0}
+
+
 class _UploadInit405P115Client:
     def __init__(self):
         self.upload_init_calls = []
@@ -145,6 +154,17 @@ class Client115OfflineTestCase(unittest.TestCase):
 
         self.assertTrue(result.get("success"))
         self.assertEqual(fake.calls, [{"url": ed2k, "wp_path_id": "123456"}])
+
+    def test_receive_offline_link_supports_current_clouddownload_method(self):
+        client = Client115(cookie="")
+        fake = _CloudDownloadP115Client()
+        client.p115_client = fake
+        ed2k = "ed2k://|file|Example.iso|123456|ABCDEF1234567890ABCDEF1234567890|/"
+
+        result = client.receive_offline_link(ed2k, target_cid="U_1_654321")
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(fake.calls, [{"url": ed2k, "wp_path_id": "654321"}])
 
     def test_check_file_exists_tries_upload_init_when_credentials_timeout(self):
         client = Client115(cookie="UID=1")

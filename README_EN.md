@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.94-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.95-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.94`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.95`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.94
+y1nf0x/tg-file-monitor:0.7.95
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.94 (2026-07-16) - Current Version
+### v0.7.95 (2026-07-16) - Current Version
+- ✅ Fixed HDHive ed2k/magnet results being sent to the 115 share-list API; protocol-aware routing now adds them as 115 offline tasks
+- ✅ Added compatibility with the current `p115client` `clouddownload_task_add_url(s)` API to restore real ed2k/magnet submission
+- ✅ Verified the affected resource through HDHive resolution and a successful real 115 offline-task add
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.95` and updated `latest`
+
+### v0.7.94 (2026-07-16)
 - ✅ Fixed HDHive ed2k results being rejected as missing 115 links; the actual direct link is now preserved without another unlock
 - ✅ Symedia endpoint fallback now switches only on 404/405 and stops on timeouts, 502 responses, and business errors to prevent four duplicate requests from cascading into 599
 - ✅ Separated client and gateway resolve timeout budgets and verified the affected resource through the public gateway in a single successful six-second request

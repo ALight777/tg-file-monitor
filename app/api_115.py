@@ -1581,15 +1581,23 @@ class Client115:
         if target_cid:
             payload['wp_path_id'] = str(target_cid).replace('U_1_', '').strip()
 
-        method = getattr(self.p115_client, 'offline_add_url', None)
-        method_name = 'offline_add_url'
-        if method is None:
-            method = getattr(self.p115_client, 'offline_add_urls', None)
-            method_name = 'offline_add_urls'
+        method = None
+        method_name = ''
+        for candidate in (
+            'offline_add_url',
+            'clouddownload_task_add_url',
+            'offline_add_urls',
+            'clouddownload_task_add_urls',
+        ):
+            candidate_method = getattr(self.p115_client, candidate, None)
+            if callable(candidate_method):
+                method = candidate_method
+                method_name = candidate
+                break
         if method is None:
             return {
                 'success': False,
-                'message': '当前 p115client 不支持离线任务接口 offline_add_url/offline_add_urls',
+                'message': '当前 p115client 不支持 115 离线任务接口',
                 'error': 'P115CLIENT_OFFLINE_NOT_AVAILABLE'
             }
 

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.94-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.95-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.94`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.95`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.94
+y1nf0x/tg-file-monitor:0.7.95
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.94 (2026-07-16) - 当前版本
+### v0.7.95 (2026-07-16) - 当前版本
+- ✅ 修复 HDHive 解锁得到 ed2k/magnet 后仍误走 115 分享列表接口的问题，按协议改走 115 离线任务
+- ✅ 兼容当前 `p115client` 的 `clouddownload_task_add_url(s)` 接口，恢复 ed2k/magnet 实际提交能力
+- ✅ 使用问题资源真实验证 HDHive 解析和 115 离线任务添加成功
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.95`，并同步更新 `latest`
+
+### v0.7.94 (2026-07-16)
 - ✅ 修复 HDHive 实际返回 ed2k 时被错误判定为“未找到 115 链接”，现在会保留并返回真实直链，不再重复解锁
 - ✅ Symedia 兼容接口仅在 404/405 时切换；超时、502 与业务错误立即停止，避免同一资源被四个路径重复请求并叠加成 599
 - ✅ 区分客户端与网关内部解析超时预算，并用问题资源完整验证公网网关单次请求 6 秒返回成功
