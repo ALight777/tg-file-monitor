@@ -1038,6 +1038,29 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(note.startswith("symedia_share_resolve_unavailable:"))
 
+    def test_symedia_bridge_local_mode_preserves_upstream_resolve_error(self):
+        payload = {
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_base_url": "http://symedia:8095",
+            "hdhive_symedia_bridge_username": "admin",
+            "hdhive_symedia_bridge_password": "secret",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+            "hdhive_symedia_bridge_transfer_mode": "local_115",
+        }
+
+        with patch.object(
+            app_module,
+            "_symedia_bridge_request",
+            return_value={"success": False, "status": 502, "message": "HDHive upstream timeout"},
+        ):
+            ok, note = app_module._symedia_bridge_resolve_115_share_url(
+                "https://hdhive.com/resource/115/abc123",
+                payload,
+            )
+
+        self.assertFalse(ok)
+        self.assertEqual(note, "symedia_share_resolve_failed:HDHive upstream timeout")
+
     def test_configured_open_api_resolve_uses_unlock_endpoint(self):
         cfg = {
             "hdhive_base_url": "https://hdhive.com",

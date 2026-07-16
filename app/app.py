@@ -9555,7 +9555,6 @@ def _symedia_bridge_share_resolve_paths(bridge: dict) -> list:
     configured = _symedia_bridge_normalize_api_path((bridge or {}).get("share_resolve_path") or "")
     paths = [
         configured,
-        "/check/resource",
         "/discover/hdhive/share/resolve",
         "/discover/share/resolve",
         "/plugin/hdhive/share/resolve",
@@ -9707,8 +9706,7 @@ def _symedia_bridge_resolve_115_share_url(real_url: str, payload: dict, *, retur
         if resp.get("success") is False:
             continue
 
-    configured = bool(bridge.get("share_resolve_path"))
-    if configured and last_message:
+    if last_message:
         return _ret(False, f"symedia_share_resolve_failed:{last_message}")
     suffix = f" 已尝试: {', '.join(tried)}" if tried else ""
     return _ret(False, f"symedia_share_resolve_unavailable:Symedia 未提供 115 分享链接解析接口，无法完成 115 分享链接解析。{suffix}".strip())
