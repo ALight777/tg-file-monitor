@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.7.89"
+VERSION = "0.7.90"
 
 
 def _load_release_history() -> tuple:
@@ -93,9 +93,9 @@ def _load_release_history() -> tuple:
         pass
     return ({
         "version": VERSION,
-        "date": "2026-07-13",
+        "date": "2026-07-16",
         "url": f"https://github.com/yinfox/tg-file-monitor/releases/tag/v{VERSION}",
-        "changes": ("首页更新日志已支持过滤重复修复记录。",),
+        "changes": ("管理界面新增 MoviePilot 风格浅色与深色主题。",),
     },)
 
 
@@ -28462,11 +28462,17 @@ def _emby_reporting_top_rows(payload, *, label_keys=("label", "name"), limit: in
                 label = "unknown"
             count = _as_int(_emby_reporting_row_value(row, "count", "play_count", "PlayCount", default=0))
             seconds = _as_float(_emby_reporting_row_value(row, "time", "total_duarion", "total_duration", "Seconds", default=0))
+            item_id = str(_emby_reporting_row_value(row, "item_id", "ItemId", "id", "Id", default="") or "").strip()
+            image_tag = str(_emby_reporting_row_value(row, "image_tag", "ImageTag", "PrimaryImageTag", default="") or "").strip()
+            year = str(_emby_reporting_row_value(row, "year", "ProductionYear", default="") or "").strip()
             rows.append({
                 "label": label,
                 "count": count,
                 "time_hours": round(seconds / 3600.0, 1),
                 "kind": kind,
+                "item_id": item_id,
+                "image_tag": image_tag,
+                "year": year,
             })
     rows.sort(key=lambda item: (item.get("time_hours") or 0, item.get("count") or 0), reverse=True)
     rows = rows[:max(1, int(limit or 10))]
@@ -28478,7 +28484,85 @@ def _emby_reporting_top_rows(payload, *, label_keys=("label", "name"), limit: in
     return rows
 
 
-def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30) -> dict:
+def _emby_reporting_enrich_media_rows(
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    rows: list,
+) -> None:
+    uid = str(user_id or "").strip()
+    if not base_url or not api_key or not uid or not isinstance(rows, list):
+        return
+
+    unresolved = [row for row in rows if isinstance(row, dict) and not str(row.get("item_id") or "").strip()]
+    if not unresolved:
+        return
+
+    path = f"/Users/{quote(uid, safe='')}/Items"
+
+    def resolve_row(row: dict) -> tuple:
+        title = str(row.get("label") or "").strip()
+        title_key = _normalize_title_for_match(title)
+        if not title or not title_key:
+            return row, None
+        include_type = "Movie" if str(row.get("kind") or "").strip() == "电影" else "Series"
+        params = {
+            "SearchTerm": title,
+            "Recursive": "true",
+            "Limit": "20",
+            "IncludeItemTypes": include_type,
+            "Fields": "OriginalTitle,ProductionYear,ImageTags",
+            "EnableImages": "true",
+            "ImageTypeLimit": "1",
+        }
+        ok, payload, _ = _emby_request_json_cached(
+            base_url,
+            api_key,
+            path,
+            params=params,
+            timeout=12,
+            ttl_seconds=300,
+        )
+        if not ok or not isinstance(payload, dict):
+            return row, None
+        exact = []
+        for item in payload.get("Items") or []:
+            if not isinstance(item, dict) or str(item.get("Type") or "").strip() != include_type:
+                continue
+            candidate_keys = {
+                _normalize_title_for_match(item.get("Name") or ""),
+                _normalize_title_for_match(item.get("OriginalTitle") or ""),
+            }
+            if title_key not in candidate_keys:
+                continue
+            exact.append(item)
+        if not exact:
+            return row, None
+        exact.sort(
+            key=lambda item: bool(str(((item.get("ImageTags") or {}).get("Primary")) or "").strip()),
+            reverse=True,
+        )
+        return row, exact[0]
+
+    with ThreadPoolExecutor(max_workers=min(6, len(unresolved))) as executor:
+        future_map = [executor.submit(resolve_row, row) for row in unresolved]
+        for future in as_completed(future_map):
+            try:
+                row, item = future.result()
+            except Exception:
+                continue
+            if not isinstance(item, dict):
+                continue
+            item_id = str(item.get("Id") or "").strip()
+            if not item_id:
+                continue
+            image_tags = item.get("ImageTags") if isinstance(item.get("ImageTags"), dict) else {}
+            row["item_id"] = item_id
+            row["image_tag"] = str(image_tags.get("Primary") or "").strip()
+            row["year"] = str(item.get("ProductionYear") or row.get("year") or "").strip()
+
+
+def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, user_id: str = "") -> dict:
     cache_key = None
     stats = {
         "available": False,
@@ -28500,10 +28584,17 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30) 
         "emby-reporting-stats",
         str(base_url or "").strip().rstrip("/"),
         _emby_cache_token_sig(api_key),
+        str(user_id or "").strip(),
         stats["days"],
     )
     cached_stats = _emby_ttl_cache_get(cache_key, 90)
     if isinstance(cached_stats, dict):
+        _emby_reporting_enrich_media_rows(
+            base_url,
+            api_key,
+            user_id,
+            cached_stats.get("media_top") or [],
+        )
         return cached_stats
 
     params = {"days": stats["days"], "filter": "Movie,Episode"}
@@ -28553,6 +28644,7 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30) 
     movie_top = _emby_reporting_top_rows(movies_payload if ok_movies else [], label_keys=("name", "label"), limit=20, kind="电影")
     tv_top = _emby_reporting_top_rows(tv_payload if ok_tv else [], label_keys=("name", "label"), limit=20, kind="剧集")
     media_top = sorted(movie_top + tv_top, key=lambda item: (item.get("count") or 0, item.get("time_hours") or 0), reverse=True)[:20]
+    _emby_reporting_enrich_media_rows(base_url, api_key, user_id, media_top)
     max_media = max([row.get("count") or 0 for row in media_top] or [1])
     for row in media_top:
         row["width"] = max(2, round(((row.get("count") or 0) / max(1, max_media)) * 100, 2)) if row.get("count") else 0
@@ -28631,7 +28723,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
             if isinstance(latest_organize_filter, dict):
                 organize_filter = _normalize_emby_organize_filter(latest_organize_filter)
     role_tab_fast_mode = active_tab == "role_localization" and not bool(scan_duplicates)
-    needs_user = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
+    needs_user = active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
     needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
     needs_dashboard = active_tab == "dashboard"
     needs_playback = active_tab in ("dashboard", "playback")
@@ -28683,7 +28775,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
                 playback_error = err
 
         if needs_reporting:
-            reporting_stats = _build_emby_reporting_stats(base_url, api_key, days=reporting_days)
+            reporting_stats = _build_emby_reporting_stats(base_url, api_key, days=reporting_days, user_id=user_id)
 
         if role_tab_fast_mode:
             # Keep role-localization tab responsive even when Emby is slow/busy.
@@ -35777,6 +35869,57 @@ def emby_poster_current_image(item_id: str):
     if not content or len(content) > 12 * 1024 * 1024:
         return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
     return Response(content, mimetype=str((getattr(response, "headers", {}) or {}).get("Content-Type") or "image/jpeg"))
+
+
+@app.route('/api/emby/item/<item_id>/primary-image', methods=['GET'])
+@login_required
+def emby_item_primary_image(item_id: str):
+    iid = _normalize_emby_poster_item_id(item_id)
+    if not iid:
+        return jsonify({"success": False, "message": "媒体 ID 无效"}), 400
+
+    config = load_config()
+    drama_cfg = config.get("drama_calendar") if isinstance(config, dict) else {}
+    emby_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    if not base_url or not api_key:
+        return jsonify({"success": False, "message": "Emby 地址或 API Key 未配置"}), 400
+
+    try:
+        height = max(120, min(int(request.args.get("h") or 420), 1200))
+    except Exception:
+        height = 420
+    params = {
+        "api_key": api_key,
+        "maxHeight": str(height),
+        "quality": "90",
+    }
+    image_tag = str(request.args.get("tag") or "").strip()[:200]
+    if image_tag:
+        params["tag"] = image_tag
+    try:
+        response = _requests_get(
+            f"{base_url}/Items/{quote(iid, safe='')}/Images/Primary",
+            params=params,
+            headers={"X-Emby-Token": api_key, "Accept": "image/*"},
+            timeout=15,
+            proxy_scope="service",
+        )
+    except Exception as exc:
+        return jsonify({"success": False, "message": f"读取 Emby 海报失败：{exc}"}), 502
+    if int(getattr(response, "status_code", 0) or 0) >= 400:
+        return jsonify({"success": False, "message": "Emby 海报读取失败"}), 502
+    content = bytes(getattr(response, "content", b"") or b"")
+    if not content or len(content) > 12 * 1024 * 1024:
+        return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
+
+    image_response = Response(
+        content,
+        mimetype=str((getattr(response, "headers", {}) or {}).get("Content-Type") or "image/jpeg"),
+    )
+    image_response.headers["Cache-Control"] = "private, max-age=300"
+    return image_response
 
 
 @app.route('/api/emby/poster/delete', methods=['POST'])

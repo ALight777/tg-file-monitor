@@ -1286,7 +1286,7 @@
                 {% set tg_metric_max = [config.restricted_channels | length, summary.group_count, summary.forwarding_count, 1] | max %}
                 <div class="settings-metrics-grid">
                     <div class="settings-metric-card">
-                        <div class="settings-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #496b86;">
+                        <div class="settings-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #9155fd;">
                             <div class="settings-metric-value">{{ config.restricted_channels | length }}</div>
                         </div>
                         <div class="min-w-0">
@@ -1294,7 +1294,7 @@
                         </div>
                     </div>
                     <div class="settings-metric-card">
-                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.group_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #0d9488;">
+                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.group_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #16b1ff;">
                             <div class="settings-metric-value">{{ summary.group_count }}</div>
                         </div>
                         <div class="min-w-0">
@@ -1302,7 +1302,7 @@
                         </div>
                     </div>
                     <div class="settings-metric-card">
-                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.forwarding_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #ea580c;">
+                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.forwarding_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #ffb400;">
                             <div class="settings-metric-value">{{ summary.forwarding_count }}</div>
                         </div>
                         <div class="min-w-0">

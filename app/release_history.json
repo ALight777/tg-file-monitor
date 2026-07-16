@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.7.90",
+    "date": "2026-07-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.90",
+    "changes": [
+      "管理界面新增 MoviePilot 风格浅色与深色主题，支持侧边栏、移动端和控制台切换并持久化选择",
+      "统一配置页、扩展分页面、日志、认证页和 Emby 管理的主题色、组件层级、文字对比度与响应式图标布局",
+      "修复 Emby 播放统计热门媒体海报缺失，按片名解析媒体 ID 并通过受保护的站内代理加载封面"
+    ]
+  },
+  {
     "version": "0.7.89",
     "date": "2026-07-13",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.89",

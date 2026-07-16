@@ -29,6 +29,42 @@ class UISmokeTestCase(unittest.TestCase):
                 self.assertEqual(response.status_code, expected_status)
                 self.assertIn(marker, body)
 
+    def test_theme_assets_and_controls_render(self):
+        self._login()
+        private_body = self.client.get("/", follow_redirects=False).get_data(as_text=True)
+        login_body = self.client.get("/web_login", follow_redirects=False).get_data(as_text=True)
+
+        self.assertIn("home-theme-toggle", private_body)
+
+        for body in (private_body, login_body):
+            self.assertIn("moviepilot-theme.css", body)
+            self.assertIn("theme.js", body)
+            self.assertIn("data-theme-toggle", body)
+
+        extension_body = self.client.get("/extension_config", follow_redirects=False).get_data(as_text=True)
+        for section_id in (
+            "section-startup",
+            "section-hdhive",
+            "section-self-service",
+            "section-drama-linkage",
+            "section-bot",
+            "section-guangya",
+            "section-proxy",
+            "section-storage",
+            "section-risk",
+        ):
+            self.assertIn(f'id="{section_id}"', extension_body)
+
+        theme_css = self.client.get("/static/moviepilot-theme.css").get_data(as_text=True)
+        self.assertIn(
+            ':root[data-theme="dark"] .extension-workbench .extension-fold',
+            theme_css,
+        )
+        self.assertIn(
+            ':root[data-theme="dark"] .extension-workbench .extension-form-card .form-label',
+            theme_css,
+        )
+
     def test_public_page_has_emby_login_fields(self):
         response = self.client.get("/self_service_public", follow_redirects=False)
         body = response.get_data(as_text=True)
@@ -317,6 +353,63 @@ class UISmokeTestCase(unittest.TestCase):
         self.assertIn("删除请求异常", payload.get("message", ""))
         self.assertIn("boom", payload.get("message", ""))
         self.assertEqual(payload.get("item_id"), "item-1")
+
+    def test_emby_reporting_media_rows_resolve_primary_image(self):
+        rows = [{
+            "label": "示例电影",
+            "kind": "电影",
+            "count": 10,
+            "item_id": "",
+            "image_tag": "",
+            "year": "",
+        }]
+        payload = {
+            "Items": [{
+                "Id": "movie-1",
+                "Name": "示例电影",
+                "OriginalTitle": "Example Movie",
+                "Type": "Movie",
+                "ProductionYear": 2026,
+                "ImageTags": {"Primary": "poster-tag"},
+            }]
+        }
+        with patch.object(app_module, "_emby_request_json_cached", return_value=(True, payload, "")):
+            app_module._emby_reporting_enrich_media_rows(
+                "http://emby",
+                "api-key",
+                "user-1",
+                rows,
+            )
+
+        self.assertEqual(rows[0]["item_id"], "movie-1")
+        self.assertEqual(rows[0]["image_tag"], "poster-tag")
+        self.assertEqual(rows[0]["year"], "2026")
+
+    def test_emby_primary_image_proxy_returns_image(self):
+        self._login()
+        cfg = {
+            "drama_calendar": {
+                "emby_gap_fill": {
+                    "base_url": "http://emby",
+                    "api_key": "api-key",
+                }
+            }
+        }
+
+        class FakeImageResponse:
+            status_code = 200
+            content = b"fake-jpeg"
+            headers = {"Content-Type": "image/jpeg"}
+
+        with patch("app.app.load_config", return_value=cfg), \
+             patch("app.app._requests_get", return_value=FakeImageResponse()) as image_get:
+            response = self.client.get("/api/emby/item/movie-1/primary-image?h=420&tag=poster-tag")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b"fake-jpeg")
+        self.assertEqual(response.mimetype, "image/jpeg")
+        self.assertIn("max-age=300", response.headers.get("Cache-Control", ""))
+        image_get.assert_called_once()
 
     def test_emby_bulk_delete_exception_returns_json(self):
         self._login()

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.51-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.90-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.89`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.90`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.89
+y1nf0x/tg-file-monitor:0.7.90
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.89 (2026-07-13) - Current Version
+### v0.7.90 (2026-07-16) - Current Version
+- ✅ Added MoviePilot-inspired light and dark themes with persistent switching from the sidebar, mobile header, and dashboard
+- ✅ Unified theme colors, component hierarchy, text contrast, and responsive icon layouts across configuration, extension, log, authentication, and Emby pages
+- ✅ Restored Emby playback Top 20 posters by resolving media IDs from titles and loading covers through an authenticated local proxy
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.90` and updated `latest`
+
+### v0.7.89 (2026-07-13)
 - ✅ The home update-log generator now keeps the newest fix and skips semantically duplicated fix descriptions from older versions
 - ✅ Docker image and GitHub Release synchronization entries are filtered so the log focuses on user-visible feature and behavior changes
 - ✅ Conservative text similarity and containment checks preserve distinct additions made to the same feature

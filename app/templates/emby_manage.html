@@ -1569,34 +1569,46 @@
     {% if active_tab == 'dashboard' %}
     <div class="row g-3">
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-blue">
+            <div class="card emby-stat is-blue emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">🎞️ 电影</div>
-                    <div class="emby-stat-value">{{ item_counts.get('MovieCount', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-film"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">电影</div>
+                        <div class="emby-stat-value">{{ item_counts.get('MovieCount', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-green">
+            <div class="card emby-stat is-green emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">📺 剧集</div>
-                    <div class="emby-stat-value">{{ item_counts.get('SeriesCount', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-tv"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">剧集</div>
+                        <div class="emby-stat-value">{{ item_counts.get('SeriesCount', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-orange">
+            <div class="card emby-stat is-orange emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">🎞️ 分集</div>
-                    <div class="emby-stat-value">{{ item_counts.get('EpisodeCount', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-collection-play-fill"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">分集</div>
+                        <div class="emby-stat-value">{{ item_counts.get('EpisodeCount', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-pink">
+            <div class="card emby-stat is-pink emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">▶️ 正在播放</div>
-                    <div class="emby-stat-value">{{ playback_stats.get('active_count', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-play-fill"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">正在播放</div>
+                        <div class="emby-stat-value">{{ playback_stats.get('active_count', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -1807,34 +1819,46 @@
 
     <div class="row g-3">
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-blue">
+            <div class="card emby-stat is-blue emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">▶️ 正在播放</div>
-                    <div class="emby-stat-value">{{ playback_stats.get('playing_count', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-play-fill"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">正在播放</div>
+                        <div class="emby-stat-value">{{ playback_stats.get('playing_count', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-orange">
+            <div class="card emby-stat is-orange emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">⏸️ 暂停</div>
-                    <div class="emby-stat-value">{{ playback_stats.get('paused_count', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-pause-fill"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">暂停</div>
+                        <div class="emby-stat-value">{{ playback_stats.get('paused_count', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-purple">
+            <div class="card emby-stat is-purple emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">⚡ 转码</div>
-                    <div class="emby-stat-value">{{ playback_stats.get('transcoding_count', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-lightning-charge-fill"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">转码</div>
+                        <div class="emby-stat-value">{{ playback_stats.get('transcoding_count', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>
         <div class="col-6 col-lg-3">
-            <div class="card emby-stat is-green">
+            <div class="card emby-stat is-green emby-metric-stat">
                 <div class="card-body">
-                    <div class="emby-stat-label">🟢 活跃用户</div>
-                    <div class="emby-stat-value">{{ playback_stats.get('user_count', 0) or 0 }}</div>
+                    <span class="emby-metric-stat-icon"><i class="bi bi-people-fill"></i></span>
+                    <div class="emby-metric-stat-copy">
+                        <div class="emby-stat-label">活跃用户</div>
+                        <div class="emby-stat-value">{{ playback_stats.get('user_count', 0) or 0 }}</div>
+                    </div>
                 </div>
             </div>
         </div>

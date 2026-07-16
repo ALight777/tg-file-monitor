@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.51-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.90-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.89`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.90`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.89
+y1nf0x/tg-file-monitor:0.7.90
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.89 (2026-07-13) - 当前版本
+### v0.7.90 (2026-07-16) - 当前版本
+- ✅ 管理界面新增 MoviePilot 风格浅色与深色主题，支持侧边栏、移动端和控制台切换并持久化选择
+- ✅ 统一配置页、扩展分页面、日志、认证页和 Emby 管理的主题色、组件层级、文字对比度与响应式图标布局
+- ✅ 修复 Emby 播放统计热门媒体海报缺失，按片名解析媒体 ID 并通过受保护的站内代理加载封面
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.90`，并同步更新 `latest`
+
+### v0.7.89 (2026-07-13)
 - ✅ 首页更新日志生成时保留最新修复，自动跳过旧版本中语义重复的修复说明
 - ✅ 过滤 Docker 镜像、GitHub Release 同步等发布流水记录，仅展示用户可感知的功能与行为变化
 - ✅ 去重采用保守的文本相似度与包含关系判定，同一功能的不同新增能力仍会分别保留

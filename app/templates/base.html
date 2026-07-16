@@ -4,12 +4,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#2563eb">
+    <meta name="theme-color" content="#9155FD">
     <title>{% block title %}Telegram & 文件监控器{% endblock %}</title>
     <link rel="manifest" href="{{ url_for('static', filename='site.webmanifest') }}">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon-32.png') }}" sizes="32x32" type="image/png">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+    <script src="{{ url_for('static', filename='theme.js') }}"></script>
     <!-- Google Fonts (Plus Jakarta Sans & Inter) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1224,21 +1225,27 @@
         }
     </style>
     {% block extra_head %}{% endblock %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='moviepilot-theme.css') }}">
 </head>
 
 <body>
     <div class="sidebar-overlay" id="overlay"></div>
 
     <div class="mobile-header">
-        <span class="fw-bold"><i class="bi bi-speedometer2 me-2"></i>监控管理</span>
-        <button class="btn btn-dark btn-sm" id="sidebarToggle"><i class="bi bi-list"></i></button>
+        <span class="fw-bold"><i class="bi bi-grid-1x2 me-2 text-primary"></i>监控管理</span>
+        <div class="mobile-header-actions">
+            <button type="button" class="theme-toggle-btn" data-theme-toggle aria-label="切换到深色主题">
+                <i class="bi bi-moon-stars" data-theme-icon></i>
+            </button>
+            <button class="btn btn-dark btn-sm" id="sidebarToggle" aria-label="打开导航"><i class="bi bi-list"></i></button>
+        </div>
     </div>
 
     <aside class="sidebar" id="sidebar">
         <div class="sidebar-brand">
             <a href="{{ url_for('index') }}" class="sidebar-brand-home">
                 <span class="sidebar-brand-main">
-                    <i class="bi bi-shield-check"></i>
+                    <i class="bi bi-play-btn-fill"></i>
                     <span class="sidebar-brand-title">监控管理系统</span>
                 </span>
             </a>
@@ -1247,53 +1254,58 @@
 
         <nav class="nav flex-column mt-2" id="sidebarNav">
             <a class="nav-link {% if request.endpoint == 'index' %}active{% endif %}" href="{{ url_for('index') }}">
-                <i class="bi bi-house-door"></i>主页概览
+                <i class="bi bi-grid-1x2 nav-icon--primary"></i>主页概览
             </a>
             <div class="sidebar-section-label">配置管理</div>
             <a class="nav-link {% if request.endpoint == 'manage_config' %}active{% endif %}"
                 href="{{ url_for('manage_config') }}">
-                <i class="bi bi-telegram"></i>Telegram 配置中心
+                <i class="bi bi-send nav-icon--info"></i>Telegram 配置中心
             </a>
             <a class="nav-link {% if request.endpoint == 'manage_file_config' %}active{% endif %}"
                 href="{{ url_for('manage_file_config') }}">
-                <i class="bi bi-folder2-open"></i>文件同步配置中心
+                <i class="bi bi-folder2-open nav-icon--success"></i>文件同步配置中心
             </a>
             <a class="nav-link {% if request.endpoint == 'drama_calendar_settings' %}active{% endif %}"
                 href="{{ url_for('drama_calendar_settings') }}">
-                <i class="bi bi-calendar3"></i>追剧配置中心
+                <i class="bi bi-calendar3 nav-icon--warning"></i>追剧配置中心
             </a>
             <a class="nav-link {% if request.endpoint in ['extension_config', 'proxy_config'] %}active{% endif %}"
                 href="{{ url_for('extension_config') }}">
-                <i class="bi bi-puzzle"></i>扩展配置
+                <i class="bi bi-puzzle nav-icon--primary"></i>扩展配置
             </a>
 
             <div class="sidebar-section-label mt-2">媒体管理</div>
             <a class="nav-link {% if request.endpoint == 'emby_manage' %}active{% endif %}"
                 href="{{ url_for('emby_manage') }}">
-                <i class="bi bi-collection-play"></i>Emby 管理
+                <i class="bi bi-collection-play nav-icon--warning"></i>Emby 管理
             </a>
 
             <div class="sidebar-section-label mt-2">运行状态</div>
             <a class="nav-link {% if request.endpoint in ['logs', 'emby_manage_log', 'monitor_log', 'file_monitor_log', 'drama_calendar_log', 'transfer_log', 'relay_bridge_log'] %}active{% endif %}"
                 href="{{ url_for('logs') }}">
-                <i class="bi bi-journal-richtext"></i>日志
+                <i class="bi bi-activity nav-icon--secondary"></i>日志
             </a>
 
             <div class="sidebar-section-label mt-2">辅助工具</div>
             <a class="nav-link {% if request.endpoint == 'downloader_page' %}active{% endif %}"
                 href="{{ url_for('downloader_page') }}">
-                <i class="bi bi-cloud-arrow-down"></i>万能下载工具
+                <i class="bi bi-download nav-icon--info"></i>万能下载工具
             </a>
             <a class="nav-link {% if request.endpoint == 'self_service_request' %}active{% endif %}"
                 href="{{ url_for('self_service_request') }}">
-                <i class="bi bi-ticket-perforated"></i>自助观影中心
+                <i class="bi bi-film nav-icon--success"></i>自助观影中心
             </a>
         </nav>
 
         <div class="sidebar-footer">
-            <a href="{{ url_for('web_logout') }}" class="btn btn-outline-light btn-sm w-100">
-                <i class="bi bi-box-arrow-right me-2"></i>退出登录
-            </a>
+            <div class="sidebar-footer-actions">
+                <button type="button" class="theme-toggle-btn" data-theme-toggle aria-label="切换到深色主题">
+                    <i class="bi bi-moon-stars" data-theme-icon></i>
+                </button>
+                <a href="{{ url_for('web_logout') }}" class="btn btn-outline-light btn-sm flex-grow-1">
+                    <i class="bi bi-box-arrow-right me-2"></i>退出登录
+                </a>
+            </div>
         </div>
     </aside>
 

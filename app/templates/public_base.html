@@ -4,12 +4,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#2563eb">
+    <meta name="theme-color" content="#9155FD">
     <title>{% block title %}自助观影公共入口{% endblock %}</title>
     <link rel="manifest" href="{{ url_for('static', filename='site.webmanifest') }}">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon-32.png') }}" sizes="32x32" type="image/png">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
+    <script src="{{ url_for('static', filename='theme.js') }}"></script>
     <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css') }}" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='compact-help.css') }}">
@@ -247,9 +248,13 @@
         }
     </style>
     {% block extra_head %}{% endblock %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='moviepilot-theme.css') }}">
 </head>
 
 <body>
+    <button type="button" class="theme-toggle-btn standalone-theme-toggle" data-theme-toggle aria-label="切换到深色主题">
+        <i class="bi bi-moon-stars" data-theme-icon></i>
+    </button>
     <main class="container py-4 py-lg-5 public-shell">
         <div class="public-topbar">
             <div class="public-topbar-kicker">Public Access</div>

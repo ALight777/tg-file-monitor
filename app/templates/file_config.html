@@ -848,7 +848,7 @@
                 </div>
                 <div class="file-metrics-grid">
                     <div class="file-metric-card">
-                        <div class="file-metric-pie" style="--metric-percent: {{ ((tasks | length) / file_metric_max * 100) | round(1) }}%; --metric-accent: #4d6d88;">
+                        <div class="file-metric-pie" style="--metric-percent: {{ ((tasks | length) / file_metric_max * 100) | round(1) }}%; --metric-accent: #9155fd;">
                             <div class="file-metric-value">{{ tasks | length }}</div>
                         </div>
                         <div class="file-metric-copy">
@@ -856,7 +856,7 @@
                         </div>
                     </div>
                     <div class="file-metric-card">
-                        <div class="file-metric-pie" style="--metric-percent: {{ (stats.second_transfer_count / file_metric_max * 100) | round(1) }}%; --metric-accent: #0d9488;">
+                        <div class="file-metric-pie" style="--metric-percent: {{ (stats.second_transfer_count / file_metric_max * 100) | round(1) }}%; --metric-accent: #16b1ff;">
                             <div class="file-metric-value">{{ stats.second_transfer_count }}</div>
                         </div>
                         <div class="file-metric-copy">
@@ -864,7 +864,7 @@
                         </div>
                     </div>
                     <div class="file-metric-card">
-                        <div class="file-metric-pie" style="--metric-percent: {{ (stats.move_like_count / file_metric_max * 100) | round(1) }}%; --metric-accent: #8a6f4d;">
+                        <div class="file-metric-pie" style="--metric-percent: {{ (stats.move_like_count / file_metric_max * 100) | round(1) }}%; --metric-accent: #ffb400;">
                             <div class="file-metric-value">{{ stats.move_like_count }}</div>
                         </div>
                         <div class="file-metric-copy">
@@ -872,7 +872,7 @@
                         </div>
                     </div>
                     <div class="file-metric-card">
-                        <div class="file-metric-pie" style="--metric-percent: {{ ((download_risk_stats or {}).get('blocked_total', 0) / file_metric_max * 100) | round(1) }}%; --metric-accent: #9a5f6e;">
+                        <div class="file-metric-pie" style="--metric-percent: {{ ((download_risk_stats or {}).get('blocked_total', 0) / file_metric_max * 100) | round(1) }}%; --metric-accent: #ff4c51;">
                             <div class="file-metric-value">{{ (download_risk_stats or {}).get('blocked_total', 0) }}</div>
                         </div>
                         <div class="file-metric-copy">
@@ -883,7 +883,7 @@
             </div>
         </div>
 
-        <div class="row g-3">
+        <div class="row g-3 file-layout-row">
             <div class="col-xl-3 d-none">
                 <div class="card shadow-sm file-nav-card">
                     <div class="card-body p-3">
