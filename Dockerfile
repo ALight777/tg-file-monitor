@@ -47,7 +47,7 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
 # Install Python dependencies in smaller layers. Docker Hub has been flaky when
 # uploading one large dependency layer.
 RUN set -eux; \
-    grep -Ev '^(imageio-ffmpeg|p115client|p115cipher|p115oss|p115pickcode|ddddocr)' requirements.txt > /tmp/requirements-core.txt; \
+    grep -Ev '^(imageio-ffmpeg|p115client|python-asynctools|p115cipher|p115oss|p115pickcode|ddddocr)' requirements.txt > /tmp/requirements-core.txt; \
     pip install --no-cache-dir --default-timeout=1000 -r /tmp/requirements-core.txt; \
     rm /tmp/requirements-core.txt
 RUN set -eux; \
@@ -55,7 +55,7 @@ RUN set -eux; \
     pip install --no-cache-dir --default-timeout=1000 -r /tmp/requirements-media.txt; \
     rm /tmp/requirements-media.txt
 RUN set -eux; \
-    grep -E '^(p115client|p115cipher|p115oss|p115pickcode)' requirements.txt > /tmp/requirements-115.txt; \
+    grep -E '^(p115client|python-asynctools|p115cipher|p115oss|p115pickcode)' requirements.txt > /tmp/requirements-115.txt; \
     pip install --no-cache-dir --default-timeout=1000 -r /tmp/requirements-115.txt; \
     rm /tmp/requirements-115.txt
 RUN set -eux; \
