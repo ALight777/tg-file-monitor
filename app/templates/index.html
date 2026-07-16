@@ -420,21 +420,22 @@
 
     .release-notes-modal .modal-content {
         overflow: hidden;
-        border: 1px solid rgba(15, 23, 42, 0.1);
+        border: 1px solid var(--mp-border, rgba(15, 23, 42, 0.1));
         border-radius: 8px;
         box-shadow: 0 24px 70px rgba(15, 23, 42, 0.2);
+        color: var(--mp-ink, #0f172a);
     }
 
     .release-notes-modal .modal-header {
         align-items: flex-start;
         padding: 1.15rem 1.25rem 1rem;
-        border-bottom: 1px solid rgba(15, 23, 42, 0.08);
-        background: #f8fafc;
+        border-bottom: 1px solid var(--mp-border, rgba(15, 23, 42, 0.08));
+        background: var(--mp-surface-soft, #f8fafc);
     }
 
     .release-notes-title {
         margin: 0;
-        color: #0f172a;
+        color: var(--mp-ink, #0f172a) !important;
         font-size: 1rem;
         font-weight: 850;
     }
@@ -444,7 +445,7 @@
         align-items: center;
         gap: 0.55rem;
         margin-top: 0.42rem;
-        color: #64748b;
+        color: var(--mp-muted, #64748b) !important;
         font-size: 0.76rem;
     }
 
@@ -468,7 +469,7 @@
     .release-notes-section + .release-notes-section {
         margin-top: 0.35rem;
         padding-top: 0.85rem;
-        border-top: 2px solid rgba(15, 23, 42, 0.08);
+        border-top: 2px solid var(--mp-border, rgba(15, 23, 42, 0.08));
     }
 
     .release-notes-section-head {
@@ -480,7 +481,7 @@
     }
 
     .release-notes-section-date {
-        color: #64748b;
+        color: var(--mp-muted, #64748b) !important;
         font-size: 0.74rem;
         white-space: nowrap;
     }
@@ -490,10 +491,14 @@
         grid-template-columns: 24px minmax(0, 1fr);
         gap: 0.65rem;
         padding: 0.82rem 0;
-        border-bottom: 1px solid rgba(15, 23, 42, 0.07);
-        color: #334155;
+        border-bottom: 1px solid var(--mp-border, rgba(15, 23, 42, 0.07));
+        color: var(--mp-ink, #334155) !important;
         font-size: 0.84rem;
         line-height: 1.65;
+    }
+
+    .release-notes-item > span {
+        color: inherit !important;
     }
 
     .release-notes-item:last-child {
@@ -502,15 +507,26 @@
 
     .release-notes-item i {
         margin-top: 0.15rem;
-        color: #059669;
+        color: var(--mp-success-ink, #059669) !important;
         font-size: 1rem;
+    }
+
+    .release-notes-modal .modal-body .release-notes-link {
+        color: var(--mp-primary-strong, #1d4ed8) !important;
+        font-weight: 600;
+    }
+
+    .release-notes-modal .modal-body .release-notes-link:hover,
+    .release-notes-modal .modal-body .release-notes-link:focus {
+        color: var(--mp-primary-strong, #1d4ed8) !important;
+        text-decoration: underline !important;
     }
 
     .release-notes-modal .modal-footer {
         justify-content: space-between;
         padding: 0.8rem 1.25rem;
-        border-top: 1px solid rgba(15, 23, 42, 0.08);
-        background: #f8fafc;
+        border-top: 1px solid var(--mp-border, rgba(15, 23, 42, 0.08));
+        background: var(--mp-surface-soft, #f8fafc);
     }
 
     .home-clear-auth {
@@ -1805,7 +1821,7 @@
                         {% endfor %}
                     </ul>
                         <div class="pb-2 text-end">
-                            <a href="{{ release.url }}" class="small text-decoration-none" target="_blank" rel="noopener">
+                            <a href="{{ release.url }}" class="release-notes-link small text-decoration-none" target="_blank" rel="noopener">
                                 GitHub Release <i class="bi bi-box-arrow-up-right ms-1"></i>
                             </a>
                         </div>

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.92-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.93-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.92`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.93`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.92
+y1nf0x/tg-file-monitor:0.7.93
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.92 (2026-07-16) - Current Version
+### v0.7.93 (2026-07-16) - Current Version
+- ✅ Fixed Symedia resolves where a successful unlock returned only an acknowledgement by querying the owned resource and idempotently retrieving the 115 link when needed
+- ✅ Fixed low-contrast update-log body text, dates, and GitHub links in the dark theme by using theme-aware colors
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.93` and updated `latest`
+
+### v0.7.92 (2026-07-16)
 - ✅ Fixed Symedia resolving only cached resources: signed proxy clients no longer abort when the preliminary lookup returns 404 for an unlocked resource
 - ✅ Uncached resources now call the protected HDHive unlock endpoint directly while preserving point and official-source limits
 - ✅ Verified a fresh uncached resource through the complete tg-file-monitor → Symedia → HDHive flow and received a valid 115 link

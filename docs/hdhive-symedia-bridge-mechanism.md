@@ -113,6 +113,10 @@ Important behavior:
   `/resources/unlock` route directly. This avoids the client's preliminary
   `get_share()` returning 404 for resources that the user has not unlocked yet,
   while still forwarding the configured point and official-source limits.
+- If the protected unlock route only acknowledges success without returning a
+  cloud URL, the patch queries the now-unlocked share and, when that response
+  only contains metadata, retries the idempotent unlock helper to retrieve the
+  already-owned resource URL.
 - Reads `proxy_user_key` from Symedia's HDHive account config.
 - Reads `proxy_secret` from Symedia's `HDHIVE_PROXY_SERVER_SECRET`.
 - Installs share resolve endpoint fallbacks:

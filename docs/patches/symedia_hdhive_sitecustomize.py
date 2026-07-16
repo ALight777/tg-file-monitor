@@ -543,7 +543,34 @@ def _unlock_hdhive_with_client(
                 unlock_body["max_score"] = highest_score
             if force_unlock_official:
                 unlock_body["force_unlock_official"] = True
-            return request_method("POST", "/resources/unlock", json=unlock_body)
+            raw_unlock = request_method("POST", "/resources/unlock", json=unlock_body)
+            if _find_share_url(raw_unlock) or (
+                isinstance(raw_unlock, dict) and raw_unlock.get("success") is False
+            ):
+                return raw_unlock
+
+            # The signed per-user proxy may acknowledge a successful unlock
+            # without forwarding the share URL in the POST response.  Once the
+            # resource is unlocked, first query the now-owned share.  Some
+            # proxy versions only return metadata there, so retry the idempotent
+            # unlock helper once to obtain the already-owned resource URL.
+            result = {"unlock": raw_unlock}
+            get_share = getattr(client, "get_share", None)
+            if callable(get_share):
+                try:
+                    raw_share = get_share(slug)
+                    result["share"] = raw_share
+                    if _find_share_url(raw_share):
+                        return result
+                except Exception as exc:
+                    result["share_lookup_error"] = f"{type(exc).__name__}: {exc}"
+
+            unlock_resource = getattr(client, "unlock_resource", None)
+            if callable(unlock_resource):
+                result["unlock_retry"] = unlock_resource(slug)
+            else:
+                result["unlock_retry"] = request_method("POST", "/resources/unlock", json=unlock_body)
+            return result
         return client.unlock_by_resource_url(
             resource_url,
             max_score=highest_score,
@@ -832,7 +859,17 @@ def _resolve_hdhive_share_via_proxy(
         unlock_path,
         unlock_body,
     )
-    return {"check": raw_check, "unlock": raw_unlock}
+    result = {"check": raw_check, "unlock": raw_unlock}
+    if userid and not _find_share_url(raw_unlock):
+        # Some per-user proxies only return an acknowledgement from unlock.
+        # Query the now-owned share again to obtain the actual cloud URL.
+        result["post_unlock_check"] = _proxy_json_request(
+            proxy_functions,
+            "GET",
+            f"/api/v1/open/{userid}/shares/{slug}",
+            None,
+        )
+    return result
 
 
 async def _resolve_hdhive_share_handler(request: Request):

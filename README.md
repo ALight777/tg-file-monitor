@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.92-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.93-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.92`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.93`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.92
+y1nf0x/tg-file-monitor:0.7.93
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,12 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.92 (2026-07-16) - 当前版本
+### v0.7.93 (2026-07-16) - 当前版本
+- ✅ 修复 Symedia 解锁成功但仅返回确认信息时无法取得分享链接，解锁后查询已拥有资源并在必要时幂等重取 115 链接
+- ✅ 修复深色主题更新日志正文、日期与 GitHub 链接对比度过低，统一使用主题色提升可读性
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.93`，并同步更新 `latest`
+
+### v0.7.92 (2026-07-16)
 - ✅ 修复 Symedia 仅能解析缓存资源的问题：签名代理客户端不再因预查询未解锁资源返回 404 而提前终止
 - ✅ 未缓存资源改为直接调用受保护的 HDHive 解锁接口，并继续传递积分上限与仅官方资源限制
 - ✅ 线上验证全新未解锁资源可经 tg-file-monitor → Symedia → HDHive 完整链路返回 115 链接

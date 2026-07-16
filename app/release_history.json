@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.7.93",
+    "date": "2026-07-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.93",
+    "changes": [
+      "修复 Symedia 解锁成功但仅返回确认信息时无法取得分享链接，解锁后查询已拥有资源并在必要时幂等重取 115 链接",
+      "修复深色主题更新日志正文、日期与 GitHub 链接对比度过低，统一使用主题色提升可读性"
+    ]
+  },
+  {
     "version": "0.7.92",
     "date": "2026-07-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.92",
