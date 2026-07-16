@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.7.91",
+    "date": "2026-07-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.91",
+    "changes": [
+      "锁定已验证的 p115client==0.0.9.3.11 与 python-asynctools==0.1.4，恢复 Docker 环境中的 115 文件复制功能",
+      "修复 Docker 分层安装导致锁定依赖被后续 pip 命令重新升级的问题",
+      "恢复 HDHive/Symedia 未缓存资源解析，移除无效接口探测并保留真实上游错误信息",
+      "验证 Symedia 授权网关、付费解锁和 115 链接返回完整链路"
+    ]
+  },
+  {
     "version": "0.7.90",
     "date": "2026-07-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.90",

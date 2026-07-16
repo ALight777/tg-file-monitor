@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.7.90"
+VERSION = "0.7.91"
 
 
 def _load_release_history() -> tuple:
