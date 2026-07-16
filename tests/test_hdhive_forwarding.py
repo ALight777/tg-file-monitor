@@ -813,6 +813,37 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         )
         self.assertEqual(request_mock.call_args.kwargs["headers"].get("Authorization"), "Bearer hsr-token")
 
+    def test_symedia_bridge_relay_resolve_preserves_ed2k_result(self):
+        ed2k_url = "ed2k://|file|example.iso|123|ABCDEF|/"
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.text = "{}"
+        fake_response.json.return_value = {
+            "success": True,
+            "data": {"url": ed2k_url, "full_url": ed2k_url},
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_base_url": "https://hdhive.com",
+                "hdhive_symedia_bridge_relay_enabled": True,
+                "hdhive_symedia_bridge_relay_base_url": "https://symedia-relay.example",
+                "hdhive_symedia_bridge_relay_token": "hsr-token",
+                "hdhive_symedia_bridge_cloud_type": "channel_115",
+            },
+            create=True,
+        ), patch("telegram_monitor._requests_request", return_value=fake_response) as request_mock:
+            result = telegram_monitor._hdhive_symedia_bridge_resolve_115_share_url(
+                "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(result.get("data", {}).get("full_url"), ed2k_url)
+        self.assertEqual(request_mock.call_count, 1)
+        self.assertEqual(request_mock.call_args.kwargs.get("timeout"), 55)
+
     def test_hdhive_page_title_ignores_generic_site_titles(self):
         self.assertEqual(telegram_monitor._extract_hdhive_page_title("<html><title>HDHive</title></html>"), "")
         self.assertEqual(

@@ -2432,6 +2432,7 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
         body["content"] = clean_title
     tried = []
     last_message = ""
+    resolve_timeout = 55 if bridge.get("relay_ready") and not bridge.get("direct_auth_ready") else 35
     for path in _hdhive_symedia_bridge_share_resolve_paths(bridge):
         tried.append(path)
         resp = _hdhive_symedia_bridge_request(
@@ -2439,20 +2440,21 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
             "POST",
             path,
             json_body=body,
-            timeout=20,
+            timeout=resolve_timeout,
         )
         if not isinstance(resp, dict):
             last_message = "响应不是 JSON"
-            continue
+            break
         status_value = str(resp.get("status") or resp.get("status_code") or resp.get("code") or "").strip()
         if status_value in ("404", "405"):
             continue
-        share_url = _hdhive_symedia_bridge_extract_115_share_url(resp)
-        if share_url:
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        resolved_url = _build_hdhive_full_url(data) or _hdhive_symedia_bridge_extract_115_share_url(resp)
+        if resolved_url:
             unlock_points = _hdhive_open_api_extract_unlock_points(resp)
             data = {
-                "full_url": share_url,
-                "url": share_url,
+                "full_url": resolved_url,
+                "url": resolved_url,
                 "slug": clean_slug or slug,
             }
             if unlock_points is not None:
@@ -2463,8 +2465,7 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
                 "data": data,
             }
         last_message = _hdhive_symedia_bridge_response_message(resp, status_value or "未返回 115 分享链接")
-        if resp.get("success") is False:
-            continue
+        break
     suffix = f"；已尝试: {', '.join(tried)}" if tried else ""
     return {
         "success": False,

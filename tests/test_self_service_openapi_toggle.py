@@ -945,6 +945,45 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(url, "https://115.com/s/sharecode?password=abcd")
         self.assertEqual(bridge_request.call_args.args[2], "/discover/hdhive/share/resolve")
 
+    def test_symedia_bridge_resolve_preserves_ed2k_result(self):
+        ed2k_url = "ed2k://|file|example.iso|123|ABCDEF|/"
+        payload = {
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_base_url": "http://symedia:8095",
+            "hdhive_symedia_bridge_username": "admin",
+            "hdhive_symedia_bridge_password": "secret",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+        }
+
+        with patch.object(
+            app_module,
+            "_symedia_bridge_request",
+            return_value={
+                "success": True,
+                "data": {
+                    "resource_url": "https://hdhive.com/resource/115/abc123",
+                    "url": ed2k_url,
+                    "full_url": ed2k_url,
+                },
+            },
+        ) as bridge_request:
+            ok, url = app_module._symedia_bridge_resolve_115_share_url(
+                "https://hdhive.com/resource/115/abc123",
+                payload,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(url, ed2k_url)
+        self.assertEqual(bridge_request.call_count, 1)
+        self.assertEqual(bridge_request.call_args.kwargs.get("timeout"), 35)
+        self.assertEqual(
+            app_module._build_hdhive_full_url({
+                "resource_url": "https://hdhive.com/resource/115/abc123",
+                "url": ed2k_url,
+            }),
+            ed2k_url,
+        )
+
     def test_symedia_bridge_resolve_115_share_url_sends_title_to_relay(self):
         payload = {
             "hdhive_symedia_bridge_enabled": True,
@@ -1052,7 +1091,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             app_module,
             "_symedia_bridge_request",
             return_value={"success": False, "status": 502, "message": "HDHive upstream timeout"},
-        ):
+        ) as bridge_request:
             ok, note = app_module._symedia_bridge_resolve_115_share_url(
                 "https://hdhive.com/resource/115/abc123",
                 payload,
@@ -1060,6 +1099,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
 
         self.assertFalse(ok)
         self.assertEqual(note, "symedia_share_resolve_failed:HDHive upstream timeout")
+        self.assertEqual(bridge_request.call_count, 1)
 
     def test_configured_open_api_resolve_uses_unlock_endpoint(self):
         cfg = {

@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.7.93"
+VERSION = "0.7.94"
 
 
 def _load_release_history() -> tuple:
@@ -9684,6 +9684,7 @@ def _symedia_bridge_resolve_115_share_url(real_url: str, payload: dict, *, retur
 
     tried = []
     last_message = ""
+    resolve_timeout = 55 if bridge.get("relay_ready") and not bridge.get("direct_auth_ready") else 35
     for path in _symedia_bridge_share_resolve_paths(bridge):
         tried.append(path)
         resp = _symedia_bridge_request(
@@ -9691,20 +9692,20 @@ def _symedia_bridge_resolve_115_share_url(real_url: str, payload: dict, *, retur
             "POST",
             path,
             json_body=body,
-            timeout=20,
+            timeout=resolve_timeout,
         )
         if not isinstance(resp, dict):
             last_message = "响应不是 JSON"
-            continue
+            break
         status_value = str(resp.get("status") or resp.get("status_code") or resp.get("code") or "").strip()
         if status_value in ("404", "405"):
             continue
-        share_url = _symedia_bridge_extract_115_share_url(resp)
-        if share_url:
-            return _ret(True, share_url, _hdhive_open_api_extract_unlock_points(resp))
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        resolved_url = _build_hdhive_full_url(data) or _symedia_bridge_extract_115_share_url(resp)
+        if resolved_url:
+            return _ret(True, resolved_url, _hdhive_open_api_extract_unlock_points(resp))
         last_message = _symedia_bridge_response_message(resp, status_value or "未返回 115 分享链接")
-        if resp.get("success") is False:
-            continue
+        break
 
     if last_message:
         return _ret(False, f"symedia_share_resolve_failed:{last_message}")
@@ -11439,26 +11440,28 @@ def _resource_collect_meta_text(
 def _build_hdhive_full_url(data: dict) -> str:
     if not isinstance(data, dict):
         return ""
-    full_url = data.get("full_url") or ""
-    if isinstance(full_url, str) and full_url.startswith("http"):
-        return full_url
-    resource_url = data.get("resource_url") or ""
-    if isinstance(resource_url, str) and resource_url.startswith("http"):
+    access_code = data.get("access_code") or data.get("accessCode")
+
+    def _normalize(value) -> str:
+        text = str(value or "").strip()
+        lowered = text.lower()
+        if lowered.startswith(("ed2k://", "magnet:?")):
+            return text
+        if not lowered.startswith(("http://", "https://")):
+            return ""
+        if isinstance(access_code, str) and access_code and access_code not in text:
+            sep = "&" if "?" in text else "?"
+            return f"{text}{sep}password={access_code}"
+        return text
+
+    for key in ("full_url", "share_url", "shareUrl", "base_link", "baseLink", "url", "link"):
+        resolved = _normalize(data.get(key))
+        if resolved:
+            return resolved
+
+    resource_url = str(data.get("resource_url") or "").strip()
+    if resource_url.startswith(("http://", "https://")):
         return resource_url
-    base_link = data.get("base_link") or data.get("baseLink") or ""
-    if isinstance(base_link, str) and base_link.startswith("http"):
-        access_code = data.get("access_code") or data.get("accessCode")
-        if isinstance(access_code, str) and access_code and access_code not in base_link:
-            sep = "&" if "?" in base_link else "?"
-            return f"{base_link}{sep}password={access_code}"
-        return base_link
-    url = data.get("url") or ""
-    if isinstance(url, str) and url.startswith("http"):
-        access_code = data.get("access_code")
-        if isinstance(access_code, str) and access_code and access_code not in url:
-            sep = "&" if "?" in url else "?"
-            return f"{url}{sep}password={access_code}"
-        return url
     return ""
 
 

@@ -143,6 +143,36 @@ class SymediaHDHiveSitecustomizeTestCase(unittest.TestCase):
         self.assertEqual(result, unlock_response)
         client.get_share.assert_not_called()
 
+    def test_signed_proxy_unlock_accepts_ed2k_without_followup_requests(self):
+        ed2k_url = "ed2k://|file|example.iso|123|ABCDEF|/"
+        unlock_response = {
+            "success": True,
+            "data": {
+                "url": ed2k_url,
+                "full_url": ed2k_url,
+                "already_owned": True,
+            },
+        }
+        client = types.SimpleNamespace(
+            proxy_user_key="proxy-user-key",
+            proxy_secret="proxy-secret",
+            _request=Mock(return_value=unlock_response),
+            get_share=Mock(side_effect=AssertionError("ed2k is already a usable result")),
+            unlock_resource=Mock(side_effect=AssertionError("ed2k must not trigger another unlock")),
+            unlock_by_resource_url=Mock(side_effect=AssertionError("must not query share first")),
+        )
+
+        result = self.patch_module._unlock_hdhive_with_client(
+            client,
+            resource_url="https://hdhive.com/resource/115/example",
+            highest_score=None,
+            force_unlock_official=False,
+        )
+
+        self.assertEqual(result, unlock_response)
+        client.get_share.assert_not_called()
+        client.unlock_resource.assert_not_called()
+
     def test_proxy_unlock_reads_share_after_ack_only_response(self):
         proxy_request = Mock(
             side_effect=[

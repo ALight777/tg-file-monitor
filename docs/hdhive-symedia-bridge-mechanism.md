@@ -117,6 +117,12 @@ Important behavior:
   cloud URL, the patch queries the now-unlocked share and, when that response
   only contains metadata, retries the idempotent unlock helper to retrieve the
   already-owned resource URL.
+- A successful HDHive result may be a 115 URL, ed2k URL, or magnet URL. Preserve
+  the actual direct link instead of forcing every `/resource/115/...` input to
+  produce a 115 share URL.
+- Endpoint-name fallback is only for 404/405 compatibility. Network timeouts,
+  upstream failures, and business errors must stop immediately so the same
+  resource is not resolved concurrently through every legacy route.
 - Reads `proxy_user_key` from Symedia's HDHive account config.
 - Reads `proxy_secret` from Symedia's `HDHIVE_PROXY_SERVER_SECRET`.
 - Installs share resolve endpoint fallbacks:

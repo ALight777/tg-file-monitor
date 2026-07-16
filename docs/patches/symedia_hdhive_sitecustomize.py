@@ -316,6 +316,8 @@ def _extract_resource_slug(resource_url: str) -> str:
 
 def _looks_like_share_url(value: str) -> bool:
     lower = value.lower()
+    if lower.startswith(("ed2k://", "magnet:?")):
+        return True
     return (
         lower.startswith("http://")
         or lower.startswith("https://")

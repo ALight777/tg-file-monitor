@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.7.94",
+    "date": "2026-07-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.94",
+    "changes": [
+      "修复 HDHive 实际返回 ed2k 时被错误判定为未找到 115 链接，现在会保留并返回真实直链，不再重复解锁",
+      "Symedia 兼容接口仅在 404/405 时切换；超时、502 与业务错误立即停止，避免同一资源被四个路径重复请求并叠加成 599",
+      "区分客户端与网关内部解析超时预算，并用问题资源完整验证公网网关单次请求 6 秒返回成功"
+    ]
+  },
+  {
     "version": "0.7.93",
     "date": "2026-07-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.93",

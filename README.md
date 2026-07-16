@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.93-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.94-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.93`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.94`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.93
+y1nf0x/tg-file-monitor:0.7.94
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.93 (2026-07-16) - 当前版本
+### v0.7.94 (2026-07-16) - 当前版本
+- ✅ 修复 HDHive 实际返回 ed2k 时被错误判定为“未找到 115 链接”，现在会保留并返回真实直链，不再重复解锁
+- ✅ Symedia 兼容接口仅在 404/405 时切换；超时、502 与业务错误立即停止，避免同一资源被四个路径重复请求并叠加成 599
+- ✅ 区分客户端与网关内部解析超时预算，并用问题资源完整验证公网网关单次请求 6 秒返回成功
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.94`，并同步更新 `latest`
+
+### v0.7.93 (2026-07-16)
 - ✅ 修复 Symedia 解锁成功但仅返回确认信息时无法取得分享链接，解锁后查询已拥有资源并在必要时幂等重取 115 链接
 - ✅ 修复深色主题更新日志正文、日期与 GitHub 链接对比度过低，统一使用主题色提升可读性
 - ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.93`，并同步更新 `latest`
