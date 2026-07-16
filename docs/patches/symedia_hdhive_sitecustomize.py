@@ -525,6 +525,25 @@ def _unlock_hdhive_with_client(
     force_unlock_official: bool,
 ) -> dict[str, Any]:
     if "/resource/" in resource_url:
+        # Signed proxy clients currently implement unlock_by_resource_url() by
+        # calling get_share() first.  The per-user proxy returns 404 for a
+        # resource that has not been unlocked yet, so that helper aborts before
+        # it ever reaches /resources/unlock.  Cached resources therefore work
+        # while every new resource fails.  Send the protected unlock request
+        # directly and keep the configured point/official limits in its body.
+        signed_proxy = bool(
+            str(getattr(client, "proxy_user_key", "") or "").strip()
+            and str(getattr(client, "proxy_secret", "") or "").strip()
+        )
+        request_method = getattr(client, "_request", None)
+        if signed_proxy and callable(request_method):
+            slug = _extract_resource_slug(resource_url)
+            unlock_body: dict[str, Any] = {"slug": slug}
+            if highest_score is not None:
+                unlock_body["max_score"] = highest_score
+            if force_unlock_official:
+                unlock_body["force_unlock_official"] = True
+            return request_method("POST", "/resources/unlock", json=unlock_body)
         return client.unlock_by_resource_url(
             resource_url,
             max_score=highest_score,

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.91-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.92-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.91`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.92`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.91
+y1nf0x/tg-file-monitor:0.7.92
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.91 (2026-07-16) - Current Version
+### v0.7.92 (2026-07-16) - Current Version
+- ✅ Fixed Symedia resolving only cached resources: signed proxy clients no longer abort when the preliminary lookup returns 404 for an unlocked resource
+- ✅ Uncached resources now call the protected HDHive unlock endpoint directly while preserving point and official-source limits
+- ✅ Verified a fresh uncached resource through the complete tg-file-monitor → Symedia → HDHive flow and received a valid 115 link
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.92` and updated `latest`
+
+### v0.7.91 (2026-07-16)
 - ✅ Pinned the verified `p115client==0.0.9.3.11` and `python-asynctools==0.1.4` versions to restore 115 file copies in Docker
 - ✅ Fixed a layered Docker installation issue where a later pip command upgraded the pinned dependency again
 - ✅ Restored uncached HDHive/Symedia resource resolution, removed the invalid endpoint probe, and preserved real upstream errors

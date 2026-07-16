@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.91-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.92-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.91`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.92`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.91
+y1nf0x/tg-file-monitor:0.7.92
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.91 (2026-07-16) - 当前版本
+### v0.7.92 (2026-07-16) - 当前版本
+- ✅ 修复 Symedia 仅能解析缓存资源的问题：签名代理客户端不再因预查询未解锁资源返回 404 而提前终止
+- ✅ 未缓存资源改为直接调用受保护的 HDHive 解锁接口，并继续传递积分上限与仅官方资源限制
+- ✅ 线上验证全新未解锁资源可经 tg-file-monitor → Symedia → HDHive 完整链路返回 115 链接
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.92`，并同步更新 `latest`
+
+### v0.7.91 (2026-07-16)
 - ✅ 锁定已验证的 `p115client==0.0.9.3.11` 与 `python-asynctools==0.1.4`，恢复 Docker 环境中的 115 文件复制功能
 - ✅ 修复 Docker 分层安装导致锁定依赖被后续 pip 命令重新升级的问题
 - ✅ 恢复 HDHive/Symedia 未缓存资源解析，移除无效接口探测并保留真实上游错误信息

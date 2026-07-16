@@ -49,7 +49,7 @@ class VersionUpdateCheckTestCase(unittest.TestCase):
         self.assertIn(f"/v{app_module.VERSION}", release["url"])
         self.assertEqual(app_module.RELEASE_HISTORY[0], release)
         self.assertGreaterEqual(len(app_module.RELEASE_HISTORY), 50)
-        self.assertEqual(app_module.RELEASE_HISTORY[1]["version"], "0.7.90")
+        self.assertEqual(app_module.RELEASE_HISTORY[1]["version"], "0.7.91")
 
     def test_homepage_has_release_notes_dialog(self):
         body, _filename, _uptodate = app_module.app.jinja_env.loader.get_source(

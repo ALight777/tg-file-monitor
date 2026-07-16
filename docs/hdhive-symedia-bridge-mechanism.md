@@ -109,6 +109,10 @@ Important behavior:
 
 - Builds Symedia's `HDHiveOpenClient` with `base_url`, `userid`,
   `proxy_user_key`, and `proxy_secret`.
+- Signed proxy clients bypass `unlock_by_resource_url()` and call the protected
+  `/resources/unlock` route directly. This avoids the client's preliminary
+  `get_share()` returning 404 for resources that the user has not unlocked yet,
+  while still forwarding the configured point and official-source limits.
 - Reads `proxy_user_key` from Symedia's HDHive account config.
 - Reads `proxy_secret` from Symedia's `HDHIVE_PROXY_SERVER_SECRET`.
 - Installs share resolve endpoint fallbacks:
