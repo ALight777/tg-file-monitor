@@ -127,6 +127,12 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
             )
         )
 
+    def test_filename_sanitizer_removes_new_and_legacy_telegram_short_domains(self):
+        with patch.object(telegram_monitor, "current_config", {"filename_blacklist": []}, create=True):
+            self.assertEqual(telegram_monitor.sanitize_filename("示例 telegram.me/channel"), "示例")
+            self.assertEqual(telegram_monitor.sanitize_filename("示例 t.me/channel"), "示例")
+            self.assertEqual(telegram_monitor.sanitize_filename("示例 telegram.dog/channel"), "示例")
+
     def test_convert_hdhive_without_hit_keeps_original_forward_for_media(self):
         self.assertFalse(
             _should_send_copy_instead_of_forward(

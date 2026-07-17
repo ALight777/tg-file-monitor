@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.96-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.99-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.96`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.99`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.96
+y1nf0x/tg-file-monitor:0.7.99
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -377,7 +377,7 @@ Web 界面 → 配置 → 代理配置
 
 ```
 配置 → 文件名黑名单 → 添加关键词
-例如: "频道名称", "t.me/xxx"
+例如: "频道名称", "telegram.me/xxx"
 ```
 
 ## 🔐 安全建议
@@ -402,7 +402,7 @@ Web 界面 → 配置 → 代理配置
 <summary><b>Q: 如何获取频道 ID？</b></summary>
 
 **方法：**
-1. 转发频道消息给 [@userinfobot](https://t.me/userinfobot)
+1. 转发频道消息给 [@userinfobot](https://telegram.me/userinfobot)
 2. Bot 会显示频道 ID（负数，如 -1001234567890）
 3. 或使用 Telegram Desktop 查看频道链接
 </details>
@@ -453,7 +453,25 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.96 (2026-07-17) - Current Version
+### v0.7.99 (2026-07-17) - Current Version
+- ✅ Rebuilt the home page as a premium media operations dashboard with system overview, service cards, recent activity, queue health, and quick links
+- ✅ Added complete light, dark, and mobile layouts while preserving monitor controls, configuration, logs, version checks, statistics window, and DEBUG controls
+- ✅ Improved contrast in the Hero operations bar and fixed vertical alignment of the DEBUG switch
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.99` and updated `latest`
+
+### v0.7.98 (2026-07-17)
+- ✅ Switched newly generated Telegram links to `telegram.me` while retaining automatic `t.me` fallback for public-channel searches
+- ✅ Added `telegram.me`, `t.me`, and `telegram.dog` compatibility for PanSou/Lsp115 message references, private-channel links, and Bot detection
+- ✅ Updated filename and keyword cleanup for all three Telegram short domains and refreshed documentation links
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.98` and updated `latest`
+
+### v0.7.97 (2026-07-17)
+- ✅ Added a MoviePilot-style watch calendar with desktop month view, mobile timeline, month navigation, title filtering, and per-day expansion
+- ✅ Integrated MoviePilot subscriptions, TMDB episode air dates, posters, season/episode labels, and complete/partial/missing library progress
+- ✅ Added automatic fallback to local watch lists and calendar sources when MoviePilot is unavailable, with precise Emby library progress when configured
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.97` and updated `latest`
+
+### v0.7.96 (2026-07-17)
 - ✅ Fixed missing title, share-link, and unlock-point fields in relay bridge logs written by Bot-side OpenAPI/Symedia unlock calls
 - ✅ Persisted unlock points and resolve notes so cached links still report unlock points in Bot feedback
 - ✅ Synced point metadata into self-service unlock caches and prevented new resolves from reusing stale point values

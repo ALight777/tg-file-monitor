@@ -1,5 +1,35 @@
 [
   {
+    "version": "0.7.99",
+    "date": "2026-07-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.99",
+    "changes": [
+      "首页重构为高级媒体运维控制台，新增系统总览、核心服务卡、最近活动、队列健康和快捷入口",
+      "首页完整适配浅色、深色与移动端，并保留监控启停、配置、日志、版本检查、统计窗口和 DEBUG 控制",
+      "提升 Hero 操作栏文字与控件对比度，并修复 DEBUG 开关的垂直对齐"
+    ]
+  },
+  {
+    "version": "0.7.98",
+    "date": "2026-07-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.98",
+    "changes": [
+      "Telegram 新生成链接统一切换到 telegram.me，公共频道搜索失败时保留 t.me 自动回退",
+      "PanSou/Lsp115 消息引用、私有频道链接与 Bot 识别同时兼容 telegram.me、t.me 和 telegram.dog",
+      "文件名及关键词清理支持移除三种 Telegram 短域名，并更新文档中的推荐链接"
+    ]
+  },
+  {
+    "version": "0.7.97",
+    "date": "2026-07-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.97",
+    "changes": [
+      "新增 MoviePilot 风格追剧日历，支持月视图、移动端时间线、月份切换、剧名筛选和每日折叠展示",
+      "联动 MoviePilot 订阅、TMDB 分集播出日期及入库进度，展示海报、季集数和已入库/部分入库/未入库状态",
+      "客户机未联动 MoviePilot 时自动降级到本机追剧白名单和追剧源，并在配置 Emby 时补充精确入库集数"
+    ]
+  },
+  {
     "version": "0.7.96",
     "date": "2026-07-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.96",

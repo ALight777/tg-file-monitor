@@ -835,7 +835,7 @@ def _is_lsp115_detail_url(url: str) -> bool:
     return (
         'telegra.ph/' in lower
         or 'graph.org/' in lower
-        or re.search(r'https?://t\.me/(?:s/)?lsp115(?:/|\?|$)', lower) is not None
+        or re.search(r'https?://(?:t\.me|telegram\.me|telegram\.dog)/(?:s/)?lsp115(?:/|\?|$)', lower) is not None
     )
 
 

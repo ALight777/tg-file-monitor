@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.96-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.99-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.96`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.99`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.96
+y1nf0x/tg-file-monitor:0.7.99
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -378,7 +378,7 @@ Web 界面 → 配置 → 代理配置
 
 ```
 配置 → 文件名黑名单 → 添加关键词
-例如: "频道名称", "t.me/xxx"
+例如: "频道名称", "telegram.me/xxx"
 ```
 
 ## 🔐 安全建议
@@ -403,7 +403,7 @@ Web 界面 → 配置 → 代理配置
 <summary><b>Q: 如何获取频道 ID？</b></summary>
 
 **方法：**
-1. 转发频道消息给 [@userinfobot](https://t.me/userinfobot)
+1. 转发频道消息给 [@userinfobot](https://telegram.me/userinfobot)
 2. Bot 会显示频道 ID（负数，如 -1001234567890）
 3. 或使用 Telegram Desktop 查看频道链接
 </details>
@@ -454,7 +454,25 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.96 (2026-07-17) - 当前版本
+### v0.7.99 (2026-07-17) - 当前版本
+- ✅ 首页重构为高级媒体运维控制台，新增系统总览、核心服务卡、最近活动、队列健康和快捷入口
+- ✅ 首页完整适配浅色、深色与移动端，并保留监控启停、配置、日志、版本检查、统计窗口和 DEBUG 控制
+- ✅ 提升 Hero 操作栏文字与控件对比度，并修复 DEBUG 开关的垂直对齐
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.99`，并同步更新 `latest`
+
+### v0.7.98 (2026-07-17)
+- ✅ Telegram 新生成链接统一切换到 `telegram.me`，公共频道搜索失败时保留 `t.me` 自动回退
+- ✅ PanSou/Lsp115 消息引用、私有频道链接与 Bot 识别同时兼容 `telegram.me`、`t.me` 和 `telegram.dog`
+- ✅ 文件名及关键词清理支持移除三种 Telegram 短域名，并更新文档中的推荐链接
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.98`，并同步更新 `latest`
+
+### v0.7.97 (2026-07-17)
+- ✅ 新增 MoviePilot 风格追剧日历，支持月视图、移动端时间线、月份切换、剧名筛选和每日折叠展示
+- ✅ 联动 MoviePilot 订阅、TMDB 分集播出日期及入库进度，展示海报、季集数和已入库/部分入库/未入库状态
+- ✅ 客户机未联动 MoviePilot 时自动降级到本机追剧白名单和追剧源，并在配置 Emby 时补充精确入库集数
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.97`，并同步更新 `latest`
+
+### v0.7.96 (2026-07-17)
 - ✅ 修复 Bot 进程调用 OpenAPI/Symedia 解锁时，中转桥接日志未记录片名、分享链接和解锁积分的问题
 - ✅ 解锁缓存新增积分与解析说明持久化，同一资源复用近期链接时机器人仍会反馈解锁积分
 - ✅ 自助解锁缓存同步保存积分元数据，并避免新解析结果沿用过期积分

@@ -28,6 +28,15 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         text = "https://youtu.be/dQw4w9WgXcQ?si=abcdefgh-ijkl"
         self.assertEqual(bot_monitor._extract_115_share_link(text), "")
 
+    def test_telegram_url_detector_accepts_new_and_legacy_short_domains(self):
+        self.assertTrue(bot_monitor._is_telegram_url("https://telegram.me/example"))
+        self.assertTrue(bot_monitor._is_telegram_url("https://t.me/example"))
+        self.assertTrue(bot_monitor._is_telegram_url("https://telegram.dog/example"))
+
+    def test_lsp115_detector_accepts_new_telegram_short_domain(self):
+        self.assertTrue(bot_monitor._is_lsp115_detail_url("https://telegram.me/Lsp115/12345"))
+        self.assertTrue(bot_monitor._is_lsp115_detail_url("https://t.me/Lsp115/12345"))
+
     def test_instagram_cookies_required_reply_is_not_youtube_specific(self):
         self.assertEqual(
             bot_monitor._download_platform_from_url("https://www.instagram.com/reel/DYu3_Z_sl9C/"),

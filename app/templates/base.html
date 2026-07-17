@@ -1275,6 +1275,10 @@
             </a>
 
             <div class="sidebar-section-label mt-2">媒体管理</div>
+            <a class="nav-link {% if request.endpoint in ['watch_calendar', 'watch_calendar_data'] %}active{% endif %}"
+                href="{{ url_for('watch_calendar') }}">
+                <i class="bi bi-calendar-week nav-icon--primary"></i>追剧日历
+            </a>
             <a class="nav-link {% if request.endpoint == 'emby_manage' %}active{% endif %}"
                 href="{{ url_for('emby_manage') }}">
                 <i class="bi bi-collection-play nav-icon--warning"></i>Emby 管理

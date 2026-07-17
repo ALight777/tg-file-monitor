@@ -288,6 +288,7 @@ class UISmokeTestCase(unittest.TestCase):
             ("/file_config", "文件同步配置中心"),
             ("/file_config/global", "文件同步全局"),
             ("/drama_calendar", "追剧配置中心"),
+            ("/watch_calendar", "追剧日历"),
             ("/logs", "Emby 管理日志"),
             ("/monitor_log", "Telegram 日志中心"),
             ("/emby_manage_log", "Emby 管理日志"),

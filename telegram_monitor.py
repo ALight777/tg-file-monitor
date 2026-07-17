@@ -4480,7 +4480,7 @@ def extract_keywords(text, limit=30):
     # 1. Remove URLs
     text = re.sub(r'http[s]?://\S+', '', text)
     text = re.sub(r'www\.\S+', '', text)
-    text = re.sub(r't\.me/\S+', '', text)
+    text = re.sub(r'(?:t\.me|telegram\.me|telegram\.dog)/\S+', '', text, flags=re.IGNORECASE)
 
     # 2. Remove User Mentions (@username)
     text = re.sub(r'@\w+', '', text)
@@ -4574,7 +4574,7 @@ def sanitize_filename(text, limit=60):
     # 1. Remove URLs
     text = re.sub(r'http[s]?://\S+', '', text)
     text = re.sub(r'www\.\S+', '', text)
-    text = re.sub(r't\.me/\S+', '', text)
+    text = re.sub(r'(?:t\.me|telegram\.me|telegram\.dog)/\S+', '', text, flags=re.IGNORECASE)
 
     # 2. Remove User Mentions (@username)
     text = re.sub(r'@\w+', '', text)

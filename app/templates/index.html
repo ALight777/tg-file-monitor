@@ -3,1450 +3,806 @@
 {% block title %}主页概览{% endblock %}
 
 {% block extra_head %}
+<script>document.documentElement.classList.add('home-page-shell');</script>
 <style>
+    html.home-page-shell {
+        --home-bg: #f6f5fa;
+        --home-surface: rgba(255, 255, 255, 0.9);
+        --home-surface-solid: #ffffff;
+        --home-surface-soft: #faf9fc;
+        --home-border: rgba(37, 32, 55, 0.09);
+        --home-border-strong: rgba(105, 78, 216, 0.2);
+        --home-ink: #211f2d;
+        --home-muted: #8a8595;
+        --home-purple: #684fd8;
+        --home-purple-strong: #5038bf;
+        --home-purple-soft: #eeeafd;
+        --home-success: #28a66e;
+        --home-success-soft: #e8f7ef;
+        --home-warning: #d88a24;
+        --home-warning-soft: #fff2df;
+        --home-danger: #d95668;
+        --home-danger-soft: #fff0f2;
+    }
+
+    html[data-theme="dark"].home-page-shell {
+        --home-bg: #12111a;
+        --home-surface: rgba(29, 27, 40, 0.94);
+        --home-surface-solid: #1d1b28;
+        --home-surface-soft: #242130;
+        --home-border: rgba(255, 255, 255, 0.075);
+        --home-border-strong: rgba(157, 132, 255, 0.28);
+        --home-ink: #f1eff7;
+        --home-muted: #9d98aa;
+        --home-purple: #9a82f5;
+        --home-purple-strong: #b09cff;
+        --home-purple-soft: rgba(138, 109, 244, 0.16);
+        --home-success: #59c991;
+        --home-success-soft: rgba(52, 180, 116, 0.14);
+        --home-warning: #e7a94f;
+        --home-warning-soft: rgba(216, 138, 36, 0.14);
+        --home-danger: #ef7888;
+        --home-danger-soft: rgba(217, 86, 104, 0.14);
+    }
+
     .home-dashboard {
-        --home-page-ink: #1e293b;
-        --home-page-muted: #475569;
-        --console-ink: #1e293b;
-        --console-ink-soft: #475569;
-        --console-line: rgba(15, 23, 42, 0.08);
-        --console-line-strong: rgba(37, 99, 235, 0.2);
-        --console-panel: linear-gradient(180deg, rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.42));
-        --console-panel-soft: rgba(255, 255, 255, 0.5);
-        --console-shadow: 0 16px 36px rgba(15, 23, 42, 0.06);
-        --console-mono: "JetBrains Mono", "Fira Code", Menlo, monospace;
+        --home-bg: #f6f5fa;
+        --home-surface: rgba(255, 255, 255, 0.9);
+        --home-surface-solid: #ffffff;
+        --home-surface-soft: #faf9fc;
+        --home-border: rgba(37, 32, 55, 0.09);
+        --home-border-strong: rgba(105, 78, 216, 0.2);
+        --home-ink: #211f2d;
+        --home-muted: #8a8595;
+        --home-purple: #684fd8;
+        --home-purple-strong: #5038bf;
+        --home-purple-soft: #eeeafd;
+        --home-success: #28a66e;
+        --home-success-soft: #e8f7ef;
+        --home-warning: #d88a24;
+        --home-warning-soft: #fff2df;
+        --home-danger: #d95668;
+        --home-danger-soft: #fff0f2;
+        --home-shadow: 0 10px 32px rgba(42, 34, 66, 0.065);
+        --home-shadow-hover: 0 18px 42px rgba(42, 34, 66, 0.11);
         display: flex;
         flex-direction: column;
-        gap: 1.2rem;
-        padding-bottom: 0.35rem;
+        gap: 1.1rem;
+        max-width: 1680px;
+        margin: 0 auto;
+        color: var(--home-ink);
     }
 
-    /* Large Hero Banner */
-    .home-hero {
-        position: relative;
-        overflow: hidden;
-        border-radius: 1.2rem;
+    :root[data-theme="dark"] .home-dashboard {
+        --home-bg: #12111a;
+        --home-surface: rgba(29, 27, 40, 0.94);
+        --home-surface-solid: #1d1b28;
+        --home-surface-soft: #242130;
+        --home-border: rgba(255, 255, 255, 0.075);
+        --home-border-strong: rgba(157, 132, 255, 0.28);
+        --home-ink: #f1eff7;
+        --home-muted: #9d98aa;
+        --home-purple: #9a82f5;
+        --home-purple-strong: #b09cff;
+        --home-purple-soft: rgba(138, 109, 244, 0.16);
+        --home-success: #59c991;
+        --home-success-soft: rgba(52, 180, 116, 0.14);
+        --home-warning: #e7a94f;
+        --home-warning-soft: rgba(216, 138, 36, 0.14);
+        --home-danger: #ef7888;
+        --home-danger-soft: rgba(217, 86, 104, 0.14);
+        --home-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+        --home-shadow-hover: 0 18px 42px rgba(0, 0, 0, 0.26);
+    }
+
+    html.home-page-shell body,
+    html.home-page-shell .main-content {
         background:
-            radial-gradient(circle at 86% 14%, rgba(37, 99, 235, 0.08), transparent 28%),
-            radial-gradient(circle at 14% 16%, rgba(255, 255, 255, 0.2), transparent 24%),
-            linear-gradient(135deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
-        border: 1px solid rgba(255, 255, 255, 0.5);
-        box-shadow:
-            0 16px 36px rgba(15, 23, 42, 0.05),
-            inset 0 1px 0 rgba(255, 255, 255, 0.5);
+            radial-gradient(circle at 72% -8%, rgba(115, 86, 229, 0.095), transparent 29%),
+            var(--home-bg, #f6f5fa) !important;
     }
 
-    .home-hero::before,
-    .home-hero::after {
-        content: "";
-        position: absolute;
-        inset: auto;
-        pointer-events: none;
-        z-index: 0;
+    html.home-page-shell .main-content {
+        padding: 2rem 2.25rem 2.5rem;
     }
 
-    .home-hero::before {
-        inset: 0;
-        background:
-            linear-gradient(rgba(56, 189, 248, 0.04) 1px, transparent 1px),
-            linear-gradient(90deg, rgba(56, 189, 248, 0.04) 1px, transparent 1px);
-        background-size: 28px 28px;
-        mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.34), transparent 92%);
-        -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.34), transparent 92%);
-        opacity: 0.14;
+    html.home-page-shell .sidebar {
+        background: rgba(255, 255, 255, 0.92) !important;
+        border-right: 1px solid rgba(39, 34, 55, 0.08) !important;
+        box-shadow: none !important;
     }
 
-    .home-hero::after {
-        inset: auto 0 0 0;
-        height: 132px;
-        background:
-            linear-gradient(180deg, transparent, rgba(56, 189, 248, 0.06)),
-            linear-gradient(90deg, transparent, rgba(59, 130, 246, 0.06), transparent);
-        opacity: 0.64;
+    html[data-theme="dark"].home-page-shell .sidebar {
+        background: #181620 !important;
+        border-right-color: rgba(255, 255, 255, 0.07) !important;
     }
 
-    .home-hero .card-body {
-        position: relative;
-        z-index: 1;
+    html.home-page-shell .sidebar-brand {
+        margin: 0.35rem 0.85rem 1rem;
+        padding: 0.7rem 0.75rem;
     }
 
-    .home-kicker {
-        font-size: 0.64rem;
-        font-weight: 700;
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        color: #2563eb;
-        font-family: inherit;
-        margin: 0;
-        padding: 0.2rem 0.6rem;
-        border-radius: 999px;
-        background: rgba(37, 99, 235, 0.12);
-        border: 1px solid rgba(37, 99, 235, 0.22);
-        box-shadow: none;
-    }
-
-    .home-hero-title {
-        margin: 0;
-        font-size: 1.35rem;
-        line-height: 1.15;
-        font-weight: 800;
-        color: var(--console-ink);
-        letter-spacing: -0.02em;
-    }
-
-    .home-hero-title i {
-        color: var(--accent-color);
-        text-shadow: 0 0 10px rgba(59, 130, 246, 0.4);
-    }
-
-    .home-hero-desc {
-        margin: 0;
-        color: var(--console-ink-soft);
-        font-size: 0.78rem;
-        line-height: 1.45;
-        max-width: 44ch;
-        text-align: center;
-        align-self: center;
-    }
-
-    .home-hero-grid {
-        display: flex;
-        flex-direction: column;
-        gap: 0.85rem;
-    }
-
-    .home-hero-visual {
-        position: relative;
-        overflow: hidden;
-        border-radius: 1rem;
-        border: 1px solid rgba(255, 255, 255, 0.45);
-        background:
-            radial-gradient(circle at top right, rgba(37, 99, 235, 0.08), transparent 32%),
-            linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
-        box-shadow:
-            inset 0 1px 0 rgba(255, 255, 255, 0.5),
-            0 14px 30px rgba(15, 23, 42, 0.05);
-        padding: 0.85rem;
-        width: 100%;
-    }
-
-    .home-hero-visual::before {
-        content: "";
-        position: absolute;
-        inset: 0;
-        background:
-            linear-gradient(rgba(56, 189, 248, 0.04) 1px, transparent 1px),
-            linear-gradient(90deg, rgba(56, 189, 248, 0.04) 1px, transparent 1px);
-        background-size: 24px 24px;
-        opacity: 0.18;
-        pointer-events: none;
-    }
-
-    /* System Status Node Map */
-    .hero-system-map {
-        position: relative;
+    html.home-page-shell .sidebar-brand-main > i {
         display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 0.65rem;
-        z-index: 1;
+        place-items: center;
+        width: 2.35rem;
+        height: 2.35rem;
+        border-radius: 0.78rem;
+        color: #fff;
+        background: linear-gradient(145deg, #765de7, #5138c4);
+        box-shadow: 0 9px 22px rgba(87, 61, 199, 0.25);
+        font-size: 1rem;
     }
 
-    .hero-node {
-        position: relative;
-        overflow: hidden;
-        border-radius: 0.95rem;
-        padding: 0.72rem 0.8rem;
-        border: 1px solid rgba(255, 255, 255, 0.45);
-        background: rgba(255, 255, 255, 0.55);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    html.home-page-shell .sidebar-brand-title {
+        color: var(--home-ink, #211f2d);
+        font-weight: 750;
+    }
+
+    html.home-page-shell .sidebar-version-badge {
+        border-radius: 0.55rem;
+        background: var(--home-purple-soft, #eeeafd) !important;
+        color: var(--home-purple, #684fd8) !important;
+        border-color: transparent !important;
+    }
+
+    html.home-page-shell .sidebar-section-label {
+        color: var(--home-muted, #8a8595);
+        font-size: 0.63rem;
+        letter-spacing: 0.11em;
+    }
+
+    html.home-page-shell .sidebar-section-label::after {
+        background: var(--home-border, rgba(37, 32, 55, 0.09));
+    }
+
+    html.home-page-shell .sidebar .nav-link {
+        min-height: 2.65rem;
+        margin: 0 0.72rem 0.34rem;
+        max-width: calc(100% - 1.44rem);
+        padding: 0.62rem 0.75rem;
+        border-radius: 0.78rem;
+        color: var(--home-muted, #6f6a79);
+        font-size: 0.82rem;
+    }
+
+    html.home-page-shell .sidebar .nav-link i {
+        width: 1.7rem;
+        height: 1.7rem;
+        margin-right: 0.58rem;
+        border-radius: 0.52rem;
+        color: var(--home-muted, #817b8b) !important;
+        background: var(--home-surface-soft, #f5f3f8) !important;
+        font-size: 0.82rem;
+    }
+
+    html.home-page-shell .sidebar .nav-link:hover {
+        color: var(--home-ink, #211f2d);
+        background: var(--home-surface-soft, #f7f5fa);
+        transform: none;
+    }
+
+    html.home-page-shell .sidebar .nav-link.active {
+        color: var(--home-purple, #684fd8) !important;
+        background: var(--home-purple-soft, #eeeafd) !important;
+        border-color: rgba(104, 79, 216, 0.08) !important;
+        box-shadow: inset 0 0 0 1px rgba(104, 79, 216, 0.07) !important;
+    }
+
+    html.home-page-shell .sidebar .nav-link.active i {
+        color: var(--home-purple, #684fd8) !important;
+        background: rgba(104, 79, 216, 0.11) !important;
+    }
+
+    html.home-page-shell .sidebar-footer {
+        background: var(--home-surface-solid, #fff) !important;
+        border-color: var(--home-border, rgba(37, 32, 55, 0.09)) !important;
+    }
+
+    .home-topbar {
+        min-height: 4.4rem;
         display: flex;
-        flex-direction: column;
+        align-items: flex-start;
         justify-content: space-between;
-        min-height: 84px;
-        transition: border-color 0.25s ease, transform 0.2s ease;
-    }
-
-    .hero-node:hover {
-        border-color: var(--hero-accent, rgba(56, 189, 248, 0.4));
-        transform: translateY(-1px);
-    }
-
-    .hero-node.is-ok {
-        --hero-accent: #10b981;
-    }
-
-    .hero-node.is-warn {
-        --hero-accent: #fbbf24;
-    }
-
-    .hero-node.is-alert {
-        --hero-accent: #f43f5e;
-    }
-
-    .hero-node-label {
-        font-size: 0.62rem;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--console-ink-soft);
-        font-family: inherit;
-    }
-
-    .hero-node-value {
-        display: flex;
-        align-items: center;
-        gap: 0.38rem;
-        font-size: 0.88rem;
-        font-weight: 800;
-        color: var(--console-ink);
-    }
-
-    .hero-node-value i {
-        color: var(--hero-accent, #38bdf8);
-        text-shadow: 0 0 8px var(--hero-accent, rgba(56, 189, 248, 0.4));
-    }
-
-    /* Signal tracks (LED bar) styling */
-    .hero-node-track,
-    .module-track,
-    .overview-card-signal,
-    .portal-visual,
-    .status-track {
-        display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 0.16rem;
-    }
-
-    .hero-node-track span,
-    .module-track span,
-    .overview-card-signal span,
-    .portal-visual span,
-    .status-track span {
-        height: 5px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.08);
-    }
-
-    .hero-node-track span.is-on {
-        background: linear-gradient(90deg, var(--hero-accent, #38bdf8), rgba(255, 255, 255, 0.82));
-        box-shadow: 0 0 6px var(--hero-accent, rgba(56, 189, 248, 0.5));
-    }
-
-    .module-track span.is-on {
-        background: linear-gradient(90deg, var(--module-accent, #2563eb), rgba(255, 255, 255, 0.82));
-        box-shadow: 0 0 6px var(--module-accent, rgba(59, 130, 246, 0.5));
-    }
-
-    .overview-card-signal span.is-on {
-        background: linear-gradient(90deg, var(--overview-accent, #2563eb), rgba(255, 255, 255, 0.82));
-        box-shadow: 0 0 6px var(--overview-accent, rgba(59, 130, 246, 0.5));
-    }
-
-    .portal-visual span.is-on {
-        background: linear-gradient(90deg, var(--portal-accent, #2563eb), rgba(255, 255, 255, 0.82));
-        box-shadow: 0 0 6px var(--portal-accent, rgba(59, 130, 246, 0.5));
-    }
-
-    .status-track span.is-on {
-        background: linear-gradient(90deg, var(--status-accent, #2563eb), rgba(255, 255, 255, 0.82));
-        box-shadow: 0 0 6px var(--status-accent, rgba(59, 130, 246, 0.5));
-    }
-
-    .home-hero-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        width: 100%;
         gap: 1rem;
     }
 
-    /* Top Control Toolbar */
-    .home-hero-toolbar {
-        display: inline-flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 0.85rem;
-        padding: 0;
-        border: none;
-        background: transparent;
-        box-shadow: none;
-        flex-shrink: 0;
+    .home-heading h1 {
+        margin: 0 0 0.48rem;
+        color: var(--home-ink) !important;
+        font-size: clamp(1.55rem, 2vw, 2rem);
+        font-weight: 780;
+        letter-spacing: -0.035em !important;
     }
 
-    .home-toolbar-item {
+    .home-heading p {
+        margin: 0;
+        color: var(--home-muted);
+        font-size: 0.78rem;
+    }
+
+    .home-top-actions {
         display: flex;
         align-items: center;
-        gap: 0.45rem;
-        min-height: 32px;
-        padding: 0.18rem 0.65rem;
-        border: 0;
-        background: transparent;
-        box-shadow: none;
-        border-radius: 0;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 0.55rem;
+    }
+
+    .home-chip,
+    .home-icon-button {
+        min-height: 2.3rem;
+        border: 1px solid var(--home-border);
+        border-radius: 0.72rem;
+        background: var(--home-surface);
+        color: var(--home-muted);
+        box-shadow: 0 3px 10px rgba(37, 31, 55, 0.025);
+    }
+
+    .home-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.48rem;
+        padding: 0.35rem 0.72rem;
+        font-size: 0.68rem;
+        font-weight: 650;
+        white-space: nowrap;
+    }
+
+    button.home-chip {
+        cursor: pointer;
+    }
+
+    .home-chip:hover,
+    button.home-chip:focus-visible,
+    .home-icon-button:hover,
+    .home-icon-button:focus-visible {
+        color: var(--home-purple);
+        border-color: var(--home-border-strong);
+        outline: none;
+    }
+
+    .home-chip.is-health {
+        color: var(--home-success);
+    }
+
+    .home-chip.is-attention {
+        color: var(--home-warning);
+    }
+
+    .home-live-dot {
+        width: 0.43rem;
+        height: 0.43rem;
+        border-radius: 50%;
+        background: currentColor;
+        box-shadow: 0 0 0 0.24rem color-mix(in srgb, currentColor 15%, transparent);
+    }
+
+    .home-icon-button {
+        width: 2.3rem;
+        padding: 0;
+        display: inline-grid;
+        place-items: center;
+        cursor: pointer;
+    }
+
+    .home-icon-button.is-checking i {
+        animation: home-spin 0.85s linear infinite;
+    }
+
+    @keyframes home-spin { to { transform: rotate(360deg); } }
+
+    .home-version-hint {
+        color: var(--home-muted);
+        font-size: 0.67rem;
+        font-weight: 650;
+    }
+
+    .home-version-hint.has-update,
+    .home-version-hint.is-error { color: var(--home-danger); }
+    .home-version-hint.is-ok { color: var(--home-success); }
+
+    .home-hero {
         position: relative;
+        min-height: 13.35rem;
+        overflow: hidden;
+        display: grid;
+        grid-template-columns: minmax(15rem, 0.9fr) minmax(25rem, 1.28fr) minmax(16rem, 0.82fr);
+        align-items: center;
+        gap: 1.2rem;
+        padding: 1.75rem 2rem 1.15rem;
+        border-radius: 1.45rem;
+        color: #fff;
+        background: linear-gradient(112deg, #29243e 0%, #39305e 57%, #514390 100%);
+        box-shadow: 0 22px 50px rgba(48, 39, 79, 0.15);
+        isolation: isolate;
     }
 
-    .home-toolbar-item + .home-toolbar-item {
-        margin-left: 0.14rem;
-    }
-
-    .home-toolbar-item + .home-toolbar-item::before {
+    .home-hero::before {
         content: "";
         position: absolute;
-        left: 0;
-        top: 0.28rem;
-        bottom: 0.28rem;
-        width: 1px;
-        background: rgba(15, 23, 42, 0.12);
+        z-index: -1;
+        width: 27rem;
+        height: 27rem;
+        right: -8rem;
+        top: -14rem;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        box-shadow: 0 0 0 3rem rgba(255, 255, 255, 0.025), 0 0 0 6rem rgba(255, 255, 255, 0.018);
     }
 
-    .home-toolbar-item label,
-    .home-toolbar-item .text-muted {
-        margin: 0;
-        color: var(--home-page-muted) !important;
-        font-size: 0.72rem;
-        white-space: nowrap;
-        font-weight: 600;
+    .home-hero-copy,
+    .hero-metrics,
+    .hero-trend { position: relative; z-index: 1; }
+
+    .home-eyebrow {
+        margin-bottom: 0.7rem;
+        color: #bdb5df;
+        font-size: 0.61rem;
+        font-weight: 700;
+        letter-spacing: 0.15em;
     }
 
-    .home-hero-toolbar .form-check {
-        margin: 0;
+    .home-hero h2 {
+        margin: 0 0 0.58rem;
+        color: #fff !important;
+        font-size: clamp(1.3rem, 1.7vw, 1.75rem);
+        font-weight: 760;
     }
 
-    .home-hero-toolbar .form-check-input {
-        width: 2rem;
-        height: 1rem;
-        background-color: rgba(255, 255, 255, 0.55);
-        border: 1px solid rgba(255, 255, 255, 0.45);
+    .home-hero-description {
+        max-width: 28rem;
+        margin: 0 0 1.15rem;
+        color: rgba(239, 236, 249, 0.72);
+        font-size: 0.75rem;
+        line-height: 1.65;
     }
 
-    .home-hero-toolbar .form-check-input:checked {
-        background-color: #2563eb;
-        border-color: #2563eb;
-        box-shadow: 0 4px 10px rgba(37, 99, 235, 0.2);
-    }
-
-    .home-hero-toolbar .badge.bg-secondary {
-        background: rgba(15, 23, 42, 0.05) !important;
-        color: var(--home-page-ink) !important;
-        border: 1px solid rgba(15, 23, 42, 0.08);
-    }
-
-    .home-hero-toolbar .badge.bg-success {
-        background: rgba(22, 163, 74, 0.12) !important;
-        color: #15803d !important;
-        border: 1px solid rgba(22, 163, 74, 0.2);
-    }
-
-    .home-toolbar-item .form-select {
-        width: auto;
-        min-width: 78px;
-        padding: 0.2rem 1.75rem 0.2rem 0.75rem;
-        font-size: 0.76rem;
-        border: 1px solid rgba(255, 255, 255, 0.45);
-        background-color: rgba(255, 255, 255, 0.55);
-        color: var(--home-page-ink);
-        border-radius: 999px;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
-    }
-
-    .home-toolbar-item.is-status {
-        align-items: center;
-        gap: 0.35rem;
-    }
-
-    .home-toolbar-item.is-status strong {
-        color: var(--home-page-ink);
-        font-size: 0.72rem;
-        font-weight: 800;
-    }
-
-    .home-toolbar-item.is-status .badge {
-        border: 1px solid rgba(37, 99, 235, 0.22);
-        background: rgba(37, 99, 235, 0.12) !important;
-        color: #2563eb !important;
-        padding: 0.15rem 0.45rem;
-        font-size: 0.68rem;
-    }
-
-    .home-toolbar-item.is-version {
-        gap: 0.4rem;
-    }
-
-    .home-version-check {
+    .hero-primary-action {
         display: inline-flex;
         align-items: center;
-        justify-content: center;
-        gap: 0.24rem;
-        min-height: 24px;
-        padding: 0.16rem 0.65rem;
-        border: 1px solid rgba(56, 189, 248, 0.2);
-        border-radius: 999px;
-        background: rgba(56, 189, 248, 0.08);
-        color: #38bdf8;
-        font-size: 0.7rem;
-        font-weight: 800;
-        line-height: 1;
-        white-space: nowrap;
-        transition: all 0.2s ease;
+        gap: 0.55rem;
+        min-height: 2.4rem;
+        padding: 0.45rem 0.95rem;
+        border: 0;
+        border-radius: 0.72rem;
+        background: #8068ed;
+        color: #fff;
         text-decoration: none;
+        font-size: 0.73rem;
+        font-weight: 650;
+        box-shadow: 0 9px 22px rgba(17, 9, 59, 0.32);
     }
 
-    .home-release-notes-button {
+    .hero-primary-action:hover,
+    .hero-primary-action:focus { background: #8c75f4; color: #fff; }
+
+    .hero-metrics {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.72rem;
+    }
+
+    .hero-metric {
+        min-height: 6.6rem;
+        padding: 0.9rem 0.95rem;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 1rem;
+        background: rgba(255, 255, 255, 0.045);
+    }
+
+    .hero-metric-label { color: #bdb7cf; font-size: 0.62rem; }
+    .hero-metric-value { margin: 0.45rem 0 0.18rem; color: #fff; font-size: 1.45rem; font-weight: 720; }
+    .hero-metric-note { color: #61d49c; font-size: 0.58rem; }
+    .hero-metric-note.is-warning { color: #ffc978; }
+
+    .hero-trend {
+        align-self: end;
+        padding-bottom: 0.8rem;
+    }
+
+    .hero-trend-head {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-bottom: 0.35rem;
+        color: #c0bad1;
+        font-size: 0.61rem;
+    }
+
+    .hero-trend svg { width: 100%; height: 5.6rem; overflow: visible; }
+
+    .home-ops-controls {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 0.48rem;
+        margin: 0.15rem -0.5rem -0.6rem;
+        padding: 0.72rem 0.5rem 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.085);
+    }
+
+    .home-control-form,
+    .home-control-item {
         display: inline-flex;
         align-items: center;
-        justify-content: center;
-        gap: 0.24rem;
-        min-height: 24px;
-        padding: 0.16rem 0.65rem;
-        border: 1px solid rgba(16, 185, 129, 0.24);
-        border-radius: 999px;
-        background: rgba(16, 185, 129, 0.09);
-        color: #047857;
+        gap: 0.45rem;
+        min-height: 2rem;
+        padding: 0.3rem 0.58rem;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 0.62rem;
+        background: rgba(17, 12, 39, 0.2);
+        color: #f4f1ff !important;
         font-size: 0.7rem;
-        font-weight: 800;
+        font-weight: 650;
         line-height: 1;
-        white-space: nowrap;
-        transition: all 0.2s ease;
     }
 
-    .home-release-notes-button:hover,
-    .home-release-notes-button:focus {
-        border-color: rgba(16, 185, 129, 0.46);
-        background: rgba(16, 185, 129, 0.16);
-        color: #065f46;
+    .home-control-form label,
+    .home-control-form span,
+    .home-control-item,
+    .home-control-item i {
+        color: #f4f1ff !important;
     }
+
+    .home-control-form label {
+        margin: 0;
+        white-space: nowrap;
+    }
+
+    .home-control-form .form-select {
+        width: auto;
+        min-width: 5rem;
+        min-height: 1.55rem;
+        padding: 0.14rem 1.65rem 0.14rem 0.55rem;
+        border-color: rgba(255, 255, 255, 0.25) !important;
+        border-radius: 0.45rem !important;
+        background-color: rgba(255, 255, 255, 0.96) !important;
+        color: #342b58 !important;
+        font-size: 0.68rem;
+        font-weight: 650;
+        box-shadow: none !important;
+    }
+
+    .home-control-form .form-select:focus {
+        border-color: #b6a5ff !important;
+        box-shadow: 0 0 0 0.15rem rgba(182, 165, 255, 0.18) !important;
+    }
+
+    .home-control-form .form-select option { color: #211f2d; background: #fff; }
+
+    .home-control-form .form-check-input {
+        width: 2rem;
+        height: 1.05rem;
+        float: none;
+        flex: 0 0 auto;
+        margin: 0 !important;
+        vertical-align: middle;
+        border-color: rgba(255, 255, 255, 0.42) !important;
+        background-color: rgba(255, 255, 255, 0.24) !important;
+        box-shadow: none !important;
+    }
+
+    .home-control-form .form-check,
+    .home-control-form .form-switch {
+        min-height: 0;
+        display: inline-flex;
+        align-items: center;
+        padding-left: 0;
+        margin: 0 !important;
+        line-height: 1;
+    }
+
+    .home-control-form .form-check-input:checked {
+        background-color: #9a82f5 !important;
+        border-color: #b8a8fa !important;
+    }
+
+    .home-control-link {
+        color: #f4f1ff !important;
+        text-decoration: none;
+        transition: background 0.18s ease, border-color 0.18s ease;
+    }
+
+    .home-control-link:hover,
+    .home-control-link:focus-visible {
+        color: #fff !important;
+        border-color: rgba(255, 255, 255, 0.3);
+        background: rgba(255, 255, 255, 0.12) !important;
+        outline: none;
+    }
+
+    .service-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1rem;
+    }
+
+    .service-card,
+    .home-panel {
+        border: 1px solid var(--home-border);
+        background: var(--home-surface);
+        box-shadow: var(--home-shadow);
+    }
+
+    .service-card {
+        --service-accent: var(--home-purple);
+        --service-soft: var(--home-purple-soft);
+        min-width: 0;
+        min-height: 13rem;
+        display: flex;
+        flex-direction: column;
+        padding: 1.2rem;
+        border-radius: 1.15rem;
+        transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .service-card:hover {
+        transform: translateY(-2px);
+        border-color: var(--home-border-strong);
+        box-shadow: var(--home-shadow-hover);
+    }
+
+    .service-card.file { --service-accent: #2d92b8; --service-soft: #e5f5fb; }
+    .service-card.bot { --service-accent: #2c9d69; --service-soft: #e8f7ef; }
+    .service-card.drama { --service-accent: #ce821e; --service-soft: #fff2df; }
+
+    :root[data-theme="dark"] .service-card.file { --service-soft: rgba(45, 146, 184, 0.14); }
+    :root[data-theme="dark"] .service-card.bot { --service-soft: rgba(44, 157, 105, 0.14); }
+    :root[data-theme="dark"] .service-card.drama { --service-soft: rgba(206, 130, 30, 0.14); }
+
+    .service-head,
+    .service-title-wrap,
+    .service-actions,
+    .panel-head,
+    .queue-summary {
+        display: flex;
+        align-items: center;
+    }
+
+    .service-head { justify-content: space-between; gap: 0.75rem; }
+    .service-title-wrap { min-width: 0; gap: 0.7rem; }
+
+    .service-icon {
+        width: 2.45rem;
+        height: 2.45rem;
+        flex: 0 0 2.45rem;
+        display: grid;
+        place-items: center;
+        border-radius: 0.75rem;
+        background: var(--service-soft);
+        color: var(--service-accent);
+        font-size: 0.95rem;
+    }
+
+    .service-title { color: var(--home-ink); font-size: 0.87rem; font-weight: 720; white-space: nowrap; }
+
+    .service-state {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.34rem;
+        padding: 0.25rem 0.5rem;
+        border-radius: 99px;
+        background: var(--home-success-soft);
+        color: var(--home-success);
+        font-size: 0.59rem;
+        font-weight: 650;
+        white-space: nowrap;
+    }
+
+    .service-state.is-warning { color: var(--home-warning); background: var(--home-warning-soft); }
+    .service-state.is-danger { color: var(--home-danger); background: var(--home-danger-soft); }
+
+    .service-primary { margin-top: 1.15rem; color: var(--home-ink); font-size: 1.45rem; font-weight: 760; letter-spacing: -0.035em; }
+    .service-primary.is-text { overflow: hidden; font-size: 1rem; text-overflow: ellipsis; white-space: nowrap; }
+    .service-caption { min-height: 2.2em; margin-top: 0.18rem; color: var(--home-muted); font-size: 0.64rem; line-height: 1.55; }
+
+    .service-chart {
+        height: 2.7rem;
+        margin: 0.7rem 0 0.28rem;
+    }
+
+    .service-chart svg { width: 100%; height: 100%; }
+
+    .service-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-top: auto;
+        padding-top: 0.65rem;
+        border-top: 1px solid var(--home-border);
+        color: var(--home-muted);
+        font-size: 0.61rem;
+    }
+
+    .service-actions { gap: 0.38rem; }
+
+    .service-action,
+    .service-actions button {
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--service-accent);
+        text-decoration: none;
+        font: inherit;
+        font-weight: 650;
+        cursor: pointer;
+    }
+
+    .service-action:hover,
+    .service-actions button:hover { color: var(--home-purple-strong); }
+
+    .dashboard-lower {
+        display: grid;
+        grid-template-columns: minmax(25rem, 1.5fr) minmax(18rem, 0.92fr) minmax(17rem, 0.84fr);
+        gap: 1rem;
+    }
+
+    .home-panel {
+        min-width: 0;
+        min-height: 15rem;
+        padding: 1.25rem 1.35rem;
+        border-radius: 1.15rem;
+    }
+
+    .panel-head { justify-content: space-between; gap: 0.75rem; margin-bottom: 1rem; }
+    .panel-head h3 { margin: 0; color: var(--home-ink) !important; font-size: 0.87rem; font-weight: 730; }
+    .panel-link { color: var(--home-muted); text-decoration: none; font-size: 0.61rem; }
+    .panel-link:hover { color: var(--home-purple); }
+
+    .activity-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.35rem; }
+
+    .activity-item {
+        display: grid;
+        grid-template-columns: 0.58rem minmax(0, 1fr);
+        gap: 0.65rem;
+        min-width: 0;
+        padding: 0.65rem 0;
+        border-bottom: 1px solid var(--home-border);
+    }
+
+    .activity-dot {
+        width: 0.5rem;
+        height: 0.5rem;
+        margin-top: 0.25rem;
+        border-radius: 50%;
+        background: var(--home-purple);
+        box-shadow: 0 0 0 0.23rem var(--home-purple-soft);
+    }
+
+    .activity-dot.is-success { background: var(--home-success); box-shadow: 0 0 0 0.23rem var(--home-success-soft); }
+    .activity-dot.is-warning { background: var(--home-warning); box-shadow: 0 0 0 0.23rem var(--home-warning-soft); }
+    .activity-dot.is-danger { background: var(--home-danger); box-shadow: 0 0 0 0.23rem var(--home-danger-soft); }
+
+    .activity-title { overflow: hidden; color: var(--home-ink); font-size: 0.68rem; font-weight: 580; text-overflow: ellipsis; white-space: nowrap; }
+    .activity-detail { overflow: hidden; margin-top: 0.25rem; color: var(--home-muted); font-size: 0.57rem; text-overflow: ellipsis; white-space: nowrap; }
+
+    .queue-summary { justify-content: space-between; align-items: flex-end; gap: 0.75rem; }
+    .queue-value { color: var(--home-ink); font-size: 1.75rem; font-weight: 760; letter-spacing: -0.04em; }
+    .queue-label { color: var(--home-muted); font-size: 0.61rem; }
+    .queue-status { color: var(--home-success); font-size: 0.62rem; font-weight: 650; }
+    .queue-status.is-warning { color: var(--home-warning); }
+
+    .queue-bars {
+        height: 5.65rem;
+        display: flex;
+        align-items: flex-end;
+        gap: 0.48rem;
+        margin: 1.1rem 0 0.85rem;
+        padding-bottom: 0.05rem;
+        border-bottom: 1px solid var(--home-border);
+    }
+
+    .queue-bar {
+        flex: 1 1 0;
+        min-width: 0;
+        border-radius: 0.38rem 0.38rem 0.1rem 0.1rem;
+        background: linear-gradient(180deg, #927bef, #ded7fb);
+    }
+
+    :root[data-theme="dark"] .queue-bar { background: linear-gradient(180deg, #927bef, rgba(104, 79, 216, 0.18)); }
+
+    .queue-breakdown { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; }
+    .queue-breakdown span { color: var(--home-muted); font-size: 0.58rem; }
+    .queue-breakdown strong { display: block; margin-top: 0.18rem; color: var(--home-ink); font-size: 0.75rem; }
+
+    .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.7rem; }
+
+    .quick-link {
+        min-height: 4.8rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 0.72rem;
+        border: 1px solid var(--home-border);
+        border-radius: 0.85rem;
+        background: var(--home-surface-soft);
+        color: var(--home-ink);
+        text-decoration: none;
+        transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
+    }
+
+    .quick-link:hover { transform: translateY(-1px); border-color: var(--home-border-strong); background: var(--home-purple-soft); color: var(--home-purple); }
+
+    .quick-icon {
+        width: 1.65rem;
+        height: 1.65rem;
+        display: grid;
+        place-items: center;
+        border-radius: 0.5rem;
+        background: var(--home-purple-soft);
+        color: var(--home-purple);
+        font-size: 0.7rem;
+    }
+
+    .quick-label { font-size: 0.64rem; font-weight: 600; }
 
     .release-notes-modal .modal-content {
         overflow: hidden;
         border: 1px solid var(--mp-border, rgba(15, 23, 42, 0.1));
-        border-radius: 8px;
+        border-radius: 0.8rem;
         box-shadow: 0 24px 70px rgba(15, 23, 42, 0.2);
         color: var(--mp-ink, #0f172a);
     }
 
-    .release-notes-modal .modal-header {
-        align-items: flex-start;
-        padding: 1.15rem 1.25rem 1rem;
-        border-bottom: 1px solid var(--mp-border, rgba(15, 23, 42, 0.08));
-        background: var(--mp-surface-soft, #f8fafc);
-    }
-
-    .release-notes-title {
-        margin: 0;
-        color: var(--mp-ink, #0f172a) !important;
-        font-size: 1rem;
-        font-weight: 850;
-    }
-
-    .release-notes-meta {
-        display: flex;
-        align-items: center;
-        gap: 0.55rem;
-        margin-top: 0.42rem;
-        color: var(--mp-muted, #64748b) !important;
-        font-size: 0.76rem;
-    }
-
-    .release-notes-version {
-        padding: 0.18rem 0.48rem;
-        border: 1px solid rgba(37, 99, 235, 0.18);
-        border-radius: 4px;
-        background: rgba(37, 99, 235, 0.08);
-        color: #1d4ed8;
-        font-weight: 800;
-    }
-
-    .release-notes-list {
-        display: grid;
-        gap: 0;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-    }
-
-    .release-notes-section + .release-notes-section {
-        margin-top: 0.35rem;
-        padding-top: 0.85rem;
-        border-top: 2px solid var(--mp-border, rgba(15, 23, 42, 0.08));
-    }
-
-    .release-notes-section-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.75rem;
-        padding: 0.55rem 0 0.2rem;
-    }
-
-    .release-notes-section-date {
-        color: var(--mp-muted, #64748b) !important;
-        font-size: 0.74rem;
-        white-space: nowrap;
-    }
-
-    .release-notes-item {
-        display: grid;
-        grid-template-columns: 24px minmax(0, 1fr);
-        gap: 0.65rem;
-        padding: 0.82rem 0;
-        border-bottom: 1px solid var(--mp-border, rgba(15, 23, 42, 0.07));
-        color: var(--mp-ink, #334155) !important;
-        font-size: 0.84rem;
-        line-height: 1.65;
-    }
-
-    .release-notes-item > span {
-        color: inherit !important;
-    }
-
-    .release-notes-item:last-child {
-        border-bottom: 0;
-    }
-
-    .release-notes-item i {
-        margin-top: 0.15rem;
-        color: var(--mp-success-ink, #059669) !important;
-        font-size: 1rem;
-    }
-
-    .release-notes-modal .modal-body .release-notes-link {
-        color: var(--mp-primary-strong, #1d4ed8) !important;
-        font-weight: 600;
-    }
-
-    .release-notes-modal .modal-body .release-notes-link:hover,
-    .release-notes-modal .modal-body .release-notes-link:focus {
-        color: var(--mp-primary-strong, #1d4ed8) !important;
-        text-decoration: underline !important;
-    }
-
-    .release-notes-modal .modal-footer {
-        justify-content: space-between;
-        padding: 0.8rem 1.25rem;
-        border-top: 1px solid var(--mp-border, rgba(15, 23, 42, 0.08));
-        background: var(--mp-surface-soft, #f8fafc);
-    }
-
-    .home-clear-auth {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.24rem;
-        min-height: 24px;
-        padding: 0.16rem 0.65rem;
-        border: 1px solid rgba(244, 63, 94, 0.22);
-        border-radius: 999px;
-        background: rgba(244, 63, 94, 0.08);
-        color: #e11d48;
-        font-size: 0.7rem;
-        font-weight: 800;
-        line-height: 1;
-        white-space: nowrap;
-        text-decoration: none;
-        transition: all 0.2s ease;
-    }
-
-    .home-version-check:hover,
-    .home-version-check:focus {
-        border-color: rgba(56, 189, 248, 0.45);
-        background: rgba(56, 189, 248, 0.15);
-        color: #fff;
-    }
-
-    .home-clear-auth:hover,
-    .home-clear-auth:focus {
-        border-color: rgba(244, 63, 94, 0.42);
-        background: rgba(244, 63, 94, 0.14);
-        color: #be123c;
-    }
-
-    .home-version-hint {
-        color: #475569;
-        font-size: 0.72rem;
-        font-weight: 800;
-        line-height: 1;
-        white-space: nowrap;
-    }
-
-    .home-version-hint.has-update {
-        color: #f43f5e;
-    }
-
-    .home-version-hint.is-ok {
-        color: #047857;
-    }
-
-    /* Section Headers */
-    .home-section-header {
-        position: relative;
-        padding-bottom: 0.45rem;
-    }
-
-    .home-section-header::after {
-        content: "";
-        position: absolute;
-        left: 0;
-        bottom: 0;
-        width: min(240px, 100%);
-        height: 2px;
-        background: linear-gradient(90deg, rgba(56, 189, 248, 0.35), transparent);
-    }
-
-    .home-section-label {
-        margin-bottom: 0.25rem;
-        font-size: 0.72rem;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: #2563eb;
-        font-family: inherit;
-    }
-
-    .home-section-header h3 {
-        margin: 0;
-        font-size: 1.05rem;
-        font-weight: 800;
-        color: var(--home-page-ink);
-    }
-
-    .home-section-tool {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.42rem;
-        padding: 0.42rem 0.85rem;
-        border-radius: 999px;
-        border: 1px solid rgba(255, 255, 255, 0.45);
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
-        color: var(--home-page-ink);
-        text-decoration: none;
-        font-size: 0.76rem;
-        font-weight: 700;
-        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.05);
-        transition: all 0.2s ease;
-    }
-
-    .home-section-tool:hover,
-    .home-section-tool:focus {
-        color: #0f172a;
-        border-color: var(--accent-color);
-        background: rgba(255, 255, 255, 0.95);
-        transform: translateY(-1px);
-    }
-
-    .home-section-tool i {
-        color: #38bdf8;
-    }
-
-    /* Grid Layouts */
-    .module-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 1.15rem;
-        align-items: stretch;
-    }
-
-    /* Modules Cards */
-    .module-card {
-        position: relative;
-        overflow: hidden;
-        border-radius: 1.25rem;
-        border: 1px solid var(--module-border, rgba(255, 255, 255, 0.45));
-        background:
-            radial-gradient(circle at top right, var(--module-glow, rgba(37, 99, 235, 0.08)), transparent 34%),
-            linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
-        box-shadow:
-            0 12px 28px rgba(15, 23, 42, 0.04),
-            inset 0 1px 0 rgba(255, 255, 255, 0.5);
-        padding: 1.15rem;
-        display: flex;
-        flex-direction: column;
-        gap: 0.8rem;
-        height: 100%;
-        transition: border-color 0.25s ease, box-shadow 0.25s ease;
-        backdrop-filter: blur(25px) saturate(120%);
-    }
-
-    .module-card:hover {
-        border-color: var(--module-accent, rgba(37, 99, 235, 0.45));
-        box-shadow: 0 20px 40px rgba(15, 23, 42, 0.08);
-    }
-
-    .module-card::before {
-        content: "";
-        position: absolute;
-        inset: 0 0 auto 0;
-        height: 4px;
-        background: linear-gradient(90deg, var(--module-accent, #3b82f6), rgba(255, 255, 255, 0.1));
-        opacity: 0.95;
-    }
-
-    .module-card.telegram {
-        --module-accent: #2563eb;
-        --module-border: rgba(37, 99, 235, 0.25);
-        --module-glow: rgba(37, 99, 235, 0.08);
-        --module-icon-bg: rgba(37, 99, 235, 0.12);
-        --module-icon-border: rgba(37, 99, 235, 0.22);
-        --module-icon-color: #2563eb;
-    }
-
-    .module-card.file {
-        --module-accent: #ea580c;
-        --module-border: rgba(234, 88, 12, 0.25);
-        --module-glow: rgba(234, 88, 12, 0.08);
-        --module-icon-bg: rgba(234, 88, 12, 0.12);
-        --module-icon-border: rgba(234, 88, 12, 0.22);
-        --module-icon-color: #ea580c;
-    }
-
-    .module-card.bot {
-        --module-accent: #0284c7;
-        --module-border: rgba(2, 132, 199, 0.25);
-        --module-glow: rgba(2, 132, 199, 0.08);
-        --module-icon-bg: rgba(2, 132, 199, 0.12);
-        --module-icon-border: rgba(2, 132, 199, 0.22);
-        --module-icon-color: #0284c7;
-    }
-
-    .module-card.drama {
-        --module-accent: #0d9488;
-        --module-border: rgba(13, 148, 136, 0.25);
-        --module-glow: rgba(13, 148, 136, 0.08);
-        --module-icon-bg: rgba(13, 148, 136, 0.12);
-        --module-icon-border: rgba(13, 148, 136, 0.22);
-        --module-icon-color: #0d9488;
-    }
-
-    /* Card Top Layout Alignment */
-    .module-card-top {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        width: 100%;
-        gap: 0.75rem;
-    }
-
-    .module-card-head {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-    }
-
-    .module-card-title {
-        font-size: 1.05rem;
-        font-weight: 800;
-        color: var(--console-ink, #0f172a);
-        line-height: 1.2;
-    }
-
-    .module-card-icon {
-        width: 38px;
-        height: 38px;
-        flex-shrink: 0;
-        border-radius: 0.55rem;
-        border: 1px solid var(--module-icon-border, rgba(59, 130, 246, 0.22));
-        display: grid;
-        place-items: center;
-        background: var(--module-icon-bg, rgba(59, 130, 246, 0.12));
-        color: var(--module-icon-color, var(--module-accent, #2563eb));
-        box-shadow: none;
-    }
-
-    .module-card-icon i {
-        font-size: 1rem;
-    }
-
-    .module-summary {
-        font-size: 0.82rem;
-        font-weight: 600;
-        color: var(--page-muted, #475569);
-        line-height: 1.4;
-        min-height: 2.5em;
-        display: -webkit-box;
-        -webkit-line-clamp: 2;
-        line-clamp: 2;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
-    }
-
-    .module-metrics {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0.55rem;
-    }
-
-    .module-metric {
-        position: relative;
-        overflow: hidden;
-        min-width: 0;
-        padding: 0.62rem 0.82rem;
-        border-radius: 0.85rem;
-        background: rgba(255, 255, 255, 0.55);
-        border: 1px solid rgba(255, 255, 255, 0.45);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
-    }
-
-    .module-metric::before {
-        content: "";
-        position: absolute;
-        inset: 0 auto 0 0;
-        width: 2px;
-        background: linear-gradient(180deg, var(--module-accent, rgba(56, 189, 248, 0.8)), transparent 74%);
-        opacity: 0.46;
-    }
-
-    .module-metric-label {
-        font-size: 0.64rem;
-        font-weight: 700;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--console-ink-soft);
-        font-family: inherit;
-    }
-
-    .module-metric-value {
-        margin-top: 0.16rem;
-        font-size: 0.8rem;
-        font-weight: 800;
-        color: var(--console-ink, #1e293b);
-        line-height: 1.35;
-        word-break: break-word;
-    }
-
-    /* Badges Status Result */
-    .status-result-badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        max-width: 100%;
-        padding: 0.25rem 0.62rem;
-        border-radius: 999px;
-        border: 1px solid rgba(71, 85, 105, 0.14);
-        background: rgba(226, 232, 240, 0.84);
-        color: #334155;
-        font-size: 0.74rem;
-        font-weight: 850;
-        line-height: 1.2;
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.58);
-        text-shadow: none;
-    }
-
-    .status-result-badge.is-success {
-        background: rgba(209, 250, 229, 0.94);
-        border-color: rgba(4, 120, 87, 0.2);
-        color: #047857;
-    }
-
-    .status-result-badge.is-warning {
-        background: rgba(254, 243, 199, 0.94);
-        border-color: rgba(146, 64, 14, 0.2);
-        color: #92400e;
-    }
-
-    .status-result-badge.is-error {
-        background: rgba(255, 228, 230, 0.94);
-        border-color: rgba(190, 18, 60, 0.2);
-        color: #be123c;
-    }
-
-    .status-result-badge.is-muted {
-        background: rgba(226, 232, 240, 0.9);
-        border-color: rgba(71, 85, 105, 0.16);
-        color: #334155;
-    }
-
-    .module-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.5rem;
-        margin-top: auto;
-        padding-top: 0.85rem;
-    }
-
-    .module-actions .btn {
-        border-radius: 999px;
-        font-weight: 700;
-        padding-left: 0.95rem;
-        padding-right: 0.95rem;
-    }
-
-    /* Overview Stats row */
-    .overview-grid {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 0.95rem;
-    }
-
-    .overview-card {
-        position: relative;
-        overflow: hidden;
-        border-radius: 1rem;
-        padding: 0.95rem 1rem;
-        border: 1px solid var(--overview-border, rgba(255, 255, 255, 0.45));
-        background:
-            radial-gradient(circle at top right, var(--overview-glow, rgba(37, 99, 235, 0.08)), transparent 38%),
-            linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
-        box-shadow:
-            0 16px 32px rgba(15, 23, 42, 0.05),
-            inset 0 1px 0 rgba(255, 255, 255, 0.5);
-        backdrop-filter: blur(12px);
-    }
-
-    .overview-card.telegram {
-        --overview-accent: #3b82f6;
-        --overview-accent-soft: rgba(59, 130, 246, 0.3);
-        --overview-border: rgba(59, 130, 246, 0.2);
-        --overview-glow: rgba(59, 130, 246, 0.12);
-    }
-
-    .overview-card.file {
-        --overview-accent: #f97316;
-        --overview-accent-soft: rgba(249, 115, 22, 0.3);
-        --overview-border: rgba(249, 115, 22, 0.2);
-        --overview-glow: rgba(249, 115, 22, 0.12);
-    }
-
-    .overview-card.bot {
-        --overview-accent: #0ea5e9;
-        --overview-accent-soft: rgba(14, 165, 233, 0.3);
-        --overview-border: rgba(14, 165, 233, 0.2);
-        --overview-glow: rgba(14, 165, 233, 0.12);
-    }
-
-    .overview-card.drama {
-        --overview-accent: #14b8a6;
-        --overview-accent-soft: rgba(20, 184, 166, 0.3);
-        --overview-border: rgba(20, 184, 166, 0.2);
-        --overview-glow: rgba(20, 184, 166, 0.12);
-    }
-
-    .overview-card-icon {
-        position: relative;
-        width: 42px;
-        height: 42px;
-        flex-shrink: 0;
-        border-radius: 0.55rem;
-        display: grid;
-        place-items: center;
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.02);
-        color: var(--overview-accent, #38bdf8);
-    }
-
-    .overview-card-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.4rem;
-        padding: 0.28rem 0.6rem;
-        border-radius: 999px;
-        border: 1px solid rgba(15, 23, 42, 0.08);
-        background: rgba(255, 255, 255, 0.55);
-        min-width: 0;
-        max-width: 100%;
-    }
-
-    /* Detail Grid Layout (3 Column Card List) */
-    .portal-grid {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 1.15rem;
-        align-items: start;
-    }
-
-    .portal-card {
-        position: relative;
-        overflow: hidden;
-        border-radius: 1.15rem;
-        padding: 1.15rem;
-        color: var(--console-ink);
-        min-height: 0;
-        border: 1px solid var(--portal-border, rgba(255, 255, 255, 0.45));
-        background:
-            radial-gradient(circle at top right, var(--portal-glow, rgba(37, 99, 235, 0.08)), transparent 34%),
-            linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
-        box-shadow:
-            0 16px 36px rgba(15, 23, 42, 0.05),
-            inset 0 1px 0 rgba(255, 255, 255, 0.5);
-        transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-    }
-
-    .portal-card::before {
-        content: "";
-        position: absolute;
-        inset: 0;
-        background:
-            linear-gradient(rgba(255, 255, 255, 0.02) 1px, transparent 1px),
-            linear-gradient(90deg, rgba(255, 255, 255, 0.02) 1px, transparent 1px);
-        background-size: 24px 24px;
-        pointer-events: none;
-        opacity: 0.16;
-    }
-
-    .portal-card:hover {
-        transform: translateY(-2px);
-        border-color: var(--portal-accent-soft, var(--console-line-strong));
-        box-shadow:
-            0 28px 48px rgba(0, 0, 0, 0.45),
-            inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    }
-
-    .portal-icon {
-        width: 48px;
-        height: 48px;
-        flex-shrink: 0;
-        border-radius: 8px;
-        border: 1px solid var(--portal-icon-border, rgba(56, 189, 248, 0.25));
-        display: grid;
-        place-items: center;
-        background: var(--portal-icon-bg, rgba(56, 189, 248, 0.08));
-        color: var(--portal-icon-color, var(--portal-accent, #38bdf8));
-        box-shadow: none;
-    }
-
-    .portal-icon i {
-        font-size: 1.05rem;
-        text-shadow: 0 0 10px var(--portal-accent, rgba(59, 130, 246, 0.3));
-        text-shadow: none;
-    }
-
-    .portal-count-badge {
-        padding: 0.42rem 0.62rem;
-        border-radius: 999px;
-        border: 1px solid var(--portal-border, rgba(15, 23, 42, 0.12));
-        background: rgba(255, 255, 255, 0.75);
-        color: var(--page-ink);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
-        font-family: inherit;
-    }
-
-    .portal-meta-item {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 0.75rem;
-        padding-bottom: 0.48rem;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-        font-size: 0.78rem;
-    }
-
-    .portal-actions .btn-light {
-        background: linear-gradient(135deg, var(--portal-accent, #2563eb), var(--portal-accent-strong, #1d4ed8));
-        border-color: var(--portal-accent, #2563eb);
-        color: #fff;
-        box-shadow: 0 4px 12px var(--portal-accent-soft, rgba(37, 99, 235, 0.25));
-    }
-
-    .portal-actions .btn-light:hover,
-    .portal-actions .btn-light:focus {
-        background: var(--portal-accent-strong, #1d4ed8);
-        border-color: var(--portal-accent-strong, #1d4ed8);
-        color: #fff;
-    }
-
-    .portal-actions .btn-outline-light {
-        background: rgba(255, 255, 255, 0.03);
-        border-color: var(--portal-border, rgba(255, 255, 255, 0.08));
-        color: var(--console-ink);
-    }
-
-    .portal-actions .btn-outline-light:hover,
-    .portal-actions .btn-outline-light:focus {
-        background: rgba(255, 255, 255, 0.08);
-        border-color: var(--portal-accent-soft, rgba(255, 255, 255, 0.25));
-        color: #fff;
-    }
-
-    /* Running status indicators */
-    .status-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0.9rem;
-    }
-
-    .status-card {
-        position: relative;
-        border-radius: 1rem;
-        border: 1px solid var(--status-border, rgba(255, 255, 255, 0.45));
-        background:
-            radial-gradient(circle at top right, var(--status-glow, rgba(37, 99, 235, 0.08)), transparent 36%),
-            linear-gradient(180deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.35));
-        overflow: hidden;
-        box-shadow:
-            0 16px 36px rgba(15, 23, 42, 0.05),
-            inset 0 1px 0 rgba(255, 255, 255, 0.5);
-        transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-    }
-
-    .status-card::before {
-        content: "";
-        position: absolute;
-        inset: 0 0 auto 0;
-        height: 4px;
-        background: var(--status-accent, #2563eb);
-        opacity: 0.9;
-        box-shadow: 0 0 18px var(--status-glow, rgba(56, 189, 248, 0.25));
-    }
-
-    .status-card.telegram {
-        --status-accent: #3b82f6;
-        --status-accent-strong: #2563eb;
-        --status-border: rgba(59, 130, 246, 0.2);
-        --status-glow: rgba(59, 130, 246, 0.12);
-        --status-icon-bg: rgba(59, 130, 246, 0.15);
-        --status-icon-border: rgba(59, 130, 246, 0.25);
-        --status-icon-color: #2563eb;
-    }
-
-    .status-card.file {
-        --status-accent: #f97316;
-        --status-accent-strong: #ea580c;
-        --status-border: rgba(249, 115, 22, 0.2);
-        --status-glow: rgba(249, 115, 22, 0.12);
-        --status-icon-bg: rgba(249, 115, 22, 0.15);
-        --status-icon-border: rgba(249, 115, 22, 0.25);
-        --status-icon-color: #fb923c;
-    }
-
-    .status-card.bot {
-        --status-accent: #0ea5e9;
-        --status-accent-strong: #0284c7;
-        --status-border: rgba(14, 165, 233, 0.2);
-        --status-glow: rgba(14, 165, 233, 0.12);
-        --status-icon-bg: rgba(14, 165, 233, 0.15);
-        --status-icon-border: rgba(14, 165, 233, 0.25);
-        --status-icon-color: #38bdf8;
-    }
-
-    .status-card.drama {
-        --status-accent: #14b8a6;
-        --status-accent-strong: #0f766e;
-        --status-border: rgba(20, 184, 166, 0.2);
-        --status-glow: rgba(20, 184, 166, 0.12);
-        --status-icon-bg: rgba(20, 184, 166, 0.15);
-        --status-icon-border: rgba(20, 184, 166, 0.25);
-        --status-icon-color: #2dd4bf;
-    }
-
-    .status-card:hover {
-        transform: translateY(-2px);
-        border-color: rgba(56, 189, 248, 0.35);
-        box-shadow:
-            0 28px 48px rgba(0, 0, 0, 0.45),
-            inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    }
-
-    .status-card-header {
-        padding: 0.95rem 1rem 0.75rem;
-        color: var(--console-ink);
-        background:
-            linear-gradient(180deg, rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0.1));
-        border-bottom: 1px solid var(--status-border, rgba(15, 23, 42, 0.12));
-    }
-
-    .status-orb {
-        width: 42px;
-        height: 42px;
-        flex-shrink: 0;
-        border-radius: 0.55rem;
-        border: 1px solid var(--status-icon-border, rgba(255, 255, 255, 0.08));
-        display: grid;
-        place-items: center;
-        background: var(--status-icon-bg, rgba(255, 255, 255, 0.04));
-        color: var(--status-icon-color, var(--status-accent, #38bdf8));
-        box-shadow: none;
-    }
-
-    .status-orb i {
-        font-size: 1rem;
-        text-shadow: 0 0 10px var(--status-accent, rgba(56, 189, 248, 0.35));
-    }
-
-    .status-note a {
-        color: #38bdf8;
-        text-decoration: none;
-        font-weight: 700;
-    }
-
-    .status-note a:hover,
-    .status-note a:focus {
-        color: #1d4ed8;
-        text-decoration: underline;
-    }
-
-    .home-dashboard hr {
-        border: 0;
-        height: 1px;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
-        opacity: 1;
-    }
-
-    .home-dashboard .text-danger.opacity-75 {
-        color: #f43f5e !important;
+    .release-notes-modal .modal-header,
+    .release-notes-modal .modal-footer { background: var(--mp-surface-soft, #f8fafc); }
+    .release-notes-title { margin: 0; color: var(--mp-ink, #0f172a) !important; font-size: 1rem; font-weight: 800; }
+    .release-notes-meta { display: flex; gap: 0.55rem; margin-top: 0.4rem; color: var(--mp-muted, #64748b); font-size: 0.74rem; }
+    .release-notes-version { padding: 0.18rem 0.48rem; border-radius: 0.35rem; background: var(--mp-primary-soft, #f1eaff); color: var(--mp-primary, #6e48d7); font-weight: 750; }
+    .release-notes-list { margin: 0; padding: 0; list-style: none; }
+    .release-notes-section + .release-notes-section { margin-top: 0.35rem; padding-top: 0.8rem; border-top: 2px solid var(--mp-border, rgba(15, 23, 42, 0.08)); }
+    .release-notes-section-head { display: flex; align-items: center; justify-content: space-between; padding: 0.55rem 0 0.2rem; }
+    .release-notes-section-date { color: var(--mp-muted, #64748b); font-size: 0.72rem; }
+    .release-notes-item { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); gap: 0.62rem; padding: 0.72rem 0; border-bottom: 1px solid var(--mp-border, rgba(15, 23, 42, 0.07)); color: var(--mp-ink, #334155) !important; font-size: 0.82rem; line-height: 1.6; }
+    .release-notes-item > span { color: var(--mp-ink, #334155) !important; }
+    .release-notes-item i { color: var(--mp-success-ink, #059669); }
+    .release-notes-modal .modal-body .release-notes-link { color: var(--mp-primary-strong, #1d4ed8) !important; font-weight: 600; }
+
+    @media (max-width: 1399.98px) {
+        .home-hero { grid-template-columns: minmax(14rem, 0.8fr) minmax(23rem, 1.2fr) minmax(13rem, 0.7fr); }
+        .service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .dashboard-lower { grid-template-columns: minmax(25rem, 1.35fr) minmax(18rem, 0.9fr); }
+        .quick-panel { grid-column: 1 / -1; min-height: auto; }
+        .quick-grid { grid-template-columns: repeat(4, 1fr); }
+    }
+
+    @media (max-width: 1099.98px) {
+        .home-hero { grid-template-columns: 1fr 1.2fr; }
+        .hero-trend { display: none; }
+        .dashboard-lower { grid-template-columns: 1fr; }
+        .quick-panel { grid-column: auto; }
     }
 
     @media (max-width: 991.98px) {
-        .home-dashboard {
-            gap: 0.8rem;
-        }
-
-        .home-hero .card-body {
-            padding: 0.9rem !important;
-        }
-
-        .home-hero-head {
-            align-items: flex-start;
-            gap: 0.72rem;
-        }
-
-        .home-hero-toolbar {
-            width: 100%;
-            gap: 0.4rem;
-        }
-
-        .home-toolbar-item {
-            min-height: 30px;
-            padding: 0.16rem 0.46rem;
-        }
-
-        .home-toolbar-item + .home-toolbar-item {
-            margin-left: 0;
-        }
-
-        .home-toolbar-item + .home-toolbar-item::before {
-            display: none;
-        }
-
-        .module-grid,
-        .overview-grid,
-        .portal-grid,
-        .status-grid {
-            gap: 0.62rem;
-        }
-
-        .module-card,
-        .portal-card {
-            padding: 0.82rem;
-            border-radius: 0.82rem;
-        }
-
-        .overview-card,
-        .status-card {
-            border-radius: 0.82rem;
-        }
+        html.home-page-shell .main-content { padding: 5rem 1rem 2rem; }
+        .home-dashboard { gap: 0.8rem; }
     }
 
     @media (max-width: 767.98px) {
-        .home-dashboard {
-            gap: 0.58rem;
-        }
-
-        .home-hero {
-            border-radius: 0.72rem;
-        }
-
-        .home-hero .card-body {
-            padding: 0.72rem !important;
-        }
-
-        .home-hero-title {
-            font-size: 1.08rem;
-            line-height: 1.22;
-        }
-
-        .home-hero-toolbar {
-            flex-wrap: nowrap;
-            margin: 0 -0.1rem;
-            padding: 0 0.1rem 0.08rem;
-            overflow-x: auto;
-            scrollbar-width: thin;
-        }
-
-        .home-toolbar-item {
-            flex: 0 0 auto;
-            min-height: 28px;
-            padding: 0.12rem 0.4rem;
-            border-radius: 999px;
-            background: rgba(255, 255, 255, 0.42);
-            border: 1px solid rgba(15, 23, 42, 0.08);
-        }
-
-        .home-toolbar-item label,
-        .home-toolbar-item .text-muted {
-            font-size: 0.64rem;
-        }
-
-        .home-toolbar-item .form-select {
-            min-width: 68px;
-            padding: 0.14rem 1.45rem 0.14rem 0.52rem;
-            font-size: 0.68rem;
-        }
-
-        .home-version-check,
-        .home-clear-auth {
-            min-height: 22px;
-            padding: 0.12rem 0.46rem;
-            font-size: 0.64rem;
-        }
-
-        .module-grid {
-            grid-template-columns: 1fr;
-            gap: 0.48rem;
-        }
-
-        .module-card {
-            gap: 0.42rem;
-            padding: 0.56rem;
-            border-radius: 0.62rem;
-            box-shadow:
-                0 8px 18px rgba(15, 23, 42, 0.04),
-                inset 0 1px 0 rgba(255, 255, 255, 0.5);
-        }
-
-        .module-card::before {
-            height: 3px;
-        }
-
-        .module-card-top {
-            align-items: flex-start;
-            gap: 0.36rem;
-        }
-
-        .module-card-head {
-            gap: 0.42rem;
-            min-width: 0;
-        }
-
-        .module-card-icon {
-            width: 28px;
-            height: 28px;
-            border-radius: 0.42rem;
-        }
-
-        .module-card-icon i {
-            font-size: 0.86rem;
-        }
-
-        .module-card-title {
-            overflow: hidden;
-            font-size: 0.78rem;
-            line-height: 1.18;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-
-        .module-card-top > .status-result-badge {
-            flex: 0 0 auto;
-            padding: 0.14rem 0.36rem;
-            font-size: 0.58rem;
-        }
-
-        .module-summary {
-            display: none;
-            min-height: 0;
-        }
-
-        .module-metrics {
-            gap: 0.28rem;
-        }
-
-        .module-metric {
-            padding: 0.34rem 0.4rem;
-            border-radius: 0.48rem;
-        }
-
-        .module-metric-label {
-            font-size: 0.54rem;
-            letter-spacing: 0.02em;
-        }
-
-        .module-metric-value {
-            margin-top: 0.08rem;
-            font-size: 0.66rem;
-            line-height: 1.22;
-        }
-
-        .status-result-badge {
-            padding: 0.14rem 0.34rem;
-            font-size: 0.62rem;
-        }
-
-        .module-actions {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 0.28rem;
-            padding-top: 0.12rem;
-        }
-
-        .module-actions .btn,
-        .module-actions form,
-        .module-actions form .btn {
-            width: 100%;
-            min-width: 0;
-        }
-
-        .module-actions .btn {
-            min-height: 1.78rem;
-            padding: 0.22rem 0.28rem;
-            font-size: 0.66rem;
-            border-radius: 0.48rem;
-        }
-
-        .module-card .module-actions .btn-light {
-            background: var(--module-accent, #2563eb) !important;
-            border-color: var(--module-accent, #2563eb) !important;
-            color: #fff !important;
-            box-shadow: 0 6px 14px var(--module-glow, rgba(37, 99, 235, 0.16));
-        }
-
-        .module-card .module-actions .btn-light:hover,
-        .module-card .module-actions .btn-light:focus {
-            filter: brightness(0.96);
-        }
-
-        .overview-grid,
-        .status-grid {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 0.48rem;
-        }
-
-        .portal-grid {
-            grid-template-columns: 1fr;
-            gap: 0.48rem;
-        }
+        .home-topbar { min-height: auto; flex-direction: column; }
+        .home-top-actions { width: 100%; justify-content: flex-start; }
+        .home-hero { grid-template-columns: 1fr; padding: 1.25rem; border-radius: 1rem; }
+        .hero-metrics { grid-template-columns: repeat(3, 1fr); }
+        .hero-metric { min-height: 5.3rem; padding: 0.72rem; }
+        .hero-metric-value { font-size: 1.18rem; }
+        .home-ops-controls { justify-content: flex-start; overflow-x: auto; flex-wrap: nowrap; }
+        .home-control-form, .home-control-item { flex: 0 0 auto; }
+        .service-grid, .activity-grid { grid-template-columns: 1fr; }
+        .service-card { min-height: 12.2rem; }
+        .quick-grid { grid-template-columns: 1fr 1fr; }
     }
 
-    @media (max-width: 380px) {
-        .module-grid {
-            gap: 0.38rem;
-        }
-
-        .module-card {
-            padding: 0.48rem;
-        }
-
-        .module-card-icon {
-            width: 25px;
-            height: 25px;
-        }
-
-        .module-card-title {
-            font-size: 0.72rem;
-        }
-
-        .module-metric {
-            padding: 0.3rem 0.34rem;
-        }
-
-        .module-metric-value,
-        .module-actions .btn {
-            font-size: 0.62rem;
-        }
+    @media (max-width: 430px) {
+        .home-chip.is-health, .home-version-hint { display: none !important; }
+        .home-hero { padding: 1rem; }
+        .hero-metrics { gap: 0.4rem; }
+        .hero-metric { padding: 0.55rem; }
+        .hero-metric-label, .hero-metric-note { font-size: 0.52rem; }
+        .hero-metric-value { font-size: 1rem; }
+        .home-panel { padding: 1rem; }
     }
 </style>
 {% endblock %}
@@ -1455,9 +811,7 @@
 {% set risk = config.get('download_risk_control', {}) %}
 {% set drama_cfg = config.get('drama_calendar', {}) %}
 {% set drama_sources = drama_cfg.get('source', ['calendar']) %}
-{% if drama_sources is string %}
-    {% set drama_sources = drama_sources.split(',') %}
-{% endif %}
+{% if drama_sources is string %}{% set drama_sources = drama_sources.split(',') %}{% endif %}
 {% set drama_source_count = 8 if 'all' in drama_sources else drama_sources|length %}
 {% set bot_token_value = config.get('bot', {}).get('token', '') %}
 {% set bot_token_id = bot_token_value.split(':')[0] if bot_token_value else '' %}
@@ -1465,383 +819,297 @@
 {% set scheduler_summary = scheduler.get('last_summary') or {} %}
 {% set scheduler_last_result = scheduler_summary.get('result') or scheduler.get('last_message', '暂无') or '暂无' %}
 {% set scheduler_last_status = scheduler.get('last_status', '') %}
-{% set scheduler_last_result_class = 'is-error' %}
-{% if scheduler_last_status == 'success' %}
-    {% set scheduler_last_result_class = 'is-success' %}
-{% elif scheduler_last_status == 'warning' or scheduler_last_status == 'error' %}
-    {% set scheduler_last_result_class = 'is-error' %}
-{% endif %}
-{% set auth_status_badge_class = 'is-success' %}
-{% if auth_status == "未认证" or auth_status.startswith("认证失效") %}
-    {% set auth_status_badge_class = 'is-error' %}
-{% endif %}
-{% set risk_status_badge_class = 'is-success' %}
-{% if not risk.get('enabled', True) %}
-    {% set risk_status_badge_class = 'is-error' %}
-{% endif %}
-{% set tg_last_activity = (tg_last_log or {}).get('message') or '暂无' %}
-{% set file_last_blocked_reason = (download_risk_stats or {}).get('last_blocked_reason') or '暂无' %}
+{% set scheduler_last_result_class = 'is-danger' if scheduler_last_status in ['warning', 'error'] else '' %}
+{% set auth_attention = auth_status == '未认证' or auth_status.startswith('认证失效') %}
+{% set risk_enabled = risk.get('enabled', True) %}
+{% set tg_last_activity = (tg_last_log or {}).get('message') or '暂无新的 Telegram 活动' %}
+{% set file_last_blocked_reason = (download_risk_stats or {}).get('last_blocked_reason') or '暂无风控拦截' %}
 {% set file_blocked_total = (download_risk_stats or {}).get('blocked_total', 0) %}
 {% set bot_last_error = (bot_log_insights or {}).get('last_error', {}).get('message') or '暂无' %}
-{% set bot_error_badge_class = 'is-success' %}
-{% set bot_error_badge_text = '暂无错误' %}
-{% if bot_last_error != '暂无' %}
-    {% set bot_error_badge_class = 'is-error' %}
-    {% set bot_error_badge_text = '最近有错误' %}
-{% endif %}
-{% set bot_last_activity = (bot_last_log or {}).get('message') or '暂无' %}
-{% set tg_last_activity_compact = tg_last_activity|replace('\n', ' ')|truncate(42, True) %}
-{% set file_last_blocked_reason_compact = file_last_blocked_reason|replace('\n', ' ')|truncate(42, True) %}
-{% set bot_last_error_compact = bot_last_error|replace('\n', ' ')|truncate(42, True) %}
-{% set bot_last_activity_compact = bot_last_activity|replace('\n', ' ')|truncate(42, True) %}
-{% set window_label = '全部' if (log_window_minutes or 0) == 0 else ('近' ~ log_window_minutes ~ '分钟') %}
+{% set bot_last_activity = (bot_last_log or {}).get('message') or '暂无新的 Bot 活动' %}
+{% set download_queue_size = (download_queue_stats or {}).get('queue_size', 0) or 0 %}
+{% set download_queue_max = (download_queue_stats or {}).get('maxsize', 0) or 0 %}
+{% set bot_queue = bot_queue_size or 0 %}
+{% set queue_total = download_queue_size + bot_queue %}
+{% set task_count = config.get('file_monitoring_tasks', []) | length %}
+{% set tg_last_activity_compact = tg_last_activity|replace('\n', ' ')|truncate(48, True) %}
+{% set file_last_blocked_reason_compact = file_last_blocked_reason|replace('\n', ' ')|truncate(48, True) %}
+{% set bot_last_error_compact = bot_last_error|replace('\n', ' ')|truncate(48, True) %}
+{% set bot_last_activity_compact = bot_last_activity|replace('\n', ' ')|truncate(48, True) %}
 {% set scheduler_next_run = scheduler.get('next_run_at', '未启用') or '未启用' %}
-{% set scheduler_next_run_compact = scheduler_next_run|replace('\n', ' ')|truncate(32, True) %}
-{% set scheduler_last_result_compact = scheduler_last_result|replace('\n', ' ')|truncate(42, True) %}
-{% set auth_attention = auth_status == "未认证" or auth_status.startswith("认证失效") %}
-{% set file_attention = file_last_blocked_reason != '暂无' %}
+{% set scheduler_next_run_compact = scheduler_next_run|replace('\n', ' ')|truncate(36, True) %}
+{% set scheduler_last_result_compact = scheduler_last_result|replace('\n', ' ')|truncate(48, True) %}
+{% set file_attention = file_last_blocked_reason != '暂无风控拦截' %}
 {% set bot_missing_token = not bot_token_id %}
-{% set scheduler_attention = scheduler_last_status in ['warning', 'error'] %}
 {% set bot_attention = bot_last_error != '暂无' or bot_missing_token %}
+{% set scheduler_attention = scheduler_last_status in ['warning', 'error'] %}
 {% set attention = namespace(total=0) %}
 {% if auth_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
 {% if file_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
 {% if bot_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
 {% if scheduler_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
+{% set healthy = namespace(total=0) %}
+{% if not auth_attention and monitor_status == '运行中' %}{% set healthy.total = healthy.total + 1 %}{% endif %}
+{% if not file_attention and file_monitor_status == '运行中' %}{% set healthy.total = healthy.total + 1 %}{% endif %}
+{% if not bot_attention and bot_monitor_status == '运行中' %}{% set healthy.total = healthy.total + 1 %}{% endif %}
+{% if scheduler.get('enabled') and not scheduler_attention %}{% set healthy.total = healthy.total + 1 %}{% endif %}
+{% set window_label = '全部日志' if (log_window_minutes or 0) == 0 else ('近 ' ~ log_window_minutes ~ ' 分钟') %}
 
 <div class="home-dashboard">
-    <div class="card shadow-sm home-hero">
-        <div class="card-body p-3 p-lg-4">
-            <div class="home-hero-grid">
-                <div class="home-hero-head">
-                    <div class="home-hero-copy">
-                        <h2 class="home-hero-title"><i class="bi bi-grid-1x2 me-2"></i>控制台</h2>
-                    </div>
+    <header class="home-topbar">
+        <div class="home-heading">
+            <h1>控制台</h1>
+            <p>欢迎回来，核心服务状态和最近活动都在这里。</p>
+        </div>
+        <div class="home-top-actions">
+            <button type="button" class="home-chip" data-bs-toggle="modal" data-bs-target="#releaseNotesModal" title="查看版本更新日志">
+                <span>VERSION</span><strong>v{{ version }}</strong>
+            </button>
+            <span class="home-chip {% if attention.total %}is-attention{% else %}is-health{% endif %}">
+                <i class="home-live-dot"></i>{% if attention.total %}{{ attention.total }} 项需要留意{% else %}系统健康{% endif %}
+            </span>
+            <button type="button" class="home-icon-button" id="versionCheckButton" title="检查更新" aria-label="检查更新">
+                <i class="bi bi-arrow-clockwise"></i>
+            </button>
+            <button type="button" class="home-icon-button home-theme-toggle" data-theme-toggle aria-label="切换到深色主题">
+                <i class="bi bi-moon-stars" data-theme-icon></i>
+            </button>
+            <span class="home-version-hint d-none" id="versionCheckHint" aria-live="polite"></span>
+        </div>
+    </header>
 
-                    <div class="home-hero-toolbar">
-                        <form action="{{ url_for('update_log_insights_window') }}" method="post" class="home-toolbar-item">
-                            <label for="logWindowSelect">窗口</label>
-                            <select id="logWindowSelect" name="log_insights_window_minutes" class="form-select form-select-sm"
-                                    onchange="this.form.submit()">
-                                {% set current_window = log_window_minutes or 0 %}
-                                <option value="0" {% if current_window == 0 %}selected{% endif %}>全部</option>
-                                <option value="5" {% if current_window == 5 %}selected{% endif %}>5分钟</option>
-                                <option value="10" {% if current_window == 10 %}selected{% endif %}>10分钟</option>
-                                <option value="30" {% if current_window == 30 %}selected{% endif %}>30分钟</option>
-                                <option value="60" {% if current_window == 60 %}selected{% endif %}>60分钟</option>
-                            </select>
-                        </form>
+    <section class="home-hero">
+        <div class="home-hero-copy">
+            <div class="home-eyebrow">SYSTEM OVERVIEW</div>
+            <h2>{% if attention.total %}系统有 {{ attention.total }} 项需要留意{% else %}系统运行良好{% endif %}</h2>
+            <p class="home-hero-description">
+                {% if attention.total %}核心服务仍在工作，建议查看下方标记的异常状态。{% else %}核心服务保持稳定，当前统计窗口内未检测到需要处理的异常。{% endif %}
+            </p>
+            <a href="{{ url_for('logs') }}" class="hero-primary-action">
+                查看运行日志 <i class="bi bi-arrow-right"></i>
+            </a>
+        </div>
 
-                        <form action="{{ url_for('toggle_debug') }}" method="post" class="home-toolbar-item">
-                            <label for="debug_mode_switch">调试</label>
-                            <div class="d-flex align-items-center gap-2">
-                                <div class="form-check form-switch mb-0">
-                                    <input class="form-check-input" type="checkbox" name="debug_mode" id="debug_mode_switch"
-                                           {% if config.get('debug_mode') %}checked{% endif %}
-                                           onchange="this.form.submit()">
-                                </div>
-                                <span class="badge {% if config.get('debug_mode') %}bg-success{% else %}bg-secondary{% endif %}">
-                                    {% if config.get('debug_mode') %}开启{% else %}关闭{% endif %}
-                                </span>
-                            </div>
-                        </form>
-
-                        <div class="home-toolbar-item is-status">
-                            <span class="text-muted">{{ window_label }}</span>
-                            <span class="badge">待处理 {{ attention.total }}</span>
-                        </div>
-
-                        <div class="home-toolbar-item">
-                            <button type="button" class="theme-toggle-btn home-theme-toggle" data-theme-toggle aria-label="切换到深色主题">
-                                <i class="bi bi-moon-stars" data-theme-icon></i>
-                            </button>
-                        </div>
-
-                        <div class="home-toolbar-item is-version">
-                            <button type="button" class="home-version-check" id="versionCheckButton" title="强制检查更新" aria-label="强制检查更新">
-                                <i class="bi bi-arrow-clockwise"></i><span>检查更新</span>
-                            </button>
-                            <span class="home-version-hint d-none" id="versionCheckHint" aria-live="polite"></span>
-                        </div>
-
-                        <div class="home-toolbar-item">
-                            <button type="button" class="home-release-notes-button" data-bs-toggle="modal" data-bs-target="#releaseNotesModal">
-                                <i class="bi bi-journal-text"></i><span>更新日志</span>
-                            </button>
-                        </div>
-
-                        <div class="home-toolbar-item">
-                            <a href="{{ url_for('logout') }}" class="home-clear-auth" onclick="return confirm('确认清除 Telegram 认证吗？');">
-                                <i class="bi bi-box-arrow-right"></i><span>清除认证</span>
-                            </a>
-                        </div>
-                    </div>
-                </div>
-
+        <div class="hero-metrics">
+            <div class="hero-metric">
+                <div class="hero-metric-label">健康服务</div>
+                <div class="hero-metric-value">{{ healthy.total }}<small>/4</small></div>
+                <div class="hero-metric-note {% if healthy.total < 4 %}is-warning{% endif %}">{% if healthy.total == 4 %}● 全部在线{% else %}● 当前状态{% endif %}</div>
+            </div>
+            <div class="hero-metric">
+                <div class="hero-metric-label">待处理队列</div>
+                <div class="hero-metric-value">{{ queue_total }}</div>
+                <div class="hero-metric-note {% if queue_total %}is-warning{% endif %}">{% if queue_total %}等待任务处理{% else %}队列已清空{% endif %}</div>
+            </div>
+            <div class="hero-metric">
+                <div class="hero-metric-label">监控任务</div>
+                <div class="hero-metric-value">{{ task_count }}</div>
+                <div class="hero-metric-note">{{ window_label }}</div>
             </div>
         </div>
-    </div>
 
-    <div class="module-grid">
-        <div class="module-card telegram">
-            <div class="module-card-top">
-                <div class="module-card-head">
-                    <div class="module-card-icon"><i class="bi bi-send"></i></div>
-                    <div>
-                        <div class="module-card-title">Telegram</div>
-                    </div>
+        <div class="hero-trend" aria-hidden="true">
+            <div class="hero-trend-head"><span>服务负载趋势</span><span>实时</span></div>
+            <svg viewBox="0 0 330 90" preserveAspectRatio="none">
+                <defs>
+                    <linearGradient id="heroArea" x1="0" y1="0" x2="0" y2="1">
+                        <stop stop-color="#ad99ff" stop-opacity=".42"/>
+                        <stop offset="1" stop-color="#ad99ff" stop-opacity="0"/>
+                    </linearGradient>
+                </defs>
+                <path d="M0 72 C27 67 39 55 60 58 C83 62 91 40 116 46 C141 52 153 29 178 35 C202 42 212 22 235 28 C257 34 273 15 294 20 C310 23 319 12 330 10 L330 90 L0 90Z" fill="url(#heroArea)"/>
+                <path d="M0 72 C27 67 39 55 60 58 C83 62 91 40 116 46 C141 52 153 29 178 35 C202 42 212 22 235 28 C257 34 273 15 294 20 C310 23 319 12 330 10" fill="none" stroke="#b7a7ff" stroke-width="2.4"/>
+            </svg>
+        </div>
+
+        <div class="home-ops-controls">
+            <form action="{{ url_for('update_log_insights_window') }}" method="post" class="home-control-form">
+                <label for="logWindowSelect">统计窗口</label>
+                {% set current_window = log_window_minutes or 0 %}
+                <select id="logWindowSelect" name="log_insights_window_minutes" class="form-select form-select-sm" onchange="this.form.submit()">
+                    <option value="0" {% if current_window == 0 %}selected{% endif %}>全部</option>
+                    <option value="5" {% if current_window == 5 %}selected{% endif %}>5 分钟</option>
+                    <option value="10" {% if current_window == 10 %}selected{% endif %}>10 分钟</option>
+                    <option value="30" {% if current_window == 30 %}selected{% endif %}>30 分钟</option>
+                    <option value="60" {% if current_window == 60 %}selected{% endif %}>60 分钟</option>
+                </select>
+            </form>
+            <form action="{{ url_for('toggle_debug') }}" method="post" class="home-control-form">
+                <label for="debug_mode_switch">DEBUG</label>
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" name="debug_mode" id="debug_mode_switch" {% if config.get('debug_mode') %}checked{% endif %} onchange="this.form.submit()">
                 </div>
-                <span class="status-result-badge {% if auth_attention or monitor_status != '运行中' %}is-error{% else %}is-success{% endif %}">
-                    {% if auth_attention %}待认证{% elif monitor_status == '运行中' %}运行中{% else %}待启动{% endif %}
+                <span>{{ '已开启' if config.get('debug_mode') else '已关闭' }}</span>
+            </form>
+            <span class="home-control-item"><i class="bi bi-clock"></i>{{ window_label }}</span>
+            <button type="button" class="home-control-item home-control-link" data-bs-toggle="modal" data-bs-target="#releaseNotesModal">
+                <i class="bi bi-journal-text"></i>更新日志
+            </button>
+            <a href="{{ url_for('logout') }}" class="home-control-item home-control-link" onclick="return confirm('确认清除 Telegram 认证吗？');">
+                <i class="bi bi-box-arrow-right"></i>清除认证
+            </a>
+        </div>
+    </section>
+
+    <section class="service-grid" aria-label="核心服务">
+        <article class="service-card telegram">
+            <div class="service-head">
+                <div class="service-title-wrap"><span class="service-icon"><i class="bi bi-send"></i></span><span class="service-title">Telegram</span></div>
+                <span class="service-state {% if auth_attention %}is-danger{% elif monitor_status != '运行中' %}is-warning{% endif %}">
+                    <i class="bi bi-circle-fill"></i>{% if auth_attention %}待认证{% elif monitor_status == '运行中' %}运行中{% else %}待启动{% endif %}
                 </span>
             </div>
-            <div class="module-summary">
-                {% if auth_attention %}
-                    需要重新完成 Telegram 认证
-                {% elif monitor_status == "运行中" %}
-                    监控运行中，最近活动已接入首页统计
-                {% else %}
-                    认证正常，但监控当前未启动
-                {% endif %}
+            <div class="service-primary is-text">{{ auth_status }}</div>
+            <div class="service-caption">{{ tg_last_activity_compact }}</div>
+            <div class="service-chart" aria-hidden="true">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><path d="M0 38 C28 37 39 20 62 25 S104 39 129 24 S166 8 192 20 S230 33 251 14 S270 18 280 10 L280 44 L0 44Z" fill="var(--service-soft)"/><path d="M0 38 C28 37 39 20 62 25 S104 39 129 24 S166 8 192 20 S230 33 251 14 S270 18 280 10" fill="none" stroke="var(--service-accent)" stroke-width="1.8"/></svg>
             </div>
-            <div class="module-metrics">
-                <div class="module-metric">
-                    <div class="module-metric-label">认证状态</div>
-                    <div class="module-metric-value status-result-badge {{ auth_status_badge_class }}">{{ auth_status }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">下载队列</div>
-                    <div class="module-metric-value">{{ (download_queue_stats or {}).get('queue_size', 0) }}/{{ (download_queue_stats or {}).get('maxsize', '-') }}</div>
-                </div>
-                <div class="module-metric" style="grid-column: 1 / -1;">
-                    <div class="module-metric-label">最近活动</div>
-                    <div class="module-metric-value">{{ tg_last_activity_compact }}</div>
-                </div>
-            </div>
-            <div class="module-actions">
-                <a href="{{ url_for('manage_config') }}" class="btn btn-light btn-sm">配置</a>
-                <a href="{{ url_for('monitor_log') }}" class="btn btn-outline-light btn-sm">日志</a>
-                {% if auth_status == "未认证" or auth_status.startswith("认证失效") %}
-                <a href="{{ url_for('login') }}" class="btn btn-primary btn-sm">认证</a>
-                {% else %}
-                <form action="{{ url_for('monitor_action') }}" method="post" class="m-0">
-                    {% if monitor_status == "运行中" %}
-                    <button type="submit" name="action" value="stop" class="btn btn-outline-warning btn-sm">停止</button>
+            <div class="service-meta">
+                <span>下载队列 {{ download_queue_size }}{% if download_queue_max %}/{{ download_queue_max }}{% endif %}</span>
+                <div class="service-actions">
+                    <a class="service-action" href="{{ url_for('manage_config') }}">配置</a>
+                    <a class="service-action" href="{{ url_for('monitor_log') }}">日志</a>
+                    {% if auth_attention %}
+                    <a class="service-action" href="{{ url_for('login') }}">认证</a>
                     {% else %}
-                    <button type="submit" name="action" value="start" class="btn btn-success btn-sm">启动</button>
+                    <form action="{{ url_for('monitor_action') }}" method="post"><button type="submit" name="action" value="{{ 'stop' if monitor_status == '运行中' else 'start' }}">{{ '停止' if monitor_status == '运行中' else '启动' }}</button></form>
                     {% endif %}
-                </form>
-                {% endif %}
-            </div>
-        </div>
-
-        <div class="module-card file">
-            <div class="module-card-top">
-                <div class="module-card-head">
-                    <div class="module-card-icon"><i class="bi bi-folder-check"></i></div>
-                    <div>
-                        <div class="module-card-title">文件同步</div>
-                    </div>
                 </div>
-                <span class="status-result-badge {% if file_attention or file_monitor_status != '运行中' %}is-error{% else %}is-success{% endif %}">
-                    {% if file_attention %}有拦截{% elif file_monitor_status == '运行中' %}运行中{% else %}未启动{% endif %}
+            </div>
+        </article>
+
+        <article class="service-card file">
+            <div class="service-head">
+                <div class="service-title-wrap"><span class="service-icon"><i class="bi bi-arrow-left-right"></i></span><span class="service-title">文件同步</span></div>
+                <span class="service-state {% if file_attention %}is-danger{% elif file_monitor_status != '运行中' %}is-warning{% endif %}">
+                    <i class="bi bi-circle-fill"></i>{% if file_attention %}有拦截{% elif file_monitor_status == '运行中' %}运行中{% else %}未启动{% endif %}
                 </span>
             </div>
-            <div class="module-summary">
-                {% if file_attention %}
-                    {{ file_last_blocked_reason_compact }}
-                {% elif file_monitor_status == '运行中' %}
-                    同步运行中，最近没有新的风控拦截
-                {% else %}
-                    文件同步当前未启动
-                {% endif %}
+            <div class="service-primary">{{ task_count }}</div>
+            <div class="service-caption">监控任务 · 累计拦截 {{ file_blocked_total }} 次<br>{{ file_last_blocked_reason_compact }}</div>
+            <div class="service-chart" aria-hidden="true">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><path d="M0 34 C29 29 43 35 67 23 S108 11 132 18 S169 34 194 25 S231 10 252 15 S270 11 280 9 L280 44 L0 44Z" fill="var(--service-soft)"/><path d="M0 34 C29 29 43 35 67 23 S108 11 132 18 S169 34 194 25 S231 10 252 15 S270 11 280 9" fill="none" stroke="var(--service-accent)" stroke-width="1.8"/></svg>
             </div>
-            <div class="module-metrics">
-                <div class="module-metric">
-                    <div class="module-metric-label">监控任务</div>
-                    <div class="module-metric-value">{{ config.get('file_monitoring_tasks', []) | length }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">累计拦截</div>
-                    <div class="module-metric-value">{{ file_blocked_total }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">下载风控</div>
-                    <div class="module-metric-value status-result-badge {{ risk_status_badge_class }}">{{ '开启' if risk.get('enabled', True) else '关闭' }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">115 凭证</div>
-                    <div class="module-metric-value">{{ '已设置' if config.get('115_cookie') or config.get('web_115_cookie') else '未设置' }}</div>
+            <div class="service-meta">
+                <span>下载风控 {{ '开启' if risk_enabled else '关闭' }}</span>
+                <div class="service-actions">
+                    <a class="service-action" href="{{ url_for('manage_file_config') }}">配置</a>
+                    <a class="service-action" href="{{ url_for('file_monitor_log') }}">日志</a>
+                    <form action="{{ url_for('file_monitor_action') }}" method="post"><button type="submit" name="action" value="{{ 'stop' if file_monitor_status == '运行中' else 'start' }}">{{ '停止' if file_monitor_status == '运行中' else '启动' }}</button></form>
                 </div>
             </div>
-            <div class="module-actions">
-                <a href="{{ url_for('manage_file_config') }}" class="btn btn-light btn-sm">配置</a>
-                <a href="{{ url_for('file_monitor_log') }}" class="btn btn-outline-light btn-sm">日志</a>
-                <form action="{{ url_for('file_monitor_action') }}" method="post" class="m-0">
-                    {% if file_monitor_status == "运行中" %}
-                    <button type="submit" name="action" value="stop" class="btn btn-outline-warning btn-sm">停止</button>
-                    {% else %}
-                    <button type="submit" name="action" value="start" class="btn btn-success btn-sm">启动</button>
-                    {% endif %}
-                </form>
-            </div>
-        </div>
+        </article>
 
-        <div class="module-card bot">
-            <div class="module-card-top">
-                <div class="module-card-head">
-                    <div class="module-card-icon"><i class="bi bi-robot"></i></div>
-                    <div>
-                        <div class="module-card-title">Bot 监控</div>
-                    </div>
-                </div>
-                <span class="status-result-badge {% if bot_last_error != '暂无' or bot_missing_token or bot_monitor_status != '运行中' %}is-error{% else %}is-success{% endif %}">
-                    {% if bot_last_error != '暂无' %}有错误{% elif bot_missing_token %}缺 Token{% elif bot_monitor_status == '运行中' %}运行中{% else %}待启动{% endif %}
+        <article class="service-card bot">
+            <div class="service-head">
+                <div class="service-title-wrap"><span class="service-icon"><i class="bi bi-robot"></i></span><span class="service-title">Bot 监控</span></div>
+                <span class="service-state {% if bot_attention %}is-danger{% elif bot_monitor_status != '运行中' %}is-warning{% endif %}">
+                    <i class="bi bi-circle-fill"></i>{% if bot_last_error != '暂无' %}有错误{% elif bot_missing_token %}缺 Token{% elif bot_monitor_status == '运行中' %}运行中{% else %}待启动{% endif %}
                 </span>
             </div>
-            <div class="module-summary">
-                {% if bot_last_error != '暂无' %}
-                    {{ bot_last_error_compact }}
-                {% elif bot_missing_token %}
-                    Bot Token 尚未设置
-                {% elif bot_monitor_status == '运行中' %}
-                    Bot 监控运行中，最近没有新的错误
-                {% else %}
-                    Bot 监控当前未启动
-                {% endif %}
+            <div class="service-primary">{{ bot_queue }}</div>
+            <div class="service-caption">消息队列 · Token {{ bot_token_id or '未设置' }}<br>{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}</div>
+            <div class="service-chart" aria-hidden="true">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><path d="M0 13 L36 14 L56 11 L88 14 L116 13 L137 37 L152 12 L190 13 L219 10 L251 13 L280 9 L280 44 L0 44Z" fill="var(--service-soft)"/><path d="M0 13 L36 14 L56 11 L88 14 L116 13 L137 37 L152 12 L190 13 L219 10 L251 13 L280 9" fill="none" stroke="var(--service-accent)" stroke-width="1.8"/></svg>
             </div>
-            <div class="module-metrics">
-                <div class="module-metric">
-                    <div class="module-metric-label">Token</div>
-                    <div class="module-metric-value">{{ bot_token_id or '未设置' }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">消息队列</div>
-                    <div class="module-metric-value">{{ bot_queue_size or 0 }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">错误状态</div>
-                    <div class="module-metric-value status-result-badge {{ bot_error_badge_class }}">{{ bot_error_badge_text }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">最近活动</div>
-                    <div class="module-metric-value">{{ bot_last_activity_compact }}</div>
+            <div class="service-meta">
+                <span>{{ '最近有错误' if bot_last_error != '暂无' else '状态正常' }}</span>
+                <div class="service-actions">
+                    <a class="service-action" href="{{ url_for('extension_config') }}#section-bot">配置</a>
+                    {% if bot_token_id %}<form action="{{ url_for('bot_monitor_action') }}" method="post"><button type="submit" name="action" value="{{ 'stop' if bot_monitor_status == '运行中' else 'start' }}">{{ '停止' if bot_monitor_status == '运行中' else '启动' }}</button></form>{% else %}<a class="service-action" href="{{ url_for('extension_config') }}#section-bot">Token</a>{% endif %}
                 </div>
             </div>
-            <div class="module-actions">
-                <a href="{{ url_for('extension_config') }}#section-bot" class="btn btn-light btn-sm">配置</a>
-                {% if bot_token_id %}
-                <form action="{{ url_for('bot_monitor_action') }}" method="post" class="m-0">
-                    {% if bot_monitor_status == "运行中" %}
-                    <button type="submit" name="action" value="stop" class="btn btn-outline-warning btn-sm">停止</button>
-                    {% else %}
-                    <button type="submit" name="action" value="start" class="btn btn-success btn-sm">启动</button>
-                    {% endif %}
-                </form>
-                {% else %}
-                <a href="{{ url_for('extension_config') }}#section-bot" class="btn btn-outline-light btn-sm">Token</a>
-                {% endif %}
-            </div>
-        </div>
+        </article>
 
-        <div class="module-card drama">
-            <div class="module-card-top">
-                <div class="module-card-head">
-                    <div class="module-card-icon"><i class="bi bi-calendar3"></i></div>
-                    <div>
-                        <div class="module-card-title">追剧调度</div>
-                    </div>
-                </div>
-                <span class="status-result-badge {% if scheduler_last_status == 'warning' or scheduler_last_status == 'error' or not scheduler.get('enabled') %}is-error{% else %}is-success{% endif %}">
-                    {% if scheduler_last_status == 'error' %}异常{% elif scheduler_last_status == 'warning' %}留意{% elif scheduler.get('enabled') %}正常{% else %}未启用{% endif %}
+        <article class="service-card drama">
+            <div class="service-head">
+                <div class="service-title-wrap"><span class="service-icon"><i class="bi bi-play-fill"></i></span><span class="service-title">追剧调度</span></div>
+                <span class="service-state {% if scheduler_attention %}is-danger{% elif not scheduler.get('enabled') %}is-warning{% endif %}">
+                    <i class="bi bi-circle-fill"></i>{% if scheduler_last_status == 'error' %}异常{% elif scheduler_last_status == 'warning' %}留意{% elif scheduler.get('enabled') %}运行中{% else %}未启用{% endif %}
                 </span>
             </div>
-            <div class="module-summary">
-                {% if scheduler_attention %}
-                    {{ scheduler_last_result_compact }}
-                {% elif scheduler.get('enabled') %}
-                    下次执行：{{ scheduler_next_run_compact }}
-                {% else %}
-                    自动调度当前未启用
-                {% endif %}
+            <div class="service-primary">{% if 'all' in drama_sources %}全部{% else %}{{ drama_source_count }}{% endif %}</div>
+            <div class="service-caption">数据来源 · 下次执行 {{ scheduler_next_run_compact }}<br>{{ scheduler_last_result_compact }}</div>
+            <div class="service-chart" aria-hidden="true">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><rect x="0" y="26" width="24" height="18" rx="4" fill="var(--service-soft)"/><rect x="32" y="15" width="24" height="29" rx="4" fill="#efc47f"/><rect x="64" y="22" width="24" height="22" rx="4" fill="var(--service-soft)"/><rect x="96" y="7" width="24" height="37" rx="4" fill="var(--service-accent)"/><rect x="128" y="17" width="24" height="27" rx="4" fill="#e8ae54"/><rect x="160" y="11" width="24" height="33" rx="4" fill="#de972e"/><rect x="192" y="24" width="24" height="20" rx="4" fill="var(--service-soft)"/><rect x="224" y="5" width="24" height="39" rx="4" fill="var(--service-accent)"/></svg>
             </div>
-            <div class="module-metrics">
-                <div class="module-metric">
-                    <div class="module-metric-label">数据来源</div>
-                    <div class="module-metric-value">{% if 'all' in drama_sources %}全部来源{% else %}{{ drama_source_count }} 项{% endif %}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">自动调度</div>
-                    <div class="module-metric-value">{{ '已开启' if scheduler.get('enabled') else '未开启' }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">下次执行</div>
-                    <div class="module-metric-value">{{ scheduler_next_run_compact }}</div>
-                </div>
-                <div class="module-metric">
-                    <div class="module-metric-label">上次结果</div>
-                    <div class="module-metric-value status-result-badge {{ scheduler_last_result_class }}">{{ scheduler_last_result_compact }}</div>
-                </div>
+            <div class="service-meta">
+                <span>{{ '自动调度已开启' if scheduler.get('enabled') else '自动调度未开启' }}</span>
+                <div class="service-actions"><a class="service-action" href="{{ url_for('drama_calendar_settings') }}">配置</a><a class="service-action" href="{{ url_for('drama_calendar_log') }}">日志</a></div>
             </div>
-            <div class="module-actions">
-                <a href="{{ url_for('drama_calendar_settings') }}" class="btn btn-light btn-sm">配置</a>
-                <a href="{{ url_for('drama_calendar_log') }}" class="btn btn-outline-light btn-sm">日志</a>
+        </article>
+    </section>
+
+    <section class="dashboard-lower">
+        <article class="home-panel activity-panel">
+            <div class="panel-head"><h3>最近活动</h3><a class="panel-link" href="{{ url_for('logs') }}">查看全部 <i class="bi bi-arrow-right"></i></a></div>
+            <div class="activity-grid">
+                <a class="activity-item text-decoration-none" href="{{ url_for('monitor_log') }}"><span class="activity-dot {% if auth_attention %}is-danger{% else %}is-success{% endif %}"></span><span><span class="activity-title">Telegram {{ '需要重新认证' if auth_attention else '监控状态已更新' }}</span><span class="activity-detail">{{ tg_last_activity_compact }}</span></span></a>
+                <a class="activity-item text-decoration-none" href="{{ url_for('file_monitor_log') }}"><span class="activity-dot {% if file_attention %}is-warning{% else %}is-success{% endif %}"></span><span><span class="activity-title">文件同步 {{ '检测到风控拦截' if file_attention else ('运行中' if file_monitor_status == '运行中' else '当前未启动') }}</span><span class="activity-detail">{{ file_last_blocked_reason_compact }}</span></span></a>
+                <a class="activity-item text-decoration-none" href="{{ url_for('extension_config') }}#section-bot"><span class="activity-dot {% if bot_attention %}is-danger{% else %}is-success{% endif %}"></span><span><span class="activity-title">Bot {{ '需要处理异常' if bot_attention else '心跳状态正常' }}</span><span class="activity-detail">{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}</span></span></a>
+                <a class="activity-item text-decoration-none" href="{{ url_for('drama_calendar_log') }}"><span class="activity-dot {% if scheduler_attention %}is-warning{% else %}is-success{% endif %}"></span><span><span class="activity-title">追剧调度 {{ '需要留意' if scheduler_attention else ('已启用' if scheduler.get('enabled') else '未启用') }}</span><span class="activity-detail">{{ scheduler_last_result_compact }}</span></span></a>
+                <a class="activity-item text-decoration-none" href="{{ url_for('watch_calendar') }}"><span class="activity-dot"></span><span><span class="activity-title">追剧日历可用</span><span class="activity-detail">查看本周媒体更新安排</span></span></a>
+                <a class="activity-item text-decoration-none" href="{{ url_for('emby_manage') }}"><span class="activity-dot"></span><span><span class="activity-title">Emby 管理入口</span><span class="activity-detail">用户、媒体库与服务状态管理</span></span></a>
             </div>
-        </div>
-    </div>
+        </article>
+
+        <article class="home-panel queue-panel">
+            <div class="panel-head"><h3>队列健康</h3><span class="panel-link">实时状态</span></div>
+            <div class="queue-summary">
+                <div><span class="queue-value">{{ queue_total }}</span> <span class="queue-label">待处理</span></div>
+                <span class="queue-status {% if queue_total %}is-warning{% endif %}">{% if queue_total %}<i class="bi bi-hourglass-split"></i> 处理中{% else %}<i class="bi bi-check2-circle"></i> 队列通畅{% endif %}</span>
+            </div>
+            <div class="queue-bars" aria-hidden="true">
+                <span class="queue-bar" style="height: 45%"></span><span class="queue-bar" style="height: 65%"></span><span class="queue-bar" style="height: 55%"></span><span class="queue-bar" style="height: 81%"></span><span class="queue-bar" style="height: 69%"></span><span class="queue-bar" style="height: 91%"></span><span class="queue-bar" style="height: 76%"></span><span class="queue-bar" style="height: 98%"></span>
+            </div>
+            <div class="queue-breakdown">
+                <span>下载队列<strong>{{ download_queue_size }}</strong></span>
+                <span>Bot 队列<strong>{{ bot_queue }}</strong></span>
+                <span>风控拦截<strong>{{ file_blocked_total }}</strong></span>
+            </div>
+        </article>
+
+        <article class="home-panel quick-panel">
+            <div class="panel-head"><h3>快捷入口</h3><span class="panel-link">常用工具</span></div>
+            <div class="quick-grid">
+                <a class="quick-link" href="{{ url_for('emby_manage') }}"><span class="quick-icon"><i class="bi bi-collection-play"></i></span><span class="quick-label">Emby 管理</span></a>
+                <a class="quick-link" href="{{ url_for('watch_calendar') }}"><span class="quick-icon"><i class="bi bi-calendar-week"></i></span><span class="quick-label">追剧日历</span></a>
+                <a class="quick-link" href="{{ url_for('self_service_request') }}"><span class="quick-icon"><i class="bi bi-film"></i></span><span class="quick-label">自助观影</span></a>
+                <a class="quick-link" href="{{ url_for('downloader_page') }}"><span class="quick-icon"><i class="bi bi-download"></i></span><span class="quick-label">下载工具</span></a>
+            </div>
+        </article>
+    </section>
 
     <div class="modal fade release-notes-modal" id="releaseNotesModal" tabindex="-1" aria-labelledby="releaseNotesModalLabel" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
             <div class="modal-content">
                 <div class="modal-header">
                     <div>
-                        <h2 class="release-notes-title" id="releaseNotesModalLabel">
-                            <i class="bi bi-journal-richtext me-2"></i>版本更新日志
-                        </h2>
-                        <div class="release-notes-meta">
-                            <span>当前版本 v{{ version }}</span>
-                            <span>共 {{ release_history|length }} 个版本</span>
-                        </div>
+                        <h2 class="release-notes-title" id="releaseNotesModalLabel"><i class="bi bi-journal-richtext me-2"></i>版本更新日志</h2>
+                        <div class="release-notes-meta"><span>当前版本 v{{ version }}</span><span>共 {{ release_history|length }} 个版本</span></div>
                     </div>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
                 </div>
                 <div class="modal-body px-4 py-2">
                     {% for release in release_history %}
                     <section class="release-notes-section{% if loop.index > 5 %} d-none release-notes-extra{% endif %}">
-                        <div class="release-notes-section-head">
-                            <span class="release-notes-version">v{{ release.version }}</span>
-                            <span class="release-notes-section-date"><i class="bi bi-calendar3 me-1"></i>{{ release.date }}</span>
-                        </div>
-                    <ul class="release-notes-list">
-                        {% for change in release.changes %}
-                        <li class="release-notes-item">
-                            <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
-                            <span>{{ change }}</span>
-                        </li>
-                        {% endfor %}
-                    </ul>
-                        <div class="pb-2 text-end">
-                            <a href="{{ release.url }}" class="release-notes-link small text-decoration-none" target="_blank" rel="noopener">
-                                GitHub Release <i class="bi bi-box-arrow-up-right ms-1"></i>
-                            </a>
-                        </div>
+                        <div class="release-notes-section-head"><span class="release-notes-version">v{{ release.version }}</span><span class="release-notes-section-date"><i class="bi bi-calendar3 me-1"></i>{{ release.date }}</span></div>
+                        <ul class="release-notes-list">
+                            {% for change in release.changes %}<li class="release-notes-item"><i class="bi bi-check-circle-fill" aria-hidden="true"></i><span>{{ change }}</span></li>{% endfor %}
+                        </ul>
+                        <div class="pb-2 text-end"><a href="{{ release.url }}" class="release-notes-link small text-decoration-none" target="_blank" rel="noopener">GitHub Release <i class="bi bi-box-arrow-up-right ms-1"></i></a></div>
                     </section>
                     {% endfor %}
                 </div>
                 <div class="modal-footer">
                     {% if release_history|length > 5 %}
-                    <button type="button" class="btn btn-outline-primary btn-sm" id="releaseNotesToggle" data-total="{{ release_history|length }}" aria-expanded="false">
-                        <i class="bi bi-chevron-down me-1"></i><span>查看全部 {{ release_history|length }} 个版本</span>
-                    </button>
-                    {% else %}
-                    <span class="small text-muted">tg-file-monitor</span>
-                    {% endif %}
+                    <button type="button" class="btn btn-outline-primary btn-sm" id="releaseNotesToggle" data-total="{{ release_history|length }}" aria-expanded="false"><i class="bi bi-chevron-down me-1"></i><span>查看全部 {{ release_history|length }} 个版本</span></button>
+                    {% else %}<span class="small text-muted">tg-file-monitor</span>{% endif %}
                     <button type="button" class="btn btn-secondary btn-sm ms-auto" data-bs-dismiss="modal">关闭</button>
                 </div>
             </div>
         </div>
     </div>
-
 </div>
 {% endblock %}
 
@@ -1855,7 +1123,6 @@
         const label = toggle.querySelector('span');
         const icon = toggle.querySelector('i');
         const total = toggle.dataset.total || '';
-
         const setExpanded = (expanded) => {
             extras.forEach((section) => section.classList.toggle('d-none', !expanded));
             toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
@@ -1865,10 +1132,7 @@
                 icon.classList.toggle('bi-chevron-down', !expanded);
             }
         };
-
-        toggle.addEventListener('click', () => {
-            setExpanded(toggle.getAttribute('aria-expanded') !== 'true');
-        });
+        toggle.addEventListener('click', () => setExpanded(toggle.getAttribute('aria-expanded') !== 'true'));
         modal.addEventListener('hidden.bs.modal', () => setExpanded(false));
     })();
 </script>

@@ -26,16 +26,17 @@ class PanSouLsp115TestCase(unittest.TestCase):
         </div>
         <div class="tgme_widget_message_wrap">
           <div class="tgme_widget_message_text">🎥 <b>飞驰人生3</b> (2026)</div>
-          <a href="https://t.me/Lsp115">@Lsp115</a>
-          <a href="https://t.me/sougou115">@sougou115</a>
+          <a href="https://telegram.me/Lsp115">@Lsp115</a>
+          <a href="https://telegram.me/sougou115">@sougou115</a>
           <a class="tgme_widget_message_inline_button" href="https://telegra.ph/飞驰人生3-2026-04-29">
             <span>📎 查看资源</span>
           </a>
         </div>
         """
-        with patch("app.app._requests_get", return_value=self._response("https://t.me/s/Lsp115?q=x", html)):
+        with patch("app.app._requests_get", return_value=self._response("https://telegram.me/s/Lsp115?q=x", html)) as request_get:
             result = app_module._search_telegram_public_resource_button_urls("Lsp115", "飞驰人生3")
         self.assertEqual(result, ["https://telegra.ph/飞驰人生3-2026-04-29"])
+        self.assertTrue(request_get.call_args.args[0].startswith("https://telegram.me/s/"))
 
     def test_public_search_keeps_complete_pack_beyond_first_eight(self):
         blocks = []
@@ -78,6 +79,38 @@ class PanSouLsp115TestCase(unittest.TestCase):
 
         self.assertEqual(result, [detail_url])
         self.assertEqual(app_module._pansou_cached_detail_size(detail_url), "2.18 TB")
+
+    def test_public_search_falls_back_to_legacy_t_me(self):
+        detail_url = "https://telegra.ph/兼容测试-01-01"
+        html = f"""
+        <div class="tgme_widget_message_wrap">
+          <div class="tgme_widget_message_text">兼容测试</div>
+          <a class="tgme_widget_message_inline_button" href="{detail_url}">查看资源</a>
+        </div>
+        """
+        unavailable = self._response("https://telegram.me/s/Lsp115?q=x", "", ok=False)
+        legacy = self._response("https://t.me/s/Lsp115?q=x", html)
+
+        with patch("app.app._requests_get", side_effect=[unavailable, legacy]) as request_get:
+            result = app_module._search_telegram_public_resource_button_urls("Lsp115", "兼容测试")
+
+        self.assertEqual(result, [detail_url])
+        self.assertEqual(request_get.call_count, 2)
+        self.assertTrue(request_get.call_args_list[1].args[0].startswith("https://t.me/s/"))
+
+    def test_telegram_message_refs_accept_new_and_legacy_domains(self):
+        refs = app_module._pansou_telegram_refs_from_obj({
+            "new": "https://telegram.me/Lsp115/12345",
+            "legacy": "https://t.me/s/sougou115/23456",
+            "private": "https://telegram.me/c/987654321/34567",
+            "dog": "https://telegram.dog/Lsp115/45678",
+        })
+
+        keys = {(str(item.get("peer")), item.get("message_id")) for item in refs}
+        self.assertIn(("Lsp115", 12345), keys)
+        self.assertIn(("sougou115", 23456), keys)
+        self.assertIn(("-100987654321", 34567), keys)
+        self.assertIn(("Lsp115", 45678), keys)
 
     def test_pansou_sort_prefers_complete_pack_over_updating_pack(self):
         update_item = {
