@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.95-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.96-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.95`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.96`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.95
+y1nf0x/tg-file-monitor:0.7.96
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.95 (2026-07-16) - 当前版本
+### v0.7.96 (2026-07-17) - 当前版本
+- ✅ 修复 Bot 进程调用 OpenAPI/Symedia 解锁时，中转桥接日志未记录片名、分享链接和解锁积分的问题
+- ✅ 解锁缓存新增积分与解析说明持久化，同一资源复用近期链接时机器人仍会反馈解锁积分
+- ✅ 自助解锁缓存同步保存积分元数据，并避免新解析结果沿用过期积分
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.7.96`，并同步更新 `latest`
+
+### v0.7.95 (2026-07-16)
 - ✅ 修复 HDHive 解锁得到 ed2k/magnet 后仍误走 115 分享列表接口的问题，按协议改走 115 离线任务
 - ✅ 兼容当前 `p115client` 的 `clouddownload_task_add_url(s)` 接口，恢复 ed2k/magnet 实际提交能力
 - ✅ 使用问题资源真实验证 HDHive 解析和 115 离线任务添加成功

@@ -693,6 +693,8 @@ def _set_hdhive_unlock_episode_entry(
     episode_marker: str,
     title: str = "",
     resolved_url: str = "",
+    unlock_points: Optional[int] = None,
+    resolve_note: str = "",
 ) -> None:
     key = str(slug or "").strip()
     marker = str(episode_marker or "").strip()
@@ -711,6 +713,15 @@ def _set_hdhive_unlock_episode_entry(
             updated["title"] = title.strip()[:220]
         if resolved:
             updated["resolved_url"] = resolved
+        parsed_points = _coerce_hdhive_unlock_points(unlock_points)
+        if parsed_points is not None:
+            updated["unlock_points"] = parsed_points
+        elif resolved:
+            updated.pop("unlock_points", None)
+        if isinstance(resolve_note, str) and resolve_note.strip():
+            updated["resolve_note"] = resolve_note.strip()[:800]
+        elif resolved:
+            updated.pop("resolve_note", None)
         updated["updated_at"] = float(time.time())
         state[key] = updated
     _persist_hdhive_unlock_episode_state()
@@ -735,6 +746,18 @@ def _get_hdhive_recent_unlocked_url(slug: str) -> str:
     if (time.time() - updated_at) > _HDHIVE_UNLOCK_RECENT_REUSE_SECONDS:
         return ""
     return resolved
+
+
+def _get_hdhive_recent_unlocked_result(slug: str) -> Tuple[str, str]:
+    resolved = _get_hdhive_recent_unlocked_url(slug)
+    if not resolved:
+        return "", ""
+    entry = _get_hdhive_unlock_episode_entry(slug)
+    note = str(entry.get("resolve_note") or "").strip()
+    points = _coerce_hdhive_unlock_points(entry.get("unlock_points"))
+    if points is not None:
+        note = _append_hdhive_unlock_points_note(note, points)
+    return resolved, note
 
 
 def _hdhive_unlock_inflight_key(slug: str, fallback_url: str = "") -> str:
@@ -1808,6 +1831,47 @@ def _append_hdhive_relay_bridge_client_log(
         debug_log("Failed to append HDHive relay bridge client log")
 
 
+def _hdhive_relay_unlock_log_fields(response: dict, *, body: Optional[dict] = None) -> dict:
+    response = response if isinstance(response, dict) else {}
+    body = body if isinstance(body, dict) else {}
+    data = response.get("data") if isinstance(response.get("data"), dict) else {}
+    fields = {}
+
+    slug = str(
+        data.get("slug")
+        or response.get("slug")
+        or body.get("slug")
+        or ""
+    ).strip()
+    if slug:
+        fields["slug"] = _extract_hdhive_slug(slug) or slug
+
+    title = str(
+        data.get("title")
+        or response.get("title")
+        or body.get("title")
+        or body.get("request_title")
+        or ""
+    ).strip()
+    if title and not _is_generic_hdhive_title(title):
+        fields["title"] = title
+
+    share_url = _build_hdhive_full_url(data) or _hdhive_symedia_bridge_extract_115_share_url(response)
+    if share_url:
+        fields["share_url"] = share_url
+
+    unlock_points = _hdhive_open_api_extract_unlock_points(response)
+    if unlock_points is not None:
+        fields["unlock_points"] = unlock_points
+
+    storage = _hdhive_symedia_bridge_storage_from_url(share_url) if share_url else ""
+    if not storage and share_url:
+        storage = "115" if _hdhive_is_115_url(share_url) else ""
+    if storage:
+        fields["storage"] = storage
+    return fields
+
+
 def _get_hdhive_open_api_relay_config(config_obj: Optional[dict] = None) -> dict:
     cfg = _get_hdhive_runtime_config(config_obj)
     enabled = _config_bool((cfg or {}).get("hdhive_open_api_relay_enabled"), default=False)
@@ -1877,6 +1941,9 @@ def _hdhive_open_api_relay_request(
         if status_code >= 400 and "status" not in data:
             data = dict(data)
             data["status"] = status_code
+        log_fields = {"code": data.get("code") or ""}
+        if any(marker in route_path.lower() for marker in ("/unlock", "/resolve", "/check/resource")):
+            log_fields.update(_hdhive_relay_unlock_log_fields(data, body=json_body))
         _append_hdhive_relay_bridge_client_log(
             "openapi",
             method_upper,
@@ -1887,7 +1954,7 @@ def _hdhive_open_api_relay_request(
             message="客户端调用",
             relay_base_url=base,
             relay_token=token,
-            code=data.get("code") or "",
+            **log_fields,
         )
         return data
     try:
@@ -2151,6 +2218,9 @@ def _hdhive_symedia_bridge_relay_request(
         if status_code >= 400 and "status" not in data:
             data = dict(data)
             data["status"] = status_code
+        log_fields = {"code": data.get("code") or ""}
+        if any(marker in route_path.lower() for marker in ("/share/resolve", "/resolve", "/transfer")):
+            log_fields.update(_hdhive_relay_unlock_log_fields(data, body=json_body))
         _append_hdhive_relay_bridge_client_log(
             "symedia",
             method_upper,
@@ -2161,7 +2231,7 @@ def _hdhive_symedia_bridge_relay_request(
             message="客户端调用",
             relay_base_url=base,
             relay_token=token,
-            code=data.get("code") or "",
+            **log_fields,
         )
         return data
     try:
@@ -2999,7 +3069,12 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
     episode_skip_note = ""
     saved_resolved_url = ""
 
-    def _remember_resolved_url(value: str) -> str:
+    def _remember_resolved_url(
+        value: str,
+        *,
+        unlock_points: Optional[int] = None,
+        resolve_note: str = "",
+    ) -> str:
         resolved = _normalize_hdhive_direct_share_url(value) or str(value or "").strip()
         if resolved:
             _set_hdhive_unlock_episode_entry(
@@ -3007,6 +3082,8 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
                 episode_marker=episode_marker,
                 title=episode_title,
                 resolved_url=resolved,
+                unlock_points=unlock_points,
+                resolve_note=resolve_note,
             )
         return resolved
 
@@ -3037,7 +3114,18 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
     if skip_unlock_by_episode:
         open_api_note = episode_skip_note or "标题集数未更新，跳过重复解锁"
         if saved_resolved_url:
-            return _remember_resolved_url(saved_resolved_url), f"{open_api_note}；复用已保存链接"
+            saved_note = str(saved_entry.get("resolve_note") or "").strip()
+            saved_points = _coerce_hdhive_unlock_points(saved_entry.get("unlock_points"))
+            if saved_points is not None:
+                saved_note = _append_hdhive_unlock_points_note(saved_note, saved_points)
+            note = f"{open_api_note}；复用已保存链接"
+            if saved_note:
+                note = f"{note}；{saved_note}"
+            return _remember_resolved_url(
+                saved_resolved_url,
+                unlock_points=saved_points,
+                resolve_note=saved_note,
+            ), note
 
     def _try_open_api_unlock_fallback(reason: str) -> Tuple[Optional[str], str]:
         reason = str(reason or "").strip()
@@ -3078,7 +3166,12 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
                     else:
                         note = f"{label}：{msg}"
                     note = _append_hdhive_unlock_points_note(note, unlock_points)
-                    return _remember_resolved_url(real), _with_reason(note, success=True)
+                    final_note = _with_reason(note, success=True)
+                    return _remember_resolved_url(
+                        real,
+                        unlock_points=unlock_points,
+                        resolve_note=final_note,
+                    ), final_note
                 return None, _with_reason(f"{label}：{msg}，但未返回链接")
 
             code = str((resp or {}).get("code") or "")
@@ -3151,7 +3244,7 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
         note = _hdhive_direct_share_success_note(real)
         if open_api_note:
             note = f"{open_api_note}；{note}"
-        return _remember_resolved_url(real), note
+        return _remember_resolved_url(real, resolve_note=note), note
 
     fallback_reason = open_api_note if skip_unlock_by_episode else "未解析到公开直链"
     return _try_open_api_unlock_fallback(fallback_reason)
@@ -3164,9 +3257,12 @@ def _resolve_hdhive_115_url_with_note_sync(
 ) -> Tuple[Optional[str], str]:
     slug = _extract_hdhive_slug(hdhive_url) or str(hdhive_url or "").rstrip("/").split("/")[-1]
     inflight_key = _hdhive_unlock_inflight_key(slug, hdhive_url)
-    cached_url = _get_hdhive_recent_unlocked_url(slug)
+    cached_url, cached_note = _get_hdhive_recent_unlocked_result(slug)
     if cached_url:
-        return cached_url, "复用近期已解锁链接"
+        note = "复用近期已解锁链接"
+        if cached_note:
+            note = f"{note}；{cached_note}"
+        return cached_url, note
 
     is_owner, entry = _begin_hdhive_unlock_inflight(inflight_key)
     if not is_owner:
@@ -3176,9 +3272,12 @@ def _resolve_hdhive_115_url_with_note_sync(
             if real:
                 return real, f"复用同资源解析结果；{note or '已处理'}"
             return real, note or "同一资源解析失败"
-        cached_url = _get_hdhive_recent_unlocked_url(slug)
+        cached_url, cached_note = _get_hdhive_recent_unlocked_result(slug)
         if cached_url:
-            return cached_url, "复用近期已解锁链接"
+            note = "复用近期已解锁链接"
+            if cached_note:
+                note = f"{note}；{cached_note}"
+            return cached_url, note
         return None, "同一资源正在解析/解锁中，请稍后重试"
 
     result: Tuple[Optional[str], str] = (None, "HDHive 解析失败")

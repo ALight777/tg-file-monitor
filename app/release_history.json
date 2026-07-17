@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.7.96",
+    "date": "2026-07-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.96",
+    "changes": [
+      "修复 Bot 进程调用 OpenAPI/Symedia 解锁时，中转桥接日志未记录片名、分享链接和解锁积分的问题",
+      "解锁缓存新增积分与解析说明持久化，同一资源复用近期链接时机器人仍会反馈解锁积分",
+      "自助解锁缓存同步保存积分元数据，并避免新解析结果沿用过期积分"
+    ]
+  },
+  {
     "version": "0.7.95",
     "date": "2026-07-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.95",

@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.7.95"
+VERSION = "0.7.96"
 
 
 def _load_release_history() -> tuple:
@@ -7593,6 +7593,8 @@ def _remember_hdhive_cached_unlocked_url(
     requested_seasons: Optional[list] = None,
     title: str = "",
     episode_hint_text: str = "",
+    unlock_points=None,
+    resolve_note: str = "",
 ) -> None:
     slug = _normalize_hdhive_test_slug(slug or "")
     normalized_url = str(resolved_url or "").strip()
@@ -7625,6 +7627,8 @@ def _remember_hdhive_cached_unlocked_url(
                 episode_marker=marker,
                 title=title_text,
                 resolved_url=normalized_url,
+                unlock_points=unlock_points,
+                resolve_note=resolve_note,
             )
     except Exception:
         return
@@ -15807,6 +15811,8 @@ def _run_self_service_request(payload: dict) -> None:
                     requested_seasons=requested_seasons,
                     title=_resource_title(data) if isinstance(data, dict) else title,
                     episode_hint_text=" ".join(part for part in (_resource_title(data) if isinstance(data, dict) else "", title, query, season_label) if part),
+                    unlock_points=_hdhive_open_api_extract_unlock_points(unlock_resp),
+                    resolve_note=str(unlock_resp.get("message") or "Open API 解锁成功"),
                 )
             transfer_ok, transfer_note = _try_115_share_transfer(full_url, payload, log_context={
                 "title": title or (_resource_title(data) if isinstance(data, dict) else ""),
@@ -16424,6 +16430,8 @@ def _run_self_service_request(payload: dict) -> None:
                 requested_seasons=requested_seasons or _extract_season_candidates(_resource_title(picked)),
                 title=_resource_title(picked),
                 episode_hint_text=" ".join(part for part in (_resource_title(picked), title, query, season_label) if part),
+                unlock_points=_hdhive_open_api_extract_unlock_points(picked_resp or picked),
+                resolve_note=str((picked_resp or {}).get("message") or "Open API 解锁成功") if isinstance(picked_resp, dict) else "",
             )
         picked_source_label = "PanSou 搜索" if isinstance(picked, dict) and str(picked.get("provider") or "").lower() == "pansou" else open_api_search_source_label
         transfer_ok, transfer_note = _try_115_share_transfer(picked_full_url, payload, log_context={
@@ -36863,6 +36871,8 @@ def self_service_transfer():
                     requested_seasons=_parse_season_input(str(interactive_meta.get("season_label") or interactive_meta.get("request_season") or "").strip()),
                     title=_resource_title(data) if isinstance(data, dict) else title,
                     episode_hint_text=" ".join(part for part in (title, str(interactive_meta.get("season_label") or "")) if part),
+                    unlock_points=_hdhive_open_api_extract_unlock_points(unlock_resp),
+                    resolve_note=str(unlock_resp.get("message") or "Open API 解锁成功"),
                 )
             if full_url and not _match_storage_mode(full_url, storage_mode):
                 note = f"解析结果不是所选网盘（当前要求 {storage_label}）"

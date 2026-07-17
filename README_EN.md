@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.95-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.7.96-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.95`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.7.96`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.95
+y1nf0x/tg-file-monitor:0.7.96
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.95 (2026-07-16) - Current Version
+### v0.7.96 (2026-07-17) - Current Version
+- ✅ Fixed missing title, share-link, and unlock-point fields in relay bridge logs written by Bot-side OpenAPI/Symedia unlock calls
+- ✅ Persisted unlock points and resolve notes so cached links still report unlock points in Bot feedback
+- ✅ Synced point metadata into self-service unlock caches and prevented new resolves from reusing stale point values
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.96` and updated `latest`
+
+### v0.7.95 (2026-07-16)
 - ✅ Fixed HDHive ed2k/magnet results being sent to the 115 share-list API; protocol-aware routing now adds them as 115 offline tasks
 - ✅ Added compatibility with the current `p115client` `clouddownload_task_add_url(s)` API to restore real ed2k/magnet submission
 - ✅ Verified the affected resource through HDHive resolution and a successful real 115 offline-task add

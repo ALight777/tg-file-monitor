@@ -693,6 +693,40 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         bridge_resolve.assert_called_once()
         direct_unlock.assert_not_called()
 
+    def test_resolve_with_note_cached_result_keeps_unlock_points_feedback(self):
+        source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
+        bridge_resp = {
+            "success": True,
+            "message": "解析成功",
+            "data": {
+                "full_url": "https://115.com/s/symedia-demo?password=abcd",
+                "unlock_points": 115,
+            },
+        }
+
+        with patch.object(
+            telegram_monitor,
+            "current_config",
+            {
+                "hdhive_open_api_direct_unlock": True,
+                "hdhive_symedia_bridge_relay_enabled": True,
+                "hdhive_symedia_bridge_relay_base_url": "https://symedia-relay.example",
+                "hdhive_symedia_bridge_relay_token": "hsr-token",
+            },
+            create=True,
+        ), \
+             patch("telegram_monitor._get_hdhive_open_api_key", return_value=""), \
+             patch("telegram_monitor._resolve_hdhive_115_url_sync", return_value=None), \
+             patch("telegram_monitor._hdhive_symedia_bridge_resolve_115_share_url", return_value=bridge_resp) as bridge_resolve:
+            first_url, first_note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+            second_url, second_note = telegram_monitor._resolve_hdhive_115_url_with_note_sync(source_url)
+
+        self.assertEqual(first_url, second_url)
+        self.assertIn("解锁积分: 115", first_note)
+        self.assertIn("复用近期已解锁链接", second_note)
+        self.assertIn("解锁积分: 115", second_note)
+        bridge_resolve.assert_called_once()
+
     def test_resolve_with_note_does_not_use_relay_when_direct_unlock_disabled(self):
         source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
 
@@ -774,6 +808,35 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         self.assertIn("status=200", log_text)
         self.assertIn("ok=1", log_text)
         self.assertNotIn("relay-token", log_text)
+
+    def test_open_api_relay_unlock_log_includes_nested_unlock_points(self):
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.text = "{}"
+        fake_response.json.return_value = {
+            "success": True,
+            "data": {
+                "full_url": "https://115cdn.com/s/relay-helper?password=abcd",
+                "raw": {"points": 8},
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "relay.log"
+            with patch.object(telegram_monitor, "LOG_DIR", tmpdir), \
+                 patch.object(telegram_monitor, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(log_path)), \
+                 patch("telegram_monitor._requests_request", return_value=fake_response):
+                telegram_monitor._hdhive_open_api_relay_unlock(
+                    "https://relay.example",
+                    "relay-token",
+                    "ABCDEFGHIJKLMNOP",
+                )
+
+            log_text = log_path.read_text(encoding="utf-8")
+
+        self.assertIn("slug=ABCDEFGHIJKLMNOP", log_text)
+        self.assertIn("unlock_points=8", log_text)
+        self.assertIn("share_url=https://115cdn.com/s/relay-helper?password=abcd", log_text)
 
     def test_symedia_bridge_relay_resolve_extracts_115_share_url(self):
         fake_response = Mock()
@@ -1002,6 +1065,45 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         self.assertIn("status=200", log_text)
         self.assertIn("ok=1", log_text)
         self.assertNotIn("hsr-token", log_text)
+
+    def test_symedia_bridge_relay_resolve_log_includes_unlock_points(self):
+        fake_response = Mock()
+        fake_response.status_code = 200
+        fake_response.text = "{}"
+        fake_response.json.return_value = {
+            "success": True,
+            "data": {
+                "share_url": "https://115.com/s/symedia-helper?password=abcd",
+                "raw": {"mode": "signed_openapi", "points": 115},
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "relay.log"
+            with patch.object(
+                telegram_monitor,
+                "current_config",
+                {
+                    "hdhive_base_url": "https://hdhive.com",
+                    "hdhive_symedia_bridge_relay_enabled": True,
+                    "hdhive_symedia_bridge_relay_base_url": "https://symedia-relay.example",
+                    "hdhive_symedia_bridge_relay_token": "hsr-token",
+                    "hdhive_symedia_bridge_cloud_type": "channel_115",
+                },
+                create=True,
+            ), patch.object(telegram_monitor, "LOG_DIR", tmpdir), \
+                 patch.object(telegram_monitor, "HDHIVE_RELAY_BRIDGE_LOG_FILE", str(log_path)), \
+                 patch("telegram_monitor._requests_request", return_value=fake_response):
+                telegram_monitor._hdhive_symedia_bridge_resolve_115_share_url(
+                    "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+                    title="示例电影",
+                )
+
+            log_text = log_path.read_text(encoding="utf-8")
+
+        self.assertIn("slug=ABCDEFGHIJKLMNOP", log_text)
+        self.assertIn("title=示例电影", log_text)
+        self.assertIn("unlock_points=115", log_text)
 
 
 if __name__ == "__main__":
