@@ -411,6 +411,16 @@
     }
 
     .hero-trend svg { width: 100%; height: 5.6rem; overflow: visible; }
+    .hero-trend polyline { fill: none; stroke: #b7a7ff; stroke-width: 2.4; vector-effect: non-scaling-stroke; }
+    .hero-trend polygon { fill: url(#heroArea); }
+    .hero-trend.is-empty polyline { opacity: 0.45; }
+    .trend-empty-label {
+        position: absolute;
+        right: 0.2rem;
+        bottom: 0.15rem;
+        color: #9991af;
+        font-size: 0.56rem;
+    }
 
     .home-ops-controls {
         grid-column: 1 / -1;
@@ -600,11 +610,22 @@
     .service-caption { min-height: 2.2em; margin-top: 0.18rem; color: var(--home-muted); font-size: 0.64rem; line-height: 1.55; }
 
     .service-chart {
+        position: relative;
         height: 2.7rem;
         margin: 0.7rem 0 0.28rem;
     }
 
     .service-chart svg { width: 100%; height: 100%; }
+    .service-chart polygon { fill: var(--service-soft); }
+    .service-chart polyline { fill: none; stroke: var(--service-accent); stroke-width: 1.8; vector-effect: non-scaling-stroke; }
+    .service-chart.is-empty svg { opacity: 0.4; }
+    .service-chart-empty {
+        position: absolute;
+        right: 0;
+        bottom: 0;
+        color: var(--home-muted);
+        font-size: 0.54rem;
+    }
 
     .service-meta {
         display: flex;
@@ -843,6 +864,14 @@
 {% set bot_missing_token = not bot_token_id %}
 {% set bot_attention = bot_last_error != '暂无' or bot_missing_token %}
 {% set scheduler_attention = scheduler_last_status in ['warning', 'error'] %}
+{% set window_label = '全部日志' if (log_window_minutes or 0) == 0 else ('近 ' ~ log_window_minutes ~ ' 分钟') %}
+{% set trends = activity_trends or {} %}
+{% set hero_trend = trends.get('combined', {}) %}
+{% set tg_trend = trends.get('telegram', {}) %}
+{% set file_trend = trends.get('file', {}) %}
+{% set bot_trend = trends.get('bot', {}) %}
+{% set drama_trend = trends.get('drama', {}) %}
+{% set activity_window_label = trends.get('window_label', window_label) %}
 {% set attention = namespace(total=0) %}
 {% if auth_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
 {% if file_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
@@ -853,7 +882,6 @@
 {% if not file_attention and file_monitor_status == '运行中' %}{% set healthy.total = healthy.total + 1 %}{% endif %}
 {% if not bot_attention and bot_monitor_status == '运行中' %}{% set healthy.total = healthy.total + 1 %}{% endif %}
 {% if scheduler.get('enabled') and not scheduler_attention %}{% set healthy.total = healthy.total + 1 %}{% endif %}
-{% set window_label = '全部日志' if (log_window_minutes or 0) == 0 else ('近 ' ~ log_window_minutes ~ ' 分钟') %}
 
 <div class="home-dashboard">
     <header class="home-topbar">
@@ -908,8 +936,8 @@
             </div>
         </div>
 
-        <div class="hero-trend" aria-hidden="true">
-            <div class="hero-trend-head"><span>服务负载趋势</span><span>实时</span></div>
+        <div class="hero-trend {% if not hero_trend.get('has_data') %}is-empty{% endif %}" aria-label="{{ activity_window_label }}服务日志活动趋势，共 {{ hero_trend.get('total', 0) }} 条">
+            <div class="hero-trend-head"><span>服务活动趋势</span><span>{{ activity_window_label }} · {{ hero_trend.get('total', 0) }} 条</span></div>
             <svg viewBox="0 0 330 90" preserveAspectRatio="none">
                 <defs>
                     <linearGradient id="heroArea" x1="0" y1="0" x2="0" y2="1">
@@ -917,9 +945,10 @@
                         <stop offset="1" stop-color="#ad99ff" stop-opacity="0"/>
                     </linearGradient>
                 </defs>
-                <path d="M0 72 C27 67 39 55 60 58 C83 62 91 40 116 46 C141 52 153 29 178 35 C202 42 212 22 235 28 C257 34 273 15 294 20 C310 23 319 12 330 10 L330 90 L0 90Z" fill="url(#heroArea)"/>
-                <path d="M0 72 C27 67 39 55 60 58 C83 62 91 40 116 46 C141 52 153 29 178 35 C202 42 212 22 235 28 C257 34 273 15 294 20 C310 23 319 12 330 10" fill="none" stroke="#b7a7ff" stroke-width="2.4"/>
+                {% if hero_trend.get('has_data') %}<polygon points="{{ hero_trend.get('area_points', '') }}"/>{% endif %}
+                <polyline points="{{ hero_trend.get('points', '') }}"/>
             </svg>
+            {% if not hero_trend.get('has_data') %}<span class="trend-empty-label">暂无日志活动</span>{% endif %}
         </div>
 
         <div class="home-ops-controls">
@@ -961,8 +990,9 @@
             </div>
             <div class="service-primary is-text">{{ auth_status }}</div>
             <div class="service-caption">{{ tg_last_activity_compact }}</div>
-            <div class="service-chart" aria-hidden="true">
-                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><path d="M0 38 C28 37 39 20 62 25 S104 39 129 24 S166 8 192 20 S230 33 251 14 S270 18 280 10 L280 44 L0 44Z" fill="var(--service-soft)"/><path d="M0 38 C28 37 39 20 62 25 S104 39 129 24 S166 8 192 20 S230 33 251 14 S270 18 280 10" fill="none" stroke="var(--service-accent)" stroke-width="1.8"/></svg>
+            <div class="service-chart {% if not tg_trend.get('has_data') %}is-empty{% endif %}" aria-label="Telegram {{ activity_window_label }}日志活动 {{ tg_trend.get('total', 0) }} 条">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if tg_trend.get('has_data') %}<polygon points="{{ tg_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ tg_trend.get('points', '') }}"/></svg>
+                {% if not tg_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
             </div>
             <div class="service-meta">
                 <span>下载队列 {{ download_queue_size }}{% if download_queue_max %}/{{ download_queue_max }}{% endif %}</span>
@@ -987,8 +1017,9 @@
             </div>
             <div class="service-primary">{{ task_count }}</div>
             <div class="service-caption">监控任务 · 累计拦截 {{ file_blocked_total }} 次<br>{{ file_last_blocked_reason_compact }}</div>
-            <div class="service-chart" aria-hidden="true">
-                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><path d="M0 34 C29 29 43 35 67 23 S108 11 132 18 S169 34 194 25 S231 10 252 15 S270 11 280 9 L280 44 L0 44Z" fill="var(--service-soft)"/><path d="M0 34 C29 29 43 35 67 23 S108 11 132 18 S169 34 194 25 S231 10 252 15 S270 11 280 9" fill="none" stroke="var(--service-accent)" stroke-width="1.8"/></svg>
+            <div class="service-chart {% if not file_trend.get('has_data') %}is-empty{% endif %}" aria-label="文件同步 {{ activity_window_label }}日志活动 {{ file_trend.get('total', 0) }} 条">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if file_trend.get('has_data') %}<polygon points="{{ file_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ file_trend.get('points', '') }}"/></svg>
+                {% if not file_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
             </div>
             <div class="service-meta">
                 <span>下载风控 {{ '开启' if risk_enabled else '关闭' }}</span>
@@ -1009,8 +1040,9 @@
             </div>
             <div class="service-primary">{{ bot_queue }}</div>
             <div class="service-caption">消息队列 · Token {{ bot_token_id or '未设置' }}<br>{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}</div>
-            <div class="service-chart" aria-hidden="true">
-                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><path d="M0 13 L36 14 L56 11 L88 14 L116 13 L137 37 L152 12 L190 13 L219 10 L251 13 L280 9 L280 44 L0 44Z" fill="var(--service-soft)"/><path d="M0 13 L36 14 L56 11 L88 14 L116 13 L137 37 L152 12 L190 13 L219 10 L251 13 L280 9" fill="none" stroke="var(--service-accent)" stroke-width="1.8"/></svg>
+            <div class="service-chart {% if not bot_trend.get('has_data') %}is-empty{% endif %}" aria-label="Bot {{ activity_window_label }}日志活动 {{ bot_trend.get('total', 0) }} 条">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if bot_trend.get('has_data') %}<polygon points="{{ bot_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ bot_trend.get('points', '') }}"/></svg>
+                {% if not bot_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
             </div>
             <div class="service-meta">
                 <span>{{ '最近有错误' if bot_last_error != '暂无' else '状态正常' }}</span>
@@ -1030,8 +1062,9 @@
             </div>
             <div class="service-primary">{% if 'all' in drama_sources %}全部{% else %}{{ drama_source_count }}{% endif %}</div>
             <div class="service-caption">数据来源 · 下次执行 {{ scheduler_next_run_compact }}<br>{{ scheduler_last_result_compact }}</div>
-            <div class="service-chart" aria-hidden="true">
-                <svg viewBox="0 0 280 44" preserveAspectRatio="none"><rect x="0" y="26" width="24" height="18" rx="4" fill="var(--service-soft)"/><rect x="32" y="15" width="24" height="29" rx="4" fill="#efc47f"/><rect x="64" y="22" width="24" height="22" rx="4" fill="var(--service-soft)"/><rect x="96" y="7" width="24" height="37" rx="4" fill="var(--service-accent)"/><rect x="128" y="17" width="24" height="27" rx="4" fill="#e8ae54"/><rect x="160" y="11" width="24" height="33" rx="4" fill="#de972e"/><rect x="192" y="24" width="24" height="20" rx="4" fill="var(--service-soft)"/><rect x="224" y="5" width="24" height="39" rx="4" fill="var(--service-accent)"/></svg>
+            <div class="service-chart {% if not drama_trend.get('has_data') %}is-empty{% endif %}" aria-label="追剧调度 {{ activity_window_label }}日志活动 {{ drama_trend.get('total', 0) }} 条">
+                <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if drama_trend.get('has_data') %}<polygon points="{{ drama_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ drama_trend.get('points', '') }}"/></svg>
+                {% if not drama_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
             </div>
             <div class="service-meta">
                 <span>{{ '自动调度已开启' if scheduler.get('enabled') else '自动调度未开启' }}</span>

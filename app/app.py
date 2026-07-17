@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.8.02"
+VERSION = "0.8.03"
 
 
 def _load_release_history() -> tuple:
@@ -32841,11 +32841,14 @@ def _truncate_text(value: str, max_len: int = 120) -> str:
     return value[: max_len - 3] + "..."
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
 def _parse_log_line(line: str) -> Tuple[str, str, str]:
     """Parse log line like: [ts] [LEVEL] message -> (ts, level, message)."""
     if not line:
         return "", "", ""
-    raw = str(line).strip()
+    raw = _ANSI_ESCAPE_RE.sub("", str(line)).strip()
     if raw.startswith("ERROR: "):
         raw = raw[len("ERROR: "):].strip()
     ts = ""
@@ -32862,6 +32865,151 @@ def _parse_log_line(line: str) -> Tuple[str, str, str]:
         else:
             msg = rest
     return ts, level, msg
+
+
+def _log_activity_timestamps(log_lines, *, max_scan: int = 4000) -> list:
+    if not log_lines:
+        return []
+    try:
+        scan_limit = max(1, int(max_scan or 4000))
+    except (TypeError, ValueError):
+        scan_limit = 4000
+    lines = list(log_lines)
+    scan = lines[-scan_limit:]
+    timestamps = []
+    for item in scan:
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        ts_text, _level, _message = _parse_log_line(raw)
+        parsed = _parse_log_ts(ts_text)
+        if parsed is not None:
+            timestamps.append(parsed)
+    return timestamps
+
+
+def _activity_series_geometry(values, *, width: int, height: int) -> dict:
+    clean_values = [max(0, int(value or 0)) for value in (values or [])]
+    if not clean_values:
+        clean_values = [0, 0]
+    if len(clean_values) == 1:
+        clean_values.append(clean_values[0])
+    top = 4.0 if height <= 50 else 8.0
+    bottom = float(height - (3 if height <= 50 else 8))
+    usable_height = max(1.0, bottom - top)
+    maximum = max(clean_values) if clean_values else 0
+    x_step = float(width) / max(1, len(clean_values) - 1)
+    points = []
+    for index, value in enumerate(clean_values):
+        ratio = (float(value) / maximum) if maximum > 0 else 0.0
+        x = x_step * index
+        y = bottom - ratio * usable_height
+        points.append(f"{x:.2f},{y:.2f}")
+    return {
+        "points": " ".join(points),
+        "area_points": f"0,{height} {' '.join(points)} {width},{height}",
+    }
+
+
+def _build_activity_series(
+    timestamps,
+    *,
+    start_ts: float,
+    end_ts: float,
+    bucket_count: int = 12,
+    width: int = 280,
+    height: int = 44,
+) -> dict:
+    try:
+        bucket_count = int(bucket_count or 12)
+    except (TypeError, ValueError):
+        bucket_count = 12
+    bucket_count = max(2, min(bucket_count, 48))
+    start_ts = float(start_ts)
+    end_ts = max(start_ts + 1.0, float(end_ts))
+    bucket_seconds = (end_ts - start_ts) / bucket_count
+    values = [0] * bucket_count
+    for raw_ts in timestamps or []:
+        try:
+            item_ts = float(raw_ts)
+        except Exception:
+            continue
+        if item_ts < start_ts or item_ts > end_ts:
+            continue
+        index = min(bucket_count - 1, int((item_ts - start_ts) / bucket_seconds))
+        values[index] += 1
+    geometry = _activity_series_geometry(values, width=width, height=height)
+    return {
+        "values": values,
+        "total": sum(values),
+        "peak": max(values) if values else 0,
+        "has_data": any(values),
+        "bucket_seconds": bucket_seconds,
+        **geometry,
+    }
+
+
+def _build_dashboard_activity_trends(
+    sources: dict,
+    *,
+    window_seconds: Optional[int],
+    now_ts: Optional[float] = None,
+    bucket_count: int = 12,
+) -> dict:
+    try:
+        bucket_count = int(bucket_count or 12)
+    except (TypeError, ValueError):
+        bucket_count = 12
+    bucket_count = max(2, min(bucket_count, 48))
+    end_ts = float(now_ts if now_ts is not None else time.time())
+    timestamp_sources = {
+        str(name): _log_activity_timestamps(lines)
+        for name, lines in (sources or {}).items()
+    }
+    if window_seconds is not None and int(window_seconds) > 0:
+        span_seconds = max(60, int(window_seconds))
+        start_ts = end_ts - span_seconds
+        minutes = max(1, int(round(span_seconds / 60)))
+        window_label = f"近 {minutes} 分钟"
+    else:
+        all_timestamps = [
+            ts
+            for timestamps in timestamp_sources.values()
+            for ts in timestamps
+            if ts <= end_ts
+        ]
+        start_ts = min(all_timestamps) if all_timestamps else end_ts - 3600
+        if end_ts - start_ts < 60:
+            start_ts = end_ts - 60
+        window_label = "全部已载日志"
+
+    result = {}
+    combined_values = [0] * max(2, bucket_count)
+    for name, timestamps in timestamp_sources.items():
+        series = _build_activity_series(
+            timestamps,
+            start_ts=start_ts,
+            end_ts=end_ts,
+            bucket_count=bucket_count,
+        )
+        result[name] = series
+        combined_values = [
+            left + right
+            for left, right in zip(combined_values, series.get("values") or [])
+        ]
+
+    combined_geometry = _activity_series_geometry(combined_values, width=330, height=90)
+    result["combined"] = {
+        "values": combined_values,
+        "total": sum(combined_values),
+        "peak": max(combined_values) if combined_values else 0,
+        "has_data": any(combined_values),
+        **combined_geometry,
+    }
+    result["window_label"] = window_label
+    result["start_ts"] = start_ts
+    result["end_ts"] = end_ts
+    return result
 
 
 def _get_last_log_summary(log_buffer) -> dict:
@@ -33176,8 +33324,22 @@ async def index():
     )
     download_risk_stats["alert_window_minutes"] = risk_alert_window_minutes
 
-    tg_log_insights = _build_log_insights(tg_monitor_mgr.log_buffer, window_seconds=log_window_seconds)
-    bot_log_insights = _build_log_insights(bot_monitor_mgr.log_buffer, window_seconds=log_window_seconds)
+    activity_log_limit = 4000
+    tg_log_lines = tg_monitor_mgr.get_full_log_lines(max_lines=activity_log_limit)
+    file_log_lines = file_monitor_mgr.get_full_log_lines(max_lines=activity_log_limit)
+    bot_log_lines = bot_monitor_mgr.get_full_log_lines(max_lines=activity_log_limit)
+    drama_log_lines = _read_drama_calendar_log_lines(max_lines=activity_log_limit)
+    tg_log_insights = _build_log_insights(tg_log_lines, window_seconds=log_window_seconds)
+    bot_log_insights = _build_log_insights(bot_log_lines, window_seconds=log_window_seconds)
+    activity_trends = _build_dashboard_activity_trends(
+        {
+            "telegram": tg_log_lines,
+            "file": file_log_lines,
+            "bot": bot_log_lines,
+            "drama": drama_log_lines,
+        },
+        window_seconds=log_window_seconds,
+    )
     _ensure_emby_gap_fill_scheduler_started()
     return render_template('index.html',
                                   config=config,
@@ -33193,6 +33355,7 @@ async def index():
                                   bot_log_insights=bot_log_insights,
                                   bot_process_info=_get_process_info(bot_monitor_mgr),
                                   bot_queue_size=_load_message_queue_size(),
+                                  activity_trends=activity_trends,
                                   log_window_minutes=log_window_minutes)
 
 @app.route('/toggle_debug', methods=['POST'])

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.8.02-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.8.03-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.8.02`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.8.03`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.8.02
+y1nf0x/tg-file-monitor:0.8.03
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.02 (2026-07-17) - Current Version
+### v0.8.03 (2026-07-17) - Current Version
+- ✅ Replaced the dashboard overview and Telegram, file-sync, Bot, and drama-scheduler charts with real time-bucketed log activity data
+- ✅ Made charts follow the configured dashboard log window, including ANSI timestamp parsing, out-of-window filtering, and a combined total across all four services
+- ✅ Added flat-line and no-activity states when no real events exist, removing fixed fake curves and the misleading real-time load label
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.03` and updated `latest`
+
+### v0.8.02 (2026-07-17)
 - ✅ Promoted nested Symedia unlock-cost responses to a stable `unlock_points` field, including negative deductions, free resources, and already-owned resources
 - ✅ Prevented Telegram Bot transfer logs from using HTML error pages, HTTP 502 fallbacks, OpenAPI diagnostics, or 115 review notices as movie titles
 - ✅ Added automatic fallback to the real release filename for both existing and newly written transfer-log records
