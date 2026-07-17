@@ -1,5 +1,35 @@
 [
   {
+    "version": "0.8.02",
+    "date": "2026-07-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.02",
+    "changes": [
+      "Symedia 桥接补丁将嵌套扣分结果统一提升为 unlock_points，兼容负数扣分、免费资源和已拥有资源",
+      "修复 Telegram Bot 转存日志把 HTML 错误页、HTTP 502、OpenAPI 回退及 115 审核提示误当影片标题的问题",
+      "转存日志在标题异常时自动回退到真实文件名，旧日志读取和新日志写入均可恢复正常标题"
+    ]
+  },
+  {
+    "version": "0.8.01",
+    "date": "2026-07-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.01",
+    "changes": [
+      "修复首页将历史风控拦截误判为当前告警、导致文件同步长期显示有拦截的问题",
+      "文件同步告警改为按首页统计窗口自动过期，全部日志模式默认使用 5 分钟告警窗口",
+      "累计拦截次数和上次拦截原因继续作为历史统计保留，不再影响当前服务健康状态"
+    ]
+  },
+  {
+    "version": "0.8.0",
+    "date": "2026-07-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.0",
+    "changes": [
+      "修复影巢多文件选择转存完成后机器人反馈不显示解锁积分的问题",
+      "转存日志新增独立解锁积分字段并在日志页面明确展示，支持从解析说明和嵌套响应恢复积分",
+      "中转解锁持久缓存同步保存积分与解析说明，并兼容负数扣分及更多积分字段名称"
+    ]
+  },
+  {
     "version": "0.7.99",
     "date": "2026-07-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.7.99",

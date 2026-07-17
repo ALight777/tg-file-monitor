@@ -100,6 +100,7 @@ config/drama_calendar_state.json
 config/emby_gap_fill_state.json
 config/emby_duplicate_scan_state.json
 config/emby_role_localization_auto_state.json
+config/emby_role_localization_failures.json
 config/emby_poster_previews/
 config/self_service_results.json
 config/tmdb_tv_status_cache.json

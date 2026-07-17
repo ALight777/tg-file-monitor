@@ -40,6 +40,50 @@ class SymediaHDHiveSitecustomizeTestCase(unittest.TestCase):
     def setUpClass(cls):
         cls.patch_module = _load_patch_module()
 
+    def test_nested_unlock_cost_is_promoted_to_stable_points_field(self):
+        result = self.patch_module._build_hdhive_resolve_success(
+            "https://hdhive.com/resource/115/example",
+            "ed2k://|file|example.iso|123|ABCDEF|/",
+            {
+                "unlock": {
+                    "success": True,
+                    "data": {
+                        "billing": {
+                            "deducted_points": -4,
+                        },
+                    },
+                },
+                "share": {
+                    "success": True,
+                    "data": {
+                        "url": "ed2k://|file|example.iso|123|ABCDEF|/",
+                    },
+                },
+            },
+        )
+
+        self.assertEqual(result.get("unlock_points"), 4)
+        self.assertEqual(result.get("data", {}).get("unlock_points"), 4)
+        self.assertEqual(
+            result.get("data", {}).get("raw", {}).get("unlock", {}).get("data", {}).get("billing", {}).get("deducted_points"),
+            -4,
+        )
+
+    def test_free_or_already_owned_unlock_keeps_zero_points(self):
+        free_result = self.patch_module._build_hdhive_resolve_success(
+            "https://hdhive.com/resource/115/free",
+            "https://115.com/s/free?password=abcd",
+            {"success": True, "message": "免费资源"},
+        )
+        owned_result = self.patch_module._build_hdhive_resolve_success(
+            "https://hdhive.com/resource/115/owned",
+            "https://115.com/s/owned?password=abcd",
+            {"success": True, "data": {"already_owned": True}},
+        )
+
+        self.assertEqual(free_result.get("data", {}).get("unlock_points"), 0)
+        self.assertEqual(owned_result.get("data", {}).get("unlock_points"), 0)
+
     def test_signed_proxy_unlock_retries_owned_unlock_after_ack_only_response(self):
         share_metadata = {
             "success": True,

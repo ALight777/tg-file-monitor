@@ -2549,11 +2549,9 @@ def _coerce_hdhive_unlock_points(value) -> Optional[int]:
         return None
     try:
         if isinstance(value, int):
-            return value if value >= 0 else None
+            return abs(value)
         if isinstance(value, float):
-            if value < 0:
-                return None
-            return int(value)
+            return abs(int(value))
     except Exception:
         pass
 
@@ -2563,14 +2561,13 @@ def _coerce_hdhive_unlock_points(value) -> Optional[int]:
 
     try:
         parsed = int(text)
-        return parsed if parsed >= 0 else None
+        return abs(parsed)
     except Exception:
         pass
 
     try:
         parsed_float = float(text)
-        if parsed_float >= 0:
-            return int(parsed_float)
+        return abs(int(parsed_float))
     except Exception:
         pass
 
@@ -2597,6 +2594,21 @@ def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
         "cost",
         "need_points",
         "needpoints",
+        "points_cost",
+        "pointscost",
+        "point_cost",
+        "pointcost",
+        "deducted_points",
+        "deductedpoints",
+        "consumed_points",
+        "consumedpoints",
+        "spent_points",
+        "spentpoints",
+        "credits_used",
+        "creditsused",
+        "credit_cost",
+        "creditcost",
+        "jifen",
     }
     text_keys = {"message", "description", "__error", "detail", "error"}
 
@@ -2607,7 +2619,7 @@ def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
             for key, item in value.items():
                 key_text = str(key or "").strip()
                 key_norm = re.sub(r"[^a-z0-9_]+", "", key_text.lower())
-                if key_norm in point_keys or re.search(r"(unlock.*points?|points?|积分|score|cost)", key_text, flags=re.I):
+                if key_norm in point_keys or re.search(r"(unlock.*points?|points?|积分|score|cost|credits?|jifen|deduct|consume|spent|扣除|消耗|花费)", key_text, flags=re.I):
                     parsed = _coerce_hdhive_unlock_points(item)
                     if parsed is not None:
                         return parsed
@@ -2615,7 +2627,7 @@ def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
                 if key not in value:
                     continue
                 text_value = str(value.get(key) or "")
-                if not re.search(r"(积分|points?|point|score|cost)", text_value, flags=re.I):
+                if not re.search(r"(积分|points?|point|score|cost|credits?|jifen|扣除|消耗|花费)", text_value, flags=re.I):
                     continue
                 parsed = _coerce_hdhive_unlock_points(text_value)
                 if parsed is not None:

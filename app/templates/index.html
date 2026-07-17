@@ -839,7 +839,7 @@
 {% set scheduler_next_run = scheduler.get('next_run_at', '未启用') or '未启用' %}
 {% set scheduler_next_run_compact = scheduler_next_run|replace('\n', ' ')|truncate(36, True) %}
 {% set scheduler_last_result_compact = scheduler_last_result|replace('\n', ' ')|truncate(48, True) %}
-{% set file_attention = file_last_blocked_reason != '暂无风控拦截' %}
+{% set file_attention = (download_risk_stats or {}).get('recent_blocked', False) %}
 {% set bot_missing_token = not bot_token_id %}
 {% set bot_attention = bot_last_error != '暂无' or bot_missing_token %}
 {% set scheduler_attention = scheduler_last_status in ['warning', 'error'] %}

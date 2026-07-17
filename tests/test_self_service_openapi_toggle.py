@@ -741,6 +741,55 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(log_call.call_args.kwargs.get("title"), "剧集| 完美婚姻的定式 (2023)**")
         self.assertEqual(log_call.call_args.kwargs.get("share_url"), "https://115.com/s/sharecode?password=abcd")
 
+    def test_symedia_relay_resolve_promotes_nested_unlock_cost_to_log_and_response(self):
+        cfg = {
+            "hdhive_base_url": "https://hdhive.com",
+            "hdhive_symedia_bridge_relay_server_enabled": True,
+            "hdhive_symedia_bridge_enabled": True,
+            "hdhive_symedia_bridge_base_url": "http://symedia:8095",
+            "hdhive_symedia_bridge_username": "admin",
+            "hdhive_symedia_bridge_password": "secret",
+            "hdhive_symedia_bridge_cloud_type": "channel_115",
+        }
+        slug = "1234567890abcdef1234567890abcdea"
+        share_url = "ed2k://|file|nested-points.iso|123|ABCDEF|/"
+        bridge_response = {
+            "success": True,
+            "data": {
+                "share_url": share_url,
+                "raw": {
+                    "unlock": {
+                        "success": True,
+                        "data": {
+                            "billing": {
+                                "deducted_points": -4,
+                            },
+                        },
+                    },
+                },
+            },
+        }
+
+        with patch.object(
+            app_module,
+            "_hdhive_symedia_bridge_relay_auth_context",
+            return_value=(cfg, "token-hash", {"label": "friend", "scope": "query resolve"}, None),
+        ), \
+             patch.object(app_module, "_hdhive_unlock_response_once", side_effect=lambda _base, _slug, producer: producer()), \
+             patch.object(app_module, "_symedia_bridge_request", return_value=bridge_response), \
+             patch.object(app_module, "_log_relay_bridge_call") as log_call:
+            client = app_module.app.test_client()
+            response = client.post(
+                "/api/hdhive/symedia-relay/discover/hdhive/share/resolve",
+                json={"url": f"https://hdhive.com/resource/115/{slug}", "title": "嵌套积分影片"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        response_data = response.get_json()
+        self.assertEqual(response_data.get("unlock_points"), 4)
+        self.assertEqual(response_data.get("data", {}).get("unlock_points"), 4)
+        self.assertEqual(log_call.call_args.kwargs.get("unlock_points"), 4)
+
     def test_hdhive_test_connection_prefers_symedia_bridge_when_ready(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "config.json"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import re
 import traceback
 from typing import Any
 
@@ -361,6 +362,122 @@ def _find_share_url(value: Any) -> str:
     return ""
 
 
+def _coerce_unlock_points(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return abs(int(value))
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return abs(int(float(text)))
+    except Exception:
+        pass
+    patterns = (
+        r"(?:解锁积分|实际积分|扣除积分|消耗积分|花费积分)\s*[:：=]?\s*(-?\d+)",
+        r"(?:扣除|消耗|花费|使用)\s*(-?\d+)\s*积分",
+        r"(?:actual[_\s-]*unlock[_\s-]*points?|unlock[_\s-]*points?|points?[_\s-]*cost|deducted[_\s-]*points?|consumed[_\s-]*points?|spent[_\s-]*points?|credits?[_\s-]*used)\s*[:：=]?\s*(-?\d+)",
+        r"(-?\d+)\s*(?:积分|points?)",
+    )
+    for pattern in patterns:
+        matched = re.search(pattern, text, flags=re.I)
+        if matched:
+            try:
+                return abs(int(matched.group(1)))
+            except Exception:
+                continue
+    return None
+
+
+def _extract_unlock_points(value: Any, depth: int = 0) -> int | None:
+    if depth > 10:
+        return None
+    preferred_keys = {
+        "actual_unlock_points",
+        "actualunlockpoints",
+        "unlock_points",
+        "unlockpoints",
+        "unlock_point",
+        "unlockpoint",
+        "points_cost",
+        "pointscost",
+        "point_cost",
+        "pointcost",
+        "deducted_points",
+        "deductedpoints",
+        "consumed_points",
+        "consumedpoints",
+        "spent_points",
+        "spentpoints",
+        "credits_used",
+        "creditsused",
+        "credit_cost",
+        "creditcost",
+        "score_cost",
+        "scorecost",
+        "cost",
+        "points",
+        "point",
+        "score",
+        "jifen",
+    }
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key_text = str(key or "").strip()
+            key_norm = re.sub(r"[^a-z0-9_]+", "", key_text.lower())
+            if key_norm in preferred_keys or re.search(
+                r"(unlock.*points?|points?.*(?:cost|used)|deduct|consume|spent|积分|扣除|消耗|花费)",
+                key_text,
+                flags=re.I,
+            ):
+                parsed = _coerce_unlock_points(item)
+                if parsed is not None:
+                    return parsed
+        for key in ("message", "description", "detail", "error"):
+            if key not in value:
+                continue
+            parsed = _coerce_unlock_points(value.get(key))
+            if parsed is not None:
+                return parsed
+        for item in value.values():
+            if isinstance(item, (dict, list, tuple)):
+                parsed = _extract_unlock_points(item, depth + 1)
+                if parsed is not None:
+                    return parsed
+        if value.get("already_owned") is True or value.get("alreadyOwned") is True:
+            return 0
+        message = " ".join(
+            str(value.get(key) or "")
+            for key in ("message", "description", "detail")
+        )
+        if re.search(r"(?:免费资源|无需积分|已拥有)", message):
+            return 0
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _extract_unlock_points(item, depth + 1)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _build_hdhive_resolve_success(resource_url: str, share_url: str, raw: Any) -> dict[str, Any]:
+    unlock_points = _extract_unlock_points(raw)
+    data = {
+        "share_url": share_url,
+        "url": share_url,
+        "resource_url": resource_url,
+        "raw": _mask_hdhive_raw(raw),
+    }
+    if unlock_points is not None:
+        data["unlock_points"] = unlock_points
+    result = {"success": True, "data": data}
+    if unlock_points is not None:
+        result["unlock_points"] = unlock_points
+    return result
+
+
 def _mask_hdhive_raw(value: Any) -> Any:
     sensitive_keys = {
         "api_key",
@@ -600,18 +717,14 @@ def _resolve_hdhive_share_with_handler(resource_url: str) -> dict[str, Any] | No
             "raw": {"mode": "symedia_hdhive_handler"},
         }
     if share_url:
-        return {
-            "success": True,
-            "data": {
-                "share_url": share_url,
-                "url": share_url,
-                "resource_url": resource_url,
-                "raw": {
-                    "mode": "symedia_hdhive_handler",
-                    "points": points,
-                },
+        return _build_hdhive_resolve_success(
+            resource_url,
+            share_url,
+            {
+                "mode": "symedia_hdhive_handler",
+                "points": points,
             },
-        }
+        )
     if error:
         return {
             "success": False,
@@ -730,15 +843,7 @@ def _resolve_hdhive_share_sync(
             "message": "unlock succeeded but share url was not found",
             "raw": _mask_hdhive_raw(raw),
         }
-    return {
-        "success": True,
-        "data": {
-            "share_url": share_url,
-            "url": share_url,
-            "resource_url": resource_url,
-            "raw": _mask_hdhive_raw(raw),
-        },
-    }
+    return _build_hdhive_resolve_success(resource_url, share_url, raw)
 
 
 def _proxy_json_request(

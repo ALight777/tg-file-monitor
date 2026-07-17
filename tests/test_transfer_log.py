@@ -110,3 +110,51 @@ class TransferLogTestCase(unittest.TestCase):
 
         self.assertEqual(records[0]["title"], "The Heart 2023 S02")
         self.assertEqual(records[0]["content"], raw_name)
+
+    def test_transfer_log_normalization_replaces_html_fallback_title_with_file_name(self):
+        noisy_title = (
+            '<!--[if gt IE 8]><!--><html class="no-js" lang="en-US"> '
+            'HTTP 502; OpenAPI fallback: 未配置 HDHive OpenAPI 中转或 OAuth Token；'
+            '资源正在被115审核；已尝试: /discover/hdhive/share/resolve'
+        )
+        release_name = "Agent.Kim.Reactivated.S01E07.2026.1080p.NF.WEB-DL.H.264-HiveWeb.mkv"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "transfer_records.jsonl"
+            log_path.write_text(
+                json.dumps({
+                    "status": "success",
+                    "title": noisy_title,
+                    "content": release_name,
+                    "link": "https://115cdn.com/s/example?password=abcd",
+                    "source_label": "Telegram Bot 影巢转存",
+                    "source_detail": "Symedia 桥接：解析成功",
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(log_path)):
+                records = app_module._read_transfer_log_records()
+
+        self.assertIn("Agent Kim Reactivated", records[0]["title"])
+        self.assertNotIn("HTTP 502", records[0]["title"])
+        self.assertNotIn("审核", records[0]["title"])
+        self.assertEqual(records[0]["content"], release_name)
+
+    def test_transfer_log_extracts_and_renders_unlock_points(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "transfer_records.jsonl"
+            with patch.object(app_module, "TRANSFER_LOG_FILE", str(log_path)):
+                record = app_module._append_transfer_log_record(
+                    status="success",
+                    title="积分影片",
+                    link="https://115.com/s/points?password=abcd",
+                    source="telegram_bot_hdhive",
+                    source_label="Telegram Bot 影巢转存",
+                    source_detail="Symedia 桥接：解析成功；解锁积分: 8",
+                )
+                response = self.client.get("/transfer_log?query=积分影片")
+
+        self.assertEqual(record.get("unlock_points"), 8)
+        self.assertEqual((record.get("extra") or {}).get("unlock_points"), 8)
+        body = response.get_data(as_text=True)
+        self.assertIn("解锁积分：8", body)

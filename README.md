@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.99-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.8.02-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.99`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.8.02`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.99
+y1nf0x/tg-file-monitor:0.8.02
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,25 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.99 (2026-07-17) - 当前版本
+### v0.8.02 (2026-07-17) - 当前版本
+- ✅ Symedia 桥接补丁将嵌套扣分结果统一提升为 `unlock_points`，兼容负数扣分、免费资源和已拥有资源
+- ✅ 修复 Telegram Bot 转存日志把 HTML 错误页、HTTP 502、OpenAPI 回退及 115 审核提示误当影片标题的问题
+- ✅ 转存日志在标题异常时自动回退到真实文件名，旧日志读取和新日志写入均可恢复正常标题
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.02`，并同步更新 `latest`
+
+### v0.8.01 (2026-07-17)
+- ✅ 修复首页将历史风控拦截误判为当前告警、导致文件同步长期显示有拦截的问题
+- ✅ 文件同步告警改为按首页统计窗口自动过期，全部日志模式默认使用 5 分钟告警窗口
+- ✅ 累计拦截次数和上次拦截原因继续作为历史统计保留，不再影响当前服务健康状态
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.01`，并同步更新 `latest`
+
+### v0.8.0 (2026-07-17)
+- ✅ 修复影巢多文件选择转存完成后机器人反馈不显示解锁积分的问题
+- ✅ 转存日志新增独立解锁积分字段并在日志页面明确展示，支持从解析说明和嵌套响应恢复积分
+- ✅ 中转解锁持久缓存同步保存积分与解析说明，并兼容负数扣分及更多积分字段名称
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.0`，并同步更新 `latest`
+
+### v0.7.99 (2026-07-17)
 - ✅ 首页重构为高级媒体运维控制台，新增系统总览、核心服务卡、最近活动、队列健康和快捷入口
 - ✅ 首页完整适配浅色、深色与移动端，并保留监控启停、配置、日志、版本检查、统计窗口和 DEBUG 控制
 - ✅ 提升 Hero 操作栏文字与控件对比度，并修复 DEBUG 开关的垂直对齐

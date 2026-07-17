@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.7.99"
+VERSION = "0.8.02"
 
 
 def _load_release_history() -> tuple:
@@ -6735,10 +6735,27 @@ _TRANSFER_LOG_RELEASE_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_TRANSFER_LOG_NOISY_TITLE_RE = re.compile(
+    r"(?:<!doctype\b|<html\b|class\s*=\s*[\"']no-js|<!--\s*\[?if\b|"
+    r"\bHTTP\s*5\d\d\b|OpenAPI\s+fallback|未配置\s*HDHive\s*OpenAPI|"
+    r"已尝试\s*[:：]\s*/(?:discover|plugin)/|115\s*(?:资源)?(?:正在)?(?:审核|审查)|"
+    r"资源(?:正在)?被\s*115\s*(?:审核|审查))",
+    re.IGNORECASE,
+)
+
+
+def _transfer_log_is_noisy_title(value) -> bool:
+    text = _transfer_log_clean_text(value, 500)
+    if not text:
+        return False
+    if _TRANSFER_LOG_NOISY_TITLE_RE.search(text):
+        return True
+    return text.count("<") >= 2 and text.count(">") >= 2
+
 
 def _transfer_log_title_from_release_name(value) -> str:
     text = _transfer_log_clean_text(value, 260)
-    if not text or _transfer_log_is_probable_link(text):
+    if not text or _transfer_log_is_probable_link(text) or _transfer_log_is_noisy_title(text):
         return ""
     text = _MEDIA_TITLE_META_BOUNDARY_RE.sub("", text).strip()
     if not text:
@@ -6781,6 +6798,8 @@ def _transfer_log_pick_title(*values) -> str:
             continue
         if _transfer_log_is_probable_link(text):
             continue
+        if _transfer_log_is_noisy_title(text):
+            continue
         if _is_generic_hdhive_title(text):
             continue
         if text.lower() in {"transfer_ok", "transfer_failed", "not_115_url", "missing_115_config"}:
@@ -6821,6 +6840,18 @@ def _append_transfer_log_record(record: Optional[dict] = None, **fields) -> dict
         status = "success" if data.get("success") is True else "failed" if data.get("success") is False else "partial"
 
     extra = data.get("extra") if isinstance(data.get("extra"), dict) else {}
+    source_detail = _transfer_log_clean_text(data.get("source_detail") or "", 220)
+    unlock_points = _coerce_hdhive_unlock_points(data.get("unlock_points"))
+    if unlock_points is None:
+        unlock_points = _hdhive_open_api_extract_unlock_points(extra)
+    if unlock_points is None:
+        unlock_points = _hdhive_open_api_extract_unlock_points({
+            "message": "；".join(
+                part for part in (source_detail, str(data.get("message") or data.get("note") or "")) if part
+            )
+        })
+    if unlock_points is not None:
+        extra = {**extra, "unlock_points": unlock_points}
     content = data.get("content")
     if not content:
         content = _transfer_log_items_summary(data.get("items"), data.get("title") or data.get("name") or "")
@@ -6860,11 +6891,12 @@ def _append_transfer_log_record(record: Optional[dict] = None, **fields) -> dict
         "link": link,
         "source": source,
         "source_label": source_label,
-        "source_detail": _transfer_log_clean_text(data.get("source_detail") or "", 220),
+        "source_detail": source_detail,
         "cloud": _transfer_log_clean_text(data.get("cloud") or "115", 40),
         "target_cid": _transfer_log_clean_text(data.get("target_cid") or data.get("parent_id") or "", 80),
         "request_id": _transfer_log_clean_text(data.get("request_id") or "", 80),
         "message": _transfer_log_clean_text(data.get("message") or data.get("note") or "", 400),
+        "unlock_points": unlock_points,
         "duration_ms": data.get("duration_ms") if data.get("duration_ms") not in (None, "") else "",
         "extra": extra,
     }
@@ -6900,6 +6932,16 @@ def _normalize_transfer_log_record(raw: dict) -> dict:
     source = _transfer_log_clean_text(data.get("source") or "unknown", 80) or "unknown"
     source_label = _transfer_log_clean_text(data.get("source_label") or data.get("source_name") or source, 120)
     extra = data.get("extra") if isinstance(data.get("extra"), dict) else {}
+    source_detail = _transfer_log_clean_text(data.get("source_detail") or "", 220)
+    unlock_points = _coerce_hdhive_unlock_points(data.get("unlock_points"))
+    if unlock_points is None:
+        unlock_points = _hdhive_open_api_extract_unlock_points(extra)
+    if unlock_points is None:
+        unlock_points = _hdhive_open_api_extract_unlock_points({
+            "message": "；".join(
+                part for part in (source_detail, str(data.get("message") or data.get("note") or "")) if part
+            )
+        })
     content = _transfer_log_clean_text(data.get("content") or "", 500)
     title = _transfer_log_pick_title(
         data.get("movie_title"),
@@ -6930,11 +6972,12 @@ def _normalize_transfer_log_record(raw: dict) -> dict:
         "link_is_url": link.startswith(("http://", "https://")),
         "source": source,
         "source_label": source_label,
-        "source_detail": _transfer_log_clean_text(data.get("source_detail") or "", 220),
+        "source_detail": source_detail,
         "cloud": _transfer_log_clean_text(data.get("cloud") or "115", 40),
         "target_cid": _transfer_log_clean_text(data.get("target_cid") or data.get("parent_id") or "", 80),
         "request_id": _transfer_log_clean_text(data.get("request_id") or "", 80),
         "message": _transfer_log_clean_text(data.get("message") or data.get("note") or "", 400),
+        "unlock_points": unlock_points,
         "duration_ms": data.get("duration_ms") if data.get("duration_ms") not in (None, "") else "",
         "extra": extra,
     }
@@ -7029,7 +7072,7 @@ def _query_transfer_log_records(args) -> dict:
                 str(record.get(key) or "")
                 for key in (
                     "created_at", "title", "content", "link", "source", "source_label",
-                    "source_detail", "cloud", "target_cid", "request_id", "message",
+                    "source_detail", "cloud", "target_cid", "request_id", "message", "unlock_points",
                 )
             ).lower()
             if query_lower not in haystack:
@@ -7848,7 +7891,14 @@ def _remember_hdhive_unlock_response(cache_key, slug: str, resp: dict) -> None:
     remember = globals().get("_remember_hdhive_cached_unlocked_url")
     if callable(remember):
         try:
-            remember(slug, reusable_url)
+            unlock_points = _hdhive_open_api_extract_unlock_points(resp)
+            resolve_note = str(resp.get("message") or resp.get("description") or "").strip()
+            remember(
+                slug,
+                reusable_url,
+                unlock_points=unlock_points,
+                resolve_note=resolve_note,
+            )
         except Exception:
             pass
 
@@ -11535,9 +11585,9 @@ def _coerce_hdhive_unlock_points(value) -> Optional[int]:
         return None
     try:
         if isinstance(value, int):
-            return value if value >= 0 else None
+            return abs(value)
         if isinstance(value, float):
-            return int(value) if value >= 0 else None
+            return abs(int(value))
     except Exception:
         pass
     text = str(value).strip()
@@ -11545,12 +11595,12 @@ def _coerce_hdhive_unlock_points(value) -> Optional[int]:
         return None
     try:
         parsed = int(text)
-        return parsed if parsed >= 0 else None
+        return abs(parsed)
     except Exception:
         pass
     try:
         parsed_float = float(text)
-        return int(parsed_float) if parsed_float >= 0 else None
+        return abs(int(parsed_float))
     except Exception:
         pass
     m = re.search(r"(\d+)\s*积分", text)
@@ -11576,6 +11626,21 @@ def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
         "cost",
         "need_points",
         "needpoints",
+        "points_cost",
+        "pointscost",
+        "point_cost",
+        "pointcost",
+        "deducted_points",
+        "deductedpoints",
+        "consumed_points",
+        "consumedpoints",
+        "spent_points",
+        "spentpoints",
+        "credits_used",
+        "creditsused",
+        "credit_cost",
+        "creditcost",
+        "jifen",
     }
     text_keys = {"message", "description", "__error", "detail", "error"}
 
@@ -11586,7 +11651,7 @@ def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
             for key, item in value.items():
                 key_text = str(key or "").strip()
                 key_norm = re.sub(r"[^a-z0-9_]+", "", key_text.lower())
-                if key_norm in point_keys or re.search(r"(unlock.*points?|points?|积分|score|cost)", key_text, flags=re.I):
+                if key_norm in point_keys or re.search(r"(unlock.*points?|points?|积分|score|cost|credits?|jifen|deduct|consume|spent|扣除|消耗|花费)", key_text, flags=re.I):
                     parsed = _coerce_hdhive_unlock_points(item)
                     if parsed is not None:
                         return parsed
@@ -11594,7 +11659,7 @@ def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
                 if key not in value:
                     continue
                 text_value = str(value.get(key) or "")
-                if not re.search(r"(积分|points?|point|score|cost)", text_value, flags=re.I):
+                if not re.search(r"(积分|points?|point|score|cost|credits?|jifen|扣除|消耗|花费)", text_value, flags=re.I):
                     continue
                 parsed = _coerce_hdhive_unlock_points(text_value)
                 if parsed is not None:
@@ -32390,6 +32455,41 @@ def load_download_risk_stats():
         return default_stats
 
 
+def _download_risk_block_is_recent(stats: dict, window_minutes: int, now_ts: Optional[float] = None) -> bool:
+    """Return whether the last risk-control block is still inside the alert window."""
+    try:
+        effective_window = int(window_minutes or 0)
+    except (TypeError, ValueError):
+        effective_window = 0
+    if effective_window <= 0:
+        effective_window = 5
+    effective_window = min(effective_window, 1440)
+
+    raw_blocked_at = (stats or {}).get("last_blocked_at")
+    if raw_blocked_at is None or raw_blocked_at == "":
+        return False
+
+    blocked_ts = None
+    try:
+        blocked_ts = float(raw_blocked_at)
+        if blocked_ts > 10_000_000_000:
+            blocked_ts /= 1000
+    except (TypeError, ValueError):
+        blocked_text = str(raw_blocked_at).strip()
+        try:
+            parsed_at = datetime.datetime.fromisoformat(blocked_text.replace("Z", "+00:00"))
+            blocked_ts = parsed_at.timestamp()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return False
+
+    try:
+        current_ts = time.time() if now_ts is None else float(now_ts)
+        age_seconds = current_ts - float(blocked_ts)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return 0 <= age_seconds <= effective_window * 60
+
+
 def load_download_queue_stats():
     default_stats = {
         "queue_size": 0,
@@ -33069,6 +33169,12 @@ async def index():
     if log_window_minutes > 1440:
         log_window_minutes = 1440
     log_window_seconds = log_window_minutes * 60 if log_window_minutes > 0 else None
+    risk_alert_window_minutes = log_window_minutes if log_window_minutes > 0 else 5
+    download_risk_stats["recent_blocked"] = _download_risk_block_is_recent(
+        download_risk_stats,
+        risk_alert_window_minutes,
+    )
+    download_risk_stats["alert_window_minutes"] = risk_alert_window_minutes
 
     tg_log_insights = _build_log_insights(tg_monitor_mgr.log_buffer, window_seconds=log_window_seconds)
     bot_log_insights = _build_log_insights(bot_monitor_mgr.log_buffer, window_seconds=log_window_seconds)

@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.7.99-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.8.02-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.7.99`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.8.02`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.7.99
+y1nf0x/tg-file-monitor:0.8.02
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -453,7 +453,25 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.7.99 (2026-07-17) - Current Version
+### v0.8.02 (2026-07-17) - Current Version
+- ✅ Promoted nested Symedia unlock-cost responses to a stable `unlock_points` field, including negative deductions, free resources, and already-owned resources
+- ✅ Prevented Telegram Bot transfer logs from using HTML error pages, HTTP 502 fallbacks, OpenAPI diagnostics, or 115 review notices as movie titles
+- ✅ Added automatic fallback to the real release filename for both existing and newly written transfer-log records
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.02` and updated `latest`
+
+### v0.8.01 (2026-07-17)
+- ✅ Fixed the home page treating historical risk-control blocks as active alerts, which kept file sync permanently flagged
+- ✅ Made file-sync alerts expire with the dashboard statistics window, using a five-minute fallback in all-logs mode
+- ✅ Kept cumulative block counts and the last block reason as history without affecting current service health
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.01` and updated `latest`
+
+### v0.8.0 (2026-07-17)
+- ✅ Fixed missing unlock-point feedback after selecting files from a multi-item HDHive transfer
+- ✅ Added a dedicated unlock-points field to transfer records and display, with recovery from resolve notes and nested responses
+- ✅ Preserved unlock points and resolve notes in persistent relay caches, including negative deduction values and additional point field names
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.0` and updated `latest`
+
+### v0.7.99 (2026-07-17)
 - ✅ Rebuilt the home page as a premium media operations dashboard with system overview, service cards, recent activity, queue health, and quick links
 - ✅ Added complete light, dark, and mobile layouts while preserving monitor controls, configuration, logs, version checks, statistics window, and DEBUG controls
 - ✅ Improved contrast in the Hero operations bar and fixed vertical alignment of the DEBUG switch

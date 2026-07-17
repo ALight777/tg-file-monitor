@@ -63,6 +63,7 @@ def _install_telegram_monitor_import_stubs():
 _install_telegram_monitor_import_stubs()
 
 import telegram_monitor
+import app.app as app_module
 
 from telegram_monitor import _should_send_copy_instead_of_forward
 
@@ -843,6 +844,30 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         self.assertIn("slug=ABCDEFGHIJKLMNOP", log_text)
         self.assertIn("unlock_points=8", log_text)
         self.assertIn("share_url=https://115cdn.com/s/relay-helper?password=abcd", log_text)
+
+    def test_unlock_response_persistent_cache_keeps_points_and_note(self):
+        response = {
+            "success": True,
+            "message": "解锁成功，扣除 8 积分",
+            "data": {
+                "full_url": "https://115cdn.com/s/relay-helper?password=abcd",
+                "deducted_points": -8,
+            },
+        }
+
+        with patch("app.app._remember_hdhive_cached_unlocked_url") as remember:
+            app_module._remember_hdhive_unlock_response(
+                ("https://hdhive.com", "ABCDEFGHIJKLMNOP"),
+                "ABCDEFGHIJKLMNOP",
+                response,
+            )
+
+        remember.assert_called_once_with(
+            "ABCDEFGHIJKLMNOP",
+            "https://115cdn.com/s/relay-helper?password=abcd",
+            unlock_points=8,
+            resolve_note="解锁成功，扣除 8 积分",
+        )
 
     def test_symedia_bridge_relay_resolve_extracts_115_share_url(self):
         fake_response = Mock()

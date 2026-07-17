@@ -117,6 +117,28 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertNotIn("登录态失效", cleaned)
         self.assertNotIn("重新登录", cleaned)
 
+    def test_hdhive_unlock_points_parser_accepts_nested_and_negative_cost(self):
+        points = bot_monitor._extract_hdhive_unlock_points({
+            "data": {"billing": {"deducted_points": -8}},
+        })
+
+        self.assertEqual(points, 8)
+
+    def test_hdhive_note_sanitizer_does_not_drop_points_with_login_noise(self):
+        cleaned = bot_monitor._sanitize_hdhive_resolve_note(
+            "会话未绑定当前用户，请重新登录，Symedia 已解析，解锁积分: 8"
+        )
+
+        self.assertEqual(cleaned, "解锁积分: 8")
+
+    def test_hdhive_selection_feedback_restores_unlock_points(self):
+        lines = bot_monitor._append_hdhive_unlock_points_feedback(
+            ["✅ 转存完成"],
+            "Symedia 桥接：解析成功；解锁积分: 8",
+        )
+
+        self.assertEqual(lines, ["✅ 转存完成", "解锁积分: 8"])
+
     def test_bot_share_transfer_result_writes_transfer_log(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             log_path = os.path.join(tmpdir, "transfer_records.jsonl")
@@ -128,7 +150,7 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
                     fallback_content="Example",
                     source="telegram_bot_hdhive",
                     source_label="Telegram Bot 影巢转存",
-                    source_detail="Symedia 桥接：解析成功",
+                    source_detail="Symedia 桥接：解析成功；解锁积分: 8",
                     cloud="115",
                 )
 
@@ -142,6 +164,8 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(record.get("target_cid"), "cid-1")
         self.assertEqual(record.get("link"), "https://115.com/s/example?password=abcd")
         self.assertIn("Example.mkv", record.get("content", ""))
+        self.assertEqual(record.get("unlock_points"), 8)
+        self.assertEqual((record.get("extra") or {}).get("unlock_points"), 8)
 
     def test_transfer_log_title_from_message_text_removes_link_noise(self):
         text = (
@@ -178,6 +202,34 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
 
         self.assertEqual(record.get("title"), "The Heart 2023 S02")
         self.assertIn("The.Heart.2023.S02.2160p", record.get("content", ""))
+
+    def test_bot_share_transfer_result_ignores_html_fallback_and_review_title(self):
+        noisy_title = (
+            '<!--[if gt IE 8]><!--><html class="no-js" lang="en-US"> '
+            'HTTP 502; OpenAPI fallback: 未配置 HDHive OpenAPI 中转或 OAuth Token；'
+            '资源正在被115审核；已尝试: /discover/hdhive/share/resolve'
+        )
+        release_name = "Agent.Kim.Reactivated.S01E07.2026.1080p.NF.WEB-DL.H.264-HiveWeb.mkv"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = os.path.join(tmpdir, "transfer_records.jsonl")
+            with patch.object(bot_monitor, "TRANSFER_LOG_FILE", log_path):
+                bot_monitor._log_bot_share_transfer_result(
+                    {"success": True, "items": [{"id": "file-1", "name": release_name}]},
+                    "https://115cdn.com/s/example?password=abcd",
+                    fallback_content="影巢转存",
+                    source="telegram_bot_hdhive",
+                    source_label="Telegram Bot 影巢转存",
+                    source_detail="Symedia 桥接：解析成功",
+                    movie_title=noisy_title,
+                )
+
+            with open(log_path, "r", encoding="utf-8") as f:
+                record = json.loads(f.readline())
+
+        self.assertIn("Agent Kim Reactivated", record.get("title", ""))
+        self.assertNotIn("HTTP 502", record.get("title", ""))
+        self.assertNotIn("审核", record.get("title", ""))
+        self.assertEqual(record.get("content"), release_name)
 
     def test_safe_delete_message_returns_true_on_success(self):
         class FakeMessage:

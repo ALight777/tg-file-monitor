@@ -345,6 +345,9 @@
                             {% if record.message %}
                             <div class="transfer-log-sub">{{ record.message }}</div>
                             {% endif %}
+                            {% if record.unlock_points is not none %}
+                            <div class="transfer-log-sub"><strong>解锁积分：{{ record.unlock_points }}</strong></div>
+                            {% endif %}
                             {% if record.request_id %}
                             <div class="transfer-log-sub">RID: {{ record.request_id }}</div>
                             {% endif %}

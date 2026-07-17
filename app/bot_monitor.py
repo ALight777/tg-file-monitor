@@ -149,10 +149,27 @@ _TRANSFER_LOG_RELEASE_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_TRANSFER_LOG_NOISY_TITLE_RE = re.compile(
+    r"(?:<!doctype\b|<html\b|class\s*=\s*[\"']no-js|<!--\s*\[?if\b|"
+    r"\bHTTP\s*5\d\d\b|OpenAPI\s+fallback|未配置\s*HDHive\s*OpenAPI|"
+    r"已尝试\s*[:：]\s*/(?:discover|plugin)/|115\s*(?:资源)?(?:正在)?(?:审核|审查)|"
+    r"资源(?:正在)?被\s*115\s*(?:审核|审查))",
+    re.IGNORECASE,
+)
+
+
+def _transfer_log_is_noisy_title(value) -> bool:
+    text = _transfer_log_clean_text(value, 500)
+    if not text:
+        return False
+    if _TRANSFER_LOG_NOISY_TITLE_RE.search(text):
+        return True
+    return text.count("<") >= 2 and text.count(">") >= 2
+
 
 def _transfer_log_title_from_release_name(value) -> str:
     text = _transfer_log_clean_text(value, 260)
-    if not text or _transfer_log_is_probable_link(text):
+    if not text or _transfer_log_is_probable_link(text) or _transfer_log_is_noisy_title(text):
         return ""
     first = re.split(r"\s*、\s*", text, maxsplit=1)[0]
     first = re.sub(r"\s+等\s+\d+\s+项$", "", first).strip()
@@ -185,6 +202,8 @@ def _transfer_log_pick_title(*values) -> str:
             continue
         if _transfer_log_is_probable_link(text):
             continue
+        if _transfer_log_is_noisy_title(text):
+            continue
         release_title = _transfer_log_title_from_release_name(text)
         if release_title:
             return release_title
@@ -215,6 +234,8 @@ def _transfer_log_title_from_message_text(text: str, *links) -> str:
             continue
         if _transfer_log_is_probable_link(cleaned):
             continue
+        if _transfer_log_is_noisy_title(cleaned):
+            continue
         if re.fullmatch(r"[0-9A-Za-z#_-]{2,12}", cleaned):
             continue
         if cleaned.lower() in {"115", "115转存", "share", "link", "cid", "all", "全部"}:
@@ -230,6 +251,13 @@ def _append_transfer_log_record(**fields) -> None:
     if status not in {"success", "failed", "partial", "pending", "skipped"}:
         status = "success" if success is True else "failed" if success is False else "partial"
     extra = fields.get("extra") if isinstance(fields.get("extra"), dict) else {}
+    unlock_points = _extract_hdhive_unlock_points(fields.get("unlock_points"))
+    if unlock_points is None:
+        unlock_points = _extract_hdhive_unlock_points(extra)
+    if unlock_points is None:
+        unlock_points = _extract_hdhive_unlock_points(fields.get("source_detail") or fields.get("message"))
+    if unlock_points is not None:
+        extra = {**extra, "unlock_points": unlock_points}
     content = _transfer_log_clean_text(fields.get("content") or "", 500)
     title = _transfer_log_pick_title(fields.get("title"), fields.get("movie_title"), content, extra.get("title"))
     if _transfer_log_is_probable_link(content):
@@ -249,6 +277,7 @@ def _append_transfer_log_record(**fields) -> None:
         "target_cid": _transfer_log_clean_text(fields.get("target_cid") or "", 80),
         "request_id": "",
         "message": _transfer_log_clean_text(fields.get("message") or "", 400),
+        "unlock_points": unlock_points,
         "duration_ms": fields.get("duration_ms") or "",
         "extra": extra,
     }
@@ -281,6 +310,9 @@ def _log_bot_share_transfer_result(
         fallback=fallback_content or link,
     )
     title = _transfer_log_pick_title(movie_title, result.get("title"), result.get("movie_title"), content)
+    unlock_points = _extract_hdhive_unlock_points(result)
+    if unlock_points is None:
+        unlock_points = _extract_hdhive_unlock_points(source_detail)
     _append_transfer_log_record(
         status="success" if result.get("success") else "failed",
         success=bool(result.get("success")),
@@ -293,6 +325,8 @@ def _log_bot_share_transfer_result(
         cloud=cloud,
         target_cid=target_cid,
         message=str(result.get("message") or result.get("error") or "").strip(),
+        unlock_points=unlock_points,
+        extra={"unlock_points": unlock_points} if unlock_points is not None else {},
     )
 
 
@@ -1289,6 +1323,7 @@ def _sanitize_hdhive_resolve_note(note: str) -> str:
     text = str(note or "").strip()
     if not text:
         return ""
+    unlock_points = _extract_hdhive_unlock_points(text)
     parts = re.split(r"[；;]+", text)
     cleaned: List[str] = []
     for part in parts:
@@ -1299,7 +1334,75 @@ def _sanitize_hdhive_resolve_note(note: str) -> str:
             continue
         if item not in cleaned:
             cleaned.append(item)
+    if unlock_points is not None and not any("解锁积分" in item for item in cleaned):
+        cleaned.append(f"解锁积分: {unlock_points}")
     return "；".join(cleaned)
+
+
+def _extract_hdhive_unlock_points(value) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, dict):
+        preferred_keys = (
+            "unlock_points", "unlockPoints", "unlock_point", "unlockPoint",
+            "points_cost", "pointsCost", "point_cost", "pointCost",
+            "deducted_points", "deductedPoints", "consumed_points", "consumedPoints",
+            "spent_points", "spentPoints", "credits_used", "creditsUsed",
+        )
+        for key in preferred_keys:
+            if key in value:
+                parsed = _extract_hdhive_unlock_points(value.get(key))
+                if parsed is not None:
+                    return parsed
+        for key, item in value.items():
+            key_text = str(key or "")
+            if re.search(r"(unlock.*points?|points?.*cost|deduct|consume|spent|积分|花费|扣除)", key_text, flags=re.I):
+                parsed = _extract_hdhive_unlock_points(item)
+                if parsed is not None:
+                    return parsed
+        for item in value.values():
+            if isinstance(item, (dict, list, tuple)):
+                parsed = _extract_hdhive_unlock_points(item)
+                if parsed is not None:
+                    return parsed
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _extract_hdhive_unlock_points(item)
+            if parsed is not None:
+                return parsed
+        return None
+    if isinstance(value, (int, float)):
+        return abs(int(value))
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    patterns = (
+        r"解锁积分\s*[:：=]?\s*(-?\d+)",
+        r"(?:扣除|消耗|花费|使用)\s*(?:积分)?\s*[:：=]?\s*(-?\d+)",
+        r"(?:unlock[_\s-]*points?|points?[_\s-]*cost|credits?[_\s-]*used)\s*[:：=]?\s*(-?\d+)",
+        r"(-?\d+)\s*(?:积分|points?)",
+    )
+    for pattern in patterns:
+        matched = re.search(pattern, text, flags=re.I)
+        if matched:
+            try:
+                return abs(int(matched.group(1)))
+            except Exception:
+                continue
+    return None
+
+
+def _append_hdhive_unlock_points_feedback(lines: List[str], note: str) -> List[str]:
+    output = list(lines or [])
+    points = _extract_hdhive_unlock_points(note)
+    if points is None:
+        return output
+    joined = "\n".join(str(line or "") for line in output)
+    if "解锁积分" not in joined:
+        output.append(f"解锁积分: {points}")
+    return output
 
 
 async def _safe_delete_message(message) -> bool:
@@ -3485,10 +3588,16 @@ async def main():
                     cloud="115",
                     movie_title=pending.get("movie_title") or "",
                 )
+                resolve_note = pending.get("source_detail") or ""
                 if result.get('success'):
-                    await event.reply("✅ 转存完成")
+                    feedback_lines = _append_hdhive_unlock_points_feedback(["✅ 转存完成"], resolve_note)
+                    await event.reply("\n".join(feedback_lines))
                 else:
-                    await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}")
+                    feedback_lines = _append_hdhive_unlock_points_feedback(
+                        [f"❌ 转存失败: {result.get('message') or '未知错误'}"],
+                        resolve_note,
+                    )
+                    await event.reply("\n".join(feedback_lines))
                 PENDING_115_SHARE.pop(sender_id, None)
                 return
 
@@ -3747,11 +3856,13 @@ async def main():
                 lines = [success_label, f"真实链接: {reply_link}"]
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
+                lines = _append_hdhive_unlock_points_feedback(lines, note_text)
                 await _reply_and_delete_progress(event, "\n".join(lines), msg)
             else:
                 lines = [f"❌ 转存失败: {result.get('message') or '未知错误'}", f"真实链接: {reply_link}"]
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
+                lines = _append_hdhive_unlock_points_feedback(lines, note_text)
                 await _reply_and_delete_progress(event, "\n".join(lines), msg)
             return
 

@@ -104,15 +104,19 @@ is_semver_like() {
 
 bump_patch() {
   local v="$1"
-  local major minor patch
+  local major minor patch patch_num patch_width
   IFS='.' read -r major minor patch <<<"$v"
-  patch=$((patch + 1))
+  patch_width="${#patch}"
+  patch_num=$((10#$patch + 1))
   # Keep patch segment within 0-99. When exceeded, roll to the next minor and reset patch to 0.
-  if (( patch > 99 )); then
-    minor=$((minor + 1))
-    patch=0
+  if (( patch_num > 99 )); then
+    minor=$((10#$minor + 1))
+    echo "${major}.${minor}.0"
+  elif (( patch_width >= 2 || patch_num < 10 )); then
+    printf '%s.%s.%02d\n' "$major" "$minor" "$patch_num"
+  else
+    echo "${major}.${minor}.${patch_num}"
   fi
-  echo "${major}.${minor}.${patch}"
 }
 
 local_tag_exists() {
