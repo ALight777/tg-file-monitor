@@ -3211,6 +3211,9 @@ async def main():
             return
 
         sender_id = event.sender_id
+        downloader.log(
+            f"Bot处理消息 sender={sender_id} msg={getattr(event.message, 'id', 0) or 0}"
+        )
         
         # --- 1. Check for Cookies Content (Direct Text) ---
         # Heuristic: starts with # Netscape OR contains typical cookie fields OR specific domains

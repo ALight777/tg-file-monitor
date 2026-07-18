@@ -663,7 +663,25 @@ def _unlock_hdhive_with_client(
             if force_unlock_official:
                 unlock_body["force_unlock_official"] = True
             raw_unlock = request_method("POST", "/resources/unlock", json=unlock_body)
-            if _find_share_url(raw_unlock) or (
+            direct_share_url = _find_share_url(raw_unlock)
+            direct_protocol = str(direct_share_url or "").strip().lower()
+            if (
+                direct_protocol.startswith(("ed2k://", "magnet:?"))
+                and _extract_unlock_points(raw_unlock) is None
+            ):
+                # Some proxy versions return an ed2k/magnet URL immediately but
+                # omit billing metadata from the unlock response.  The owned
+                # share lookup still contains the resource score, so retain it
+                # alongside the direct result for stable unlock_points output.
+                get_share = getattr(client, "get_share", None)
+                if callable(get_share):
+                    result = {"unlock": raw_unlock}
+                    try:
+                        result["share"] = get_share(slug)
+                    except Exception as exc:
+                        result["share_lookup_error"] = f"{type(exc).__name__}: {exc}"
+                    return result
+            if direct_share_url or (
                 isinstance(raw_unlock, dict) and raw_unlock.get("success") is False
             ):
                 return raw_unlock

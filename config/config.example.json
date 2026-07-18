@@ -195,7 +195,8 @@
       "danmu_trigger_progress_events": "playback.progress,playbackprogress,progress",
       "danmu_tv_download_scope": "all_seasons",
       "danmu_next_episode_enabled": false,
-      "danmu_next_episode_progress_percent": 85
+      "danmu_next_episode_progress_percent": 85,
+      "danmu_excluded_library_ids": ""
     },
     "emby_role_localization": {
       "ai_base_url": "",

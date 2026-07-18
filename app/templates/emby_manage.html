@@ -2396,6 +2396,23 @@
                                 <input type="number" min="1" max="99" step="1" class="form-control form-control-sm" id="drama_danmu_next_episode_progress_percent" name="drama_danmu_next_episode_progress_percent"
                                     value="{{ danmu_cfg.get('danmu_next_episode_progress_percent', 85) }}">
                             </div>
+                            <div class="col-12">
+                                <label class="form-label small">排除媒体库</label>
+                                {% set danmu_excluded_list = danmu_cfg.get('danmu_excluded_library_ids', '').split(',') if danmu_cfg.get('danmu_excluded_library_ids') else [] %}
+                                {% if emby_libraries %}
+                                <div class="border rounded p-2 d-flex flex-wrap gap-3">
+                                    {% for library in emby_libraries %}
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" name="drama_danmu_excluded_library_id" id="danmuExcludeLibrary{{ loop.index }}" value="{{ library['id'] }}" {% if library['id'] in danmu_excluded_list %}checked{% endif %}>
+                                        <label class="form-check-label small" for="danmuExcludeLibrary{{ loop.index }}">{{ library['name'] }}</label>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                                {% else %}
+                                <div class="form-control form-control-sm text-muted">未读取到媒体库，请先检查 Emby 连接配置。</div>
+                                {% endif %}
+                                <div class="form-text">选中的媒体库不会因详情页、播放或播放进度事件触发弹幕下载。</div>
+                            </div>
                             {% set webhook_key = danmu_cfg.get('danmu_webhook_api_key', '') %}
                             <div class="col-12">
                                 <label class="form-label small">Webhook 接口地址（填到 Emby/Jellyfin）</label>

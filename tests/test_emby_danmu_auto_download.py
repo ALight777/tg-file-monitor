@@ -106,6 +106,7 @@ class EmbyDanmuAutoDownloadTestCase(unittest.TestCase):
                 "drama_danmu_next_episode_progress_percent": "88",
             }
         )
+        form.setlist("drama_danmu_excluded_library_id", ["lib-x", "lib-y"])
         with app_module.app.test_request_context("/emby_manage", method="POST", data=form):
             cfg = app_module._danmu_auto_download_cfg_from_form({})
 
@@ -121,6 +122,31 @@ class EmbyDanmuAutoDownloadTestCase(unittest.TestCase):
         self.assertEqual(cfg.get("danmu_tv_download_scope"), "current_season")
         self.assertTrue(cfg.get("danmu_next_episode_enabled"))
         self.assertEqual(cfg.get("danmu_next_episode_progress_percent"), 88)
+        self.assertEqual(cfg.get("danmu_excluded_library_ids"), "lib-x,lib-y")
+
+    def test_danmu_webhook_ignores_excluded_library(self):
+        cfg = self._runtime_cfg(danmu_excluded_library_ids="lib-excluded")
+        payload = {
+            "Event": "PlaybackStart",
+            "Item": {
+                "Id": "movie-1",
+                "Type": "Movie",
+                "Name": "Excluded Movie",
+                "CollectionFolderId": "lib-excluded",
+            },
+        }
+
+        with patch.object(app_module, "load_config", return_value=cfg), patch.object(
+            app_module,
+            "_call_danmu_auto_import",
+            side_effect=AssertionError("excluded library must not submit danmu task"),
+        ):
+            resp = self.client.post("/api/danmu_webhook/emby?api_key=webhook-key", json=payload)
+
+        body = resp.get_json()
+        self.assertEqual(resp.status_code, 202)
+        self.assertEqual(body.get("status"), "ignored")
+        self.assertEqual(body.get("library_id"), "lib-excluded")
 
     def test_emby_settings_form_does_not_store_danmu_settings(self):
         form = MultiDict(

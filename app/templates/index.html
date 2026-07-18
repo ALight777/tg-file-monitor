@@ -872,6 +872,7 @@
 {% set bot_trend = trends.get('bot', {}) %}
 {% set drama_trend = trends.get('drama', {}) %}
 {% set activity_window_label = trends.get('window_label', window_label) %}
+{% set drama_window_label = drama_trend.get('window_label', activity_window_label) %}
 {% set attention = namespace(total=0) %}
 {% if auth_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
 {% if file_attention %}{% set attention.total = attention.total + 1 %}{% endif %}
@@ -990,7 +991,7 @@
             </div>
             <div class="service-primary is-text">{{ auth_status }}</div>
             <div class="service-caption">{{ tg_last_activity_compact }}</div>
-            <div class="service-chart {% if not tg_trend.get('has_data') %}is-empty{% endif %}" aria-label="Telegram {{ activity_window_label }}日志活动 {{ tg_trend.get('total', 0) }} 条">
+            <div class="service-chart {% if not tg_trend.get('has_data') %}is-empty{% endif %}" aria-label="Telegram {{ activity_window_label }}成功转发 {{ tg_trend.get('total', 0) }} 条消息" title="消息转发趋势 · {{ activity_window_label }} · {{ tg_trend.get('total', 0) }} 条">
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if tg_trend.get('has_data') %}<polygon points="{{ tg_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ tg_trend.get('points', '') }}"/></svg>
                 {% if not tg_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
             </div>
@@ -1038,9 +1039,9 @@
                     <i class="bi bi-circle-fill"></i>{% if bot_last_error != '暂无' %}有错误{% elif bot_missing_token %}缺 Token{% elif bot_monitor_status == '运行中' %}运行中{% else %}待启动{% endif %}
                 </span>
             </div>
-            <div class="service-primary">{{ bot_queue }}</div>
-            <div class="service-caption">消息队列 · Token {{ bot_token_id or '未设置' }}<br>{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}</div>
-            <div class="service-chart {% if not bot_trend.get('has_data') %}is-empty{% endif %}" aria-label="Bot {{ activity_window_label }}日志活动 {{ bot_trend.get('total', 0) }} 条">
+            <div class="service-primary">{{ bot_trend.get('total', 0) }}</div>
+            <div class="service-caption">{{ activity_window_label }}处理消息 · 待发送 {{ bot_queue }} · Token {{ bot_token_id or '未设置' }}<br>{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}</div>
+            <div class="service-chart {% if not bot_trend.get('has_data') %}is-empty{% endif %}" aria-label="Bot {{ activity_window_label }}处理消息 {{ bot_trend.get('total', 0) }} 条" title="Bot 消息处理趋势 · {{ activity_window_label }} · {{ bot_trend.get('total', 0) }} 条">
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if bot_trend.get('has_data') %}<polygon points="{{ bot_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ bot_trend.get('points', '') }}"/></svg>
                 {% if not bot_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
             </div>
@@ -1062,7 +1063,7 @@
             </div>
             <div class="service-primary">{% if 'all' in drama_sources %}全部{% else %}{{ drama_source_count }}{% endif %}</div>
             <div class="service-caption">数据来源 · 下次执行 {{ scheduler_next_run_compact }}<br>{{ scheduler_last_result_compact }}</div>
-            <div class="service-chart {% if not drama_trend.get('has_data') %}is-empty{% endif %}" aria-label="追剧调度 {{ activity_window_label }}日志活动 {{ drama_trend.get('total', 0) }} 条">
+            <div class="service-chart {% if not drama_trend.get('has_data') %}is-empty{% endif %}" aria-label="追剧调度 {{ drama_window_label }}执行 {{ drama_trend.get('total', 0) }} 次" title="调度执行趋势 · {{ drama_window_label }} · {{ drama_trend.get('total', 0) }} 次">
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if drama_trend.get('has_data') %}<polygon points="{{ drama_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ drama_trend.get('points', '') }}"/></svg>
                 {% if not drama_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
             </div>

@@ -361,5 +361,42 @@ class TelegramMonitorReconnectTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("启动日志探针", print_mock.call_args[0][0])
 
 
+class TelegramMonitorWhitelistTestCase(unittest.TestCase):
+    def test_channel_whitelist_cannot_bypass_tv_drama_whitelist(self):
+        allowed, drama_hit, missed = telegram_monitor._evaluate_channel_whitelists(
+            "分享：白可乐 新剧资源",
+            [r"分享\s*[:：]\s*(白可乐|新疆美味三文鱼)"],
+            [r"^(?=.*蜜语记).*$"],
+            [r"^(?=.*蜜语记).*$"],
+        )
+
+        self.assertFalse(allowed)
+        self.assertFalse(drama_hit)
+        self.assertEqual(missed, "tv")
+
+    def test_channel_and_tv_whitelists_both_match(self):
+        allowed, drama_hit, missed = telegram_monitor._evaluate_channel_whitelists(
+            "分享：白可乐 蜜语记 S01E03",
+            [r"分享\s*[:：]\s*(白可乐|新疆美味三文鱼)"],
+            [r"^(?=.*蜜语记).*$"],
+            [r"^(?=.*蜜语记).*$"],
+        )
+
+        self.assertTrue(allowed)
+        self.assertTrue(drama_hit)
+        self.assertEqual(missed, "")
+
+    def test_single_configured_whitelist_still_works(self):
+        self.assertEqual(
+            telegram_monitor._evaluate_channel_whitelists(
+                "分享：白可乐 任意资源",
+                [r"分享\s*[:：]\s*白可乐"],
+                [],
+                [],
+            ),
+            (True, False, ""),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

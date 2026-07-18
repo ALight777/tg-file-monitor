@@ -62,7 +62,7 @@ except Exception:
     except Exception:
         ClientGuangya = None
 
-VERSION = "0.8.03"
+VERSION = "0.8.09"
 
 
 def _load_release_history() -> tuple:
@@ -578,6 +578,7 @@ def _default_danmu_auto_download_config() -> dict:
         "danmu_tv_download_scope": "all_seasons",
         "danmu_next_episode_enabled": False,
         "danmu_next_episode_progress_percent": 85,
+        "danmu_excluded_library_ids": "",
     }
 
 
@@ -17666,6 +17667,9 @@ def _normalize_danmu_auto_download_config(raw_cfg: Optional[dict], legacy_gap_cf
     except Exception:
         next_episode_progress = 85
     cfg["danmu_next_episode_progress_percent"] = max(1, min(next_episode_progress, 99))
+    cfg["danmu_excluded_library_ids"] = ",".join(
+        _parse_emby_library_ids(cfg.get("danmu_excluded_library_ids"))
+    )
     return cfg
 
 
@@ -23182,6 +23186,14 @@ def _extract_danmu_media_info_from_webhook(payload: dict, source_hint: str = "")
         "tvdb_id": provider_ids.get("tvdb") or "",
         "douban_id": provider_ids.get("douban") or "",
         "bangumi_id": provider_ids.get("bangumi") or "",
+        "library_id": str(
+            item.get("CollectionFolderId")
+            or item.get("LibraryId")
+            or payload.get("CollectionFolderId")
+            or payload.get("LibraryId")
+            or payload.get("library_id")
+            or ""
+        ).strip(),
     }
 
 
@@ -23810,6 +23822,7 @@ def _enrich_danmu_media_info_with_emby_detail(emby_cfg: dict, media_info: dict) 
         "tvdb_id",
         "douban_id",
         "bangumi_id",
+        "library_id",
     ):
         value = parsed.get(key)
         if value in (None, "", 0):
@@ -23818,6 +23831,40 @@ def _enrich_danmu_media_info_with_emby_detail(emby_cfg: dict, media_info: dict) 
             continue
         info[key] = value
     return info, ""
+
+
+def _match_danmu_excluded_library(danmu_cfg: dict, emby_cfg: dict, media_info: dict) -> str:
+    excluded = set(_parse_emby_library_ids((danmu_cfg or {}).get("danmu_excluded_library_ids")))
+    if not excluded:
+        return ""
+
+    direct_library_id = str((media_info or {}).get("library_id") or "").strip()
+    if direct_library_id in excluded:
+        return direct_library_id
+
+    base_url = str((emby_cfg or {}).get("base_url") or "").strip().rstrip("/")
+    api_key = str((emby_cfg or {}).get("api_key") or "").strip()
+    item_id = str((media_info or {}).get("item_id") or "").strip()
+    if not (base_url and api_key and item_id):
+        return ""
+
+    ok, payload, _err = _emby_request_json_cached(
+        base_url,
+        api_key,
+        f"/Items/{quote(item_id, safe='')}/Ancestors",
+        timeout=12,
+        ttl_seconds=300,
+    )
+    if not ok:
+        return ""
+    ancestors = payload if isinstance(payload, list) else []
+    for ancestor in ancestors:
+        if not isinstance(ancestor, dict):
+            continue
+        ancestor_id = str(ancestor.get("Id") or ancestor.get("ItemId") or "").strip()
+        if ancestor_id in excluded:
+            return ancestor_id
+    return ""
 
 
 def _emby_version_group_key(item: dict) -> str:
@@ -28754,6 +28801,9 @@ def _danmu_auto_download_cfg_from_form(base: dict, legacy_gap_cfg: Optional[dict
         tv_scope_raw = "all_seasons"
     danmu_cfg["danmu_tv_download_scope"] = tv_scope_raw
     danmu_cfg["danmu_next_episode_enabled"] = request.form.get("drama_danmu_next_episode_enabled") == "on"
+    danmu_cfg["danmu_excluded_library_ids"] = ",".join(
+        _parse_emby_library_ids(request.form.getlist("drama_danmu_excluded_library_id"))
+    )
     try:
         timeout_raw = (request.form.get("drama_danmu_api_timeout_seconds") or "").strip()
         timeout_seconds = int(timeout_raw) if timeout_raw else int(danmu_cfg.get("danmu_api_timeout_seconds", 20) or 20)
@@ -32845,7 +32895,7 @@ _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def _parse_log_line(line: str) -> Tuple[str, str, str]:
-    """Parse log line like: [ts] [LEVEL] message -> (ts, level, message)."""
+    """Parse bracketed or Python logging lines into (timestamp, level, message)."""
     if not line:
         return "", "", ""
     raw = _ANSI_ESCAPE_RE.sub("", str(line)).strip()
@@ -32864,6 +32914,16 @@ def _parse_log_line(line: str) -> Tuple[str, str, str]:
             msg = rest[second + 1:].strip()
         else:
             msg = rest
+    else:
+        python_log = re.match(
+            r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[,.]\d{1,6})?)"
+            r"\s+-\s+[^-]+?\s+-\s+([A-Z]+)\s+-\s+(.*)$",
+            raw,
+        )
+        if python_log:
+            ts = python_log.group(1)
+            level = python_log.group(2)
+            msg = python_log.group(3).strip()
     return ts, level, msg
 
 
@@ -32882,6 +32942,103 @@ def _log_activity_timestamps(log_lines, *, max_scan: int = 4000) -> list:
         if not raw:
             continue
         ts_text, _level, _message = _parse_log_line(raw)
+        parsed = _parse_log_ts(ts_text)
+        if parsed is not None:
+            timestamps.append(parsed)
+    return timestamps
+
+
+def _telegram_forward_activity_timestamps(log_lines, *, max_scan: int = 4000) -> list:
+    """Return timestamps for successful monitored-message forwards only.
+
+    New structured log lines carry the source channel/message IDs, allowing a
+    single monitored message forwarded to several targets to count once.
+    Legacy success lines remain countable as individual deliveries.
+    """
+    if not log_lines:
+        return []
+    try:
+        scan_limit = max(1, int(max_scan or 4000))
+    except (TypeError, ValueError):
+        scan_limit = 4000
+    scan = list(log_lines)[-scan_limit:]
+    timestamps = []
+    seen_messages = set()
+    for item in scan:
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        ts_text, _level, message = _parse_log_line(raw)
+        if "成功发送/转发消息" not in message:
+            continue
+        parsed = _parse_log_ts(ts_text)
+        if parsed is None:
+            continue
+        source_match = re.search(r"\bch=(-?\d+)\s+msg=(\d+)\b", message)
+        if source_match:
+            source_key = (source_match.group(1), source_match.group(2))
+            if source_key in seen_messages:
+                continue
+            seen_messages.add(source_key)
+        timestamps.append(parsed)
+    return timestamps
+
+
+def _bot_message_activity_timestamps(log_lines, *, max_scan: int = 4000) -> list:
+    """Return timestamps for user messages actually handled by the Bot."""
+    if not log_lines:
+        return []
+    try:
+        scan_limit = max(1, int(max_scan or 4000))
+    except (TypeError, ValueError):
+        scan_limit = 4000
+    scan = list(log_lines)[-scan_limit:]
+    has_structured_messages = any("Bot处理消息" in str(item or "") for item in scan)
+    timestamps = []
+    seen_messages = set()
+    for item in scan:
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        ts_text, _level, message = _parse_log_line(raw)
+        structured = re.search(r"\bBot处理消息\s+sender=(-?\d+)\s+msg=(\d+)\b", message)
+        legacy_url = (not has_structured_messages) and "received url from " in message.lower()
+        if not structured and not legacy_url:
+            continue
+        parsed = _parse_log_ts(ts_text)
+        if parsed is None:
+            continue
+        if structured:
+            message_key = (structured.group(1), structured.group(2))
+            if message_key in seen_messages:
+                continue
+            seen_messages.add(message_key)
+        timestamps.append(parsed)
+    return timestamps
+
+
+def _drama_run_activity_timestamps(log_lines, *, max_scan: int = 4000) -> list:
+    """Return one timestamp per completed drama scheduler run."""
+    if not log_lines:
+        return []
+    try:
+        scan_limit = max(1, int(max_scan or 4000))
+    except (TypeError, ValueError):
+        scan_limit = 4000
+    timestamps = []
+    for item in list(log_lines)[-scan_limit:]:
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        ts_text, _level, message = _parse_log_line(raw)
+        normalized = str(message or "").strip().lower()
+        if not (
+            "执行结束" in normalized
+            or "自动执行成功" in normalized
+            or "自动执行失败" in normalized
+            or "调度执行失败" in normalized
+        ):
+            continue
         parsed = _parse_log_ts(ts_text)
         if parsed is not None:
             timestamps.append(parsed)
@@ -32962,10 +33119,18 @@ def _build_dashboard_activity_trends(
         bucket_count = 12
     bucket_count = max(2, min(bucket_count, 48))
     end_ts = float(now_ts if now_ts is not None else time.time())
-    timestamp_sources = {
-        str(name): _log_activity_timestamps(lines)
-        for name, lines in (sources or {}).items()
-    }
+    timestamp_sources = {}
+    for name, lines in (sources or {}).items():
+        source_name = str(name)
+        if source_name == "telegram":
+            extractor = _telegram_forward_activity_timestamps
+        elif source_name == "bot":
+            extractor = _bot_message_activity_timestamps
+        elif source_name == "drama":
+            extractor = _drama_run_activity_timestamps
+        else:
+            extractor = _log_activity_timestamps
+        timestamp_sources[source_name] = extractor(lines)
     if window_seconds is not None and int(window_seconds) > 0:
         span_seconds = max(60, int(window_seconds))
         start_ts = end_ts - span_seconds
@@ -33009,6 +33174,18 @@ def _build_dashboard_activity_trends(
     result["window_label"] = window_label
     result["start_ts"] = start_ts
     result["end_ts"] = end_ts
+    drama_timestamps = timestamp_sources.get("drama")
+    if drama_timestamps is not None:
+        drama_span_seconds = max(24 * 60 * 60, int(end_ts - start_ts))
+        drama_series = _build_activity_series(
+            drama_timestamps,
+            start_ts=end_ts - drama_span_seconds,
+            end_ts=end_ts,
+            bucket_count=bucket_count,
+        )
+        drama_hours = max(1, int(round(drama_span_seconds / 3600)))
+        drama_series["window_label"] = f"近 {drama_hours} 小时"
+        result["drama"] = drama_series
     return result
 
 
@@ -33053,11 +33230,14 @@ def _format_duration(seconds: Optional[float]) -> str:
 def _parse_log_ts(ts_str: str) -> Optional[float]:
     if not ts_str:
         return None
-    try:
-        dt = datetime.datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
-        return dt.timestamp()
-    except Exception:
-        return None
+    normalized = str(ts_str).strip().replace(",", ".")
+    for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
+        try:
+            dt = datetime.datetime.strptime(normalized, fmt)
+            return dt.timestamp()
+        except Exception:
+            continue
+    return None
 
 
 def _is_within_window(ts_str: str, now_ts: float, window_seconds: int) -> bool:
@@ -33089,12 +33269,19 @@ def _get_process_info(manager: ProcessManager) -> dict:
 def _is_error_log(ts: str, level: str, msg: str, raw: str) -> bool:
     if not raw:
         return False
-    if str(level or "").upper() == "ERROR":
-        return True
-    lower = raw.lower()
+    parsed_level = str(level or "").strip().upper()
+    if parsed_level:
+        if parsed_level in ("ERROR", "CRITICAL", "FATAL"):
+            return True
+        # ProcessManager prefixes stderr lines with "ERROR:", while Python's
+        # logger payload may explicitly say INFO/WARNING.  Once an inner level
+        # is parsed, do not let that transport prefix turn healthy logs red.
+        if parsed_level in ("DEBUG", "INFO", "WARNING", "WARN"):
+            return False
+    lower = str(raw or "").lower()
     if lower.startswith("error:") or "[error]" in lower or " error" in lower or "exception" in lower:
         return True
-    if "失败" in raw or "错误" in raw or "异常" in raw:
+    if "失败" in str(msg or raw) or "错误" in str(msg or raw) or "异常" in str(msg or raw):
         return True
     return False
 
@@ -38087,6 +38274,26 @@ def api_danmu_webhook(source: str = "emby"):
                     item_id=media_info.get("item_id") or "-",
                 )
             ])
+
+    excluded_library_id = _match_danmu_excluded_library(danmu_cfg, emby_cfg, media_info)
+    if excluded_library_id:
+        _append_emby_manage_log([
+            _emby_manage_log_line(
+                "INFO",
+                "danmu_auto",
+                "媒体库已在弹幕自动下载排除列表中，已忽略",
+                library_id=excluded_library_id,
+                title=media_info.get("title") or "-",
+                event=event_name or "-",
+            )
+        ])
+        return jsonify({
+            "success": True,
+            "status": "ignored",
+            "message": "当前媒体库已排除弹幕自动下载",
+            "event": event_name,
+            "library_id": excluded_library_id,
+        }), 202
 
     result = _trigger_danmu_auto_download(danmu_cfg, emby_cfg, media_info, trigger_kind)
     result_message = str(result.get("message") or "").strip()

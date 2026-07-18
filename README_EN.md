@@ -162,6 +162,7 @@ https://www.guangyapan.com/s/xxxx gypath=影视/电视剧/国产剧
 - `global`：对所有监控频道生效
 - `channels`：针对单个频道（key 为频道 ID）
 - 黑名单命中直接跳过；有白名单时必须命中才处理
+- 监控频道自身的“白名单关键词”与 TV 白名单同时配置时，两者必须分别命中
 
 使用方式：
 - 在「TG 采集设置」里勾选 **使用 TV 频道正则配置**（按频道启用）
@@ -453,7 +454,14 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.03 (2026-07-17) - Current Version
+### v0.8.09 (2026-07-18) - 当前版本
+- ✅ 修复频道白名单与 TV 追剧白名单被合并为“任一命中即放行”的问题；两者同时配置时必须分别命中
+- ✅ 首页活动趋势改为统计真实 Telegram 转发、Bot 处理消息和追剧调度次数，并兼容 Python 日志格式与多目标去重
+- ✅ 弹幕自动下载支持按 Emby 媒体库排除，命中排除库的播放事件不再触发下载
+- ✅ Symedia 桥接在 ed2k/magnet 解锁结果缺少积分时补查已拥有资源，恢复稳定的解锁积分反馈
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.09`，并同步更新 `latest`
+
+### v0.8.03 (2026-07-17)
 - ✅ Replaced the dashboard overview and Telegram, file-sync, Bot, and drama-scheduler charts with real time-bucketed log activity data
 - ✅ Made charts follow the configured dashboard log window, including ANSI timestamp parsing, out-of-window filtering, and a combined total across all four services
 - ✅ Added flat-line and no-activity states when no real events exist, removing fixed fake curves and the misleading real-time load label
@@ -566,11 +574,6 @@ Web 界面 → 配置 → 代理配置
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.77` and updated `latest`
 - ✅ Poster-completion scan results now use frontend pagination with at most 50 rendered cards per page, avoiding heavy all-at-once browser rendering
 - ✅ In-result title location now searches across all paged results and automatically jumps to, highlights, and scrolls to matches on other pages
-
-### v0.7.76 (2026-07-10)
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.76` and updated `latest`
-- ✅ The poster-completion page now restores filters, scan progress, scanned items, and existing previews after navigating away and back
-- ✅ Scans or batch previews that were running when the page was left are restored as paused and can continue from the saved progress
 <!-- AUTO-GEN:VERSION_HISTORY:END -->
 
 ### v0.5.30 (2026-03-19)

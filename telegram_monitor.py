@@ -4670,6 +4670,35 @@ def _normalize_keyword_list(value) -> List[str]:
     return [str(v).strip() for v in items if str(v).strip()]
 
 
+def _evaluate_channel_whitelists(
+    message_text: str,
+    channel_whitelist,
+    tv_whitelist,
+    tv_drama_whitelist,
+) -> Tuple[bool, bool, str]:
+    """Require each configured whitelist source to match independently."""
+    text = str(message_text or "")
+    text_lower = text.lower()
+    channel_keywords = _normalize_keyword_list(channel_whitelist)
+    tv_keywords = _normalize_keyword_list(tv_whitelist)
+    drama_keywords = _normalize_keyword_list(tv_drama_whitelist)
+
+    def matches_any(keywords: List[str]) -> bool:
+        return bool(text) and any(
+            match_keyword(keyword, text, text_lower) for keyword in keywords
+        )
+
+    channel_hit = matches_any(channel_keywords)
+    tv_hit = matches_any(tv_keywords)
+    drama_hit = matches_any(drama_keywords)
+
+    if channel_keywords and not channel_hit:
+        return False, drama_hit, "channel"
+    if tv_keywords and not tv_hit:
+        return False, drama_hit, "tv"
+    return True, drama_hit, ""
+
+
 async def _extract_message_text_for_filter(msg, chat_id: int) -> str:
     message_text_for_filter = msg.message or ""
     if message_text_for_filter:
@@ -4861,27 +4890,26 @@ async def new_message_handler(event, *, backfill: bool = False):
                             return
 
                 # --- Whitelist Check ---
-                whitelist = _normalize_keyword_list(restricted_entry.get('whitelist_keywords')) + extra_whitelist
-                tv_whitelist_hit = False
-                if whitelist:
-                    found_whitelist = False
-                    if message_text_for_filter:
-                        for keyword in whitelist:
-                            if match_keyword(keyword, message_text_for_filter, message_text_lower):
-                                found_whitelist = True
-                                break
-                        if tv_drama_whitelist:
-                            for keyword in tv_drama_whitelist:
-                                if match_keyword(keyword, message_text_for_filter, message_text_lower):
-                                    tv_whitelist_hit = True
-                                    break
-                    if not found_whitelist:
-                        if getattr(msg, 'media', None):
-                            trace_log(
-                                f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} reason=whitelist_miss | {media_trace}",
-                            )
-                        debug_log(f"在频道 {restricted_channel_id} 中未检测到白名单关键词或正则，跳过消息 {msg.id}。")
-                        return
+                # The channel whitelist (configured in the monitor dialog) and the TV
+                # whitelist are separate gates. When both exist, both must match.
+                whitelist_allowed, tv_whitelist_hit, missed_whitelist = _evaluate_channel_whitelists(
+                    message_text_for_filter,
+                    restricted_entry.get('whitelist_keywords'),
+                    extra_whitelist,
+                    tv_drama_whitelist,
+                )
+                if not whitelist_allowed:
+                    if getattr(msg, 'media', None):
+                        trace_log(
+                            f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} "
+                            f"reason={missed_whitelist}_whitelist_miss | {media_trace}",
+                        )
+                    whitelist_label = "频道白名单" if missed_whitelist == "channel" else "TV 追剧白名单"
+                    debug_log(
+                        f"在频道 {restricted_channel_id} 中未命中{whitelist_label}关键词或正则，"
+                        f"跳过消息 {msg.id}。"
+                    )
+                    return
             else:
                 debug_log("已开启强制转发，跳过黑白名单过滤。")
 
@@ -5123,7 +5151,10 @@ async def new_message_handler(event, *, backfill: bool = False):
                                     target_entity,
                                     event.message
                                 )
-                            log_message(f"成功发送/转发消息到 {user_id}。")
+                            log_message(
+                                f"成功发送/转发消息 ch={restricted_channel_id} "
+                                f"msg={msg.id} target={user_id}。"
+                            )
                         except Exception as e:
                             log_message(f"发送消息到 {user_id} 失败: {e}")
     
