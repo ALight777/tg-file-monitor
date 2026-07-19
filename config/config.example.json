@@ -94,6 +94,20 @@
   "guangya_refresh_token": "",
   "guangya_target_cid": "",
   "guangya_target_path": "",
+  "avdb": {
+    "enabled": false,
+    "base_url": "https://avdb.922928.de",
+    "api_key": "",
+    "downloader": "115",
+    "save_path": "",
+    "whitelist_keywords": "",
+    "section_whitelist": "",
+    "scan_mode": "incremental",
+    "start_date": "",
+    "interval_minutes": 30,
+    "timeout_seconds": 20,
+    "max_downloads_per_keyword": 3
+  },
   "downloader": {
     "default_path": "/app/downloads",
     "quality_mode": "balanced_hd",

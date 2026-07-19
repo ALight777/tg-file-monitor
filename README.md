@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.8.03-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.8.10-orange.svg)](.)
 
 </div>
 
@@ -79,7 +79,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.8.03`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.8.10`
 
 升级示例：
 
@@ -91,7 +91,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.8.03
+y1nf0x/tg-file-monitor:0.8.10
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -455,6 +455,14 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
+### v0.8.10 (2026-07-19) - 当前版本
+- ✅ 新增 AVdb Open API 自动下载，可按白名单关键词持续检索资源并提交至 AVdb 已配置的下载器
+- ✅ 支持全量、首次建立基线后只追新的增量，以及从指定日期起处理并持续追新的三种扫描模式
+- ✅ 板块范围可从 AVdb 统计接口自动读取并多选，支持跨站点同名板块合并、资源数量展示和严格筛选
+- ✅ 资源按 tid/磁力持久化去重，兼容 AVdb 实际返回的 id、post_time、download_url 等字段，并提供状态、历史和日志
+- ✅ AVdb 管理页面重排为等高双栏，优化深浅色板块选择器、自动板块加载和响应式布局
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.10`，并同步更新 `latest`
+
 ### v0.8.09 (2026-07-18) - 当前版本
 - ✅ 修复频道白名单与 TV 追剧白名单被合并为“任一命中即放行”的问题；两者同时配置时必须分别命中
 - ✅ 首页活动趋势改为统计真实 Telegram 转发、Bot 处理消息和追剧调度次数，并兼容 Python 日志格式与多目标去重

@@ -61,8 +61,32 @@ except Exception:
         from api_guangya import ClientGuangya
     except Exception:
         ClientGuangya = None
+try:
+    from .avdb_module import (
+        AvdbClient,
+        extract_section_options,
+        extract_torrent_candidates,
+        load_avdb_state,
+        normalize_avdb_config,
+        parse_section_whitelist,
+        parse_whitelist_keywords,
+        reset_avdb_state,
+        run_avdb_automation,
+    )
+except ImportError:
+    from avdb_module import (
+        AvdbClient,
+        extract_section_options,
+        extract_torrent_candidates,
+        load_avdb_state,
+        normalize_avdb_config,
+        parse_section_whitelist,
+        parse_whitelist_keywords,
+        reset_avdb_state,
+        run_avdb_automation,
+    )
 
-VERSION = "0.8.09"
+VERSION = "0.8.10"
 
 
 def _load_release_history() -> tuple:
@@ -170,6 +194,8 @@ EMBY_DUPLICATE_SCAN_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_duplicate_scan_s
 EMBY_LIBRARY_NOTIFY_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_library_notify_state.json')
 EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_auto_state.json')
 EMBY_ROLE_LOCALIZATION_FAILURES_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_failures.json')
+AVDB_STATE_FILE = os.path.join(CONFIG_DIR, 'avdb_state.json')
+AVDB_LOG_FILE = os.path.join(LOG_DIR, 'avdb.log')
 EMBY_POSTER_PREVIEW_DIR = os.path.abspath(os.path.join(CONFIG_DIR, 'emby_poster_previews'))
 EMBY_POSTER_PREVIEW_TTL_SECONDS = 2 * 60 * 60
 EMBY_POSTER_WIDTH = 1000
@@ -744,6 +770,7 @@ def load_config():
         "guangya_refresh_token": "",
         "guangya_target_cid": "",
         "guangya_target_path": "",
+        "avdb": normalize_avdb_config({}),
         "bot": {"token": ""},
         "debug_mode": False,
         "trace_media_detection": False,
@@ -1071,6 +1098,7 @@ def load_config():
                             config["proxy"] = normalized_proxy
                 if "trace_media_detection" not in config:
                     config["trace_media_detection"] = False
+                config["avdb"] = normalize_avdb_config(config.get("avdb"))
                 if "download_risk_control" not in config or not isinstance(config.get("download_risk_control"), dict):
                     config["download_risk_control"] = default_config["download_risk_control"]
                 else:
@@ -7478,6 +7506,10 @@ _EMBY_LIBRARY_NOTIFY_STOP_EVENT = threading.Event()
 _EMBY_LIBRARY_NOTIFY_THREAD = None
 _EMBY_LIBRARY_NOTIFY_LOCK = threading.Lock()
 _EMBY_LIBRARY_NOTIFY_STATE_LOCK = threading.Lock()
+_AVDB_SCHEDULER_STOP_EVENT = threading.Event()
+_AVDB_SCHEDULER_THREAD = None
+_AVDB_SCHEDULER_LOCK = threading.Lock()
+_AVDB_RUN_LOCK = threading.Lock()
 _DRAMA_SCHEDULER_STATE = {
     'enabled': False,
     'running': False,
@@ -7540,6 +7572,21 @@ _EMBY_LIBRARY_NOTIFY_SCHEDULER_STATE = {
     'last_detected_count': 0,
     'last_notified_count': 0,
     'last_item_titles': [],
+}
+_AVDB_SCHEDULER_STATE = {
+    'enabled': False,
+    'running': False,
+    'next_run_at': '未启用',
+    'last_run_at': '',
+    'last_status': '',
+    'last_message': '',
+    'last_summary': {
+        'checked': 0,
+        'matched': 0,
+        'submitted': 0,
+        'skipped': 0,
+        'failed': 0,
+    },
 }
 
 
@@ -7623,6 +7670,17 @@ def get_emby_library_notify_scheduler_state() -> dict:
     _ensure_emby_library_notify_scheduler_started()
     with _EMBY_LIBRARY_NOTIFY_LOCK:
         return copy.deepcopy(_EMBY_LIBRARY_NOTIFY_SCHEDULER_STATE)
+
+
+def _set_avdb_scheduler_state(**kwargs):
+    with _AVDB_SCHEDULER_LOCK:
+        _AVDB_SCHEDULER_STATE.update(kwargs)
+
+
+def get_avdb_scheduler_state() -> dict:
+    _ensure_avdb_scheduler_started()
+    with _AVDB_SCHEDULER_LOCK:
+        return copy.deepcopy(_AVDB_SCHEDULER_STATE)
 
 
 def _normalize_cron_expr(expr: str) -> str:
@@ -7733,6 +7791,21 @@ def _ensure_emby_library_notify_scheduler_started():
                 running=False,
                 next_check_at="未启用",
             )
+    except Exception:
+        pass
+
+
+def _ensure_avdb_scheduler_started():
+    if _AVDB_SCHEDULER_THREAD and _AVDB_SCHEDULER_THREAD.is_alive():
+        return
+    try:
+        config = load_config()
+        avdb_cfg = normalize_avdb_config(config.get('avdb') if isinstance(config, dict) else {})
+        if avdb_cfg.get('enabled'):
+            start_avdb_scheduler()
+            _set_avdb_scheduler_state(enabled=True, running=False, next_run_at='即将启动')
+        else:
+            _set_avdb_scheduler_state(enabled=False, running=False, next_run_at='未启用')
     except Exception:
         pass
 
@@ -32482,6 +32555,129 @@ def start_emby_library_notify_scheduler():
     _EMBY_LIBRARY_NOTIFY_THREAD.start()
 
 
+def _execute_avdb_run(config: dict, trigger: str) -> dict:
+    now_str = _format_scheduler_ts(time.time())
+    _set_avdb_scheduler_state(running=True, last_status='running', last_message='正在查询 AVdb 资源...')
+    try:
+        result = run_avdb_automation(
+            config.get('avdb') if isinstance(config, dict) else {},
+            state_file=AVDB_STATE_FILE,
+            log_file=AVDB_LOG_FILE,
+            proxies=_build_requests_proxies(config, 'service'),
+            trigger=trigger,
+        )
+    except Exception as exc:
+        result = {
+            'ok': False,
+            'status': 'error',
+            'message': f'AVdb 自动下载异常：{type(exc).__name__}: {exc}',
+            'summary': {'checked': 0, 'matched': 0, 'submitted': 0, 'skipped': 0, 'failed': 1},
+            'items': [],
+        }
+    summary = result.get('summary') if isinstance(result.get('summary'), dict) else {}
+    _set_avdb_scheduler_state(
+        running=False,
+        last_run_at=now_str,
+        last_status=str(result.get('status') or ('success' if result.get('ok') else 'error')),
+        last_message=str(result.get('message') or ''),
+        last_summary={
+            'checked': int(summary.get('checked') or 0),
+            'matched': int(summary.get('matched') or 0),
+            'submitted': int(summary.get('submitted') or 0),
+            'skipped': int(summary.get('skipped') or 0),
+            'failed': int(summary.get('failed') or 0),
+        },
+    )
+    return result
+
+
+def _start_avdb_background_task(trigger: str = 'manual') -> bool:
+    if not _AVDB_RUN_LOCK.acquire(blocking=False):
+        return False
+
+    def runner():
+        try:
+            _execute_avdb_run(load_config(), trigger)
+        finally:
+            _AVDB_RUN_LOCK.release()
+
+    threading.Thread(target=runner, name='avdb-manual-run', daemon=True).start()
+    return True
+
+
+def _avdb_scheduler_loop():
+    next_run_ts = 0.0
+    last_signature = None
+    while not _AVDB_SCHEDULER_STOP_EVENT.is_set():
+        config = load_config()
+        avdb_cfg = normalize_avdb_config(config.get('avdb') if isinstance(config, dict) else {})
+        enabled = bool(avdb_cfg.get('enabled'))
+        interval_minutes = int(avdb_cfg.get('interval_minutes') or 30)
+        signature = (
+            enabled,
+            interval_minutes,
+            avdb_cfg.get('base_url'),
+            bool(avdb_cfg.get('api_key')),
+            avdb_cfg.get('downloader'),
+            avdb_cfg.get('save_path'),
+            avdb_cfg.get('whitelist_keywords'),
+            avdb_cfg.get('section_whitelist'),
+            avdb_cfg.get('scan_mode'),
+            avdb_cfg.get('start_date'),
+            avdb_cfg.get('max_downloads_per_keyword'),
+        )
+        if signature != last_signature:
+            last_signature = signature
+            next_run_ts = time.time() + 5 if enabled else 0
+
+        if not enabled:
+            _set_avdb_scheduler_state(enabled=False, running=False, next_run_at='未启用')
+            _AVDB_SCHEDULER_STOP_EVENT.wait(2)
+            continue
+
+        now = time.time()
+        if next_run_ts <= 0:
+            next_run_ts = now + 5
+        if now < next_run_ts:
+            _set_avdb_scheduler_state(
+                enabled=True,
+                running=False,
+                next_run_at=_format_scheduler_ts(next_run_ts),
+            )
+            _AVDB_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
+            continue
+
+        if not _AVDB_RUN_LOCK.acquire(blocking=False):
+            next_run_ts = time.time() + 10
+            _AVDB_SCHEDULER_STOP_EVENT.wait(2)
+            continue
+        try:
+            _execute_avdb_run(config, 'scheduler')
+        finally:
+            _AVDB_RUN_LOCK.release()
+        next_run_ts = time.time() + interval_minutes * 60
+        _set_avdb_scheduler_state(
+            enabled=True,
+            running=False,
+            next_run_at=_format_scheduler_ts(next_run_ts),
+        )
+
+    _set_avdb_scheduler_state(running=False, next_run_at='已停止')
+
+
+def start_avdb_scheduler():
+    global _AVDB_SCHEDULER_THREAD
+    if _AVDB_SCHEDULER_THREAD and _AVDB_SCHEDULER_THREAD.is_alive():
+        return
+    _AVDB_SCHEDULER_STOP_EVENT.clear()
+    _AVDB_SCHEDULER_THREAD = threading.Thread(
+        target=_avdb_scheduler_loop,
+        name='avdb-auto-download',
+        daemon=True,
+    )
+    _AVDB_SCHEDULER_THREAD.start()
+
+
 def load_download_risk_stats():
     default_stats = {
         "blocked_total": 0,
@@ -34831,6 +35027,159 @@ def extension_config():
         download_risk_stats=download_risk_stats,
         symedia_relay_stats=_get_hdhive_symedia_bridge_relay_stats(),
     )
+
+
+def _render_avdb_page(config: dict, *, search_keyword: str = '', search_results: Optional[list] = None):
+    avdb_cfg = normalize_avdb_config(config.get('avdb') if isinstance(config, dict) else {})
+    persisted = load_avdb_state(AVDB_STATE_FILE)
+    history = persisted.get('history') if isinstance(persisted.get('history'), list) else []
+    return render_template(
+        'avdb.html',
+        config=config,
+        avdb=avdb_cfg,
+        scheduler_state=get_avdb_scheduler_state(),
+        whitelist_keywords=parse_whitelist_keywords(avdb_cfg.get('whitelist_keywords')),
+        section_whitelist=parse_section_whitelist(avdb_cfg.get('section_whitelist')),
+        submitted_count=len(persisted.get('submitted_tids') or []) + len(persisted.get('submitted_magnets') or []),
+        baseline_count=len(persisted.get('keyword_baselines') or {}),
+        history=list(reversed(history[-100:])),
+        log_lines=_tail_file_lines(AVDB_LOG_FILE, max_lines=100),
+        search_keyword=search_keyword,
+        search_results=search_results,
+    )
+
+
+@app.route('/avdb', methods=['GET', 'POST'])
+@login_required
+def avdb_page():
+    config = load_config()
+    if request.method == 'GET':
+        return _render_avdb_page(config)
+
+    action = (request.form.get('action') or '').strip()
+    current_cfg = normalize_avdb_config(config.get('avdb'))
+    if action == 'save':
+        api_key = (request.form.get('api_key') or '').strip()
+        clear_api_key = request.form.get('clear_api_key') == 'on'
+        raw_cfg = {
+            'enabled': request.form.get('enabled') == 'on',
+            'base_url': (request.form.get('base_url') or '').strip(),
+            'api_key': '' if clear_api_key else (api_key or current_cfg.get('api_key') or ''),
+            'downloader': (request.form.get('downloader') or '').strip(),
+            'save_path': (request.form.get('save_path') or '').strip(),
+            'whitelist_keywords': request.form.get('whitelist_keywords') or '',
+            'section_whitelist': request.form.get('section_whitelist') or '',
+            'scan_mode': request.form.get('scan_mode') or 'incremental',
+            'start_date': request.form.get('start_date') or '',
+            'interval_minutes': request.form.get('interval_minutes'),
+            'timeout_seconds': request.form.get('timeout_seconds'),
+            'max_downloads_per_keyword': request.form.get('max_downloads_per_keyword'),
+        }
+        avdb_cfg = normalize_avdb_config(raw_cfg)
+        if not re.match(r'^https?://', avdb_cfg.get('base_url') or '', flags=re.IGNORECASE):
+            flash('AVdb API 地址必须以 http:// 或 https:// 开头。', 'error')
+            return redirect(url_for('avdb_page'))
+        config['avdb'] = avdb_cfg
+        save_config(config)
+        if avdb_cfg.get('enabled'):
+            start_avdb_scheduler()
+        flash('AVdb 自动下载配置已保存。', 'success')
+        return redirect(url_for('avdb_page'))
+
+    if action == 'test':
+        try:
+            client = AvdbClient(
+                current_cfg.get('base_url'),
+                current_cfg.get('api_key'),
+                timeout=current_cfg.get('timeout_seconds'),
+                proxies=_build_requests_proxies(config, 'service'),
+            )
+            client.stats()
+            flash('AVdb API 连接和鉴权测试成功。', 'success')
+        except Exception as exc:
+            flash(f'AVdb API 测试失败：{exc}', 'error')
+        return redirect(url_for('avdb_page'))
+
+    if action == 'run':
+        if _start_avdb_background_task('manual'):
+            flash('AVdb 自动下载任务已在后台启动。', 'success')
+        else:
+            flash('已有 AVdb 自动下载任务正在运行。', 'warning')
+        return redirect(url_for('avdb_page'))
+
+    if action == 'reset':
+        reset_avdb_state(AVDB_STATE_FILE)
+        flash('AVdb 资源去重、增量基线和历史记录已重置。', 'success')
+        return redirect(url_for('avdb_page'))
+
+    if action == 'search':
+        keyword = (request.form.get('keyword') or '').strip()
+        try:
+            client = AvdbClient(
+                current_cfg.get('base_url'),
+                current_cfg.get('api_key'),
+                timeout=current_cfg.get('timeout_seconds'),
+                proxies=_build_requests_proxies(config, 'service'),
+            )
+            all_search_results = extract_torrent_candidates(client.search_torrents(keyword))
+            search_results = all_search_results[:200]
+            if not all_search_results:
+                flash(f'未查询到“{keyword}”对应的可下载资源。', 'warning')
+            elif len(all_search_results) > len(search_results):
+                flash(f'共查询到 {len(all_search_results)} 条资源，页面仅展示最新的 {len(search_results)} 条。', 'info')
+            return _render_avdb_page(config, search_keyword=keyword, search_results=search_results)
+        except Exception as exc:
+            flash(f'AVdb 查询失败：{exc}', 'error')
+            return _render_avdb_page(config, search_keyword=keyword, search_results=[])
+
+    if action == 'download_tid':
+        try:
+            tid = int(request.form.get('tid') or 0)
+            client = AvdbClient(
+                current_cfg.get('base_url'),
+                current_cfg.get('api_key'),
+                timeout=current_cfg.get('timeout_seconds'),
+                proxies=_build_requests_proxies(config, 'service'),
+            )
+            client.manual_download(tid, current_cfg.get('downloader'), current_cfg.get('save_path'))
+            flash(f'AVdb 资源 tid={tid} 已提交下载。', 'success')
+        except Exception as exc:
+            flash(f'AVdb 手动提交失败：{exc}', 'error')
+        return redirect(url_for('avdb_page'))
+
+    flash('未知的 AVdb 操作。', 'warning')
+    return redirect(url_for('avdb_page'))
+
+
+@app.route('/api/avdb/sections')
+@login_required
+def avdb_sections_api():
+    config = load_config()
+    avdb_cfg = normalize_avdb_config(config.get('avdb') if isinstance(config, dict) else {})
+    try:
+        client = AvdbClient(
+            avdb_cfg.get('base_url'),
+            avdb_cfg.get('api_key'),
+            timeout=avdb_cfg.get('timeout_seconds'),
+            proxies=_build_requests_proxies(config, 'service'),
+        )
+        options = extract_section_options(client.stats())
+        return jsonify({
+            'ok': True,
+            'sections': options,
+            'selected': parse_section_whitelist(avdb_cfg.get('section_whitelist')),
+        })
+    except Exception as exc:
+        return jsonify({'ok': False, 'error': str(exc), 'sections': []}), 502
+
+
+@app.route('/api/avdb/status')
+@login_required
+def avdb_status_api():
+    state = get_avdb_scheduler_state()
+    persisted = load_avdb_state(AVDB_STATE_FILE)
+    state['submitted_count'] = len(persisted.get('submitted_tids') or []) + len(persisted.get('submitted_magnets') or [])
+    return jsonify(state)
 
 
 @app.route('/proxy_config', methods=['GET', 'POST'])
@@ -38700,5 +39049,6 @@ if __name__ == "__main__":
         start_emby_gap_fill_scheduler()
         start_emby_role_localization_auto_scheduler()
         start_emby_library_notify_scheduler()
+        start_avdb_scheduler()
 
     app.run(host="0.0.0.0", port=5001, debug=debug_mode, use_reloader=debug_mode)

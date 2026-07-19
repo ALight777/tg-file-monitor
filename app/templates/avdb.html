@@ -1,0 +1,358 @@
+{% extends "base.html" %}
+
+{% block title %}AVdb 自动下载{% endblock %}
+
+{% block extra_head %}
+<style>
+    .avdb-page { display: flex; flex-direction: column; gap: 1rem; }
+    .avdb-hero, .avdb-card {
+        border: 1px solid rgba(148, 163, 184, .2);
+        border-radius: .75rem;
+        background: rgba(255, 255, 255, .72);
+        box-shadow: 0 14px 32px rgba(37, 78, 122, .08);
+    }
+    .avdb-hero { padding: 1.15rem; background: linear-gradient(135deg, rgba(37,99,235,.1), rgba(14,165,233,.04)); }
+    .avdb-title { margin: 0; color: #0f172a; font-size: 1.4rem; font-weight: 850; }
+    .avdb-desc { margin: .4rem 0 0; color: #64748b; font-size: .84rem; }
+    .avdb-status-row { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .8rem; }
+    .avdb-chip { padding: .25rem .62rem; border-radius: 999px; background: rgba(255,255,255,.78); color: #475569; font-size: .74rem; font-weight: 750; border: 1px solid rgba(148,163,184,.22); }
+    .avdb-chip.on { color: #047857; background: rgba(16,185,129,.1); border-color: rgba(16,185,129,.2); }
+    .avdb-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(520px, .95fr); gap: 1rem; align-items: stretch; }
+    .avdb-config-card { display: flex; min-height: 100%; flex-direction: column; }
+    .avdb-config-card > .avdb-card-body { display: flex; flex: 1; flex-direction: column; }
+    .avdb-config-form { display: flex; flex: 1; flex-direction: column; }
+    .avdb-config-form > .row { align-content: start; }
+    .avdb-config-save { align-self: flex-start; margin-top: auto !important; }
+    .avdb-side-stack { display: flex; min-height: 100%; flex-direction: column; gap: 1rem; }
+    .avdb-side-stack > .avdb-card:last-child { flex: 1; }
+    .avdb-card-header { padding: .85rem 1rem; border-bottom: 1px solid rgba(148,163,184,.18); color: #0f172a; font-weight: 800; }
+    .avdb-card-body { padding: 1rem; }
+    .avdb-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: .5rem; }
+    .avdb-stat { padding: .7rem; border-radius: .55rem; background: rgba(241,245,249,.8); text-align: center; }
+    .avdb-stat strong { display: block; color: #0f172a; font-size: 1.1rem; }
+    .avdb-stat span { color: #64748b; font-size: .7rem; }
+    .avdb-code-list { overflow: visible; }
+    .avdb-code { display: flex; justify-content: space-between; gap: .75rem; padding: .48rem 0; border-bottom: 1px solid rgba(148,163,184,.14); font-size: .8rem; }
+    .avdb-section-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; overflow: visible; }
+    .avdb-section-option { display: flex; align-items: flex-start; gap: .5rem; min-width: 0; padding: .62rem; border: 1px solid rgba(148,163,184,.2); border-radius: .55rem; background: #f8fafc; color: #1e293b; cursor: pointer; transition: border-color .16s ease, background .16s ease, transform .16s ease; }
+    .avdb-section-option:hover { border-color: rgba(79,70,229,.42); background: #f1f5ff; transform: translateY(-1px); }
+    .avdb-section-option:has(.avdb-section-check:checked) { border-color: rgba(79,70,229,.56); background: rgba(79,70,229,.1); box-shadow: inset 0 0 0 1px rgba(79,70,229,.08); }
+    .avdb-section-option strong { display: block; overflow: hidden; color: #1e293b; font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
+    .avdb-section-option .form-check-input { flex: 0 0 auto; margin-top: .12rem; border-color: #94a3b8; }
+    .avdb-section-option .form-check-input:checked { border-color: #4f46e5; background-color: #4f46e5; }
+    .avdb-section-meta { overflow: hidden; color: #64748b; font-size: .66rem; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+    .avdb-section-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .55rem; }
+    .avdb-keywords { min-height: 8.2rem; }
+    .avdb-search-bar { display: grid; grid-template-columns: minmax(180px, auto) minmax(0, 1fr); align-items: center; gap: 1rem; padding: .8rem 1rem; }
+    .avdb-search-label { display: flex; align-items: center; gap: .55rem; color: #0f172a; font-weight: 800; white-space: nowrap; }
+    .avdb-search-label small { color: #64748b; font-size: .68rem; font-weight: 500; }
+    .avdb-log { max-height: 290px; overflow: auto; margin: 0; padding: .8rem; border-radius: .5rem; background: #0f172a; color: #cbd5e1; font-size: .72rem; white-space: pre-wrap; }
+    .avdb-table td, .avdb-table th { font-size: .76rem; vertical-align: middle; }
+    :root[data-theme="dark"] .avdb-hero, :root[data-theme="dark"] .avdb-card { background: rgba(15,23,42,.72); border-color: rgba(148,163,184,.22); }
+    :root[data-theme="dark"] .avdb-title, :root[data-theme="dark"] .avdb-card-header, :root[data-theme="dark"] .avdb-stat strong { color: #e2e8f0; }
+    :root[data-theme="dark"] .avdb-stat { background: rgba(30,41,59,.85); }
+    :root[data-theme="dark"] .avdb-section-option { border-color: rgba(100,116,139,.3); background: #182235; color: #e2e8f0; }
+    :root[data-theme="dark"] .avdb-section-option:hover { border-color: rgba(129,140,248,.58); background: #202b42; }
+    :root[data-theme="dark"] .avdb-section-option:has(.avdb-section-check:checked) { border-color: #818cf8; background: rgba(79,70,229,.24); box-shadow: inset 0 0 0 1px rgba(129,140,248,.16); }
+    :root[data-theme="dark"] .avdb-section-option strong { color: #f1f5f9; }
+    :root[data-theme="dark"] .avdb-section-meta { color: #9fb0c8; }
+    :root[data-theme="dark"] .avdb-section-option .form-check-input { border-color: #64748b; background-color: #0f172a; }
+    :root[data-theme="dark"] .avdb-section-option .form-check-input:checked { border-color: #818cf8; background-color: #6366f1; }
+    :root[data-theme="dark"] .avdb-search-label { color: #e2e8f0; }
+    :root[data-theme="dark"] .avdb-search-label small { color: #94a3b8; }
+    @media (max-width: 1280px) { .avdb-grid { grid-template-columns: minmax(0, 1fr) minmax(430px, .9fr); } .avdb-section-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 960px) { .avdb-grid { grid-template-columns: 1fr; } .avdb-section-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 700px) { .avdb-stat-grid, .avdb-section-picker { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+    @media (max-width: 600px) { .avdb-search-bar { grid-template-columns: 1fr; gap: .55rem; } }
+    @media (max-width: 480px) { .avdb-stat-grid, .avdb-section-picker { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="avdb-page">
+    <section class="avdb-hero">
+        <div class="d-flex flex-wrap justify-content-between gap-3 align-items-start">
+            <div>
+                <h1 class="avdb-title"><i class="bi bi-cloud-download me-2"></i>AVdb 自动下载</h1>
+                <p class="avdb-desc">按白名单关键词持续查询 AVdb，可选择全量、纯增量或从指定日期开始增量。</p>
+            </div>
+            <div class="d-flex gap-2">
+                <form method="post"><input type="hidden" name="action" value="test"><button class="btn btn-outline-primary btn-sm"><i class="bi bi-plug me-1"></i>测试 API</button></form>
+                <form method="post"><input type="hidden" name="action" value="run"><button class="btn btn-primary btn-sm" {% if scheduler_state.running %}disabled{% endif %}><i class="bi bi-play-fill me-1"></i>立即执行</button></form>
+            </div>
+        </div>
+        <div class="avdb-status-row" id="avdbStatusRow">
+            <span class="avdb-chip {% if avdb.enabled %}on{% endif %}">自动任务：{{ '已启用' if avdb.enabled else '未启用' }}</span>
+            <span class="avdb-chip">运行状态：<span id="avdbRunning">{{ '执行中' if scheduler_state.running else '空闲' }}</span></span>
+            <span class="avdb-chip">下次执行：<span id="avdbNextRun">{{ scheduler_state.next_run_at or '-' }}</span></span>
+            <span class="avdb-chip">扫描模式：{% if avdb.scan_mode == 'full' %}全量{% elif avdb.scan_mode == 'since_date' %}指定日期起增量（{{ avdb.start_date or '未设置' }}）{% else %}增量{% endif %}</span>
+            <span class="avdb-chip">上次结果：<span id="avdbLastMessage">{{ scheduler_state.last_message or '尚未执行' }}</span></span>
+        </div>
+    </section>
+
+    <div class="avdb-grid">
+        <section class="avdb-card avdb-config-card">
+            <div class="avdb-card-header"><i class="bi bi-gear me-2"></i>连接与自动化配置</div>
+            <div class="avdb-card-body">
+                <form method="post" autocomplete="off" class="avdb-config-form">
+                    <input type="hidden" name="action" value="save">
+                    <div class="form-check form-switch mb-3">
+                        <input class="form-check-input" type="checkbox" id="avdbEnabled" name="enabled" {% if avdb.enabled %}checked{% endif %}>
+                        <label class="form-check-label fw-bold" for="avdbEnabled">启用定时自动查询与下载</label>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-md-7">
+                            <label class="form-label small fw-bold">API 地址</label>
+                            <input class="form-control form-control-sm" name="base_url" value="{{ avdb.base_url }}" required>
+                        </div>
+                        <div class="col-md-5">
+                            <label class="form-label small fw-bold">API Key</label>
+                            <input class="form-control form-control-sm" type="password" name="api_key" placeholder="{% if avdb.api_key %}已保存，留空保持不变{% else %}X-API-Key{% endif %}">
+                            {% if avdb.api_key %}<div class="form-check mt-1"><input class="form-check-input" type="checkbox" name="clear_api_key" id="clearApiKey"><label class="form-check-label small" for="clearApiKey">清除已保存 Key</label></div>{% endif %}
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-bold">下载器</label>
+                            <input class="form-control form-control-sm" name="downloader" value="{{ avdb.downloader }}" placeholder="115" required>
+                        </div>
+                        <div class="col-md-8">
+                            <label class="form-label small fw-bold">保存路径</label>
+                            <input class="form-control form-control-sm" name="save_path" value="{{ avdb.save_path }}" placeholder="例如 /AV/自动下载" required>
+                            <div class="form-text">这里是 AVdb 下载器识别的远端路径，不是本容器的本地目录。</div>
+                        </div>
+                        <div class="col-md-8">
+                            <label class="form-label small fw-bold">扫描模式</label>
+                            <select class="form-select form-select-sm" name="scan_mode" id="avdbScanMode">
+                                <option value="incremental" {% if avdb.scan_mode == 'incremental' %}selected{% endif %}>增量：首次建立基线，以后只下载新增资源</option>
+                                <option value="since_date" {% if avdb.scan_mode == 'since_date' %}selected{% endif %}>从指定日期起增量：处理该日期及之后的资源</option>
+                                <option value="full" {% if avdb.scan_mode == 'full' %}selected{% endif %}>全量：逐批处理全部历史匹配资源</option>
+                            </select>
+                            <div class="form-text" id="avdbScanModeHelp"></div>
+                        </div>
+                        <div class="col-md-4" id="avdbStartDateGroup">
+                            <label class="form-label small fw-bold">起始日期</label>
+                            <input class="form-control form-control-sm" type="date" id="avdbStartDate" name="start_date" value="{{ avdb.start_date }}">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-bold">执行间隔（分钟）</label>
+                            <input class="form-control form-control-sm" type="number" min="1" max="1440" name="interval_minutes" value="{{ avdb.interval_minutes }}">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-bold">请求超时（秒）</label>
+                            <input class="form-control form-control-sm" type="number" min="3" max="120" name="timeout_seconds" value="{{ avdb.timeout_seconds }}">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-bold">每个关键词单次最多提交</label>
+                            <input class="form-control form-control-sm" type="number" min="1" max="50" name="max_downloads_per_keyword" value="{{ avdb.max_downloads_per_keyword }}">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-bold">白名单关键词</label>
+                            <textarea class="form-control form-control-sm avdb-keywords" name="whitelist_keywords" rows="4" placeholder="每行一个关键词，也支持逗号分隔">{{ avdb.whitelist_keywords }}</textarea>
+                            <div class="form-text">每个关键词独立建立增量基线；所有模式都会按 tid/磁力去重。</div>
+                        </div>
+                    </div>
+                    <input type="hidden" name="section_whitelist" id="avdbSectionWhitelist" value="{{ avdb.section_whitelist }}">
+                    <button class="btn btn-primary mt-3 avdb-config-save"><i class="bi bi-check2 me-1"></i>保存配置</button>
+                </form>
+            </div>
+        </section>
+
+        <div class="avdb-side-stack">
+            <section class="avdb-card">
+                <div class="avdb-card-header"><i class="bi bi-bar-chart me-2"></i>运行概览</div>
+                <div class="avdb-card-body">
+                    {% set summary = scheduler_state.last_summary or {} %}
+                    <div class="avdb-stat-grid">
+                        <div class="avdb-stat"><strong>{{ whitelist_keywords|length }}</strong><span>白名单关键词</span></div>
+                        <div class="avdb-stat"><strong>{{ section_whitelist|length }}</strong><span>限定板块</span></div>
+                        <div class="avdb-stat"><strong>{{ submitted_count }}</strong><span>累计去重资源</span></div>
+                        <div class="avdb-stat"><strong>{{ baseline_count }}</strong><span>已建增量基线</span></div>
+                        <div class="avdb-stat"><strong id="avdbSubmitted">{{ summary.get('submitted', 0) }}</strong><span>上次提交</span></div>
+                        <div class="avdb-stat"><strong>{{ summary.get('checked', 0) }}</strong><span>上次查询</span></div>
+                        <div class="avdb-stat"><strong>{{ summary.get('matched', 0) }}</strong><span>上次匹配</span></div>
+                        <div class="avdb-stat"><strong>{{ summary.get('failed', 0) }}</strong><span>上次失败</span></div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="avdb-card">
+                <div class="avdb-card-header"><i class="bi bi-grid-3x3-gap me-2"></i>板块范围</div>
+                <div class="avdb-card-body">
+                    <div class="avdb-section-toolbar mb-2">
+                        <div class="d-flex flex-wrap gap-2">
+                            <button type="button" class="btn btn-outline-primary btn-sm" id="avdbLoadSections"><i class="bi bi-arrow-repeat me-1"></i>读取板块</button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="avdbSelectAllSections">全选</button>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="avdbClearSections">不限板块</button>
+                        </div>
+                        <span class="small text-muted" id="avdbSectionStatus">不勾选表示允许全部板块</span>
+                    </div>
+                    <div class="avdb-section-picker" id="avdbSectionPicker">
+                        {% for section in section_whitelist %}
+                        <label class="avdb-section-option"><input class="form-check-input avdb-section-check" type="checkbox" value="{{ section }}" checked><span><strong>{{ section }}</strong><span class="avdb-section-meta d-block">已保存</span></span></label>
+                        {% else %}
+                        <div class="text-muted small">点击“读取板块”加载 AVdb 的全部板块；当前不限制板块。</div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </section>
+
+        </div>
+    </div>
+
+    <section class="avdb-card avdb-search-bar">
+        <div class="avdb-search-label">
+            <i class="bi bi-search"></i>
+            <span>手动查询</span>
+            <small>仅查询，不影响自动任务</small>
+        </div>
+        <form method="post" class="input-group input-group-sm">
+            <input type="hidden" name="action" value="search">
+            <input class="form-control" name="keyword" value="{{ search_keyword }}" placeholder="输入番号或关键词" required>
+            <button class="btn btn-outline-primary px-3">查询</button>
+        </form>
+    </section>
+
+    {% if search_results is not none %}
+    <section class="avdb-card">
+        <div class="avdb-card-header">查询结果（{{ search_results|length }}）</div>
+        <div class="table-responsive">
+            <table class="table table-hover mb-0 avdb-table"><thead><tr><th>TID</th><th>番号</th><th>标题</th><th>板块</th><th>分类</th><th>发布日期</th><th>大小</th><th></th></tr></thead><tbody>
+                {% for item in search_results %}
+                <tr><td>{{ item.tid or '-' }}</td><td>{{ item.number or '-' }}</td><td>{{ item.title or '-' }}</td><td>{{ item.section or '-' }}</td><td>{{ item.category or '-' }}</td><td>{{ item.date or '-' }}</td><td>{{ item.size_text or item.size or '-' }}</td><td class="text-end">
+                    {% if item.tid %}<form method="post"><input type="hidden" name="action" value="download_tid"><input type="hidden" name="tid" value="{{ item.tid }}"><button class="btn btn-primary btn-sm">提交下载</button></form>{% endif %}
+                </td></tr>
+                {% else %}<tr><td colspan="8" class="text-center text-muted py-4">没有可用结果</td></tr>{% endfor %}
+            </tbody></table>
+        </div>
+    </section>
+    {% endif %}
+
+    <section class="avdb-card">
+        <div class="avdb-card-header d-flex justify-content-between align-items-center gap-2">
+            <span><i class="bi bi-clock-history me-2"></i>执行历史</span>
+            <form method="post" onsubmit="return confirm('确认清空 AVdb 资源去重、增量基线和历史记录？全量或日期模式可能重新下载已有资源。')"><input type="hidden" name="action" value="reset"><button class="btn btn-outline-danger btn-sm">重置追踪状态</button></form>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover mb-0 avdb-table"><thead><tr><th>时间</th><th>触发</th><th>关键词</th><th>状态</th><th>说明</th></tr></thead><tbody>
+                {% for item in history %}<tr><td>{{ item.at }}</td><td>{{ item.trigger }}</td><td>{{ item.keyword or item.code }}</td><td><span class="badge {% if item.status == 'success' %}bg-success{% elif item.status == 'error' %}bg-danger{% else %}bg-secondary{% endif %}">{{ item.status }}</span></td><td>{{ item.message }}</td></tr>
+                {% else %}<tr><td colspan="5" class="text-center text-muted py-4">暂无执行记录</td></tr>{% endfor %}
+            </tbody></table>
+        </div>
+    </section>
+
+    <section class="avdb-card">
+        <div class="avdb-card-header"><i class="bi bi-terminal me-2"></i>最近日志</div>
+        <div class="avdb-card-body"><pre class="avdb-log">{% for line in log_lines %}{{ line }}
+{% else %}暂无日志{% endfor %}</pre></div>
+    </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(() => {
+    const sectionPicker = document.getElementById('avdbSectionPicker');
+    const sectionInput = document.getElementById('avdbSectionWhitelist');
+    const sectionStatus = document.getElementById('avdbSectionStatus');
+    const loadSectionsButton = document.getElementById('avdbLoadSections');
+    const selectAllSectionsButton = document.getElementById('avdbSelectAllSections');
+    const clearSectionsButton = document.getElementById('avdbClearSections');
+    const selectedSections = () => Array.from(document.querySelectorAll('.avdb-section-check:checked')).map(item => item.value);
+    const syncSectionInput = () => {
+        if (sectionInput) sectionInput.value = selectedSections().join('\n');
+        if (sectionStatus) {
+            const count = selectedSections().length;
+            sectionStatus.textContent = count ? `已选择 ${count} 个板块；保存配置后生效。` : '当前不限制板块；保存配置后生效。';
+        }
+    };
+    const renderSections = (sections, selected) => {
+        if (!sectionPicker) return;
+        const selectedSet = new Set((selected || []).map(value => String(value).toLocaleLowerCase()));
+        sectionPicker.innerHTML = '';
+        sections.forEach(section => {
+            const label = document.createElement('label');
+            label.className = 'avdb-section-option';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'form-check-input avdb-section-check';
+            checkbox.value = section.name || '';
+            checkbox.checked = selectedSet.has(String(section.name || '').toLocaleLowerCase());
+            checkbox.addEventListener('change', syncSectionInput);
+            const copy = document.createElement('span');
+            const title = document.createElement('strong');
+            title.textContent = section.name || '-';
+            const meta = document.createElement('span');
+            meta.className = 'avdb-section-meta d-block';
+            const sites = Array.isArray(section.sites) ? section.sites.join('、') : '';
+            meta.textContent = `${Number(section.count || 0).toLocaleString()} 条${sites ? ` · ${sites}` : ''}`;
+            copy.append(title, meta);
+            label.append(checkbox, copy);
+            sectionPicker.appendChild(label);
+        });
+        if (!sections.length) sectionPicker.innerHTML = '<div class="text-muted small">AVdb 未返回板块数据。</div>';
+        syncSectionInput();
+    };
+    document.querySelectorAll('.avdb-section-check').forEach(item => item.addEventListener('change', syncSectionInput));
+    const loadSections = () => {
+        if (!loadSectionsButton || loadSectionsButton.disabled) return;
+        loadSectionsButton.disabled = true;
+        loadSectionsButton.textContent = '读取中...';
+        const currentSelected = selectedSections();
+        fetch('{{ url_for("avdb_sections_api") }}', {headers: {'Accept': 'application/json'}})
+            .then(response => response.json().then(data => ({ok: response.ok, data})))
+            .then(({ok, data}) => {
+                if (!ok || !data.ok) throw new Error(data.error || '读取失败');
+                renderSections(data.sections || [], currentSelected.length ? currentSelected : (data.selected || []));
+            })
+            .catch(error => { if (sectionStatus) sectionStatus.textContent = `读取板块失败：${error.message || error}`; })
+            .finally(() => {
+                loadSectionsButton.disabled = false;
+                loadSectionsButton.innerHTML = '<i class="bi bi-arrow-repeat me-1"></i>刷新板块';
+            });
+    };
+    if (loadSectionsButton) loadSectionsButton.addEventListener('click', loadSections);
+    if (selectAllSectionsButton) selectAllSectionsButton.addEventListener('click', () => {
+        document.querySelectorAll('.avdb-section-check').forEach(item => { item.checked = true; });
+        syncSectionInput();
+    });
+    if (clearSectionsButton) clearSectionsButton.addEventListener('click', () => {
+        document.querySelectorAll('.avdb-section-check').forEach(item => { item.checked = false; });
+        syncSectionInput();
+    });
+    syncSectionInput();
+    loadSections();
+
+    const scanMode = document.getElementById('avdbScanMode');
+    const startDateGroup = document.getElementById('avdbStartDateGroup');
+    const startDate = document.getElementById('avdbStartDate');
+    const scanModeHelp = document.getElementById('avdbScanModeHelp');
+    const modeHelp = {
+        incremental: '首次执行只记录当前结果作为基线，不下载历史；之后只下载新出现的资源。',
+        since_date: '首次处理起始日期及之后的资源，后续继续追踪并按资源 ID 去重。',
+        full: '从全部历史结果开始逐批提交；每轮仍受“单次最多提交”限制。'
+    };
+    const updateScanMode = () => {
+        const mode = scanMode ? scanMode.value : 'incremental';
+        if (startDateGroup) startDateGroup.style.display = mode === 'since_date' ? '' : 'none';
+        if (startDate) startDate.required = mode === 'since_date';
+        if (scanModeHelp) scanModeHelp.textContent = modeHelp[mode] || '';
+    };
+    if (scanMode) scanMode.addEventListener('change', updateScanMode);
+    updateScanMode();
+
+    const poll = () => fetch('{{ url_for("avdb_status_api") }}', {headers: {'Accept': 'application/json'}})
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+            if (!data) return;
+            const running = document.getElementById('avdbRunning');
+            const nextRun = document.getElementById('avdbNextRun');
+            const message = document.getElementById('avdbLastMessage');
+            const submitted = document.getElementById('avdbSubmitted');
+            if (running) running.textContent = data.running ? '执行中' : '空闲';
+            if (nextRun) nextRun.textContent = data.next_run_at || '-';
+            if (message) message.textContent = data.last_message || '尚未执行';
+            if (submitted && data.last_summary) submitted.textContent = data.last_summary.submitted || 0;
+        }).catch(() => {});
+    window.setInterval(poll, 3000);
+})();
+</script>
+{% endblock %}

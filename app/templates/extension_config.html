@@ -847,6 +847,7 @@
             {{ plugin_card('section-hdhive', 'HDHive / Symedia 桥接', '授权网关、OpenAPI 中转和 Symedia 桥接', 'bi-diagram-3', 'gray', '已配置' if hdhive_ready else '待配置', hdhive_ready, 'service') }}
             {{ plugin_card('section-self-service', '自助观影申请', '一页提交片单申请，管理候选源和公共入口', 'bi-ticket-perforated', 'purple', '已启用' if self_service_ready else '未启用', self_service_ready, 'service') }}
             {{ plugin_card('section-drama-linkage', 'MP 联动 / TMDB 判定', 'MoviePilot 订阅同步、完结清理和 TMDB 判定', 'bi-stars', 'green', '已配置' if drama_link_ready else '未配置', drama_link_ready, 'service') }}
+            {{ plugin_card('section-avdb', 'AVdb 自动下载', '按关键词、板块执行全量或增量资源追踪', 'bi-cloud-download', 'cyan', '已启用' if config.get('avdb', {}).get('enabled') else '未启用', config.get('avdb', {}).get('enabled'), 'service', url_for('avdb_page')) }}
             {{ plugin_card('section-bot', 'Bot Token', '机器人凭证和 Bot 监控通知能力', 'bi-robot', 'cyan', '已配置' if bot_token_ready else '未配置', bot_token_ready, 'bot') }}
             {{ plugin_card('section-proxy', '代理设置', 'Telegram、HDHive/TMDB 和下载器分流代理', 'bi-diagram-3', 'cyan', '已配置' if proxy_ready else '直连', proxy_ready, 'network') }}
             {{ plugin_card('section-storage', '115 网盘', '115 Cookie、默认目录和定时清理', 'bi-cloud', 'orange', '已配置' if storage_ready else '未配置', storage_ready, 'storage') }}

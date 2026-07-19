@@ -1295,6 +1295,10 @@
                 href="{{ url_for('downloader_page') }}">
                 <i class="bi bi-download nav-icon--info"></i>万能下载工具
             </a>
+            <a class="nav-link {% if request.endpoint in ['avdb_page', 'avdb_status_api'] %}active{% endif %}"
+                href="{{ url_for('avdb_page') }}">
+                <i class="bi bi-cloud-download nav-icon--primary"></i>AVdb 自动下载
+            </a>
             <a class="nav-link {% if request.endpoint == 'self_service_request' %}active{% endif %}"
                 href="{{ url_for('self_service_request') }}">
                 <i class="bi bi-film nav-icon--success"></i>自助观影中心

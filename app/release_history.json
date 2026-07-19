@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.8.10",
+    "date": "2026-07-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.10",
+    "changes": [
+      "新增 AVdb Open API 自动下载，可按白名单关键词持续检索资源并提交至 AVdb 已配置的下载器",
+      "支持全量、首次建立基线后只追新的增量，以及从指定日期起处理并持续追新的三种扫描模式",
+      "板块范围可从 AVdb 统计接口自动读取并多选，支持跨站点同名板块合并、资源数量展示和严格筛选",
+      "资源按 tid/磁力持久化去重，兼容 AVdb 实际返回的 id、post_time、download_url 等字段，并提供状态、历史和日志",
+      "AVdb 管理页面重排为等高双栏，优化深浅色板块选择器、自动板块加载和响应式布局"
+    ]
+  },
+  {
     "version": "0.8.09",
     "date": "2026-07-18",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.09",
