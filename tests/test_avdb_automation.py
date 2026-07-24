@@ -135,6 +135,112 @@ class AvdbAutomationTestCase(unittest.TestCase):
         self.assertEqual(cfg["max_downloads_per_keyword"], 2)
         self.assertNotIn("watch_codes", cfg)
 
+    def test_legacy_single_task_config_migrates_to_default_task(self):
+        cfg = normalize_avdb_config({
+            "downloader": "115",
+            "save_path": "/AV/旧目录",
+            "whitelist_keywords": "演员A",
+            "section_whitelist": "中文字幕",
+            "scan_mode": "full",
+        })
+        self.assertEqual(len(cfg["tasks"]), 1)
+        task = cfg["tasks"][0]
+        self.assertEqual(task["id"], "default")
+        self.assertEqual(task["save_path"], "/AV/旧目录")
+        self.assertEqual(task["whitelist_keywords"], "演员A")
+        self.assertEqual(task["section_whitelist"], "中文字幕")
+
+    def test_explicit_empty_task_list_is_preserved(self):
+        cfg = normalize_avdb_config({
+            "api_key": "secret",
+            "tasks": [],
+        })
+        self.assertEqual(cfg["tasks"], [])
+
+    def test_automation_with_empty_task_list_is_a_noop(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = run_avdb_automation(
+                {"api_key": "secret", "tasks": []},
+                state_file=str(Path(tmpdir) / "state.json"),
+                log_file=str(Path(tmpdir) / "avdb.log"),
+                session=_Session(),
+            )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status"], "warning")
+        self.assertEqual(result["message"], "没有启用的下载任务")
+
+    def test_multiple_tasks_submit_same_resource_to_separate_paths(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            session = _Session()
+            result = run_avdb_automation(
+                {
+                    "base_url": "https://avdb.example",
+                    "api_key": "secret",
+                    "tasks": [
+                        {
+                            "id": "task-a",
+                            "name": "目录 A",
+                            "enabled": True,
+                            "downloader": "115",
+                            "save_path": "/AV/A",
+                            "whitelist_keywords": "TEST",
+                            "scan_mode": "full",
+                        },
+                        {
+                            "id": "task-b",
+                            "name": "目录 B",
+                            "enabled": True,
+                            "downloader": "115",
+                            "save_path": "/AV/B",
+                            "whitelist_keywords": "TEST",
+                            "scan_mode": "full",
+                        },
+                    ],
+                },
+                state_file=str(Path(tmpdir) / "state.json"),
+                log_file=str(Path(tmpdir) / "avdb.log"),
+                session=session,
+            )
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["summary"]["submitted"], 2)
+            paths = [
+                call[2]["params"]["save_path"]
+                for call in session.calls
+                if call[1].endswith("/download/manul")
+            ]
+            self.assertEqual(paths, ["/AV/A", "/AV/B"])
+            state = load_avdb_state(str(Path(tmpdir) / "state.json"))
+            self.assertIn("101", state["tasks"]["task-a"]["submitted_tids"])
+            self.assertIn("101", state["tasks"]["task-b"]["submitted_tids"])
+
+    def test_adding_second_task_preserves_default_task_dedup_state(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_file = Path(tmpdir) / "state.json"
+            state_file.write_text(json.dumps({
+                "submitted_tids": ["101"],
+                "submitted_magnets": [],
+                "seen_tids": ["101"],
+                "seen_magnets": [],
+                "keyword_baselines": {},
+                "history": [],
+            }), encoding="utf-8")
+            result = run_avdb_automation(
+                {
+                    "base_url": "https://avdb.example",
+                    "api_key": "secret",
+                    "tasks": [
+                        {"id": "default", "name": "默认任务", "enabled": True, "downloader": "115", "save_path": "/AV/旧目录", "whitelist_keywords": "TEST", "scan_mode": "full"},
+                        {"id": "new", "name": "新任务", "enabled": False, "downloader": "115", "save_path": "/AV/新目录", "whitelist_keywords": "NEW", "scan_mode": "full"},
+                    ],
+                },
+                state_file=str(state_file),
+                log_file=str(Path(tmpdir) / "avdb.log"),
+                session=_Session(),
+            )
+            self.assertEqual(result["summary"]["submitted"], 0)
+            state = load_avdb_state(str(state_file))
+            self.assertIn("101", state["tasks"]["default"]["submitted_tids"])
+
     def test_automation_submits_once_and_persists_dedup(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             state_file = str(Path(tmpdir) / "state.json")
@@ -244,6 +350,7 @@ class AvdbAutomationTestCase(unittest.TestCase):
             baseline = run_avdb_automation(cfg, state_file=state_file, log_file=log_file, session=session)
             self.assertEqual(baseline["summary"]["submitted"], 0)
             self.assertEqual(baseline["items"][0]["status"], "baseline")
+            self.assertEqual(load_avdb_state(state_file)["history"], [])
 
             session.search_payload = {
                 "data": [
@@ -330,7 +437,14 @@ class AvdbAutomationTestCase(unittest.TestCase):
 
                 page_response = client.get("/avdb")
                 self.assertEqual(page_response.status_code, 200)
-                self.assertIn("AVdb 自动下载", page_response.get_data(as_text=True))
+                page_html = page_response.get_data(as_text=True)
+                self.assertIn("AVdb 自动下载", page_html)
+                self.assertIn("任务清单", page_html)
+                self.assertIn("avdbTaskEditorModal", page_html)
+                self.assertIn("avdb-edit-task", page_html)
+                self.assertIn('id="avdbBaseUrl"', page_html)
+                self.assertIn('id="avdbEditBaseUrl"', page_html)
+                self.assertIn('required readonly', page_html)
 
                 response = client.post("/avdb", data={
                     "action": "save",
@@ -359,6 +473,136 @@ class AvdbAutomationTestCase(unittest.TestCase):
             self.assertEqual(saved["start_date"], "2026-07-01")
             self.assertNotIn("end_date", saved)
             self.assertEqual(saved["max_downloads_per_keyword"], 5)
+
+    def test_avdb_page_saves_multiple_tasks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.json"
+            config_path.write_text(json.dumps({
+                "telegram": {"api_id": 1, "api_hash": "hash", "session_name": "telegram_monitor"},
+                "channels_to_forward": [],
+                "restricted_channels": [],
+                "file_monitoring_tasks": [],
+                "bot": {"token": ""},
+                "avdb": {"api_key": "existing-key"},
+            }), encoding="utf-8")
+            tasks = [
+                {"id": "subtitles", "name": "字幕", "enabled": True, "downloader": "115", "save_path": "/AV/字幕", "whitelist_keywords": "演员A", "section_whitelist": "中文字幕", "scan_mode": "full", "max_downloads_per_keyword": 4},
+                {"id": "domestic", "name": "国产", "enabled": True, "downloader": "115", "save_path": "/AV/国产", "whitelist_keywords": "国产", "section_whitelist": "国内成人", "scan_mode": "incremental", "max_downloads_per_keyword": 2},
+            ]
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)):
+                client = app_module.app.test_client()
+                with client.session_transaction() as sess:
+                    sess["logged_in"] = True
+                response = client.post("/avdb", data={
+                    "action": "save",
+                    "base_url": "https://avdb.example",
+                    "api_key": "",
+                    "interval_minutes": "20",
+                    "timeout_seconds": "15",
+                    "tasks_json": json.dumps(tasks, ensure_ascii=False),
+                })
+            self.assertEqual(response.status_code, 302)
+            saved = json.loads(config_path.read_text(encoding="utf-8"))["avdb"]
+            self.assertEqual([task["id"] for task in saved["tasks"]], ["subtitles", "domestic"])
+            self.assertEqual([task["save_path"] for task in saved["tasks"]], ["/AV/字幕", "/AV/国产"])
+
+    def test_avdb_page_saves_an_explicit_empty_task_list(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.json"
+            config_path.write_text(json.dumps({
+                "telegram": {"api_id": 1, "api_hash": "hash", "session_name": "telegram_monitor"},
+                "channels_to_forward": [],
+                "restricted_channels": [],
+                "file_monitoring_tasks": [],
+                "bot": {"token": ""},
+                "avdb": {
+                    "api_key": "existing-key",
+                    "tasks": [{"id": "old", "name": "旧任务", "enabled": True, "downloader": "115", "save_path": "/AV/旧"}],
+                },
+            }), encoding="utf-8")
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)):
+                client = app_module.app.test_client()
+                with client.session_transaction() as sess:
+                    sess["logged_in"] = True
+                response = client.post("/avdb", data={
+                    "action": "save",
+                    "base_url": "https://avdb.example",
+                    "api_key": "",
+                    "interval_minutes": "20",
+                    "timeout_seconds": "15",
+                    "tasks_json": "[]",
+                })
+            self.assertEqual(response.status_code, 302)
+            saved = json.loads(config_path.read_text(encoding="utf-8"))["avdb"]
+            self.assertEqual(saved["tasks"], [])
+            self.assertEqual(saved["api_key"], "existing-key")
+
+    def test_avdb_history_is_paginated_ten_entries_per_page(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = Path(tmpdir) / "avdb_state.json"
+            state_path.write_text(json.dumps({
+                "submitted_tids": [],
+                "submitted_magnets": [],
+                "seen_tids": [],
+                "seen_magnets": [],
+                "keyword_baselines": {},
+                "history": [
+                    {
+                        "at": f"2026-07-20 12:{index:02d}:00",
+                        "trigger": "scheduler",
+                        "keyword": f"keyword-{index:03d}",
+                        "status": "success",
+                        "message": f"history-message-{index:03d}",
+                    }
+                    for index in range(1, 26)
+                ] + [
+                    {
+                        "at": "2026-07-20 12:26:00",
+                        "trigger": "scheduler",
+                        "keyword": "ignored-error",
+                        "status": "error",
+                        "message": "history-error-ignored",
+                    },
+                    {
+                        "at": "2026-07-20 12:27:00",
+                        "trigger": "scheduler",
+                        "keyword": "ignored-baseline",
+                        "status": "baseline",
+                        "message": "history-baseline-ignored",
+                    },
+                ],
+            }), encoding="utf-8")
+            with patch.object(app_module, "AVDB_STATE_FILE", str(state_path)):
+                client = app_module.app.test_client()
+                with client.session_transaction() as sess:
+                    sess["logged_in"] = True
+                response = client.get("/avdb?history_page=2")
+            self.assertEqual(response.status_code, 200)
+            page_html = response.get_data(as_text=True)
+            self.assertIn("history-message-015", page_html)
+            self.assertIn("history-message-006", page_html)
+            self.assertNotIn("history-message-016", page_html)
+            self.assertNotIn("history-message-005", page_html)
+            self.assertNotIn("history-error-ignored", page_html)
+            self.assertNotIn("history-baseline-ignored", page_html)
+            self.assertIn("显示 11-20 / 共 25 条 · 每页 10 条", page_html)
+            self.assertIn('aria-current="page">2</span>', page_html)
+
+    def test_avdb_log_is_available_from_the_unified_log_center(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            log_path = Path(tmpdir) / "avdb.log"
+            log_path.write_text("[2026-07-20 12:00:00] [INFO] status=success message=已提交下载\n", encoding="utf-8")
+            with patch.object(app_module, "AVDB_LOG_FILE", str(log_path)):
+                client = app_module.app.test_client()
+                with client.session_transaction() as sess:
+                    sess["logged_in"] = True
+                hub_response = client.get("/logs")
+                log_response = client.get("/avdb_log")
+                data_response = client.get("/avdb_log_data")
+            self.assertIn("AVDB 自动下载日志", hub_response.get_data(as_text=True))
+            self.assertIn("已提交下载", log_response.get_data(as_text=True))
+            self.assertTrue(data_response.is_json)
+            self.assertIn("已提交下载", data_response.get_json()["log_output"])
 
     def test_sections_api_returns_grouped_options(self):
         cfg = {

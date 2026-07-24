@@ -92,6 +92,71 @@ CLIENT_GUANGYA_TOKEN = None
 CLIENT_GUANGYA_REFRESH_TOKEN = None
 COOKIE_HTTPONLY_PREFIX = "#HttpOnly_"
 
+# Messages sent by the userbot as monitor results can arrive in the bot's
+# private chat as ordinary incoming messages.  They are already processed by
+# the monitor and must not enter the interactive downloader/cookie flow.
+MONITOR_RELAY_MARKERS = (
+    "【HDHive解析】",
+    "【HDHive解析续】",
+)
+MONITOR_RESOURCE_BUTTON_HINTS = (
+    "点击获取影片云盘资源分享链接",
+    "获取影片云盘资源",
+    "云盘资源分享",
+    "获取资源分享",
+)
+MONITOR_RESOURCE_METADATA_HINTS = (
+    "类型：",
+    "TMDB ID",
+    "上映时间：",
+    "画质：",
+    "编码：",
+    "季集：",
+    "大小：",
+)
+
+
+def _is_monitor_relay_message(text: str) -> bool:
+    """Return whether *text* is an automated monitor result.
+
+    Keep this deliberately marker-based so a user can still send a raw
+    ``ed2k://``/magnet link or a media file to the bot manually.
+    """
+    normalized = str(text or "")
+    return any(marker in normalized for marker in MONITOR_RELAY_MARKERS)
+
+
+def _is_monitor_resource_card_message(msg, text: str = "") -> bool:
+    """Identify forwarded movie cards with a resource-sharing button.
+
+    These cards are monitor output, not a user asking the downloader to act.
+    Require both the recognizable button label and movie metadata so ordinary
+    inline-button messages are left untouched.
+    """
+    button_labels = []
+    reply_markup = getattr(msg, "reply_markup", None)
+    rows = getattr(reply_markup, "rows", None) if reply_markup else None
+    for row in rows or []:
+        for button in getattr(row, "buttons", None) or []:
+            label = str(getattr(button, "text", None) or "").strip()
+            if label:
+                button_labels.append(label)
+    for row in getattr(msg, "buttons", None) or []:
+        for button in row if isinstance(row, (list, tuple)) else [row]:
+            label = str(getattr(button, "text", None) or "").strip()
+            if label:
+                button_labels.append(label)
+
+    if not button_labels:
+        return False
+    has_resource_button = any(
+        hint in label for label in button_labels for hint in MONITOR_RESOURCE_BUTTON_HINTS
+    )
+    if not has_resource_button:
+        return False
+    normalized = str(text or "")
+    return any(hint in normalized for hint in MONITOR_RESOURCE_METADATA_HINTS)
+
 
 def _transfer_log_clean_text(value, limit: int = 1200) -> str:
     text = re.sub(r"\s+", " ", str("" if value is None else value)).strip()
@@ -3209,6 +3274,40 @@ async def main():
             "❌ 资源未找到",
         )):
             return
+
+        # The monitor may target this bot when forwarding HDHive results.  If
+        # a relay contains direct offline links, preserve the intentional
+        # 115-offline handoff; otherwise it is already processed and must not
+        # enter the interactive cookie/video flow.
+        if _is_monitor_relay_message(text):
+            relay_links = _extract_direct_resource_links_from_text(text)
+            offline_links = [
+                link for link in relay_links
+                if _resource_link_type(link) in ('ed2k', 'magnet')
+            ]
+            if offline_links:
+                await _add_115_offline_links_reply(event, config, offline_links)
+                return
+            # Resolved 115/Guangya links still need the normal share-transfer
+            # branches below. Only an informational relay is safe to ignore.
+            if not (
+                _extract_115_share_link_from_message(event.message)
+                or _extract_guangya_share_link_from_message(event.message)
+            ):
+                downloader.log("忽略监控转发的 HDHive 结果消息")
+                return
+
+        if _is_monitor_resource_card_message(event.message, text):
+            # A resolved resource card may contain a 115 URL in its message
+            # text, or carry a Guangya URL in an inline button. Let either
+            # reach the normal transfer branches.
+            has_transferable_share = (
+                _extract_115_share_link_from_message(event.message)
+                or _extract_guangya_share_link_from_message(event.message)
+            )
+            if not has_transferable_share:
+                downloader.log("忽略监控转发的影视资源卡片")
+                return
 
         sender_id = event.sender_id
         downloader.log(

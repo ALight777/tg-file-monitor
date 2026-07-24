@@ -1,5 +1,43 @@
 [
   {
+    "version": "0.8.15",
+    "date": "2026-07-24",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.15",
+    "changes": [
+      "修复 HDHive 解析结果中的 115/115cdn 分享链接被监控消息过滤器提前忽略、无法自动转存的问题",
+      "保留 HDHive 解析结果中 ed2k/magnet 链接添加为 115 离线任务的处理"
+    ]
+  },
+  {
+    "version": "0.8.14",
+    "date": "2026-07-24",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.14",
+    "changes": [
+      "MoviePilot 电视剧联动改为仅绑定精确标题命中的 TMDB 身份，避免短剧名关联到其他剧集",
+      "MoviePilot 订阅自动排除同次 TMDB 搜索发现的包含型冲突标题，避免《九门》误下载《老九门》"
+    ]
+  },
+  {
+    "version": "0.8.13",
+    "date": "2026-07-23",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.13",
+    "changes": [
+      "修复频道监控的 HDHive 长消息续文被 Bot 误判为 Cookies 文件或视频下载请求的问题，并保留 ed2k/magnet 的 115 离线任务交接",
+      "修复影视资源卡片被静默忽略导致光鸭按钮中的隐式分享链接未转存，合法光鸭链接继续进入自动转存流程"
+    ]
+  },
+  {
+    "version": "0.8.11",
+    "date": "2026-07-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.11",
+    "changes": [
+      "AVDB 自动下载升级为多任务模式，可为不同关键词、板块和保存目录建立独立任务，并允许清空全部任务",
+      "AVDB 下载成功记录改为每页 10 条，仅保留成功提交事件，完整运行输出迁移到统一日志中心",
+      "AVDB API 地址保存后默认锁定，需点击编辑后才能修改，避免误操作覆盖连接地址",
+      "降低 AVDB 状态轮询频率并在后台页面暂停，同时屏蔽高频状态接口访问日志，避免容器日志刷屏"
+    ]
+  },
+  {
     "version": "0.8.10",
     "date": "2026-07-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.10",

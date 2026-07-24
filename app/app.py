@@ -30,6 +30,17 @@ from functools import wraps
 from dotenv import load_dotenv
 from croniter import croniter
 
+
+class _QuietStatusPollingAccessFilter(logging.Filter):
+    def filter(self, record) -> bool:
+        try:
+            return "/api/avdb/status" not in record.getMessage()
+        except Exception:
+            return True
+
+
+logging.getLogger("werkzeug").addFilter(_QuietStatusPollingAccessFilter())
+
 # Add current directory to path so we can import modules from app/
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -64,6 +75,7 @@ except Exception:
 try:
     from .avdb_module import (
         AvdbClient,
+        append_avdb_log,
         extract_section_options,
         extract_torrent_candidates,
         load_avdb_state,
@@ -76,6 +88,7 @@ try:
 except ImportError:
     from avdb_module import (
         AvdbClient,
+        append_avdb_log,
         extract_section_options,
         extract_torrent_candidates,
         load_avdb_state,
@@ -86,7 +99,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.8.10"
+VERSION = "0.8.15"
 
 
 def _load_release_history() -> tuple:
@@ -265,6 +278,14 @@ def _tail_file_lines(path: str, max_lines: int = LOG_TAIL_LINES, max_bytes: int 
         return lines[-line_limit:]
     except Exception:
         return []
+
+
+def _file_log_cache_key(path: str, max_lines: int = LOG_TAIL_LINES, max_bytes: int = LOG_TAIL_MAX_BYTES) -> str:
+    try:
+        st = os.stat(path)
+        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
+    except Exception:
+        return f"missing:{max_lines}:{max_bytes}"
 
 
 SELF_SERVICE_RESULT_TTL_SECONDS = None
@@ -32575,10 +32596,18 @@ def _execute_avdb_run(config: dict, trigger: str) -> dict:
             'items': [],
         }
     summary = result.get('summary') if isinstance(result.get('summary'), dict) else {}
+    result_status = str(result.get('status') or ('success' if result.get('ok') else 'error'))
+    log_level = 'ERROR' if not result.get('ok') or result_status == 'error' else ('WARNING' if result_status == 'warning' else 'INFO')
+    append_avdb_log(AVDB_LOG_FILE, [
+        f"[{now_str}] [{log_level}] trigger={trigger} status={result_status} "
+        f"checked={int(summary.get('checked') or 0)} matched={int(summary.get('matched') or 0)} "
+        f"submitted={int(summary.get('submitted') or 0)} skipped={int(summary.get('skipped') or 0)} "
+        f"failed={int(summary.get('failed') or 0)} message={str(result.get('message') or '-').replace(chr(10), ' ')}"
+    ])
     _set_avdb_scheduler_state(
         running=False,
         last_run_at=now_str,
-        last_status=str(result.get('status') or ('success' if result.get('ok') else 'error')),
+        last_status=result_status,
         last_message=str(result.get('message') or ''),
         last_summary={
             'checked': int(summary.get('checked') or 0),
@@ -32618,13 +32647,7 @@ def _avdb_scheduler_loop():
             interval_minutes,
             avdb_cfg.get('base_url'),
             bool(avdb_cfg.get('api_key')),
-            avdb_cfg.get('downloader'),
-            avdb_cfg.get('save_path'),
-            avdb_cfg.get('whitelist_keywords'),
-            avdb_cfg.get('section_whitelist'),
-            avdb_cfg.get('scan_mode'),
-            avdb_cfg.get('start_date'),
-            avdb_cfg.get('max_downloads_per_keyword'),
+            json.dumps(avdb_cfg.get('tasks') or [], ensure_ascii=False, sort_keys=True),
         )
         if signature != last_signature:
             last_signature = signature
@@ -35032,18 +35055,56 @@ def extension_config():
 def _render_avdb_page(config: dict, *, search_keyword: str = '', search_results: Optional[list] = None):
     avdb_cfg = normalize_avdb_config(config.get('avdb') if isinstance(config, dict) else {})
     persisted = load_avdb_state(AVDB_STATE_FILE)
-    history = persisted.get('history') if isinstance(persisted.get('history'), list) else []
+    states = []
+    task_states = persisted.get('tasks') if isinstance(persisted.get('tasks'), dict) else {}
+    if task_states:
+        for task in avdb_cfg.get('tasks') or []:
+            task_state = task_states.get(task.get('id'))
+            if isinstance(task_state, dict):
+                states.append((task.get('name') or task.get('id'), task_state))
+    else:
+        states.append(((avdb_cfg.get('tasks') or [{}])[0].get('name') or '默认任务', persisted))
+    history = []
+    submitted_count = 0
+    baseline_count = 0
+    for task_name, task_state in states:
+        submitted_count += len(task_state.get('submitted_tids') or []) + len(task_state.get('submitted_magnets') or [])
+        baseline_count += len(task_state.get('keyword_baselines') or {})
+        for item in task_state.get('history') or []:
+            if isinstance(item, dict) and str(item.get('status') or '') == 'success':
+                history.append({**item, 'task_name': task_name})
+    history.sort(key=lambda item: str(item.get('at') or ''))
+    history = list(reversed(history[-100:]))
+    history_per_page = 10
+    history_total = len(history)
+    history_page_count = max(1, (history_total + history_per_page - 1) // history_per_page)
+    try:
+        history_page = int(request.args.get('history_page') or 1)
+    except (TypeError, ValueError):
+        history_page = 1
+    history_page = min(max(1, history_page), history_page_count)
+    history_start_index = (history_page - 1) * history_per_page
+    history_end_index = min(history_start_index + history_per_page, history_total)
+    tasks = avdb_cfg.get('tasks') or []
     return render_template(
         'avdb.html',
         config=config,
         avdb=avdb_cfg,
         scheduler_state=get_avdb_scheduler_state(),
-        whitelist_keywords=parse_whitelist_keywords(avdb_cfg.get('whitelist_keywords')),
-        section_whitelist=parse_section_whitelist(avdb_cfg.get('section_whitelist')),
-        submitted_count=len(persisted.get('submitted_tids') or []) + len(persisted.get('submitted_magnets') or []),
-        baseline_count=len(persisted.get('keyword_baselines') or {}),
-        history=list(reversed(history[-100:])),
-        log_lines=_tail_file_lines(AVDB_LOG_FILE, max_lines=100),
+        tasks=tasks,
+        task_count=len(tasks),
+        enabled_task_count=sum(1 for task in tasks if task.get('enabled')),
+        keyword_count=sum(len(parse_whitelist_keywords(task.get('whitelist_keywords'))) for task in tasks),
+        submitted_count=submitted_count,
+        baseline_count=baseline_count,
+        history=history[history_start_index:history_end_index],
+        history_total=history_total,
+        history_page=history_page,
+        history_page_count=history_page_count,
+        history_page_numbers=list(range(1, history_page_count + 1)),
+        history_showing_start=history_start_index + 1 if history_total else 0,
+        history_showing_end=history_end_index,
+        history_per_page=history_per_page,
         search_keyword=search_keyword,
         search_results=search_results,
     )
@@ -35061,23 +35122,46 @@ def avdb_page():
     if action == 'save':
         api_key = (request.form.get('api_key') or '').strip()
         clear_api_key = request.form.get('clear_api_key') == 'on'
+        tasks_json = request.form.get('tasks_json')
         raw_cfg = {
             'enabled': request.form.get('enabled') == 'on',
             'base_url': (request.form.get('base_url') or '').strip(),
             'api_key': '' if clear_api_key else (api_key or current_cfg.get('api_key') or ''),
-            'downloader': (request.form.get('downloader') or '').strip(),
-            'save_path': (request.form.get('save_path') or '').strip(),
-            'whitelist_keywords': request.form.get('whitelist_keywords') or '',
-            'section_whitelist': request.form.get('section_whitelist') or '',
-            'scan_mode': request.form.get('scan_mode') or 'incremental',
-            'start_date': request.form.get('start_date') or '',
             'interval_minutes': request.form.get('interval_minutes'),
             'timeout_seconds': request.form.get('timeout_seconds'),
-            'max_downloads_per_keyword': request.form.get('max_downloads_per_keyword'),
         }
+        if tasks_json is not None:
+            try:
+                raw_tasks = json.loads(tasks_json or '[]')
+            except (TypeError, ValueError):
+                flash('下载任务数据格式无效，请刷新页面后重试。', 'error')
+                return redirect(url_for('avdb_page'))
+            if not isinstance(raw_tasks, list):
+                flash('下载任务数据格式无效，请刷新页面后重试。', 'error')
+                return redirect(url_for('avdb_page'))
+            raw_cfg['tasks'] = raw_tasks
+        else:
+            raw_cfg.update({
+                'downloader': (request.form.get('downloader') or '').strip(),
+                'save_path': (request.form.get('save_path') or '').strip(),
+                'whitelist_keywords': request.form.get('whitelist_keywords') or '',
+                'section_whitelist': request.form.get('section_whitelist') or '',
+                'scan_mode': request.form.get('scan_mode') or 'incremental',
+                'start_date': request.form.get('start_date') or '',
+                'max_downloads_per_keyword': request.form.get('max_downloads_per_keyword'),
+            })
         avdb_cfg = normalize_avdb_config(raw_cfg)
         if not re.match(r'^https?://', avdb_cfg.get('base_url') or '', flags=re.IGNORECASE):
             flash('AVdb API 地址必须以 http:// 或 https:// 开头。', 'error')
+            return redirect(url_for('avdb_page'))
+        enabled_tasks = [task for task in avdb_cfg.get('tasks') or [] if task.get('enabled')]
+        invalid_task = next((task for task in enabled_tasks if not task.get('save_path')), None)
+        if invalid_task:
+            flash(f"任务“{invalid_task.get('name')}”必须配置保存路径。", 'error')
+            return redirect(url_for('avdb_page'))
+        invalid_date_task = next((task for task in enabled_tasks if task.get('scan_mode') == 'since_date' and not task.get('start_date')), None)
+        if invalid_date_task:
+            flash(f"任务“{invalid_date_task.get('name')}”使用指定日期模式时必须配置起始日期。", 'error')
             return redirect(url_for('avdb_page'))
         config['avdb'] = avdb_cfg
         save_config(config)
@@ -35135,15 +35219,29 @@ def avdb_page():
     if action == 'download_tid':
         try:
             tid = int(request.form.get('tid') or 0)
+            task_id = (request.form.get('task_id') or '').strip()
+            enabled_tasks = [task for task in current_cfg.get('tasks') or [] if task.get('enabled')]
+            selected_task = next((task for task in enabled_tasks if task.get('id') == task_id), None)
+            if selected_task is None:
+                flash('请先新增并启用一个下载任务。', 'warning')
+                return redirect(url_for('avdb_page'))
             client = AvdbClient(
                 current_cfg.get('base_url'),
                 current_cfg.get('api_key'),
                 timeout=current_cfg.get('timeout_seconds'),
                 proxies=_build_requests_proxies(config, 'service'),
             )
-            client.manual_download(tid, current_cfg.get('downloader'), current_cfg.get('save_path'))
-            flash(f'AVdb 资源 tid={tid} 已提交下载。', 'success')
+            client.manual_download(tid, selected_task.get('downloader'), selected_task.get('save_path'))
+            append_avdb_log(AVDB_LOG_FILE, [
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] trigger=manual-search "
+                f"task={selected_task.get('id') or '-'} tid={tid} status=success message=已提交下载"
+            ])
+            flash(f"AVdb 资源 tid={tid} 已提交到任务“{selected_task.get('name') or '默认任务'}”的目录。", 'success')
         except Exception as exc:
+            append_avdb_log(AVDB_LOG_FILE, [
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] trigger=manual-search "
+                f"tid={request.form.get('tid') or '-'} status=error message={str(exc).replace(chr(10), ' ')}"
+            ])
             flash(f'AVdb 手动提交失败：{exc}', 'error')
         return redirect(url_for('avdb_page'))
 
@@ -35178,7 +35276,14 @@ def avdb_sections_api():
 def avdb_status_api():
     state = get_avdb_scheduler_state()
     persisted = load_avdb_state(AVDB_STATE_FILE)
-    state['submitted_count'] = len(persisted.get('submitted_tids') or []) + len(persisted.get('submitted_magnets') or [])
+    task_states = persisted.get('tasks') if isinstance(persisted.get('tasks'), dict) else {}
+    if task_states:
+        state['submitted_count'] = sum(
+            len(task_state.get('submitted_tids') or []) + len(task_state.get('submitted_magnets') or [])
+            for task_state in task_states.values() if isinstance(task_state, dict)
+        )
+    else:
+        state['submitted_count'] = len(persisted.get('submitted_tids') or []) + len(persisted.get('submitted_magnets') or [])
     return jsonify(state)
 
 
@@ -36001,6 +36106,15 @@ def logs():
             "meta": "调度日志",
         },
         {
+            "title": "AVDB 自动下载日志",
+            "icon": "bi-cloud-arrow-down",
+            "tone": "violet",
+            "endpoint": "avdb_log",
+            "source": "AVDB 调度 / 手动提交",
+            "summary": "自动查询、资源匹配、增量基线、跳过、提交下载和异常结果。",
+            "meta": "下载日志",
+        },
+        {
             "title": "转存日志",
             "icon": "bi-cloud-arrow-down",
             "tone": "cyan",
@@ -36100,6 +36214,47 @@ def drama_calendar_log_data():
     log_lines = _read_drama_calendar_log_lines(max_lines=max_lines, max_bytes=max_bytes)
     colored_log_lines = [colorize_log_line(line) for line in log_lines]
     log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无追剧日志。"
+    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+
+
+@app.route('/avdb_log')
+@login_required
+def avdb_log():
+    cfg = load_config()
+    interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    log_lines = _tail_file_lines(AVDB_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无 AVDB 自动下载日志。"
+    return render_template(
+        'drama_calendar_log.html',
+        log_output=log_output,
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+        service_title='AVDB 自动下载日志',
+        service_icon='bi-cloud-arrow-down',
+        service_description='集中查看 AVDB 自动查询、匹配、基线、跳过、下载提交与异常输出。',
+        service_source='AVDB 调度 / 手动提交',
+        service_config_endpoint='avdb_page',
+        service_config_label='AVDB 配置',
+        service_data_endpoint='avdb_log_data',
+        service_download_endpoint='download_avdb_log',
+        service_clear_endpoint='clear_avdb_log',
+        service_clear_confirm='确认清除 AVDB 自动下载日志吗？',
+    )
+
+
+@app.route('/avdb_log_data')
+@login_required
+def avdb_log_data():
+    cfg = load_config()
+    _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    last_key = (request.args.get("last_key") or "").strip()
+    current_key = _file_log_cache_key(AVDB_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    if last_key and last_key == current_key:
+        return jsonify({"changed": False, "key": current_key})
+    log_lines = _tail_file_lines(AVDB_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无 AVDB 自动下载日志。"
     return jsonify({"changed": True, "key": current_key, "log_output": log_output})
 
 
@@ -36570,6 +36725,19 @@ def clear_drama_calendar_log():
     return redirect(url_for('drama_calendar_log'))
 
 
+@app.route('/clear_avdb_log', methods=['POST'])
+@login_required
+def clear_avdb_log():
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(AVDB_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("AVDB 自动下载日志已清除。", "info")
+    except Exception:
+        flash("AVDB 自动下载日志清除失败。", "error")
+    return redirect(url_for('avdb_log'))
+
+
 @app.route('/clear_emby_manage_log', methods=['POST'])
 @login_required
 def clear_emby_manage_log():
@@ -36650,6 +36818,20 @@ def download_drama_calendar_log():
         DRAMA_CALENDAR_LOG_FILE,
         as_attachment=True,
         download_name=f"drama_calendar_{time.strftime('%Y%m%d_%H%M%S')}.log",
+        mimetype='text/plain'
+    )
+
+
+@app.route('/download_avdb_log')
+@login_required
+def download_avdb_log():
+    if not os.path.exists(AVDB_LOG_FILE):
+        flash("暂无 AVDB 自动下载日志可下载。", "warning")
+        return redirect(url_for('avdb_log'))
+    return send_file(
+        AVDB_LOG_FILE,
+        as_attachment=True,
+        download_name=f"avdb_{time.strftime('%Y%m%d_%H%M%S')}.log",
         mimetype='text/plain'
     )
 

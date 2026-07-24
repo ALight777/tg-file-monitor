@@ -34,6 +34,11 @@ class GunicornBackgroundStartupTestCase(unittest.TestCase):
         role_scheduler.assert_called_once_with()
         library_notify_scheduler.assert_called_once_with()
 
+    def test_avdb_status_poll_access_log_is_suppressed(self):
+        self.assertFalse(gunicorn_conf.should_log_access({"PATH_INFO": "/api/avdb/status"}))
+        self.assertTrue(gunicorn_conf.should_log_access({"PATH_INFO": "/avdb"}))
+        self.assertTrue(gunicorn_conf.should_log_access({"PATH_INFO": "/api/avdb/sections"}))
+
     def test_worker_exit_stops_emby_scheduler_events(self):
         worker = self._worker()
         events = {

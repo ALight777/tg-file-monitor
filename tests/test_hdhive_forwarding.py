@@ -232,6 +232,22 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         for link in links:
             self.assertIn(link, merged)
 
+    def test_split_media_caption_marks_hdhive_followups_for_bot_ignore(self):
+        text = "标题\n【HDHive解析】\n" + "\n".join(
+            f"ed2k://|file|Example.S01E{i:02d}.mkv|123456|ABCDEF1234567890ABCDEF12345678{i:02d}|/"
+            for i in range(1, 9)
+        )
+        caption, followups = telegram_monitor._split_media_caption_and_followups(
+            text,
+            caption_limit=120,
+            message_limit=160,
+        )
+
+        self.assertIn("【HDHive解析】", caption)
+        self.assertTrue(followups)
+        self.assertTrue(all(chunk.startswith("【HDHive解析续】\n") for chunk in followups))
+        self.assertTrue(all(len(chunk) <= 160 for chunk in followups))
+
     def test_split_text_for_telegram_messages_hard_splits_long_token(self):
         long_token = "ed2k://|file|" + ("A" * 300) + "|123456|HASHVALUE|/"
         chunks = telegram_monitor._split_text_for_telegram_messages(long_token, max_length=80)

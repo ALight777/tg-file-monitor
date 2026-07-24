@@ -3472,7 +3472,17 @@ def _split_media_caption_and_followups(
     if remaining and remaining[0] in ("\n", " "):
         remaining = remaining[1:]
     remaining = remaining.strip()
-    overflow_chunks = _split_text_for_telegram_messages(remaining, max_length=message_limit)
+    # A media caption may be delivered to the bot target as a new incoming
+    # message.  Preserve the HDHive relay marker on every continuation so the
+    # bot can ignore the already-processed result instead of interpreting an
+    # ed2k chunk as a fresh user request.
+    continuation_prefix = ""
+    if "【HDHive解析】" in normalized:
+        continuation_prefix = "【HDHive解析续】\n"
+    chunk_limit = max(1, message_limit - len(continuation_prefix))
+    overflow_chunks = _split_text_for_telegram_messages(remaining, max_length=chunk_limit)
+    if continuation_prefix:
+        overflow_chunks = [f"{continuation_prefix}{chunk}" for chunk in overflow_chunks]
 
     continuation_hint = "…\n\n[其余内容见后续消息]"
     if overflow_chunks and len(caption) + len(continuation_hint) <= caption_limit:

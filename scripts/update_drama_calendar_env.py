@@ -102,6 +102,50 @@ def _normalize_moviepilot_base_url(base_url: str) -> str:
     return text.rstrip("/")
 
 
+def _tmdb_result_title_values(item: Dict[str, Any]) -> List[str]:
+    values: List[str] = []
+    seen: Set[str] = set()
+    for key in ("name", "original_name", "title", "original_title"):
+        value = _clean_extracted_title(str(item.get(key) or ""))
+        norm = _normalize_title_for_match(value)
+        if not value or not norm or norm in seen:
+            continue
+        seen.add(norm)
+        values.append(value)
+    return values
+
+
+def _tmdb_exact_title_match(title: str, item: Dict[str, Any]) -> bool:
+    target_norm = _normalize_title_for_match(title)
+    return bool(target_norm) and any(
+        _normalize_title_for_match(value) == target_norm
+        for value in _tmdb_result_title_values(item)
+    )
+
+
+def _tmdb_containing_title_conflicts(
+    title: str,
+    results: Sequence[Dict[str, Any]],
+) -> List[str]:
+    """Return longer TMDB titles that could match a short subscription title."""
+    target_norm = _normalize_title_for_match(title)
+    if not target_norm:
+        return []
+
+    conflicts: List[str] = []
+    seen: Set[str] = set()
+    for item in results or []:
+        if not isinstance(item, dict):
+            continue
+        for value in _tmdb_result_title_values(item):
+            norm = _normalize_title_for_match(value)
+            if norm == target_norm or target_norm not in norm or norm in seen:
+                continue
+            seen.add(norm)
+            conflicts.append(value)
+    return conflicts[:20]
+
+
 def _resolve_tmdb_tv_identity_for_sync(
     title: str,
     *,
@@ -158,6 +202,8 @@ def _resolve_tmdb_tv_identity_for_sync(
     )
     if not picked:
         return None, "tmdb_no_match"
+    if not _tmdb_exact_title_match(raw_title, picked):
+        return None, f"tmdb_non_exact_title(score={score},reason={score_reason})"
 
     try:
         min_score = max(1, int(min_confidence_score or TMDB_MIN_CONFIDENCE_SCORE))
@@ -178,6 +224,7 @@ def _resolve_tmdb_tv_identity_for_sync(
         "tmdbid": tmdb_id,
         "name": tmdb_name,
         "year": year,
+        "exclude_titles": _tmdb_containing_title_conflicts(raw_title, results),
     }
     return resolved, f"tmdbid={tmdb_id},score={score},reason={score_reason}"
 
@@ -259,6 +306,7 @@ def _resolve_tmdb_movie_identity_for_sync(
         "name": tmdb_name,
         "year": year,
         "type": "电影",
+        "exclude_titles": _tmdb_containing_title_conflicts(raw_title, results),
     }
     return resolved, f"tmdb_movie_id={tmdb_id},score={score},reason={score_reason}"
 
@@ -343,6 +391,15 @@ def _sync_moviepilot_subscriptions(
             resolved_year = str(tmdb_payload.get("year") or "").strip()
             if resolved_year:
                 payload["year"] = resolved_year
+            exclude_titles = tmdb_payload.get("exclude_titles") or []
+            if isinstance(exclude_titles, list):
+                collision_exclude = "|".join(
+                    re.escape(str(item).strip())
+                    for item in exclude_titles
+                    if str(item).strip()
+                )
+                if collision_exclude:
+                    payload["exclude"] = collision_exclude
             result["tmdb_enriched"] += 1
         else:
             movie_payload, movie_note = _resolve_tmdb_movie_identity_for_sync(
@@ -363,6 +420,15 @@ def _sync_moviepilot_subscriptions(
                 resolved_year = str(movie_payload.get("year") or "").strip()
                 if resolved_year:
                     payload["year"] = resolved_year
+                exclude_titles = movie_payload.get("exclude_titles") or []
+                if isinstance(exclude_titles, list):
+                    collision_exclude = "|".join(
+                        re.escape(str(item).strip())
+                        for item in exclude_titles
+                        if str(item).strip()
+                    )
+                    if collision_exclude:
+                        payload["exclude"] = collision_exclude
                 tmdb_note = movie_note
                 result["tmdb_enriched"] += 1
             else:

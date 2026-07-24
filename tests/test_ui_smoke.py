@@ -294,6 +294,7 @@ class UISmokeTestCase(unittest.TestCase):
             ("/emby_manage_log", "Emby 管理日志"),
             ("/file_monitor_log", "文件同步日志中心"),
             ("/drama_calendar_log", "追剧日志中心"),
+            ("/avdb_log", "AVDB 自动下载日志"),
             ("/downloader", "万能下载工具"),
             ("/self_service", "自助观影中心"),
         ]
@@ -313,6 +314,7 @@ class UISmokeTestCase(unittest.TestCase):
             "/emby_manage_log_data",
             "/file_monitor_log_data",
             "/drama_calendar_log_data",
+            "/avdb_log_data",
             "/downloader/log_data",
             "/self_service_result",
         ]

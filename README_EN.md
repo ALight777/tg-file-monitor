@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.8.10-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.8.15-orange.svg)](.)
 
 </div>
 
@@ -78,7 +78,7 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.8.10`
+当前最新镜像：`y1nf0x/tg-file-monitor:0.8.15`
 
 升级示例：
 
@@ -90,7 +90,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.8.10
+y1nf0x/tg-file-monitor:0.8.15
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -454,7 +454,29 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.10 (2026-07-19) - Current
+### v0.8.15 (2026-07-24) - Current
+- ✅ Fixed resolved 115/115cdn share links in HDHive result messages being ignored before automatic transfer
+- ✅ Preserved the handling of ed2k/magnet links in HDHive results as 115 offline tasks
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.15` and updated `latest`
+
+### v0.8.14 (2026-07-24)
+- ✅ MoviePilot TV synchronization now binds TMDB identities only on exact title matches, preventing short titles from resolving to another series
+- ✅ MoviePilot subscriptions now exclude containing-title conflicts found by the same TMDB search, preventing `九门` from downloading `老九门`
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.14` and updated `latest`
+
+### v0.8.13 (2026-07-23)
+- ✅ Fixed HDHive continuation messages from channel monitoring being misread by the Bot as Cookies files or video-download requests while preserving the ed2k/magnet handoff to 115 offline tasks
+- ✅ Fixed movie resource cards being silently ignored when their buttons contain implicit Guangya share links, allowing valid links to continue through automatic transfer
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.13` and updated `latest`
+
+### v0.8.11 (2026-07-20)
+- ✅ Upgraded AVDB automation to independent multi-task configurations for separate keywords, sections, and save paths, including an empty task list
+- ✅ Changed AVDB success history to ten entries per page, retained only successful submissions, and moved full runtime output into the unified log center
+- ✅ Locked the saved AVDB API address by default and required an explicit Edit action before changes to prevent accidental overwrites
+- ✅ Reduced AVDB status polling, paused it in background tabs, and suppressed noisy polling access logs in Flask and Gunicorn
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.11` and updated `latest`
+
+### v0.8.10 (2026-07-19)
 - ✅ Added AVdb Open API automation for continuously searching whitelist keywords and submitting resources to an AVdb-configured downloader
 - ✅ Added full, baseline-based incremental, and since-date incremental scan modes
 - ✅ Added automatic AVdb section discovery and multi-select filtering with merged site counts and strict section matching

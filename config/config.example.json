@@ -106,7 +106,21 @@
     "start_date": "",
     "interval_minutes": 30,
     "timeout_seconds": 20,
-    "max_downloads_per_keyword": 3
+    "max_downloads_per_keyword": 3,
+    "tasks": [
+      {
+        "id": "default",
+        "name": "默认任务",
+        "enabled": true,
+        "downloader": "115",
+        "save_path": "",
+        "whitelist_keywords": "",
+        "section_whitelist": "",
+        "scan_mode": "incremental",
+        "start_date": "",
+        "max_downloads_per_keyword": 3
+      }
+    ]
   },
   "downloader": {
     "default_path": "/app/downloads",

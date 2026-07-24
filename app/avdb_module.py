@@ -28,6 +28,20 @@ DEFAULT_AVDB_CONFIG: Dict[str, Any] = {
     "interval_minutes": 30,
     "timeout_seconds": 20,
     "max_downloads_per_keyword": 3,
+    "tasks": [],
+}
+
+DEFAULT_AVDB_TASK: Dict[str, Any] = {
+    "id": "",
+    "name": "",
+    "enabled": True,
+    "downloader": "115",
+    "save_path": "",
+    "whitelist_keywords": "",
+    "section_whitelist": "",
+    "scan_mode": "incremental",
+    "start_date": "",
+    "max_downloads_per_keyword": 3,
 }
 
 _STATE_LOCK = threading.Lock()
@@ -68,7 +82,70 @@ def normalize_avdb_config(raw: Optional[dict]) -> dict:
         50,
     )
     cfg.pop("max_downloads_per_code", None)
+    raw_tasks = raw_cfg.get("tasks")
+    if "tasks" in raw_cfg and isinstance(raw_tasks, list):
+        cfg["tasks"] = _normalize_avdb_tasks(raw_tasks)
+    else:
+        legacy_task = {
+            "id": "default",
+            "name": "默认任务",
+            "enabled": True,
+            "downloader": cfg["downloader"],
+            "save_path": cfg["save_path"],
+            "whitelist_keywords": cfg["whitelist_keywords"],
+            "section_whitelist": cfg["section_whitelist"],
+            "scan_mode": cfg["scan_mode"],
+            "start_date": cfg["start_date"],
+            "max_downloads_per_keyword": cfg["max_downloads_per_keyword"],
+        }
+        cfg["tasks"] = _normalize_avdb_tasks([legacy_task])
+
+    if cfg["tasks"]:
+        first_task = cfg["tasks"][0]
+        for key in (
+            "downloader",
+            "save_path",
+            "whitelist_keywords",
+            "section_whitelist",
+            "scan_mode",
+            "start_date",
+            "max_downloads_per_keyword",
+        ):
+            cfg[key] = first_task[key]
     return cfg
+
+
+def _normalize_avdb_tasks(raw_tasks: list) -> List[dict]:
+    tasks: List[dict] = []
+    used_ids = set()
+    for index, raw_task in enumerate(raw_tasks):
+        if not isinstance(raw_task, dict):
+            continue
+        task = copy.deepcopy(DEFAULT_AVDB_TASK)
+        task.update(raw_task)
+        raw_id = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(task.get("id") or "").strip()).strip("-")
+        task_id = raw_id[:64] or f"task-{index + 1}"
+        base_id = task_id
+        suffix = 2
+        while task_id.casefold() in used_ids:
+            task_id = f"{base_id[:56]}-{suffix}"
+            suffix += 1
+        used_ids.add(task_id.casefold())
+        task["id"] = task_id
+        task["name"] = str(task.get("name") or f"任务 {index + 1}").strip()[:80] or f"任务 {index + 1}"
+        task["enabled"] = _as_bool(task.get("enabled"))
+        task["downloader"] = str(task.get("downloader") or "115").strip() or "115"
+        task["save_path"] = str(task.get("save_path") or "").strip()
+        task["whitelist_keywords"] = str(task.get("whitelist_keywords") or "").strip()
+        task["section_whitelist"] = str(task.get("section_whitelist") or "").strip()
+        scan_mode = str(task.get("scan_mode") or "incremental").strip().lower()
+        task["scan_mode"] = scan_mode if scan_mode in {"full", "incremental", "since_date"} else "incremental"
+        task["start_date"] = normalize_date_text(task.get("start_date"))
+        task["max_downloads_per_keyword"] = _bounded_int(
+            task.get("max_downloads_per_keyword"), 3, 1, 50
+        )
+        tasks.append(task)
+    return tasks
 
 
 def parse_whitelist_keywords(raw: Any) -> List[str]:
@@ -390,6 +467,85 @@ def run_avdb_automation(
     session: Optional[requests.Session] = None,
 ) -> dict:
     cfg = normalize_avdb_config(raw_config)
+    enabled_tasks = [task for task in cfg.get("tasks", []) if task.get("enabled")]
+    if not cfg.get("api_key"):
+        return _empty_automation_result("AVdb API Key 未配置")
+    if not enabled_tasks:
+        return _empty_automation_result("没有启用的下载任务", ok=True, status="warning")
+
+    combined = {
+        "ok": True,
+        "status": "success",
+        "message": "",
+        "summary": {"checked": 0, "matched": 0, "submitted": 0, "skipped": 0, "failed": 0},
+        "items": [],
+        "tasks": [],
+    }
+    use_scoped_state = len(cfg.get("tasks", [])) > 1 or enabled_tasks[0].get("id") != "default"
+    for task in enabled_tasks:
+        task_cfg = dict(cfg)
+        task_cfg.update(task)
+        task_cfg.pop("tasks", None)
+        task_result = _run_avdb_task(
+            task_cfg,
+            state_file=state_file,
+            log_file=log_file,
+            proxies=proxies,
+            trigger=trigger,
+            session=session,
+            state_scope=task.get("id") if use_scoped_state else "",
+        )
+        task_name = str(task.get("name") or task.get("id") or "未命名任务")
+        task_result["task_id"] = task.get("id")
+        task_result["task_name"] = task_name
+        combined["tasks"].append(task_result)
+        combined["items"].extend([
+            {**item, "task_id": task.get("id"), "task_name": task_name}
+            for item in task_result.get("items", [])
+        ])
+        for key in combined["summary"]:
+            combined["summary"][key] += int(task_result.get("summary", {}).get(key) or 0)
+        if not task_result.get("ok"):
+            combined["ok"] = False
+
+    failed = combined["summary"]["failed"]
+    submitted = combined["summary"]["submitted"]
+    if len(combined["tasks"]) == 1 and not combined["tasks"][0].get("ok"):
+        combined["status"] = str(combined["tasks"][0].get("status") or "error")
+        combined["message"] = str(combined["tasks"][0].get("message") or "任务执行失败")
+        return combined
+    if not combined["ok"] or (failed and not submitted):
+        combined["status"] = "error"
+        combined["message"] = f"{len(enabled_tasks)} 个任务执行完成，提交 {submitted} 个，失败 {failed} 个"
+    elif failed:
+        combined["status"] = "warning"
+        combined["message"] = f"{len(enabled_tasks)} 个任务执行完成，提交 {submitted} 个，失败 {failed} 个"
+    else:
+        combined["message"] = f"{len(enabled_tasks)} 个任务执行完成，已提交 {submitted} 个"
+    return combined
+
+
+def _empty_automation_result(message: str, *, ok: bool = False, status: str = "error") -> dict:
+    return {
+        "ok": ok,
+        "status": status,
+        "message": message,
+        "summary": {"checked": 0, "matched": 0, "submitted": 0, "skipped": 0, "failed": 0},
+        "items": [],
+    }
+
+
+def _run_avdb_task(
+    raw_config: Optional[dict],
+    *,
+    state_file: str,
+    log_file: str,
+    proxies: Optional[dict] = None,
+    trigger: str = "scheduler",
+    session: Optional[requests.Session] = None,
+    state_scope: str = "",
+) -> dict:
+    cfg = normalize_avdb_config(raw_config)
     keywords = parse_whitelist_keywords(cfg.get("whitelist_keywords"))
     sections = parse_section_whitelist(cfg.get("section_whitelist"))
     summary = {
@@ -427,7 +583,37 @@ def run_avdb_automation(
         session=session,
     )
     with _STATE_LOCK:
-        state = load_avdb_state(state_file)
+        persisted_state = load_avdb_state(state_file)
+        if state_scope:
+            task_states = persisted_state.setdefault("tasks", {})
+            if not isinstance(task_states, dict):
+                task_states = {}
+                persisted_state["tasks"] = task_states
+            if state_scope == "default" and state_scope not in task_states:
+                legacy_state = {
+                    key: copy.deepcopy(persisted_state.get(key))
+                    for key in (
+                        "submitted_tids",
+                        "submitted_magnets",
+                        "seen_tids",
+                        "seen_magnets",
+                        "keyword_baselines",
+                        "history",
+                        "last_run_at",
+                        "last_summary",
+                    )
+                    if key in persisted_state
+                }
+                if any(legacy_state.get(key) for key in legacy_state):
+                    migrated_state = _new_avdb_state()
+                    migrated_state.update(legacy_state)
+                    task_states[state_scope] = migrated_state
+            state = task_states.setdefault(state_scope, _new_avdb_state())
+            if not isinstance(state, dict):
+                state = _new_avdb_state()
+                task_states[state_scope] = state
+        else:
+            state = persisted_state
         submitted_tids = {str(value) for value in state.setdefault("submitted_tids", [])}
         submitted_magnets = {str(value).casefold() for value in state.setdefault("submitted_magnets", [])}
         seen_tids = {str(value) for value in state.setdefault("seen_tids", [])}
@@ -585,13 +771,14 @@ def run_avdb_automation(
         state["last_run_at"] = _timestamp()
         state["last_summary"] = summary
         state["history"] = history[-500:]
-        save_avdb_state(state_file, state)
+        save_avdb_state(state_file, persisted_state)
 
     log_lines = []
     for item in result["items"]:
         level = "ERROR" if item.get("status") == "error" else "INFO"
         log_lines.append(
-            f"[{_timestamp()}] [{level}] trigger={trigger} keyword={item.get('keyword') or '-'} "
+            f"[{_timestamp()}] [{level}] trigger={trigger} task={state_scope or 'default'} "
+            f"keyword={item.get('keyword') or '-'} "
             f"status={item.get('status') or '-'} message={item.get('message') or '-'}"
         )
     append_avdb_log(log_file, log_lines)
@@ -613,6 +800,10 @@ def load_avdb_state(path: str) -> dict:
             return data
     except (OSError, ValueError, TypeError):
         pass
+    return _new_avdb_state()
+
+
+def _new_avdb_state() -> dict:
     return {
         "submitted_tids": [],
         "submitted_magnets": [],
@@ -640,14 +831,7 @@ def save_avdb_state(path: str, state: dict) -> None:
 
 def reset_avdb_state(path: str) -> None:
     with _STATE_LOCK:
-        save_avdb_state(path, {
-            "submitted_tids": [],
-            "submitted_magnets": [],
-            "seen_tids": [],
-            "seen_magnets": [],
-            "keyword_baselines": {},
-            "history": [],
-        })
+        save_avdb_state(path, _new_avdb_state())
 
 
 def append_avdb_log(path: str, lines: Iterable[str]) -> None:
@@ -663,6 +847,8 @@ def append_avdb_log(path: str, lines: Iterable[str]) -> None:
 
 
 def _append_history(history: list, item: dict, trigger: str) -> None:
+    if str(item.get("status") or "") != "success":
+        return
     history.append({
         "at": _timestamp(),
         "trigger": str(trigger or "scheduler"),

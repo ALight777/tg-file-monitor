@@ -28,6 +28,65 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         text = "https://youtu.be/dQw4w9WgXcQ?si=abcdefgh-ijkl"
         self.assertEqual(bot_monitor._extract_115_share_link(text), "")
 
+    def test_monitor_hdhive_relay_is_ignored_by_bot_message_flow(self):
+        self.assertTrue(bot_monitor._is_monitor_relay_message("标题\n【HDHive解析】\ned2k://|file|a.mkv|1|HASH|/"))
+        self.assertTrue(bot_monitor._is_monitor_relay_message("【HDHive解析续】\ned2k://|file|b.mkv|1|HASH|/"))
+        self.assertFalse(bot_monitor._is_monitor_relay_message("ed2k://|file|a.mkv|1|HASH|/"))
+
+    def test_monitor_resource_card_with_share_button_is_ignored(self):
+        msg = SimpleNamespace(
+            reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[
+                SimpleNamespace(text="点击获取影片云盘资源分享链接", url="https://example.com/resource")
+            ])]),
+            buttons=None,
+        )
+        text = "一战再战（2025）\n类型：电影\nTMDB ID：\n画质：2160p | DV\n大小：17.74 GB"
+        self.assertTrue(bot_monitor._is_monitor_resource_card_message(msg, text))
+        self.assertFalse(bot_monitor._is_monitor_resource_card_message(
+            SimpleNamespace(reply_markup=None, buttons=None), text
+        ))
+
+    def test_monitor_resource_card_preserves_implicit_guangya_button_link(self):
+        share_url = "https://www.guangyapan.com/s/1893155134174773347_adzhLI8EdLN_2AxM"
+        msg = SimpleNamespace(
+            message="一战再战（2025）\n类型：电影\n画质：2160p | DV",
+            entities=[],
+            media=None,
+            reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[
+                SimpleNamespace(text="点击获取光鸭云盘资源分享链接", url=share_url)
+            ])]),
+            buttons=None,
+        )
+        self.assertTrue(bot_monitor._is_monitor_resource_card_message(msg, msg.message))
+        self.assertEqual(bot_monitor._extract_guangya_share_link_from_message(msg), share_url)
+
+    def test_monitor_resource_card_preserves_resolved_115_link(self):
+        share_url = "https://115cdn.com/s/swsod4e3np7?password=vwe"
+        msg = SimpleNamespace(
+            message=(
+                "[剧集] 乘风破浪的姐姐 (2020)\n"
+                "分享：百可乐\nTMDB: 104716\n大小：302.38GB\n"
+                "【HDHive解析】\n✅ 真实链接 (Symedia 桥接：解析成功)：\n"
+                f"{share_url}"
+            ),
+            entities=[],
+            media=None,
+            reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[
+                SimpleNamespace(text="点击获取影片云盘资源分享链接", url="https://example.com/resource")
+            ])]),
+            buttons=None,
+        )
+
+        self.assertTrue(bot_monitor._is_monitor_resource_card_message(msg, msg.message))
+        self.assertEqual(bot_monitor._extract_115_share_link_from_message(msg), share_url)
+        self.assertEqual(
+            [
+                link for link in bot_monitor._extract_direct_resource_links_from_text(msg.message)
+                if bot_monitor._resource_link_type(link) in ('ed2k', 'magnet')
+            ],
+            [],
+        )
+
     def test_telegram_url_detector_accepts_new_and_legacy_short_domains(self):
         self.assertTrue(bot_monitor._is_telegram_url("https://telegram.me/example"))
         self.assertTrue(bot_monitor._is_telegram_url("https://t.me/example"))

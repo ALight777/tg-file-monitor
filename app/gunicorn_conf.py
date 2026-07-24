@@ -13,6 +13,28 @@ capture_output = True
 loglevel = os.getenv("GUNICORN_LOG_LEVEL", "info")
 preload_app = False
 
+_QUIET_ACCESS_PATHS = frozenset({"/api/avdb/status"})
+
+
+def should_log_access(environ) -> bool:
+    path = str((environ or {}).get("PATH_INFO") or "")
+    return path not in _QUIET_ACCESS_PATHS
+
+
+try:
+    from gunicorn.glogging import Logger as _GunicornLogger
+
+    class QuietPollingAccessLogger(_GunicornLogger):
+        def access(self, resp, req, environ, request_time):
+            if not should_log_access(environ):
+                return
+            super().access(resp, req, environ, request_time)
+
+    logger_class = QuietPollingAccessLogger
+except ImportError:
+    # Gunicorn is not installed in the lightweight test environment.
+    pass
+
 
 def _is_truthy(value: str) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "on"}

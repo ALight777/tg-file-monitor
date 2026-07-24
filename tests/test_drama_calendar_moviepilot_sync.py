@@ -235,6 +235,79 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         self.assertEqual(payload.get("year"), "2022")
         self.assertIn("tmdbid=", note)
 
+    @patch("scripts.update_drama_calendar_env.requests.post")
+    @patch("scripts.update_drama_calendar_env._tmdb_request_get")
+    def test_sync_excludes_longer_tmdb_title_collision(self, mock_tmdb_get, mock_post):
+        mock_tmdb_get.return_value = _mock_json_response(
+            200,
+            {
+                "results": [
+                    {
+                        "id": 67868,
+                        "name": "老九门",
+                        "original_name": "老九门",
+                        "first_air_date": "2016-07-04",
+                        "origin_country": ["CN"],
+                        "popularity": 9,
+                    },
+                    {
+                        "id": 271016,
+                        "name": "九门",
+                        "original_name": "九门",
+                        "first_air_date": "",
+                        "origin_country": ["CN"],
+                        "popularity": 1,
+                    },
+                ]
+            },
+        )
+        mock_post.return_value = _mock_json_response(200, {"success": True, "message": "新增订阅成功"})
+
+        result = _sync_moviepilot_subscriptions(
+            ["九门"],
+            enabled=True,
+            base_url="http://moviepilot",
+            api_token="token",
+            tmdb_api_key="tmdb-key",
+            tmdb_region="CN",
+        )
+
+        self.assertEqual(result.get("tmdb_enriched"), 1)
+        payload = mock_post.call_args.kwargs.get("json") or {}
+        self.assertEqual(payload.get("tmdbid"), 271016)
+        self.assertEqual(payload.get("exclude"), "老九门")
+
+    @patch("scripts.update_drama_calendar_env._tmdb_request_get")
+    def test_resolve_tmdb_tv_identity_rejects_substring_only_match(self, mock_tmdb_get):
+        mock_tmdb_get.return_value = _mock_json_response(
+            200,
+            {
+                "results": [
+                    {
+                        "id": 67868,
+                        "name": "老九门",
+                        "original_name": "老九门",
+                        "first_air_date": "2016-07-04",
+                        "origin_country": ["CN"],
+                        "popularity": 9,
+                    }
+                ]
+            },
+        )
+
+        payload, note = _resolve_tmdb_tv_identity_for_sync(
+            "九门",
+            api_key="tmdb-key",
+            language="zh-CN",
+            region="CN",
+            timeout=8,
+            year_tolerance=2,
+            min_confidence_score=70,
+        )
+
+        self.assertIsNone(payload)
+        self.assertIn("tmdb_non_exact_title", note)
+
     def test_guard_skips_when_disabled(self):
         result = _guard_moviepilot_tv_subscription_states(
             ["示例剧"],
