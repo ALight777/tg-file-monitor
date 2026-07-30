@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.8.22",
+    "date": "2026-07-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.22",
+    "changes": [
+      "频道监控复制普通文本消息时保留 Telegram formatting_entities，避免网页链接退化成不可解析的纯文字",
+      "光鸭和 115 等隐藏分享地址经频道监控转发后仍可被 Bot 提取并自动转存",
+      "HDHive 改写及超长拆分消息不会复用已失效的原始实体偏移"
+    ]
+  },
+  {
     "version": "0.8.21",
     "date": "2026-07-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.21",

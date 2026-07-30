@@ -170,6 +170,30 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
             )
         )
 
+    def test_unchanged_text_copy_preserves_hidden_web_link_entities(self):
+        hidden_link = SimpleNamespace(
+            offset=20,
+            length=4,
+            url="https://www.guangyapan.com/s/share_abc",
+        )
+        text = "📺 剧名：是王者啊？\n⬇️ 地址：网页链接"
+        msg = SimpleNamespace(message=text, entities=[hidden_link])
+
+        entities = telegram_monitor._formatting_entities_for_unchanged_text_copy(msg, text, 1)
+
+        self.assertEqual(entities, [hidden_link])
+
+    def test_rewritten_or_split_text_does_not_reuse_stale_entity_offsets(self):
+        hidden_link = SimpleNamespace(offset=0, length=4, url="https://example.com")
+        msg = SimpleNamespace(message="网页链接", entities=[hidden_link])
+
+        self.assertIsNone(
+            telegram_monitor._formatting_entities_for_unchanged_text_copy(msg, "改写后的网页链接", 1)
+        )
+        self.assertIsNone(
+            telegram_monitor._formatting_entities_for_unchanged_text_copy(msg, "网页", 2)
+        )
+
     def test_extract_hdhive_urls_matches_new_resource_format(self):
         url = "https://hdhive.com/resource/ABCDEFGHIJKLMNOP"
         self.assertEqual(

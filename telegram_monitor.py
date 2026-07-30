@@ -3449,6 +3449,15 @@ def _split_text_for_telegram_messages(
     return [item for item in chunks if item]
 
 
+def _formatting_entities_for_unchanged_text_copy(msg, copied_text: str, chunk_count: int):
+    """Reuse Telegram entities only while their original offsets remain valid."""
+    original_text = getattr(msg, 'message', None) or ""
+    if chunk_count != 1 or copied_text != original_text:
+        return None
+    entities = getattr(msg, 'entities', None) or []
+    return list(entities) if entities else None
+
+
 def _split_media_caption_and_followups(
     text: str,
     caption_limit: int = TELEGRAM_MEDIA_CAPTION_MAX_LENGTH,
@@ -5109,21 +5118,33 @@ async def new_message_handler(event, *, backfill: bool = False):
                             # Use send_message for text, forward or send_file for media
                             if should_send_copy:
                                 if media_type_detected == 'text':
-                                    text_chunks = _split_text_for_telegram_messages(
-                                        final_msg_text,
-                                        max_length=TELEGRAM_TEXT_MESSAGE_MAX_LENGTH,
-                                    )
+                                    if len(final_msg_text) <= TELEGRAM_TEXT_MESSAGE_MAX_LENGTH:
+                                        text_chunks = [final_msg_text]
+                                    else:
+                                        text_chunks = _split_text_for_telegram_messages(
+                                            final_msg_text,
+                                            max_length=TELEGRAM_TEXT_MESSAGE_MAX_LENGTH,
+                                        )
                                     if not text_chunks:
                                         text_chunks = [""]
                                     for idx, text_chunk in enumerate(text_chunks, start=1):
                                         action_name = f"发送文字消息到 {user_id}"
                                         if len(text_chunks) > 1:
                                             action_name = f"{action_name} ({idx}/{len(text_chunks)})"
+                                        text_kwargs = {}
+                                        formatting_entities = _formatting_entities_for_unchanged_text_copy(
+                                            msg,
+                                            text_chunk,
+                                            len(text_chunks),
+                                        )
+                                        if formatting_entities:
+                                            text_kwargs["formatting_entities"] = formatting_entities
                                         await reliable_action(
                                             action_name,
                                             client.send_message,
                                             target_entity,
-                                            text_chunk
+                                            text_chunk,
+                                            **text_kwargs,
                                         )
                                 else:
                                     safe_caption, overflow_chunks = _split_media_caption_and_followups(

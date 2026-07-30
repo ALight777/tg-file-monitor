@@ -454,7 +454,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.21 (2026-07-30) - Current
+### v0.8.22 (2026-07-30) - Current
+- ✅ Preserved Telegram link entities when channel monitoring copies ordinary text so hidden web links no longer degrade into unparseable plain text
+- ✅ Hidden Guangya and 115 share addresses remain extractable by the Bot after channel-monitor forwarding
+- ✅ HDHive rewrites and oversized split messages do not reuse stale original entity offsets
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.22` and updated `latest`
+
+### v0.8.21 (2026-07-30)
 - ✅ Added a real network timeout to 115 offline requests so stalled threads cannot keep the global operation lock and block an entire batch
 - ✅ Transient timeouts, network failures, and rate-limit errors retry up to three times; later resources continue even if one item ultimately fails
 - ✅ Deduplicated identical offline batches from the same sender for a short window to prevent repeated Telegram messages from submitting twice
