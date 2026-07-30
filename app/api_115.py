@@ -1031,6 +1031,84 @@ class Client115:
                 "cid": cid,
             }
 
+    def ensure_folder_path(self, parent_cid: str, path_parts: Iterable[str]) -> Dict[str, Any]:
+        """查找或逐层创建目录，返回最末级目录 CID。"""
+        if not self.p115_client:
+            return {
+                "success": False,
+                "message": "p115client未初始化，无法创建目录",
+                "error": "P115CLIENT_NOT_AVAILABLE",
+            }
+
+        current_cid = self._normalize_cid(parent_cid)
+        if not current_cid:
+            return {
+                "success": False,
+                "message": "目标目录CID为空",
+                "error": "EMPTY_TARGET_CID",
+            }
+
+        cleaned_parts = []
+        for raw_part in path_parts or []:
+            part = str(raw_part or "").strip().replace("/", "_").replace("\\", "_")
+            if part and part not in (".", ".."):
+                cleaned_parts.append(part)
+
+        try:
+            for folder_name in cleaned_parts:
+                listed = self.list_folder_items(current_cid, limit=1150)
+                if not listed.get("success"):
+                    return listed
+                existing = next(
+                    (
+                        item for item in listed.get("items") or []
+                        if item.get("is_dir") and str(item.get("name") or "") == folder_name
+                    ),
+                    None,
+                )
+                if existing:
+                    current_cid = str(existing.get("id") or "")
+                    continue
+
+                with _P115SerializedOperation("fs_mkdir"):
+                    response = self.p115_client.fs_mkdir(folder_name, pid=current_cid)
+                data = response.get("data") if isinstance(response, dict) else None
+                new_cid = ""
+                if isinstance(response, dict):
+                    new_cid = str(response.get("cid") or response.get("file_id") or response.get("id") or "")
+                if not new_cid and isinstance(data, dict):
+                    new_cid = str(data.get("cid") or data.get("file_id") or data.get("id") or "")
+                if not new_cid:
+                    relisted = self.list_folder_items(current_cid, limit=1150)
+                    created = next(
+                        (
+                            item for item in relisted.get("items") or []
+                            if item.get("is_dir") and str(item.get("name") or "") == folder_name
+                        ),
+                        None,
+                    )
+                    new_cid = str((created or {}).get("id") or "")
+                if not new_cid:
+                    return {
+                        "success": False,
+                        "message": f"115 目录创建失败: {folder_name}",
+                        "error": "FS_MKDIR_FAILED",
+                        "response": response,
+                    }
+                current_cid = new_cid
+            return {
+                "success": True,
+                "message": "目录已就绪",
+                "cid": current_cid,
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "message": f"创建115目录失败: {e}",
+                "error": "FS_MKDIR_EXCEPTION",
+                "cid": current_cid,
+            }
+
     def delete_items(self, item_ids: Iterable[str]) -> Dict[str, Any]:
         """批量删除文件/目录（进入回收站）。"""
         if not self.p115_client:
@@ -1602,16 +1680,40 @@ class Client115:
             }
 
         try:
-            with _P115SerializedOperation(method_name):
-                resp = method(payload)
+            with _P115SerializedOperation(method_name, wait_seconds=_P115_API_CALL_TIMEOUT_SECONDS):
+                try:
+                    resp = method(payload, timeout=_P115_API_CALL_TIMEOUT_SECONDS)
+                except TypeError as exc:
+                    # Older p115client releases and local compatibility shims do
+                    # not expose request kwargs. Keep them working while current
+                    # clients receive a real network timeout.
+                    if 'timeout' not in str(exc) and 'keyword' not in str(exc):
+                        raise
+                    resp = method(payload)
             if isinstance(resp, dict):
                 state = resp.get('state')
                 errno = resp.get('errno')
-                if state is False or (errno not in (None, 0, "0")):
+                data = resp.get('data') if isinstance(resp.get('data'), dict) else {}
+                if state is False or data.get('state') is False or (errno not in (None, 0, "0")):
+                    error_message = (
+                        resp.get('error_msg')
+                        or resp.get('error')
+                        or resp.get('message')
+                        or data.get('error_msg')
+                        or data.get('error')
+                        or data.get('message')
+                        or '115 未说明失败原因'
+                    )
+                    error_code = (
+                        resp.get('errorcode')
+                        or data.get('errorcode')
+                        or (errno if errno not in (None, 0, "0") else None)
+                    )
                     return {
                         'success': False,
-                        'message': resp.get('error') or resp.get('message') or f'离线任务添加失败: {resp}',
+                        'message': str(error_message),
                         'error': 'OFFLINE_ADD_FAILED',
+                        'error_code': error_code,
                         'response': resp,
                     }
             return {
@@ -1622,6 +1724,12 @@ class Client115:
                 'target_cid': target_cid,
             }
         except Exception as e:
+            if _p115_looks_like_timeout(e):
+                return {
+                    'success': False,
+                    'message': f'115 离线任务接口超时（{_P115_API_CALL_TIMEOUT_SECONDS}秒）',
+                    'error': 'OFFLINE_TIMEOUT'
+                }
             return {
                 'success': False,
                 'message': f'离线任务添加失败: {e}',

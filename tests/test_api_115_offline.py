@@ -61,6 +61,25 @@ class _CleanupP115Client:
         return {"state": True, "errno": 0}
 
 
+class _FolderP115Client:
+    def __init__(self):
+        self.children = {
+            "100": [{"cid": "101", "n": "Existing", "is_dir": True}],
+            "101": [],
+        }
+        self.mkdir_calls = []
+
+    def fs_files(self, payload):
+        return {"state": True, "data": list(self.children.get(str(payload["cid"]), []))}
+
+    def fs_mkdir(self, name, pid=0):
+        self.mkdir_calls.append((name, str(pid)))
+        cid = str(200 + len(self.mkdir_calls))
+        self.children.setdefault(str(pid), []).append({"cid": cid, "n": name, "is_dir": True})
+        self.children[cid] = []
+        return {"state": True, "cid": cid}
+
+
 class _ShareP115Client:
     def __init__(self):
         self.share_snap_calls = []
@@ -165,6 +184,55 @@ class Client115OfflineTestCase(unittest.TestCase):
 
         self.assertTrue(result.get("success"))
         self.assertEqual(fake.calls, [{"url": ed2k, "wp_path_id": "654321"}])
+
+    def test_receive_offline_link_passes_real_network_timeout_to_current_client(self):
+        class TimeoutAwareClient:
+            def __init__(self):
+                self.calls = []
+
+            def clouddownload_task_add_url(self, payload, **kwargs):
+                self.calls.append((dict(payload), dict(kwargs)))
+                return {"state": True, "errno": 0}
+
+        client = Client115(cookie="")
+        fake = TimeoutAwareClient()
+        client.p115_client = fake
+
+        result = client.receive_offline_link("ed2k://|file|Example.mkv|1|HASH|/", target_cid="123")
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(fake.calls[0][1]["timeout"], api115._P115_API_CALL_TIMEOUT_SECONDS)
+
+    def test_receive_offline_link_extracts_nested_115_error(self):
+        class DuplicateOfflineClient:
+            def offline_add_url(self, payload):
+                return {
+                    "state": False,
+                    "errno": 0,
+                    "errorcode": 10008,
+                    "data": {"state": False, "error_msg": "任务已存在，请勿输入重复的链接地址"},
+                }
+
+        client = Client115(cookie="")
+        client.p115_client = DuplicateOfflineClient()
+
+        result = client.receive_offline_link("ed2k://|file|Example.mkv|1|HASH|/")
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("message"), "任务已存在，请勿输入重复的链接地址")
+        self.assertEqual(result.get("error_code"), 10008)
+        self.assertNotIn("{'", result.get("message", ""))
+
+    def test_ensure_folder_path_reuses_existing_and_creates_missing_levels(self):
+        client = Client115(cookie="")
+        fake = _FolderP115Client()
+        client.p115_client = fake
+
+        result = client.ensure_folder_path("U_1_100", ["Existing", "Season 01"])
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(result.get("cid"), "201")
+        self.assertEqual(fake.mkdir_calls, [("Season 01", "101")])
 
     def test_check_file_exists_tries_upload_init_when_credentials_timeout(self):
         client = Client115(cookie="UID=1")

@@ -507,6 +507,131 @@ def _complete_second_transfer_hit(check, filepath, filename, action_type, delete
     return False
 
 
+def _remove_empty_directory_tree(directory_path):
+    for root, _dirs, _files in os.walk(directory_path, topdown=False):
+        try:
+            os.rmdir(root)
+        except OSError:
+            pass
+
+
+def _process_directory_with_second_transfer(
+    filepath,
+    filename,
+    destination_dir,
+    action_type,
+    handle_duplicate,
+    task,
+    client_115,
+    target_cid,
+    extension_whitelist,
+):
+    files = list(_iter_recursive_sync_files(filepath, extension_whitelist))
+    if not files:
+        log_message(f"⚠️ 目录中没有可处理文件: {filename}")
+        return {"success": False}
+
+    ensure_folder = getattr(client_115, "ensure_folder_path", None)
+    if not callable(ensure_folder):
+        log_message(f"⚠️ 当前115客户端不支持目录层级秒传，回退本地 {action_type}: {filename}")
+        success = perform_local_action(
+            filepath,
+            filename,
+            destination_dir,
+            action_type,
+            handle_duplicate,
+            extension_whitelist=extension_whitelist,
+        )
+        return {"success": success}
+
+    root_result = ensure_folder(target_cid, [filename])
+    if not root_result.get("success") or not root_result.get("cid"):
+        log_message(
+            f"⚠️ 115目标目录创建失败，回退本地 {action_type}: {filename}\n"
+            f"原因: {root_result.get('message') or '未知错误'}"
+        )
+        success = perform_local_action(
+            filepath,
+            filename,
+            destination_dir,
+            action_type,
+            handle_duplicate,
+            extension_whitelist=extension_whitelist,
+        )
+        return {"success": success}
+
+    remote_dir_cache = {"": str(root_result["cid"])}
+    local_root = os.path.join(destination_dir, filename)
+    transferred = 0
+    local_synced = 0
+    failed = 0
+    delete_source = action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False)
+
+    for source_file, rel_path in files:
+        rel_dir = os.path.dirname(rel_path)
+        remote_cid = remote_dir_cache.get(rel_dir)
+        if not remote_cid:
+            parent_parts = [part for part in re.split(r"[\\/]+", rel_dir) if part]
+            folder_result = ensure_folder(root_result["cid"], parent_parts)
+            if folder_result.get("success") and folder_result.get("cid"):
+                remote_cid = str(folder_result["cid"])
+                remote_dir_cache[rel_dir] = remote_cid
+
+        basename = os.path.basename(source_file)
+        check = {}
+        if remote_cid:
+            try:
+                check = client_115.check_file_exists(
+                    compute_sha1(source_file),
+                    os.path.getsize(source_file),
+                    basename,
+                    target=f"U_1_{remote_cid}",
+                    file_path=source_file,
+                )
+            except Exception as e:
+                check = {"success": False, "message": str(e)}
+
+        if remote_cid and _complete_second_transfer_hit(
+            check,
+            source_file,
+            basename,
+            action_type,
+            task.get("delete_source_after_transfer", False),
+            client_115,
+            f"U_1_{remote_cid}",
+        ):
+            transferred += 1
+            continue
+
+        local_dir = os.path.join(local_root, rel_dir) if rel_dir else local_root
+        os.makedirs(local_dir, exist_ok=True)
+        if perform_local_action(
+            source_file,
+            basename,
+            local_dir,
+            action_type,
+            handle_duplicate,
+            enable_mid_copy_check=False,
+            extension_whitelist=extension_whitelist,
+            delete_source_after_transfer=task.get("delete_source_after_transfer", False),
+        ):
+            local_synced += 1
+        else:
+            failed += 1
+
+    if delete_source:
+        _remove_empty_directory_tree(filepath)
+    log_message(
+        f"✅ 目录处理完成: {filename} | 秒传 {transferred} 个，本地同步 {local_synced} 个，失败 {failed} 个"
+    )
+    return {
+        "success": failed == 0,
+        "second_transferred": transferred,
+        "local_synced": local_synced,
+        "failed": failed,
+    }
+
+
 def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, client_115, file_sha1, file_size, target, check_interval, chunk_size, group_recordings_by_prefix=False):
     target_path = resolve_destination_path(
         destination_dir,
@@ -751,6 +876,19 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
         enable_second_transfer = False
     target_cid = (task.get('target_cid') or '').strip()
     target = f"U_1_{target_cid}" if target_cid else task.get('target', 'U_1_0')
+
+    if is_dir and client_115 and enable_second_transfer and target_cid:
+        return _process_directory_with_second_transfer(
+            filepath,
+            filename,
+            destination_dir,
+            action_type,
+            handle_duplicate,
+            task,
+            client_115,
+            target_cid,
+            extension_whitelist,
+        )
 
     if is_dir or not client_115 or not enable_second_transfer:
         if recursive_file_sync:

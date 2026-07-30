@@ -454,7 +454,37 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.15 (2026-07-24) - Current
+### v0.8.21 (2026-07-30) - Current
+- ✅ Added a real network timeout to 115 offline requests so stalled threads cannot keep the global operation lock and block an entire batch
+- ✅ Transient timeouts, network failures, and rate-limit errors retry up to three times; later resources continue even if one item ultimately fails
+- ✅ Deduplicated identical offline batches from the same sender for a short window to prevent repeated Telegram messages from submitting twice
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.21` and updated `latest`
+
+### v0.8.20 (2026-07-30)
+- ✅ Fixed parsed media cards with real addresses hidden in Telegram web-link entities being misclassified as video-download links
+- ✅ Cards containing title, quality, and TMDB metadata now extract hidden addresses and enter the existing 115 or Guangya transfer detection flow
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.20` and updated `latest`
+
+### v0.8.19 (2026-07-27)
+- ✅ Added per-file instant transfer for monitored directories, creating or reusing matching folders under the 115 target CID while preserving subdirectory structure
+- ✅ Locally synchronizes only files that miss instant transfer; move mode deletes only confirmed source files and safely removes empty directories
+- ✅ Removed the noisy Telegram spoiler mask from long HDHive addresses and restored normal visible text
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.19` and updated `latest`
+
+### v0.8.18 (2026-07-27)
+- ✅ Removed the 20-link limit for 115 batch offline tasks so every resolved episode link is submitted
+- ✅ Hid long HDHive resolved addresses behind Telegram native spoiler formatting while keeping them readable by the Bot
+- ✅ Replaced HDHive offline success, duplicate, and failure output with compact summaries instead of full ed2k lists
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.18` and updated `latest`
+
+### v0.8.17 (2026-07-26)
+- ✅ Improved 115 offline-task feedback by separating newly added, existing, and failed tasks while hiding internal response dictionaries and full download links
+- ✅ Fixed truncated ed2k links when filenames contain apostrophes
+- ✅ Added per-item and batch poster orientation controls to Emby poster management and handled media paths visible only inside the Emby container
+- ✅ Preserved sequel numbers at the end of Maoyan movie titles during MoviePilot list synchronization instead of treating them as TV season suffixes
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.17` and updated `latest`
+
+### v0.8.15 (2026-07-24)
 - ✅ Fixed resolved 115/115cdn share links in HDHive result messages being ignored before automatic transfer
 - ✅ Preserved the handling of ed2k/magnet links in HDHive results as 115 offline tasks
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.15` and updated `latest`
@@ -483,127 +513,6 @@ Web 界面 → 配置 → 代理配置
 - ✅ Added persistent tid/magnet deduplication, compatibility with live id/post_time/download_url fields, status tracking, history, and logs
 - ✅ Reworked the AVdb page into an aligned two-column responsive layout with improved light and dark section-selector colors
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.10` and updated `latest`
-
-### v0.8.09 (2026-07-18) - 当前版本
-- ✅ 修复频道白名单与 TV 追剧白名单被合并为“任一命中即放行”的问题；两者同时配置时必须分别命中
-- ✅ 首页活动趋势改为统计真实 Telegram 转发、Bot 处理消息和追剧调度次数，并兼容 Python 日志格式与多目标去重
-- ✅ 弹幕自动下载支持按 Emby 媒体库排除，命中排除库的播放事件不再触发下载
-- ✅ Symedia 桥接在 ed2k/magnet 解锁结果缺少积分时补查已拥有资源，恢复稳定的解锁积分反馈
-- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.09`，并同步更新 `latest`
-
-### v0.8.03 (2026-07-17)
-- ✅ Replaced the dashboard overview and Telegram, file-sync, Bot, and drama-scheduler charts with real time-bucketed log activity data
-- ✅ Made charts follow the configured dashboard log window, including ANSI timestamp parsing, out-of-window filtering, and a combined total across all four services
-- ✅ Added flat-line and no-activity states when no real events exist, removing fixed fake curves and the misleading real-time load label
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.03` and updated `latest`
-
-### v0.8.02 (2026-07-17)
-- ✅ Promoted nested Symedia unlock-cost responses to a stable `unlock_points` field, including negative deductions, free resources, and already-owned resources
-- ✅ Prevented Telegram Bot transfer logs from using HTML error pages, HTTP 502 fallbacks, OpenAPI diagnostics, or 115 review notices as movie titles
-- ✅ Added automatic fallback to the real release filename for both existing and newly written transfer-log records
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.02` and updated `latest`
-
-### v0.8.01 (2026-07-17)
-- ✅ Fixed the home page treating historical risk-control blocks as active alerts, which kept file sync permanently flagged
-- ✅ Made file-sync alerts expire with the dashboard statistics window, using a five-minute fallback in all-logs mode
-- ✅ Kept cumulative block counts and the last block reason as history without affecting current service health
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.01` and updated `latest`
-
-### v0.8.0 (2026-07-17)
-- ✅ Fixed missing unlock-point feedback after selecting files from a multi-item HDHive transfer
-- ✅ Added a dedicated unlock-points field to transfer records and display, with recovery from resolve notes and nested responses
-- ✅ Preserved unlock points and resolve notes in persistent relay caches, including negative deduction values and additional point field names
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.0` and updated `latest`
-
-### v0.7.99 (2026-07-17)
-- ✅ Rebuilt the home page as a premium media operations dashboard with system overview, service cards, recent activity, queue health, and quick links
-- ✅ Added complete light, dark, and mobile layouts while preserving monitor controls, configuration, logs, version checks, statistics window, and DEBUG controls
-- ✅ Improved contrast in the Hero operations bar and fixed vertical alignment of the DEBUG switch
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.99` and updated `latest`
-
-### v0.7.98 (2026-07-17)
-- ✅ Switched newly generated Telegram links to `telegram.me` while retaining automatic `t.me` fallback for public-channel searches
-- ✅ Added `telegram.me`, `t.me`, and `telegram.dog` compatibility for PanSou/Lsp115 message references, private-channel links, and Bot detection
-- ✅ Updated filename and keyword cleanup for all three Telegram short domains and refreshed documentation links
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.98` and updated `latest`
-
-### v0.7.97 (2026-07-17)
-- ✅ Added a MoviePilot-style watch calendar with desktop month view, mobile timeline, month navigation, title filtering, and per-day expansion
-- ✅ Integrated MoviePilot subscriptions, TMDB episode air dates, posters, season/episode labels, and complete/partial/missing library progress
-- ✅ Added automatic fallback to local watch lists and calendar sources when MoviePilot is unavailable, with precise Emby library progress when configured
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.97` and updated `latest`
-
-### v0.7.96 (2026-07-17)
-- ✅ Fixed missing title, share-link, and unlock-point fields in relay bridge logs written by Bot-side OpenAPI/Symedia unlock calls
-- ✅ Persisted unlock points and resolve notes so cached links still report unlock points in Bot feedback
-- ✅ Synced point metadata into self-service unlock caches and prevented new resolves from reusing stale point values
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.96` and updated `latest`
-
-### v0.7.95 (2026-07-16)
-- ✅ Fixed HDHive ed2k/magnet results being sent to the 115 share-list API; protocol-aware routing now adds them as 115 offline tasks
-- ✅ Added compatibility with the current `p115client` `clouddownload_task_add_url(s)` API to restore real ed2k/magnet submission
-- ✅ Verified the affected resource through HDHive resolution and a successful real 115 offline-task add
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.95` and updated `latest`
-
-### v0.7.94 (2026-07-16)
-- ✅ Fixed HDHive ed2k results being rejected as missing 115 links; the actual direct link is now preserved without another unlock
-- ✅ Symedia endpoint fallback now switches only on 404/405 and stops on timeouts, 502 responses, and business errors to prevent four duplicate requests from cascading into 599
-- ✅ Separated client and gateway resolve timeout budgets and verified the affected resource through the public gateway in a single successful six-second request
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.94` and updated `latest`
-
-### v0.7.93 (2026-07-16)
-- ✅ Fixed Symedia resolves where a successful unlock returned only an acknowledgement by querying the owned resource and idempotently retrieving the 115 link when needed
-- ✅ Fixed low-contrast update-log body text, dates, and GitHub links in the dark theme by using theme-aware colors
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.93` and updated `latest`
-
-### v0.7.92 (2026-07-16)
-- ✅ Fixed Symedia resolving only cached resources: signed proxy clients no longer abort when the preliminary lookup returns 404 for an unlocked resource
-- ✅ Uncached resources now call the protected HDHive unlock endpoint directly while preserving point and official-source limits
-- ✅ Verified a fresh uncached resource through the complete tg-file-monitor → Symedia → HDHive flow and received a valid 115 link
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.92` and updated `latest`
-
-### v0.7.91 (2026-07-16)
-- ✅ Pinned the verified `p115client==0.0.9.3.11` and `python-asynctools==0.1.4` versions to restore 115 file copies in Docker
-- ✅ Fixed a layered Docker installation issue where a later pip command upgraded the pinned dependency again
-- ✅ Restored uncached HDHive/Symedia resource resolution, removed the invalid endpoint probe, and preserved real upstream errors
-- ✅ Verified the complete Symedia authorization gateway, paid unlock, and returned 115 link flow
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.91` and updated `latest`
-
-### v0.7.90 (2026-07-16)
-- ✅ Added MoviePilot-inspired light and dark themes with persistent switching from the sidebar, mobile header, and dashboard
-- ✅ Unified theme colors, component hierarchy, text contrast, and responsive icon layouts across configuration, extension, log, authentication, and Emby pages
-- ✅ Restored Emby playback Top 20 posters by resolving media IDs from titles and loading covers through an authenticated local proxy
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.90` and updated `latest`
-
-### v0.7.89 (2026-07-13)
-- ✅ The home update-log generator now keeps the newest fix and skips semantically duplicated fix descriptions from older versions
-- ✅ Docker image and GitHub Release synchronization entries are filtered so the log focuses on user-visible feature and behavior changes
-- ✅ Conservative text similarity and containment checks preserve distinct additions made to the same feature
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.89` and updated `latest`
-
-### v0.7.88 (2026-07-13)
-- ✅ The home update log now includes the complete version history, showing the latest five by default with controls to expand or collapse all records
-- ✅ Release history is generated from README into structured JSON so the dashboard log and documentation stay synchronized
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.88` and updated `latest`
-
-### v0.7.87 (2026-07-13)
-- ✅ Added an Update Log entry to the home dashboard, with a dialog grouped by version showing release dates, concrete changes, and GitHub Release links
-- ✅ The log initially includes `v0.7.87` and `v0.7.86`, with one structured source for adding future versions
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.87` and updated `latest`
-
-### v0.7.86 (2026-07-13)
-- ✅ Synced the GitHub Release and source version to `v0.7.86`; Docker image `y1nf0x/tg-file-monitor:0.7.86` is published and `latest` now points to it
-- ✅ Emby gap filling now has an independent library scope, pause/resume controls, live progress, bulk Episode-index scanning, improved missing-episode detection, aired-date validation, and suspicious-empty-result protection
-- ✅ Gap filling can search MoviePilot and download resources covering missing episodes, prioritizing precise full coverage with season-pack size limits, token redaction, and submission safeguards
-- ✅ Emby poster management can scan existing portrait or landscape posters, convert orientation, restore cross-page state, and delete confirmed unplayable movie items that cannot produce a preview
-- ✅ Emby duplicate and organize scans now better handle split movie versions, season-level episode grouping, equal-size file filtering, and complete scans of large libraries
-- ✅ Guangya now supports flash-upload JSON imports from the Web UI and Telegram Bot, including automatic media-folder creation, background progress, and unmatched-GCID counts
-- ✅ Saving custom drama categories synchronizes both newly added and existing titles to MoviePilot for consistent category and subscription state
-
-### v0.7.77 (2026-07-10)
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.7.77` and updated `latest`
-- ✅ Poster-completion scan results now use frontend pagination with at most 50 rendered cards per page, avoiding heavy all-at-once browser rendering
-- ✅ In-result title location now searches across all paged results and automatically jumps to, highlights, and scrolls to matches on other pages
 <!-- AUTO-GEN:VERSION_HISTORY:END -->
 
 ### v0.5.30 (2026-03-19)

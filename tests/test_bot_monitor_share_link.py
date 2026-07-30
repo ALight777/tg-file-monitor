@@ -96,6 +96,38 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertTrue(bot_monitor._is_lsp115_detail_url("https://telegram.me/Lsp115/12345"))
         self.assertTrue(bot_monitor._is_lsp115_detail_url("https://t.me/Lsp115/12345"))
 
+    def test_parsed_media_card_exposes_hidden_web_link_as_resource_detail(self):
+        text = (
+            "📺 剧名：二龙湖·村暖花开(2024)第3季(含前2季)\n"
+            "📦 文件：更至20集\n"
+            "🎞️ 质量：4K WEB-DL HQ 60fps\n"
+            "⬇️ 地址：网页链接\n"
+            "🍿 TMDB ID: 270845\n"
+            "🍀 豆瓣：网页链接\n"
+            "🎭 类型：剧情和喜剧\n"
+            "📝 简介：测试"
+        )
+        resource_url = "https://example.com/resource/detail/270845"
+        msg = SimpleNamespace(
+            message=text,
+            entities=[SimpleNamespace(url=resource_url, offset=0, length=0)],
+            media=None,
+            reply_markup=None,
+        )
+
+        self.assertTrue(bot_monitor._message_looks_like_hidden_resource_card(text))
+        self.assertEqual(bot_monitor._extract_lsp115_detail_urls_from_message(msg), [resource_url])
+
+    def test_plain_hidden_web_link_is_not_treated_as_resource_detail(self):
+        msg = SimpleNamespace(
+            message="看看这个网页链接",
+            entities=[SimpleNamespace(url="https://example.com/video", offset=3, length=4)],
+            media=None,
+            reply_markup=None,
+        )
+
+        self.assertEqual(bot_monitor._extract_lsp115_detail_urls_from_message(msg), [])
+
     def test_instagram_cookies_required_reply_is_not_youtube_specific(self):
         self.assertEqual(
             bot_monitor._download_platform_from_url("https://www.instagram.com/reel/DYu3_Z_sl9C/"),
@@ -756,6 +788,180 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         )
         share_receive.assert_not_awaited()
 
+    def test_115_offline_batch_reply_treats_existing_tasks_as_non_failures(self):
+        links = [
+            "ed2k://|file|Episode01.mkv|1|HASH01|/",
+            "ed2k://|file|Episode02.mkv|2|HASH02|/",
+        ]
+        event = SimpleNamespace(text="cid=123", reply=AsyncMock())
+        duplicate = {
+            "success": False,
+            "message": "任务已存在，请勿输入重复的链接地址",
+            "error_code": 10008,
+            "response": {"errorcode": 10008},
+        }
+
+        with patch.object(bot_monitor, "get_115_client", return_value=(object(), "")), patch.object(
+            bot_monitor,
+            "_receive_115_offline_link_with_timeout",
+            new=AsyncMock(side_effect=[{"success": True}, duplicate]),
+        ):
+            handled = asyncio.run(bot_monitor._add_115_offline_links_reply(event, {}, links))
+
+        self.assertTrue(handled)
+        final_reply = event.reply.await_args_list[-1].args[0]
+        self.assertIn("✅ 新增：1 条", final_reply)
+        self.assertIn("↩️ 已存在：1 条（无需重复添加）", final_reply)
+        self.assertNotIn("添加失败", final_reply)
+        self.assertNotIn("ed2k://", final_reply)
+        self.assertNotIn("errorcode", final_reply)
+
+    def test_115_offline_batch_reply_shows_clean_reason_and_resource_name(self):
+        link = "ed2k://|file|Episode%2003.mkv|3|HASH03|/"
+        event = SimpleNamespace(text="cid=123", reply=AsyncMock())
+        failure = {
+            "success": False,
+            "message": "离线任务添加失败: {'data': {'error_msg': '账号操作频繁'}}",
+            "response": {"data": {"error_msg": "账号操作频繁"}},
+        }
+
+        with patch.object(bot_monitor, "get_115_client", return_value=(object(), "")), patch.object(
+            bot_monitor,
+            "_receive_115_offline_link_with_timeout",
+            new=AsyncMock(return_value=failure),
+        ):
+            asyncio.run(bot_monitor._add_115_offline_links_reply(event, {}, [link]))
+
+        final_reply = event.reply.await_args_list[-1].args[0]
+        self.assertIn("❌ 添加失败：1 条", final_reply)
+        self.assertIn("• 账号操作频繁", final_reply)
+        self.assertIn("涉及资源：Episode 03.mkv", final_reply)
+        self.assertNotIn("ed2k://", final_reply)
+        self.assertNotIn("{'data'", final_reply)
+
+    def test_115_offline_batch_processes_every_link_beyond_previous_limit(self):
+        links = [
+            f"ed2k://|file|Episode{index:02d}.mkv|{index}|HASH{index:02d}|/"
+            for index in range(1, 27)
+        ]
+        event = SimpleNamespace(text="cid=123", reply=AsyncMock())
+        receive = AsyncMock(return_value={"success": True})
+
+        with patch.object(bot_monitor, "get_115_client", return_value=(object(), "")), patch.object(
+            bot_monitor,
+            "_receive_115_offline_link_with_timeout",
+            new=receive,
+        ):
+            handled = asyncio.run(bot_monitor._add_115_offline_links_reply(event, {}, links))
+
+        self.assertTrue(handled)
+        self.assertEqual(receive.await_count, 26)
+        self.assertEqual(event.reply.await_args_list[-1].args[0], "✅ 115 离线任务已添加：26 条")
+        self.assertNotIn("未处理", event.reply.await_args_list[-1].args[0])
+
+    def test_115_offline_batch_retries_timeouts_and_continues_every_link(self):
+        links = [
+            f"ed2k://|file|Episode{index:02d}.mkv|{index}|HASH{index:02d}|/"
+            for index in range(1, 15)
+        ]
+        event = SimpleNamespace(text="cid=123", reply=AsyncMock())
+        receive = AsyncMock(return_value={
+            "success": False,
+            "message": "115 离线任务添加超时（30秒），请稍后重试或手动添加。",
+            "error": "OFFLINE_TIMEOUT",
+        })
+
+        with patch.object(bot_monitor, "get_115_client", return_value=(object(), "")), patch.object(
+            bot_monitor,
+            "_receive_115_offline_link_with_timeout",
+            new=receive,
+        ), patch.object(bot_monitor.asyncio, "sleep", new=AsyncMock()):
+            handled = asyncio.run(bot_monitor._add_115_offline_links_reply(event, {}, links))
+
+        self.assertTrue(handled)
+        self.assertEqual(receive.await_count, 42)
+        final_reply = event.reply.await_args_list[-1].args[0]
+        self.assertIn("❌ 添加失败：14 条", final_reply)
+        self.assertIn("🔁 自动重试：28 次", final_reply)
+        self.assertNotIn("未继续提交", final_reply)
+
+    def test_115_offline_batch_retries_transient_failure_then_succeeds(self):
+        link = "ed2k://|file|Episode01.mkv|1|HASH01|/"
+        event = SimpleNamespace(text="cid=123", reply=AsyncMock())
+        receive = AsyncMock(side_effect=[
+            {"success": False, "message": "账号操作频繁，请稍后重试", "error": "OFFLINE_ADD_FAILED"},
+            {"success": True},
+        ])
+
+        with patch.object(bot_monitor, "get_115_client", return_value=(object(), "")), patch.object(
+            bot_monitor,
+            "_receive_115_offline_link_with_timeout",
+            new=receive,
+        ), patch.object(bot_monitor.asyncio, "sleep", new=AsyncMock()):
+            handled = asyncio.run(bot_monitor._add_115_offline_links_reply(event, {}, [link]))
+
+        self.assertTrue(handled)
+        self.assertEqual(receive.await_count, 2)
+        self.assertEqual(event.reply.await_args_list[-1].args[0], "✅ 115 离线任务已添加：1 条")
+
+    def test_115_offline_batch_ignores_immediate_duplicate_from_same_sender(self):
+        link = "ed2k://|file|Episode01.mkv|1|HASH01|/"
+        first = SimpleNamespace(text="cid=123", sender_id=9988, reply=AsyncMock())
+        duplicate = SimpleNamespace(text="cid=123", sender_id=9988, reply=AsyncMock())
+        receive = AsyncMock(return_value={"success": True})
+        bot_monitor._OFFLINE_BATCH_RECENT.clear()
+
+        with patch.object(bot_monitor, "get_115_client", return_value=(object(), "")), patch.object(
+            bot_monitor,
+            "_receive_115_offline_link_with_timeout",
+            new=receive,
+        ):
+            self.assertTrue(asyncio.run(bot_monitor._add_115_offline_links_reply(first, {}, [link])))
+            self.assertTrue(asyncio.run(bot_monitor._add_115_offline_links_reply(duplicate, {}, [link])))
+
+        self.assertEqual(receive.await_count, 1)
+        duplicate.reply.assert_not_awaited()
+        bot_monitor._OFFLINE_BATCH_RECENT.clear()
+
+    def test_hdhive_multi_ed2k_duplicate_feedback_is_compact(self):
+        links = "\n".join([
+            "ed2k://|file|Episode01.mkv|1|HASH01|/",
+            "ed2k://|file|Episode02.mkv|2|HASH02|/",
+            "ed2k://|file|Episode03.mkv|3|HASH03|/",
+        ])
+        result = {
+            "success": False,
+            "message": "任务已存在，请勿输入重复的链接地址",
+            "error_code": 10008,
+        }
+
+        feedback = bot_monitor._format_hdhive_transfer_result_feedback(result, links, "ed2k")
+
+        self.assertIn("↩️ 115 离线任务已存在，无需重复添加", feedback)
+        self.assertIn("资源：3 条离线链接", feedback)
+        self.assertIn("文件：Episode01.mkv、Episode02.mkv 等", feedback)
+        self.assertNotIn("ed2k://", feedback)
+        self.assertLess(len(feedback), 120)
+
+    def test_hdhive_multi_ed2k_success_feedback_is_compact(self):
+        links = "\n".join([
+            "ed2k://|file|Episode01.mkv|1|HASH01|/",
+            "ed2k://|file|Episode02.mkv|2|HASH02|/",
+        ])
+
+        feedback = bot_monitor._format_hdhive_transfer_result_feedback(
+            {"success": True},
+            links,
+            "ed2k",
+            "Symedia 桥接：解析成功；解锁积分: 8",
+        )
+
+        self.assertIn("✅ 115 离线任务已添加", feedback)
+        self.assertIn("资源：2 条离线链接", feedback)
+        self.assertIn("解锁积分: 8", feedback)
+        self.assertNotIn("ed2k://", feedback)
+        self.assertNotIn("解析说明", feedback)
+
     def test_115_share_405_rebuilds_cached_client_and_retries_once(self):
         class FakeClient:
             def __init__(self, name):
@@ -897,6 +1103,12 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
     def test_direct_ed2k_text_with_spaces_is_extracted_whole(self):
         ed2k = "ed2k://|file|[Dorcel] Russian Institute 5 XXX (2005) (HD HEVC).mp4|1712179555|F5978C1A09E7924029CDEEED464B79BE|/"
         self.assertEqual(bot_monitor._extract_direct_resource_links_from_text(ed2k), [ed2k])
+
+    def test_direct_ed2k_filename_with_apostrophe_is_extracted_whole(self):
+        ed2k = "ed2k://|file|Yiran's.Silver.Linings.2026.S01E06.2160p.WEB-DL.mp4|4860549890|C9FDFB5AFF629C4E02C98BCA0093755|/"
+        relay = f"【HDHive解析续】\n{ed2k}"
+
+        self.assertEqual(bot_monitor._extract_direct_resource_links_from_text(relay), [ed2k])
 
     def test_lsp115_detail_uses_self_service_nested_115_resolver(self):
         msg = SimpleNamespace(

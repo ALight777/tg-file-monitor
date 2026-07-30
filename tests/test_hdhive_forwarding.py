@@ -317,6 +317,14 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
             ed2k_url,
         )
 
+    def test_hdhive_ed2k_regex_accepts_apostrophe_in_filename(self):
+        ed2k_url = "ed2k://|file|Yiran's.Silver.Linings.S01E01.mp4|123456|ABCDEF1234567890ABCDEF1234567890|/"
+
+        match = telegram_monitor.ED2K_URL_RE.search(ed2k_url)
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.group(0), ed2k_url)
+
     def test_resolve_with_note_uses_open_api_unlock_for_ed2k_when_direct_unlock_enabled(self):
         source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
         ed2k_url = "ed2k://|file|Example.S01E01.mkv|123456|ABCDEF1234567890ABCDEF1234567890|/"

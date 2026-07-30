@@ -400,6 +400,49 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         self.assertEqual(normalized, ["问心", "庆余年", "白夜追凶", "请回答1988", "歌手2024", "3体"])
         self.assertEqual(changed, 3)
 
+    def test_series_season_suffix_normalizer_preserves_movie_sequel_number(self):
+        normalized, changed = drama_env._normalize_series_season_suffix_titles(
+            ["年会不能停2", "问心2"],
+            preserve_titles=["年会不能停2"],
+        )
+
+        self.assertEqual(normalized, ["年会不能停2", "问心"])
+        self.assertEqual(changed, 1)
+
+    def test_maoyan_movie_numeric_suffix_is_preserved_in_tv_filters(self):
+        with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as tmp:
+            json.dump(
+                {
+                    "global": {"whitelist": [], "blacklist": []},
+                    "drama": {"whitelist": []},
+                    "channels": {},
+                },
+                tmp,
+                ensure_ascii=False,
+            )
+            tmp.flush()
+
+            argv = [
+                "update_drama_calendar_env.py",
+                "--source",
+                "maoyan",
+                "--tv-filters-file",
+                tmp.name,
+                "--remove-movie-premiere-after-days",
+                "-1",
+                "--no-short-drama-online-verify",
+            ]
+
+            raw_html = '<script>window.data={"movieName":"年会不能停2!"}</script>'
+            with patch.object(sys, "argv", argv), \
+                 patch.object(drama_env, "fetch_text", return_value=raw_html):
+                exit_code = drama_env.main()
+
+            self.assertEqual(exit_code, 0)
+            tmp.seek(0)
+            data = json.load(tmp)
+            self.assertEqual(data.get("drama", {}).get("whitelist"), ["^(?=.*年会不能停2).*$"])
+
     def test_tv_filters_moviepilot_sync_uses_title_without_numeric_season_suffix(self):
         with tempfile.NamedTemporaryFile("w+", encoding="utf-8", suffix=".json") as tmp:
             json.dump(

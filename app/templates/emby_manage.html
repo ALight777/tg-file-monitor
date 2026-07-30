@@ -1979,6 +1979,7 @@
                     <label class="form-label" for="embyPosterFilter">显示范围</label>
                     <select class="form-select form-select-sm" id="embyPosterFilter" name="poster_filter">
                         <option value="missing">仅缺少海报</option>
+                        <option value="any">所有媒体（自由横竖）</option>
                         <option value="all">所有已有海报</option>
                         <option value="portrait">所有竖向海报</option>
                         <option value="landscape">所有横向海报</option>
@@ -2068,6 +2069,14 @@
                     </div>
                 </div>
                 <div class="emby-poster-bulk-actions">
+                    <div class="btn-group btn-group-sm" role="group" aria-label="批量海报方向">
+                        <button class="btn btn-outline-secondary" id="embyPosterBatchPortrait" type="button" disabled>
+                            <i class="bi bi-file-image me-1"></i>批量设为竖屏
+                        </button>
+                        <button class="btn btn-outline-secondary" id="embyPosterBatchLandscape" type="button" disabled>
+                            <i class="bi bi-card-image me-1"></i>批量设为横屏
+                        </button>
+                    </div>
                     <button class="btn btn-outline-primary btn-sm" id="embyPosterBatchPreview" type="button" disabled>
                         <i class="bi bi-images me-1"></i>批量生成预览
                     </button>
@@ -4235,6 +4244,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const selectedCountElement = document.getElementById('embyPosterSelectedCount');
     const batchPreviewButton = document.getElementById('embyPosterBatchPreview');
     const batchApplyButton = document.getElementById('embyPosterBatchApply');
+    const batchPortraitButton = document.getElementById('embyPosterBatchPortrait');
+    const batchLandscapeButton = document.getElementById('embyPosterBatchLandscape');
     const deleteFailedButton = document.getElementById('embyPosterDeleteFailed');
     const pagination = document.getElementById('embyPosterPagination');
     const pagePreviousButton = document.getElementById('embyPosterPagePrevious');
@@ -5008,6 +5019,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (batchApplyButton) {
             batchApplyButton.disabled = controlsLocked || previewReadyCount === 0;
         }
+        if (batchPortraitButton) {
+            batchPortraitButton.disabled = controlsLocked || selectedEntries.length === 0;
+        }
+        if (batchLandscapeButton) {
+            batchLandscapeButton.disabled = controlsLocked || selectedEntries.length === 0;
+        }
         if (deleteFailedButton) {
             deleteFailedButton.disabled = controlsLocked || failedResultCount === 0;
             deleteFailedButton.innerHTML = failedResultCount
@@ -5054,7 +5071,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function createPosterCard(item, restoredState = null) {
         const requestedImageSpec = getPosterImageSpec();
-        const requestedModes = requestedImageSpec.modes || [requestedImageSpec.mode];
+        const restoredModes = Array.isArray(restoredState?.requiredModes)
+            ? restoredState.requiredModes.filter((mode) => mode === 'portrait' || mode === 'landscape')
+            : [];
+        const requestedModes = restoredModes.length
+            ? [restoredModes[0]]
+            : (requestedImageSpec.modes || [requestedImageSpec.mode]);
         const backendMissingModes = Array.isArray(item.missing_image_modes)
             ? item.missing_image_modes.filter((mode) => mode === 'portrait' || mode === 'landscape')
             : [];
@@ -5152,6 +5174,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const actions = document.createElement('div');
         actions.className = 'emby-poster-actions';
+        const directionGroup = document.createElement('div');
+        directionGroup.className = 'btn-group btn-group-sm';
+        directionGroup.setAttribute('role', 'group');
+        directionGroup.setAttribute('aria-label', '选择海报截取方向');
+        const portraitButton = document.createElement('button');
+        portraitButton.type = 'button';
+        portraitButton.className = 'btn btn-outline-secondary';
+        portraitButton.innerHTML = '<i class="bi bi-file-image me-1"></i>竖向';
+        const landscapeButton = document.createElement('button');
+        landscapeButton.type = 'button';
+        landscapeButton.className = 'btn btn-outline-secondary';
+        landscapeButton.innerHTML = '<i class="bi bi-card-image me-1"></i>横向';
+        directionGroup.append(portraitButton, landscapeButton);
         const randomButton = document.createElement('button');
         randomButton.type = 'button';
         randomButton.className = 'btn btn-outline-primary btn-sm';
@@ -5164,7 +5199,7 @@ document.addEventListener('DOMContentLoaded', () => {
         deleteButton.className = 'btn btn-outline-danger btn-sm d-none';
         deleteButton.innerHTML = '<i class="bi bi-trash me-1"></i>删除无法预览';
         deleteButton.title = '仅删除无法生成任何预览的电影媒体';
-        actions.append(randomButton, applyButton, deleteButton);
+        actions.append(directionGroup, randomButton, applyButton, deleteButton);
         body.append(title, meta, overview, itemStatus, actions);
         card.append(previewBox, body);
 
@@ -5177,6 +5212,35 @@ document.addEventListener('DOMContentLoaded', () => {
         let previewFailed = Boolean(restoredState?.previewFailed);
         let previewUnplayable = Boolean(restoredState?.previewUnplayable);
         const replaceExisting = Boolean(item.has_poster);
+
+        function selectTargetMode(mode, { resetCompletion = true, deferBulkUpdate = false } = {}) {
+            const normalizedMode = mode === 'landscape' ? 'landscape' : 'portrait';
+            requiredModes.splice(0, requiredModes.length, normalizedMode);
+            card.dataset.imageMode = normalizedMode;
+            card.dataset.requiredImageModes = normalizedMode;
+            if (resetCompletion) {
+                completedModes.delete(normalizedMode);
+                embyAppliedModes.delete(normalizedMode);
+                card.classList.remove('is-applied');
+            }
+            portraitButton.classList.toggle('btn-primary', normalizedMode === 'portrait');
+            portraitButton.classList.toggle('btn-outline-secondary', normalizedMode !== 'portrait');
+            landscapeButton.classList.toggle('btn-primary', normalizedMode === 'landscape');
+            landscapeButton.classList.toggle('btn-outline-secondary', normalizedMode !== 'landscape');
+            if (previewData.has(normalizedMode)) {
+                showPreviewMode(normalizedMode);
+            } else {
+                previewBox.classList.toggle('is-landscape', normalizedMode === 'landscape');
+            }
+            updateActionLabels();
+            syncCardControls();
+            if (!deferBulkUpdate) {
+                updatePosterBulkState();
+            }
+        }
+
+        portraitButton.addEventListener('click', () => selectTargetMode('portrait'));
+        landscapeButton.addEventListener('click', () => selectTargetMode('landscape'));
 
         if (item.has_poster) {
             image.src = currentImageUrlTemplate.replace('__ITEM_ID__', encodeURIComponent(item.id));
@@ -5261,10 +5325,14 @@ document.addEventListener('DOMContentLoaded', () => {
             selectInput.disabled = loading || bulkWorking || completed;
             randomButton.disabled = loading || cardWorking || bulkWorking || completed || !canGenerate;
             applyButton.disabled = loading || cardWorking || bulkWorking || completed || !hasAllPendingPreviews();
+            portraitButton.disabled = loading || cardWorking || bulkWorking;
+            landscapeButton.disabled = loading || cardWorking || bulkWorking;
             const canDelete = previewUnplayable && !cardWorking && !completed && String(item.type || '').toLowerCase() === 'movie';
             deleteButton.classList.toggle('d-none', !canDelete);
             deleteButton.disabled = loading || cardWorking || bulkWorking || !canDelete;
         }
+
+        selectTargetMode(initialPreviewMode, { resetCompletion: false });
 
         async function deleteUnplayableMedia({ skipConfirm = false, deferRender = false } = {}) {
             if (!previewUnplayable || isCardCompleted() || String(item.type || '').toLowerCase() !== 'movie' || cardWorking) {
@@ -5621,6 +5689,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 && !isCardCompleted()
                 && String(item.type || '').toLowerCase() === 'movie',
             deleteUnplayableMedia,
+            selectTargetMode,
             requiredModes: () => [...requiredModes],
             pendingModes: () => [...getPendingModes()],
             snapshot: () => ({
@@ -5634,6 +5703,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 statusTone: getPosterStatusTone(itemStatus),
                 previewFailed,
                 previewUnplayable,
+                requiredModes: [...requiredModes],
             }),
         };
         const saved = restoredState && typeof restoredState === 'object' ? restoredState : {};
@@ -5925,6 +5995,30 @@ document.addEventListener('DOMContentLoaded', () => {
         updatePosterBulkState();
         persistPosterState();
     });
+
+    function setSelectedPostersDirection(mode) {
+        if (loading || bulkWorking || hasActivePosterCardOperation()) {
+            updatePosterBulkState();
+            return;
+        }
+        const normalizedMode = mode === 'landscape' ? 'landscape' : 'portrait';
+        const selectedEntries = getSelectedPosterEntries();
+        for (const [itemId, item] of selectedEntries) {
+            const card = getPosterCardForBatch(itemId, item);
+            card._posterActions?.selectTargetMode(normalizedMode, { deferBulkUpdate: true });
+            saveBatchPosterCardState(itemId, card);
+        }
+        renderPosterPage();
+        updatePosterBulkState();
+        persistPosterState();
+        setGlobalStatus(
+            `已将 ${selectedEntries.length} 个所选媒体的目标方向统一设为${normalizedMode === 'landscape' ? '横屏' : '竖屏'}；可开始批量生成预览。`,
+            'success'
+        );
+    }
+
+    batchPortraitButton?.addEventListener('click', () => setSelectedPostersDirection('portrait'));
+    batchLandscapeButton?.addEventListener('click', () => setSelectedPostersDirection('landscape'));
 
     batchPreviewButton?.addEventListener('click', async () => {
         if (loading) {

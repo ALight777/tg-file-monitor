@@ -99,7 +99,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.8.15"
+VERSION = "0.8.21"
 
 
 def _load_release_history() -> tuple:
@@ -25292,8 +25292,11 @@ def _emby_poster_orientation(item: Optional[dict], emby_cfg: Optional[dict] = No
         return ""
     if str(item.get("Type") or "").strip() == "Folder":
         media_path = _emby_poster_storage_path(item)
+        has_accessible_directory = False
         for candidate in _emby_poster_sidecar_candidates(media_path, emby_cfg):
             directory = str(candidate.get("path") or "").strip()
+            if os.path.isdir(directory):
+                has_accessible_directory = True
             for filename in _emby_poster_image_spec("portrait")["alternate_filenames"]:
                 image_path = os.path.join(directory, filename)
                 if not os.path.isfile(image_path):
@@ -25305,7 +25308,10 @@ def _emby_poster_orientation(item: Optional[dict], emby_cfg: Optional[dict] = No
                     return "landscape" if width > height else "portrait"
                 except Exception:
                     continue
-        return ""
+        # 映射目录可能只在 Emby 容器内可见。此时仍应使用 Emby 返回的
+        # PrimaryImageAspectRatio 判断已入库文件夹海报的实际方向。
+        if has_accessible_directory:
+            return ""
     try:
         aspect_ratio = float(item.get("PrimaryImageAspectRatio") or 0)
     except Exception:
@@ -25323,16 +25329,16 @@ def _emby_folder_has_image_file(
     if not isinstance(item, dict) or str(item.get("Type") or "").strip() != "Folder":
         return False
     media_path = _emby_poster_storage_path(item)
-    if not media_path:
-        return False
     image_names = {
         str(filename or "").strip().lower()
         for filename in _emby_poster_image_spec(image_mode)["alternate_filenames"]
     }
+    has_accessible_directory = False
     for candidate in _emby_poster_sidecar_candidates(media_path, emby_cfg):
         directory = str(candidate.get("path") or "").strip()
         if not directory or not os.path.isdir(directory):
             continue
+        has_accessible_directory = True
         try:
             for filename in os.listdir(directory):
                 if str(filename or "").strip().lower() not in image_names:
@@ -25341,7 +25347,12 @@ def _emby_folder_has_image_file(
                     return True
         except Exception:
             continue
-    return False
+    # 本程序与 Emby 使用不同挂载路径或目录暂时不可达时，以 Emby 已识别的
+    # Primary 图片标签为准，避免把实际存在的 poster.jpg 全部报成缺失。
+    return (not has_accessible_directory) and _emby_item_has_image_type(
+        item,
+        _emby_poster_image_spec(image_mode)["image_type"],
+    )
 
 
 def _emby_folder_has_poster_file(item: Optional[dict], emby_cfg: Optional[dict] = None) -> bool:
@@ -25370,7 +25381,7 @@ def _emby_fetch_poster_candidates(
     type_value = str(item_type or "all").strip().lower()
     image_specs = _emby_poster_image_specs(image_mode)
     normalized_filter = str(poster_filter or "missing").strip().lower()
-    if normalized_filter not in ("all", "portrait", "landscape", "missing"):
+    if normalized_filter not in ("any", "all", "portrait", "landscape", "missing"):
         normalized_filter = "missing"
     include_types = {
         "movie": "Movie",

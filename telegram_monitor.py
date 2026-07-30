@@ -553,7 +553,7 @@ def load_channel_filters():
 
 # --- Regex & Types ---
 REAL_URL_RE = re.compile(r"https?://[^\s\"<>']+", re.IGNORECASE)
-ED2K_URL_RE = re.compile(r"ed2k://\|file\|[^\s\"<>']+\|/", re.IGNORECASE)
+ED2K_URL_RE = re.compile(r'ed2k://\|file\|[^\s"<>]+\|/', re.IGNORECASE)
 MAGNET_URL_RE = re.compile(r"magnet:\?[^\s\"<>']+", re.IGNORECASE)
 HDHIVE_115_URL_RE = re.compile(
     # Support both legacy /resource/115/<slug> and current /resource/<slug> links.

@@ -85,6 +85,22 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertEqual(all_result["items"][0]["poster_orientation"], "portrait")
         self.assertEqual(all_result["items"][1]["poster_orientation"], "landscape")
 
+    def test_fetch_any_posters_includes_existing_and_missing(self):
+        payload = {
+            "TotalRecordCount": 2,
+            "Items": [
+                {"Id": "existing", "Name": "已有", "Type": "Movie", "ImageTags": {"Primary": "p"}},
+                {"Id": "missing", "Name": "缺失", "Type": "Movie"},
+            ],
+        }
+        with patch.object(app_module, "_emby_request_json", return_value=(True, payload, "")):
+            result, err = app_module._emby_fetch_poster_candidates(
+                "http://emby:8096", "key", "user-1", poster_filter="any",
+            )
+
+        self.assertEqual(err, "")
+        self.assertEqual([item["id"] for item in result["items"]], ["existing", "missing"])
+
     def test_fetch_poster_candidates_supports_mixed_library_folders(self):
         payload = {
             "TotalRecordCount": 1,
@@ -105,6 +121,33 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertEqual(result["items"][0]["type_label"], "文件夹")
         self.assertEqual(request_mock.call_args.kwargs["params"]["IncludeItemTypes"], "Folder")
         self.assertIn("Path", request_mock.call_args.kwargs["params"]["Fields"])
+
+    def test_folder_poster_falls_back_to_emby_image_metadata_when_mapping_is_unavailable(self):
+        item = {
+            "Id": "folder-1",
+            "Name": "已有横向海报",
+            "Type": "Folder",
+            "Path": "/media/unmounted/影片",
+            "ImageTags": {"Primary": "poster-tag"},
+            "PrimaryImageAspectRatio": 1.7778,
+        }
+
+        self.assertTrue(app_module._emby_folder_has_image_file(item, {}, "landscape"))
+        self.assertEqual(app_module._emby_poster_orientation(item, {}), "landscape")
+
+        payload = {"TotalRecordCount": 1, "Items": [item]}
+        with patch.object(app_module, "_emby_request_json", return_value=(True, payload, "")):
+            result, err = app_module._emby_fetch_poster_candidates(
+                "http://emby:8096",
+                "key",
+                "user-1",
+                item_type="folder",
+                poster_filter="landscape",
+                image_mode="landscape",
+            )
+
+        self.assertEqual(err, "")
+        self.assertEqual([entry["id"] for entry in result["items"]], ["folder-1"])
 
     def test_mixed_folder_candidates_use_poster_file_instead_of_emby_image_tag(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1234,8 +1277,11 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertIn('id="embyPosterImageMode"', body)
         self.assertIn('id="embyPosterFilter"', body)
         self.assertIn("所有已有海报", body)
+        self.assertIn("所有媒体（自由横竖）", body)
         self.assertIn("所有竖向海报", body)
         self.assertIn("所有横向海报", body)
+        self.assertIn("批量设为竖屏", body)
+        self.assertIn("批量设为横屏", body)
         self.assertNotIn("竖屏 + 横屏同时生成", body)
         self.assertIn("生成横向海报 · 1920 × 1080", body)
         self.assertIn("emby-poster-preview-switch", body)

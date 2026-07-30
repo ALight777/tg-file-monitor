@@ -87,6 +87,8 @@ PENDING_115_SHARE = {}
 PENDING_GUANGYA_SHARE = {}
 CLIENT_115 = None
 CLIENT_115_COOKIE = None
+_OFFLINE_BATCH_RECENT = {}
+_OFFLINE_BATCH_DEDUP_SECONDS = 30
 CLIENT_GUANGYA = None
 CLIENT_GUANGYA_TOKEN = None
 CLIENT_GUANGYA_REFRESH_TOKEN = None
@@ -408,7 +410,7 @@ _HDHIVE_RESOURCE_RE = re.compile(
     r'(?:https?://)?(?:www\.)?[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64}',
     re.IGNORECASE,
 )
-_ED2K_URL_RE = re.compile(r'ed2k://\|file\|[^\r\n\"<>\\\']+?\|/', re.IGNORECASE)
+_ED2K_URL_RE = re.compile(r'ed2k://\|file\|[^\r\n\"<>\\]+?\|/', re.IGNORECASE)
 _MAGNET_URL_RE = re.compile(r'magnet:\?[^\s\"<>\\\']+', re.IGNORECASE)
 
 # Load environment variables
@@ -950,6 +952,19 @@ def _message_looks_like_lsp115_resource(text: str) -> bool:
     )
 
 
+def _message_looks_like_hidden_resource_card(text: str) -> bool:
+    """Recognize parsed media cards whose resource URL is hidden by Telegram."""
+    value = str(text or '')
+    metadata_hits = sum(
+        marker in value
+        for marker in ('剧名：', '文件：', '质量：', 'TMDB ID:', 'TMDB ID：', '豆瓣：', '类型：', '简介：')
+    )
+    return metadata_hits >= 3 and any(
+        marker in value
+        for marker in ('地址：网页链接', '地址: 网页链接', '地址： 网页链接', '地址:网页链接')
+    )
+
+
 def _resource_link_type(url: str) -> str:
     lower = str(url or '').strip().lower()
     if _extract_115_share_link(lower):
@@ -1044,6 +1059,21 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
     if not offline_links:
         return False
 
+    sender_id = int(getattr(event, 'sender_id', 0) or 0)
+    if sender_id:
+        now = time.monotonic()
+        expired_before = now - _OFFLINE_BATCH_DEDUP_SECONDS
+        for key, seen_at in list(_OFFLINE_BATCH_RECENT.items()):
+            if seen_at < expired_before:
+                _OFFLINE_BATCH_RECENT.pop(key, None)
+        fingerprint = hashlib.sha256(
+            (str(sender_id) + '\n' + '\n'.join(sorted(offline_links))).encode('utf-8')
+        ).hexdigest()
+        if fingerprint in _OFFLINE_BATCH_RECENT:
+            logger.info("Ignoring duplicate 115 offline batch sender=%s count=%s", sender_id, len(offline_links))
+            return True
+        _OFFLINE_BATCH_RECENT[fingerprint] = now
+
     target_cid = _extract_115_target_cid((getattr(event, 'text', None) or '').strip(), config)
     first_type = _resource_link_type(offline_links[0])
     label = _resource_link_label(first_type)
@@ -1070,34 +1100,141 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
 
     await event.reply(f"检测到 {label} 资源，正在添加到 115 离线任务...")
     success_count = 0
+    duplicate_count = 0
     failed = []
-    for idx, link in enumerate(offline_links[:20], start=1):
-        result = await _receive_115_offline_link_with_timeout(
-            client_115,
-            config,
-            link,
-            target_cid=target_cid,
-        )
+    retry_count = 0
+    try:
+        max_attempts = max(1, min(5, int((config or {}).get('115_offline_retry_attempts') or 3)))
+    except Exception:
+        max_attempts = 3
+    for idx, link in enumerate(offline_links, start=1):
+        result = {}
+        for attempt in range(1, max_attempts + 1):
+            result = await _receive_115_offline_link_with_timeout(
+                client_115,
+                config,
+                link,
+                target_cid=target_cid,
+            )
+            if not _is_retryable_115_offline_result(result) or attempt >= max_attempts:
+                break
+            retry_count += 1
+            await asyncio.sleep(min(10, 2 ** attempt))
+            refreshed_client, _ = get_115_client(config)
+            if refreshed_client is not None:
+                client_115 = refreshed_client
         if result.get('success'):
             success_count += 1
+        elif _is_115_offline_duplicate(result):
+            duplicate_count += 1
         else:
-            failed.append((idx, link, result.get('message') or '未知错误'))
+            failed.append((idx, _offline_link_display_name(link), _friendly_115_offline_error(result)))
 
-    skipped = max(0, len(offline_links) - 20)
-    if not failed and skipped == 0:
+    if not failed and not duplicate_count:
         await event.reply(f"✅ 115 离线任务已添加：{success_count} 条")
     else:
-        lines = [f"⚠️ 115 离线任务处理完成：成功 {success_count} 条，失败 {len(failed)} 条"]
-        if skipped:
-            lines.append(f"为避免刷屏，本次仅处理前 20 条，跳过 {skipped} 条。")
+        lines = ["📥 115 离线任务处理完成", f"✅ 新增：{success_count} 条"]
+        if duplicate_count:
+            lines.append(f"↩️ 已存在：{duplicate_count} 条（无需重复添加）")
         if failed:
-            idx, link, msg = failed[0]
-            lines.append(f"首个失败({idx}): {msg}")
-            lines.append(f"链接: {link}")
+            lines.append(f"❌ 添加失败：{len(failed)} 条")
+        if retry_count:
+            lines.append(f"🔁 自动重试：{retry_count} 次")
+        if failed:
+            reason_counts = {}
+            for _, _, reason in failed:
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+            lines.append("")
+            lines.append("失败原因：")
+            for reason, count in list(reason_counts.items())[:3]:
+                lines.append(f"• {reason}" + (f"（{count} 条）" if count > 1 else ""))
+            examples = [name for _, name, _ in failed if name]
+            if examples:
+                lines.append("涉及资源：" + "、".join(examples[:3]) + (f" 等 {len(examples)} 条" if len(examples) > 3 else ""))
         if source_url:
             lines.append(f"来源: {source_url}")
         await event.reply("\n".join(lines))
     return True
+
+
+def _is_115_offline_duplicate(result: dict) -> bool:
+    message = str((result or {}).get('message') or '')
+    response = (result or {}).get('response')
+    data = response.get('data') if isinstance(response, dict) and isinstance(response.get('data'), dict) else {}
+    codes = {
+        str((result or {}).get('error_code') or ''),
+        str(response.get('errorcode') or '') if isinstance(response, dict) else '',
+        str(data.get('errorcode') or ''),
+    }
+    return '任务已存在' in message or '10008' in codes
+
+
+def _is_retryable_115_offline_result(result: dict) -> bool:
+    if not isinstance(result, dict) or result.get('success') or _is_115_offline_duplicate(result):
+        return False
+    error = str(result.get('error') or '').upper()
+    if error in ('OFFLINE_TIMEOUT', 'OFFLINE_EXCEPTION', 'OFFLINE_ADD_EXCEPTION'):
+        return True
+    message = str(result.get('message') or '').lower()
+    return any(marker in message for marker in ('超时', 'timeout', 'timed out', '网络', '连接', '操作频繁', '稍后重试'))
+
+
+def _friendly_115_offline_error(result: dict) -> str:
+    message = str((result or {}).get('message') or '').strip()
+    if not message:
+        return '115 未说明失败原因，请稍后重试'
+    if message.startswith('离线任务添加失败: {') or message.startswith('离线任务添加失败：{'):
+        response = (result or {}).get('response')
+        data = response.get('data') if isinstance(response, dict) and isinstance(response.get('data'), dict) else {}
+        message = str(data.get('error_msg') or data.get('message') or '115 未说明失败原因，请稍后重试')
+    return message.rstrip('。')
+
+
+def _offline_link_display_name(link: str) -> str:
+    value = str(link or '')
+    if value.lower().startswith('ed2k://|file|'):
+        parts = value.split('|')
+        if len(parts) > 2:
+            return unquote(parts[2]).strip()
+    if value.lower().startswith('magnet:'):
+        match = re.search(r'(?:^|&)dn=([^&]+)', value, re.IGNORECASE)
+        if match:
+            return unquote(match.group(1)).strip()
+    return ''
+
+
+def _compact_hdhive_resource_feedback(link: str, link_type: str) -> List[str]:
+    if link_type in ('ed2k', 'magnet'):
+        resources = _extract_direct_resource_links_from_text(str(link or ''))
+        if not resources and link:
+            resources = [str(link)]
+        names = []
+        for resource in resources:
+            name = _offline_link_display_name(resource)
+            if name and name not in names:
+                names.append(name)
+        lines = [f"资源：{len(resources)} 条离线链接"]
+        if names:
+            lines.append("文件：" + "、".join(names[:2]) + (" 等" if len(names) > 2 else ""))
+        return lines
+    return [f"真实链接：{link}"] if link else []
+
+
+def _format_hdhive_transfer_result_feedback(result: dict, link: str, link_type: str, note: str = '') -> str:
+    if result.get('success'):
+        heading = "✅ 115 离线任务已添加" if link_type in ('ed2k', 'magnet') else "✅ 转存完成"
+    elif link_type in ('ed2k', 'magnet') and _is_115_offline_duplicate(result):
+        heading = "↩️ 115 离线任务已存在，无需重复添加"
+    elif link_type in ('ed2k', 'magnet'):
+        heading = f"❌ 115 离线任务添加失败：{_friendly_115_offline_error(result)}"
+    else:
+        heading = f"❌ 转存失败：{result.get('message') or '未知错误'}"
+
+    lines = [heading]
+    lines.extend(_compact_hdhive_resource_feedback(link, link_type))
+    if note and link_type not in ('ed2k', 'magnet'):
+        lines.append(f"解析说明：{note}")
+    return "\n".join(_append_hdhive_unlock_points_feedback(lines, note))
 
 
 def _resolve_lsp115_direct_resource_links_sync(detail_url: str, web_app=None, timeout: int = 10) -> List[str]:
@@ -1175,7 +1312,10 @@ def _extract_lsp115_detail_urls_from_message(msg) -> List[str]:
     text = getattr(msg, 'message', None) or getattr(msg, 'text', None) or ''
     urls: List[str] = []
     seen: Set[str] = set()
-    force_text_urls = _message_looks_like_lsp115_resource(text)
+    force_text_urls = (
+        _message_looks_like_lsp115_resource(text)
+        or _message_looks_like_hidden_resource_card(text)
+    )
 
     def _remember(candidate: str, *, force: bool = False) -> None:
         candidate = str(candidate or '').strip()
@@ -2394,7 +2534,11 @@ async def _receive_115_offline_link_with_timeout(client_115, config: dict, link:
         loop = asyncio.get_running_loop()
         task = loop.run_in_executor(None, lambda: method(link, **kwargs))
     try:
-        return await asyncio.wait_for(task, timeout=timeout_seconds)
+        result = await asyncio.wait_for(task, timeout=timeout_seconds)
+        if isinstance(result, dict) and result.get('error') in ('OFFLINE_TIMEOUT', 'OFFLINE_EXCEPTION', 'OFFLINE_ADD_EXCEPTION'):
+            CLIENT_115 = None
+            CLIENT_115_COOKIE = None
+        return result
     except asyncio.TimeoutError:
         CLIENT_115 = None
         CLIENT_115_COOKIE = None
@@ -3878,7 +4022,8 @@ async def main():
             link_label = _resource_link_label(link_type)
             client_115, err_msg = get_115_client(config)
             if not client_115:
-                lines = [f"✅ 已解析 {link_label} 链接:", reply_link]
+                lines = [f"✅ 已解析 {link_label} 链接"]
+                lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
                 lines.extend(["", f"⚠️ 未自动转存：{err_msg}", "如需转存，请配置 115 Cookie 和目标目录 CID。"])
@@ -3886,7 +4031,8 @@ async def main():
                 return
 
             if not target_cid:
-                lines = [f"✅ 已解析 {link_label} 链接:", reply_link]
+                lines = [f"✅ 已解析 {link_label} 链接"]
+                lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
                 lines.extend(["", "⚠️ 未自动转存：请在消息中带上 `cid=目标目录`。"])
@@ -3894,13 +4040,15 @@ async def main():
                 return
 
             if link_type not in ('115', 'ed2k', 'magnet'):
-                lines = ["❌ 影巢解析结果不支持自动转存", f"真实链接: {reply_link}"]
+                lines = ["❌ 影巢解析结果不支持自动转存"]
+                lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
                 if note_text:
                     lines.append(f"解析说明: {note_text}")
                 await msg.edit("\n".join(lines))
                 return
 
-            lines = [f"✅ 已解析 {link_label} 链接:", reply_link]
+            lines = [f"✅ 已解析 {link_label} 链接"]
+            lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
             if note_text:
                 lines.append(f"解析说明: {note_text}")
             lines.append("")
@@ -3953,19 +4101,8 @@ async def main():
                 cloud="115_offline" if link_type in ('ed2k', 'magnet') else "115",
                 movie_title=message_title,
             )
-            if result.get('success'):
-                success_label = "✅ 115 离线任务已添加" if link_type in ('ed2k', 'magnet') else "✅ 转存完成"
-                lines = [success_label, f"真实链接: {reply_link}"]
-                if note_text:
-                    lines.append(f"解析说明: {note_text}")
-                lines = _append_hdhive_unlock_points_feedback(lines, note_text)
-                await _reply_and_delete_progress(event, "\n".join(lines), msg)
-            else:
-                lines = [f"❌ 转存失败: {result.get('message') or '未知错误'}", f"真实链接: {reply_link}"]
-                if note_text:
-                    lines.append(f"解析说明: {note_text}")
-                lines = _append_hdhive_unlock_points_feedback(lines, note_text)
-                await _reply_and_delete_progress(event, "\n".join(lines), msg)
+            feedback = _format_hdhive_transfer_result_feedback(result, reply_link, link_type, note_text)
+            await _reply_and_delete_progress(event, feedback, msg)
             return
 
         if event.file:

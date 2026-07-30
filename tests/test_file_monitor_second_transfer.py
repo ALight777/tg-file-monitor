@@ -53,6 +53,37 @@ class _UploadInitRestrictedClient:
         }
 
 
+class _DirectoryTransferClient:
+    def __init__(self):
+        self.ensure_calls = []
+        self.check_calls = []
+        self.copy_calls = []
+
+    def ensure_folder_path(self, parent_cid, path_parts):
+        parts = tuple(path_parts)
+        self.ensure_calls.append((str(parent_cid), parts))
+        return {
+            "success": True,
+            "cid": "root-cid" if str(parent_cid) == "123" else "season-cid",
+        }
+
+    def check_file_exists(self, _sha1, _size, filename, **kwargs):
+        self.check_calls.append((filename, kwargs.get("target")))
+        if filename == "hit.mkv":
+            return {
+                "success": True,
+                "can_transfer": True,
+                "already_exists": True,
+                "transferred": False,
+                "file_id": "file-hit",
+            }
+        return {"success": True, "can_transfer": False, "need_upload": True}
+
+    def copy_file_to_folder(self, **kwargs):
+        self.copy_calls.append(dict(kwargs))
+        return {"success": True, "transferred": True}
+
+
 class FileMonitorSecondTransferTestCase(unittest.TestCase):
     def _make_file(self, directory: str, name: str, content: bytes) -> str:
         path = os.path.join(directory, name)
@@ -279,6 +310,53 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             self.assertTrue(os.path.exists(copied))
             joined_logs = "\n".join(str(call.args[0]) for call in log_mock.call_args_list if call.args)
             self.assertIn("UPLOAD_INIT_RESTRICTED", joined_logs)
+
+    def test_directory_move_uses_second_transfer_per_file_and_preserves_subdirectories(self):
+        with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
+            source = os.path.join(src_parent, "Series")
+            season = os.path.join(source, "Season 01")
+            os.makedirs(season)
+            self._make_file(season, "hit.mkv", b"already in 115")
+            self._make_file(season, "miss.srt", b"local subtitle")
+            client = _DirectoryTransferClient()
+            task = {
+                "enable_second_transfer": True,
+                "target_cid": "123",
+                "second_transfer_cooldown": 0,
+                "delete_source_after_transfer": True,
+            }
+
+            with patch.object(file_monitor, "log_message"):
+                result = file_monitor.process_stable_item(
+                    source,
+                    "Series",
+                    dst_dir,
+                    "move",
+                    "overwrite",
+                    task,
+                    False,
+                    True,
+                    file_monitor.get_directory_state(source),
+                    client,
+                    0.0,
+                )
+
+            self.assertTrue(result.get("success"))
+            self.assertEqual(result.get("second_transferred"), 1)
+            self.assertEqual(result.get("local_synced"), 1)
+            self.assertEqual(client.ensure_calls, [
+                ("123", ("Series",)),
+                ("root-cid", ("Season 01",)),
+            ])
+            self.assertEqual(client.copy_calls[0]["target_cid"], "season-cid")
+            self.assertEqual(client.check_calls, [
+                ("hit.mkv", "U_1_season-cid"),
+                ("miss.srt", "U_1_season-cid"),
+            ])
+            self.assertFalse(os.path.exists(source))
+            copied_subtitle = os.path.join(dst_dir, "Series", "Season 01", "miss.srt")
+            self.assertTrue(os.path.isfile(copied_subtitle))
+            self.assertFalse(os.path.exists(os.path.join(dst_dir, "Series", "Season 01", "hit.mkv")))
 
 
 if __name__ == "__main__":

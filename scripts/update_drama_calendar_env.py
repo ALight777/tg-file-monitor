@@ -993,14 +993,27 @@ def _strip_trailing_series_season_suffix(title: str) -> str:
     return s
 
 
-def _normalize_series_season_suffix_titles(items: Sequence[str]) -> Tuple[List[str], int]:
+def _normalize_series_season_suffix_titles(
+    items: Sequence[str],
+    preserve_titles: Sequence[str] = (),
+) -> Tuple[List[str], int]:
     result: List[str] = []
     changed = 0
+    preserve_norms = {
+        _normalize_title_for_match(item)
+        for item in (preserve_titles or [])
+        if _normalize_title_for_match(item)
+    }
     for item in items or []:
         original = str(item or "").strip()
         if not original:
             continue
-        normalized = _strip_trailing_series_season_suffix(original)
+        original_norm = _normalize_title_for_match(original)
+        normalized = (
+            original
+            if original_norm and original_norm in preserve_norms
+            else _strip_trailing_series_season_suffix(original)
+        )
         if not normalized:
             continue
         if normalized != original:
@@ -3276,6 +3289,7 @@ def _update_tv_filters_drama_whitelist(
     titles: Sequence[str],
     append_mode: bool,
     dry_run: bool,
+    preserve_titles: Sequence[str] = (),
 ) -> str:
     data = _load_tv_filters(path)
     drama = data.get("drama") if isinstance(data, dict) else {}
@@ -3301,7 +3315,10 @@ def _update_tv_filters_drama_whitelist(
     else:
         combined = list(titles)
 
-    combined, _season_suffix_changes = _normalize_series_season_suffix_titles(combined)
+    combined, _season_suffix_changes = _normalize_series_season_suffix_titles(
+        combined,
+        preserve_titles=preserve_titles,
+    )
     regex = build_regex_from_titles(combined) if combined else ""
 
     new_list = list(kept_entries)
@@ -4223,10 +4240,17 @@ def main() -> int:
         source_season_suffix_normalized_count = 0
         for name in merge_order:
             source_titles = source_results[name][0]
-            if tv_filters_file:
+            # 猫眼包含电影榜，片名末尾数字可能是续集编号（如“年会不能停2”），
+            # 不能套用电视剧的季数后缀清理。
+            if tv_filters_file and name not in {"maoyan", "maoyan_web_movie"}:
                 source_titles, source_season_changes = _normalize_series_season_suffix_titles(source_titles)
                 source_season_suffix_normalized_count += source_season_changes
             source_title_map[name] = dedupe_titles_normalized(source_titles)
+
+        movie_source_titles = dedupe_titles_normalized(
+            list(source_title_map.get("maoyan", []))
+            + list(source_title_map.get("maoyan_web_movie", []))
+        )
 
         dump_path = (args.dump_source_titles or "").strip()
         if dump_path:
@@ -4286,7 +4310,10 @@ def main() -> int:
 
         season_suffix_normalized_count = source_season_suffix_normalized_count
         if tv_filters_file and write_titles:
-            write_titles, write_season_suffix_changes = _normalize_series_season_suffix_titles(write_titles)
+            write_titles, write_season_suffix_changes = _normalize_series_season_suffix_titles(
+                write_titles,
+                preserve_titles=movie_source_titles,
+            )
             season_suffix_normalized_count += write_season_suffix_changes
 
         removed_short_drama_from_write: List[str] = []
@@ -4511,6 +4538,7 @@ def main() -> int:
                 write_titles,
                 append_mode=write_append_mode,
                 dry_run=bool(args.dry_run),
+                preserve_titles=movie_source_titles,
             )
             if args.dry_run:
                 print(f"[DRY-RUN] 将写入 tvchannel_filters.json: {tv_filters_file}")

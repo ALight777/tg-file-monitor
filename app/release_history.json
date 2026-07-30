@@ -1,5 +1,55 @@
 [
   {
+    "version": "0.8.21",
+    "date": "2026-07-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.21",
+    "changes": [
+      "115 离线任务底层请求增加真实网络超时，避免超时线程持续占用全局操作锁并拖垮整批任务",
+      "超时、网络异常和操作频繁等临时失败最多自动重试三次，单条最终失败后仍继续提交后续资源",
+      "同一发送者短时间内的相同离线批次只处理一次，避免 Telegram 重复消息造成重复提交"
+    ]
+  },
+  {
+    "version": "0.8.20",
+    "date": "2026-07-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.20",
+    "changes": [
+      "修复影视资源卡片将真实地址隐藏在 Telegram 网页链接实体时被误判为视频下载链接的问题",
+      "带有剧名、质量、TMDB 等元数据的卡片会提取隐藏地址并进入现有 115 或光鸭转存识别流程"
+    ]
+  },
+  {
+    "version": "0.8.19",
+    "date": "2026-07-27",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.19",
+    "changes": [
+      "文件监控目录任务支持逐文件秒传，在 115 目标 CID 下创建或复用对应目录并保持子目录层级",
+      "目录中未命中秒传的文件才执行本地同步，移动模式仅删除已确认成功的源文件并安全清理空目录",
+      "撤回 HDHive 长地址的 Telegram Spoiler 噪点遮罩，恢复正常明文显示"
+    ]
+  },
+  {
+    "version": "0.8.18",
+    "date": "2026-07-27",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.18",
+    "changes": [
+      "115 批量离线任务取消 20 条上限，解析到的剧集链接全部提交，避免漏集",
+      "HDHive 解析地址使用 Telegram 原生折叠显示，默认隐藏长链接且不影响 Bot 读取处理",
+      "HDHive 离线任务成功、重复和失败反馈改为紧凑摘要，不再回显整批 ed2k 地址"
+    ]
+  },
+  {
+    "version": "0.8.17",
+    "date": "2026-07-26",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.17",
+    "changes": [
+      "优化 115 离线任务反馈，区分新增、已存在与真实失败，并隐藏内部响应字典和完整下载链接",
+      "修复文件名含英文撇号时 ed2k 链接被截断的问题",
+      "Emby 海报管理支持单个或批量指定横竖方向，并兼容媒体目录仅在 Emby 容器中可见的场景",
+      "MoviePilot 名单同步保留猫眼电影标题末尾的续集数字，避免被误当作电视剧季数后缀清理"
+    ]
+  },
+  {
     "version": "0.8.15",
     "date": "2026-07-24",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.15",
