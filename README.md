@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.8.15-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.8.24-orange.svg)](.)
 
 </div>
 
@@ -366,12 +366,14 @@ Web 界面 → 配置 → 代理配置
 
 ```json
 {
-  "addr": "127.0.0.1",
+  "addr": "socks5://127.0.0.1",
   "port": "7890",
   "username": "",
   "password": ""
 }
 ```
+
+代理地址可使用 `http://`、`socks5://` 或 `socks4://` 前缀；不填写前缀时，Telegram 代理默认按 SOCKS5 连接，其他服务代理默认按 HTTP 连接。
 
 ### 文件名黑名单
 
@@ -455,7 +457,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.22 (2026-07-30) - 当前版本
+### v0.8.24 (2026-08-13) - 当前版本
+- ✅ Telegram 默认启用自动重连，断线重试参数调整为 5 次、间隔 3 秒，并支持通过环境变量关闭或调优
+- ✅ Telegram 重新连接后自动补拉断线期间遗漏的更新，补拉失败不会中断后续在线监听
+- ✅ Docker 镜像补齐 `python-socks[asyncio]`，修复配置 SOCKS5 代理时提示缺少 `python-socks` 的问题
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.24`，并同步更新 `latest`
+
+### v0.8.22 (2026-07-30)
 - ✅ 频道监控复制普通文本消息时保留 Telegram 链接实体，避免“网页链接”退化成不可解析的纯文字
 - ✅ 光鸭和 115 等隐藏分享地址经频道监控转发后仍可被 Bot 提取并自动转存
 - ✅ HDHive 改写及超长拆分消息不会复用已失效的原始实体偏移
@@ -512,14 +520,6 @@ Web 界面 → 配置 → 代理配置
 - ✅ AVDB API 地址保存后默认锁定，需点击编辑后才能修改，避免误操作覆盖连接地址
 - ✅ 降低 AVDB 状态轮询频率并在后台页面暂停，同时屏蔽高频状态接口访问日志，避免容器日志刷屏
 - ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.11`，并同步更新 `latest`
-
-### v0.8.10 (2026-07-19)
-- ✅ 新增 AVdb Open API 自动下载，可按白名单关键词持续检索资源并提交至 AVdb 已配置的下载器
-- ✅ 支持全量、首次建立基线后只追新的增量，以及从指定日期起处理并持续追新的三种扫描模式
-- ✅ 板块范围可从 AVdb 统计接口自动读取并多选，支持跨站点同名板块合并、资源数量展示和严格筛选
-- ✅ 资源按 tid/磁力持久化去重，兼容 AVdb 实际返回的 id、post_time、download_url 等字段，并提供状态、历史和日志
-- ✅ AVdb 管理页面重排为等高双栏，优化深浅色板块选择器、自动板块加载和响应式布局
-- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.10`，并同步更新 `latest`
 <!-- AUTO-GEN:VERSION_HISTORY:END -->
 
 ### v0.5.30 (2026-03-19)

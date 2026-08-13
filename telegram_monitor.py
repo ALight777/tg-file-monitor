@@ -3651,17 +3651,18 @@ def _resolve_telegram_client_tuning(cfg: Optional[dict] = None) -> dict:
         timeout_value = _telegram_config_value(cfg, "connect_timeout")
 
     tuning = {
-        # Keep the historical default unless the deployment explicitly opts in.
-        "auto_reconnect": _parse_bool_value(auto_reconnect_value, default=False),
+        # Let Telethon repair short transport interruptions in-place. The outer
+        # monitor loop remains the fallback after these retries are exhausted.
+        "auto_reconnect": _parse_bool_value(auto_reconnect_value, default=True),
         "connection_retries": _resolve_int_setting(
             retries_value,
-            default=1,
+            default=5,
             min_value=-1,
             max_value=100,
         ),
         "retry_delay": _resolve_int_setting(
             delay_value,
-            default=1,
+            default=3,
             min_value=1,
             max_value=300,
         ),
@@ -4099,6 +4100,20 @@ def _register_event_handlers():
     _HANDLER_CLIENT = client
 
 
+async def _catch_up_missed_telegram_updates(target_client) -> None:
+    """Replay updates missed while the client transport was disconnected."""
+    catch_up = getattr(target_client, "catch_up", None)
+    if not callable(catch_up):
+        return
+    try:
+        await catch_up()
+        log_message("Telegram 断线消息补拉完成。")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log_message(f"Telegram 断线消息补拉失败，将继续在线监听: {e}")
+
+
 async def keep_client_connected():
     base_reconnect_delay = 5
     max_reconnect_delay = 300
@@ -4120,6 +4135,7 @@ async def keep_client_connected():
 
             _register_event_handlers()
             active_client = client
+            await _catch_up_missed_telegram_updates(active_client)
             started_at = time.monotonic()
             heartbeat_task = None
             heartbeat_interval = _resolve_telegram_heartbeat_interval_seconds(current_config)

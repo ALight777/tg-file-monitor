@@ -6,6 +6,7 @@ nest_asyncio
 emoji
 requests
 PySocks
+python-socks[asyncio]
 croniter
 imageio-ffmpeg
 lottie>=0.7.2

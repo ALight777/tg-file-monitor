@@ -74,6 +74,7 @@ class _FakeClient:
         self.disconnect_calls = 0
         self.run_calls = 0
         self.requests = []
+        self.catch_up_calls = 0
 
     def is_connected(self):
         return self.connected
@@ -94,6 +95,9 @@ class _FakeClient:
         if self.run_error is not None:
             self.connected = False
             raise self.run_error
+
+    async def catch_up(self):
+        self.catch_up_calls += 1
 
     async def __call__(self, request):
         self.requests.append(request)
@@ -179,6 +183,17 @@ class TelegramMonitorReconnectTestCase(unittest.IsolatedAsyncioTestCase):
                 await telegram_monitor.keep_client_connected()
 
         self.assertEqual(fake_client.run_calls, 1)
+        self.assertEqual(fake_client.catch_up_calls, 1)
+
+    async def test_catch_up_failure_does_not_stop_live_monitoring(self):
+        fake_client = _FakeClient(connected=True, authorized=True)
+        fake_client.catch_up = AsyncMock(side_effect=RuntimeError("difference failed"))
+
+        with patch.object(telegram_monitor, "log_message") as log_mock:
+            await telegram_monitor._catch_up_missed_telegram_updates(fake_client)
+
+        log_mock.assert_called_once()
+        self.assertIn("补拉失败", log_mock.call_args.args[0])
 
     async def test_keep_client_connected_uses_short_delay_for_transient_disconnect_error(self):
         fake_client = _FakeClient(
@@ -250,9 +265,44 @@ class TelegramMonitorReconnectTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(ok)
         self.assertIn("auto_reconnect", captured_kwargs)
+        self.assertTrue(captured_kwargs["auto_reconnect"])
+        self.assertEqual(captured_kwargs.get("connection_retries"), 5)
+        self.assertEqual(captured_kwargs.get("retry_delay"), 3)
+
+    async def test_ensure_client_connected_allows_disabling_auto_reconnect(self):
+        telegram_monitor.client = None
+        telegram_monitor.current_config = {
+            "telegram": {"session_name": "telegram_monitor"},
+            "proxy": {},
+        }
+        telegram_monitor._CLIENT_CONNECT_LOCK = None
+        captured_kwargs = {}
+
+        def fake_client_factory(**kwargs):
+            captured_kwargs.update(kwargs)
+            return _FakeClient(connected=False, authorized=True)
+
+        with patch.dict(
+            "os.environ",
+            {
+                "TELEGRAM_API_ID": "12345",
+                "TELEGRAM_API_HASH": "hash-value",
+                "TELEGRAM_AUTO_RECONNECT": "0",
+            },
+            clear=True,
+        ), patch.object(
+            telegram_monitor,
+            "TelegramClient",
+            side_effect=fake_client_factory,
+        ), patch.object(
+            telegram_monitor.sqlite3,
+            "connect",
+            return_value=_DummySqliteConn(),
+        ):
+            ok = await telegram_monitor.ensure_client_connected()
+
+        self.assertTrue(ok)
         self.assertFalse(captured_kwargs["auto_reconnect"])
-        self.assertEqual(captured_kwargs.get("connection_retries"), 1)
-        self.assertEqual(captured_kwargs.get("retry_delay"), 1)
 
     async def test_ensure_client_connected_accepts_env_reconnect_tuning(self):
         telegram_monitor.client = None

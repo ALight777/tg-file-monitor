@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.8.15-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.8.24-orange.svg)](.)
 
 </div>
 
@@ -365,12 +365,14 @@ Web 界面 → 配置 → 代理配置
 
 ```json
 {
-  "addr": "127.0.0.1",
+  "addr": "socks5://127.0.0.1",
   "port": "7890",
   "username": "",
   "password": ""
 }
 ```
+
+The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a scheme, Telegram defaults to SOCKS5 while service proxies default to HTTP.
 
 ### 文件名黑名单
 
@@ -454,7 +456,13 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.22 (2026-07-30) - Current
+### v0.8.24 (2026-08-13) - 当前版本
+- ✅ Enabled Telegram auto-reconnect by default with five retries at three-second intervals, while retaining environment-variable overrides
+- ✅ Catch up on Telegram updates missed during a disconnect after reconnecting; catch-up failures no longer stop live monitoring
+- ✅ Added `python-socks[asyncio]` to the Docker image, fixing the missing `python-socks` error when SOCKS5 is configured
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.24` and updated `latest`
+
+### v0.8.22 (2026-07-30)
 - ✅ Preserved Telegram link entities when channel monitoring copies ordinary text so hidden web links no longer degrade into unparseable plain text
 - ✅ Hidden Guangya and 115 share addresses remain extractable by the Bot after channel-monitor forwarding
 - ✅ HDHive rewrites and oversized split messages do not reuse stale original entity offsets
@@ -511,14 +519,6 @@ Web 界面 → 配置 → 代理配置
 - ✅ Locked the saved AVDB API address by default and required an explicit Edit action before changes to prevent accidental overwrites
 - ✅ Reduced AVDB status polling, paused it in background tabs, and suppressed noisy polling access logs in Flask and Gunicorn
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.11` and updated `latest`
-
-### v0.8.10 (2026-07-19)
-- ✅ Added AVdb Open API automation for continuously searching whitelist keywords and submitting resources to an AVdb-configured downloader
-- ✅ Added full, baseline-based incremental, and since-date incremental scan modes
-- ✅ Added automatic AVdb section discovery and multi-select filtering with merged site counts and strict section matching
-- ✅ Added persistent tid/magnet deduplication, compatibility with live id/post_time/download_url fields, status tracking, history, and logs
-- ✅ Reworked the AVdb page into an aligned two-column responsive layout with improved light and dark section-selector colors
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.10` and updated `latest`
 <!-- AUTO-GEN:VERSION_HISTORY:END -->
 
 ### v0.5.30 (2026-03-19)
