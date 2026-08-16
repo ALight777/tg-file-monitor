@@ -1,8 +1,8 @@
 [
   {
-    "version": "0.8.36",
+    "version": "0.8.37",
     "date": "2026-08-16",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.36",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.37",
     "changes": [
       "Emby 海报补全新增间隔或 Cron 定时任务，支持立即执行、媒体库、媒体类型、横竖方向和批量上限配置",
       "混合媒体库文件夹使用独立的文件夹根目录 poster.jpg 封面，并修复定时任务只处理缺失封面的筛选逻辑",
@@ -77,15 +77,6 @@
       "修复文件名含英文撇号时 ed2k 链接被截断的问题",
       "Emby 海报管理支持单个或批量指定横竖方向，并兼容媒体目录仅在 Emby 容器中可见的场景",
       "MoviePilot 名单同步保留猫眼电影标题末尾的续集数字，避免被误当作电视剧季数后缀清理"
-    ]
-  },
-  {
-    "version": "0.8.15",
-    "date": "2026-07-24",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.15",
-    "changes": [
-      "修复 HDHive 解析结果中的 115/115cdn 分享链接被监控消息过滤器提前忽略、无法自动转存的问题",
-      "保留 HDHive 解析结果中 ed2k/magnet 链接添加为 115 离线任务的处理"
     ]
   },
   {

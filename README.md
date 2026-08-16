@@ -457,11 +457,11 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.36 (2026-08-16) - 当前版本
+### v0.8.37 (2026-08-16) - 当前版本
 - ✅ Emby 海报补全新增间隔或 Cron 定时任务，支持立即执行、媒体库、媒体类型、横竖方向和批量上限配置
 - ✅ 混合媒体库文件夹使用独立的文件夹根目录 `poster.jpg` 封面，并修复定时任务只处理缺失封面的筛选逻辑
 - ✅ 海报定时任务增加重试、逐条错误日志、运行状态和 Emby sidecar 重复写入保护
-- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.36`，并同步更新 `latest`
+- ✅ Docker 镜像发布至 `y1nf0x/tg-file-monitor:0.8.37`，并同步更新 `latest`
 
 ### v0.8.24 (2026-08-13)
 - ✅ Telegram 默认启用自动重连，断线重试参数调整为 5 次、间隔 3 秒，并支持通过环境变量关闭或调优
