@@ -1073,8 +1073,10 @@
 	                                                </select>
 	                                            </div>
 
-	                                            <div class="col-12 mb-2">
-	                                                <label for="extension_whitelist" class="form-label small">后缀名白名单</label>
+                                            <div class="col-12 mb-2">
+                                                <label for="extension_filter_mode" class="form-label small">文件过滤类型</label>
+                                                <select id="extension_filter_mode" name="extension_filter_mode" class="form-select form-select-sm mb-2"><option value="whitelist">仅同步指定后缀</option><option value="blacklist">排除指定后缀</option></select>
+                                                <label for="extension_whitelist" class="form-label small">过滤后缀</label>
 	                                                <input type="text" id="extension_whitelist" name="extension_whitelist"
 	                                                    class="form-control form-control-sm" placeholder="mkv, mp4, srt">
 	                                                <div class="form-text small">留空表示同步全部；支持逗号、空格或中文顿号分隔。</div>
@@ -1106,6 +1108,19 @@
 		                                                <label for="stable_time" class="form-label small">文件稳定时间(秒)</label>
 	                                                <input type="number" id="stable_time" name="stable_time"
 	                                                    class="form-control form-control-sm" value="10" min="1">
+                                            </div>
+
+                                            <div class="col-12 mb-2">
+                                                <div class="file-subcard">
+                                                    <div class="small fw-bold mb-2 text-dark"><i class="bi bi-magic me-1"></i>同步前文件整理</div>
+                                                    <div class="row g-2">
+                                                        <div class="col-12"><label for="sync_rename_rules" class="form-label small">文件重命名规则</label><textarea id="sync_rename_rules" name="sync_rename_rules" rows="3" class="form-control form-control-sm" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：^(.+?)\.mp4$ => \1-整理.mp4&#10;例如：\[.*?\]\s*=> "></textarea><div class="form-text small">按顺序执行，匹配对象是文件名（含扩展名）；支持正则分组和反向引用。</div></div>
+                                                        <div class="col-md-6"><label for="sync_min_file_size_mb" class="form-label small">文件大小下限(MB)</label><input type="number" min="0" id="sync_min_file_size_mb" name="sync_min_file_size_mb" class="form-control form-control-sm" value="0"><div class="form-text small">0 表示不限制。</div></div>
+                                                    </div>
+                                                    <div class="form-check mt-2"><input class="form-check-input" type="checkbox" id="sync_delete_small_files" name="sync_delete_small_files"><label class="form-check-label small" for="sync_delete_small_files">低于下限的文件直接删除</label></div>
+                                                    <div class="form-check mt-2"><input class="form-check-input" type="checkbox" id="sync_remove_empty_subdirs" name="sync_remove_empty_subdirs"><label class="form-check-label small" for="sync_remove_empty_subdirs">目录同步成功后删除源子文件夹</label></div>
+                                                    <div class="form-text small">重命名只影响目标文件名，不改动源文件名；删除选项请确认已有备份。</div>
+                                                </div>
                                             </div>
 
                                             <div class="col-md-6 mb-2">
@@ -1671,6 +1686,11 @@
         safeSetValue('target_cid', '');
         safeSetValue('handle_duplicate', 'rename');
         safeSetValue('extension_whitelist', '');
+        safeSetValue('extension_filter_mode', 'whitelist');
+        safeSetValue('sync_name_prefix', '');
+        safeSetValue('sync_name_suffix', '');
+        safeSetValue('sync_rename_rules', '');
+        safeSetValue('sync_min_file_size_mb', '0');
         safeSetValue('mid_copy_check_interval', '30');
         safeSetValue('mid_copy_chunk_size_mb', '8');
         safeSetChecked('enable_second_transfer', true);
@@ -1678,6 +1698,8 @@
         safeSetChecked('group_recordings_by_prefix', false);
         safeSetChecked('recursive_file_sync', false);
         safeSetChecked('delete_source_after_transfer', false);
+        safeSetChecked('sync_delete_small_files', false);
+        safeSetChecked('sync_remove_empty_subdirs', false);
 
         const btn = document.getElementById('add_file_task_btn');
         if (btn) {
@@ -1772,6 +1794,12 @@
             ? data.extension_whitelist.join(', ')
             : (data.extension_whitelist || data.allowed_extensions || '');
         setValue('extension_whitelist', extensionWhitelist);
+        setValue('extension_filter_mode', data.extension_filter_mode || 'whitelist');
+        setValue('sync_name_prefix', data.sync_name_prefix || '');
+        setValue('sync_name_suffix', data.sync_name_suffix || '');
+        const renameRules = Array.isArray(data.sync_rename_rules) ? data.sync_rename_rules.map(rule => `${rule.pattern || ''} => ${rule.replacement || ''}`).join('\n') : (data.sync_rename_rules || '');
+        setValue('sync_rename_rules', renameRules);
+        setValue('sync_min_file_size_mb', data.sync_min_file_size_bytes ? Math.floor(data.sync_min_file_size_bytes / (1024 * 1024)) : 0);
         setValue('mid_copy_check_interval', data.mid_copy_check_interval || 30);
         if (data.mid_copy_chunk_size) {
             setValue('mid_copy_chunk_size_mb', Math.max(1, Math.floor(data.mid_copy_chunk_size / (1024 * 1024))));
@@ -1783,6 +1811,8 @@
         setChecked('group_recordings_by_prefix', data.group_recordings_by_prefix === true);
         setChecked('recursive_file_sync', data.recursive_file_sync === true || data.incremental_directory_sync === true);
         setChecked('delete_source_after_transfer', data.delete_source_after_transfer === true);
+        setChecked('sync_delete_small_files', data.sync_delete_small_files === true);
+        setChecked('sync_remove_empty_subdirs', data.sync_remove_empty_subdirs === true);
 
         const btn = document.getElementById('add_file_task_btn');
         if (btn) {

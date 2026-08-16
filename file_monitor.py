@@ -1,5 +1,6 @@
 # file_monitor.py
 import os
+import errno
 import json
 import time
 import shutil
@@ -285,6 +286,35 @@ def _copy_file_for_sync(source_path, target_path, overwrite=False):
             pass
 
 
+def _move_file_for_sync(source_path, target_path, overwrite=False, display_name=""):
+    _ensure_parent_dir(target_path)
+    try:
+        if overwrite:
+            os.replace(source_path, target_path)
+        else:
+            os.rename(source_path, target_path)
+        log_message(f"⚡ 已通过文件系统快速移动: {display_name or os.path.basename(source_path)} -> {target_path}")
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+
+    log_message(f"⚠️ 跨文件系统移动，回退到复制校验: {display_name or os.path.basename(source_path)}")
+    _copy_file_for_sync(source_path, target_path, overwrite=overwrite)
+    verified, detail = verify_file_integrity(
+        source_path,
+        target_path,
+        attempts=_POST_COPY_VERIFY_ATTEMPTS,
+        retry_delay=_POST_COPY_VERIFY_RETRY_DELAY_SECONDS,
+    )
+    if not verified:
+        raise Exception(f"移动前校验失败，已取消删除源文件: {detail}")
+    log_message(f"✅ 移动前校验通过（大小+SHA1）: {display_name or os.path.basename(source_path)} | {detail}")
+    os.remove(source_path)
+    if os.path.exists(source_path):
+        raise Exception(f"源文件删除失败: {source_path}")
+
+
 def _has_hidden_path_part(rel_path):
     return any(part.startswith(".") for part in re.split(r"[\\/]+", str(rel_path or "")) if part)
 
@@ -354,14 +384,14 @@ def _normalize_extension_whitelist(raw):
     return [] if allow_all else normalized
 
 
-def _iter_recursive_sync_files(source_dir, extension_whitelist):
+def _iter_recursive_sync_files(source_dir, extension_whitelist, filter_mode="whitelist"):
     normalized = _normalize_extension_whitelist(extension_whitelist)
     for root, dirs, files in os.walk(source_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for file in sorted(files):
             if file.startswith("."):
                 continue
-            if normalized and not _filename_matches_extension_whitelist(file, normalized):
+            if normalized and (_filename_matches_extension_whitelist(file, normalized) == (str(filter_mode).lower() == "blacklist")):
                 continue
             file_path = os.path.join(root, file)
             if not os.path.isfile(file_path):
@@ -383,6 +413,13 @@ def _filename_matches_extension_whitelist(filename, extension_whitelist):
         return True
     lower_name = str(filename or "").lower()
     return any(lower_name.endswith(f".{ext}") for ext in normalized)
+
+def _filename_passes_extension_filter(filename, extensions, mode="whitelist"):
+    normalized = _normalize_extension_whitelist(extensions)
+    if not normalized:
+        return True
+    matched = _filename_matches_extension_whitelist(filename, normalized)
+    return not matched if str(mode or "whitelist").lower() == "blacklist" else matched
 
 
 def _iter_allowed_directory_files(directory_path, extension_whitelist):
@@ -422,6 +459,29 @@ def _copy_directory_with_extension_whitelist(source_dir, target_dir, extension_w
         except Exception:
             pass
         raise
+
+
+def _move_directory_with_extension_whitelist(source_dir, target_dir, extension_whitelist, overwrite=False, sync_min_file_size_bytes=0, sync_delete_small_files=False):
+    moved_items = []
+    if os.path.exists(target_dir):
+        raise FileExistsError(f"目标目录已存在: {target_dir}")
+    os.makedirs(target_dir, exist_ok=False)
+    for source_file, rel_path in _iter_allowed_directory_files(source_dir, extension_whitelist):
+        if not _file_meets_sync_size(source_file, {"sync_min_file_size_bytes": sync_min_file_size_bytes}):
+            if sync_delete_small_files:
+                try:
+                    os.remove(source_file)
+                    log_message(f"🗑️ 已删除低于整理阈值的文件: {rel_path}")
+                except OSError as exc:
+                    log_message(f"⚠️ 删除低于整理阈值文件失败: {source_file}: {exc}", level="ERROR")
+            continue
+        target_file = os.path.join(target_dir, rel_path)
+        _move_file_for_sync(source_file, target_file, overwrite=overwrite, display_name=rel_path)
+        moved_items.append((source_file, target_file, rel_path))
+    if not moved_items:
+        raise Exception("目录中没有匹配后缀白名单的文件")
+    _remove_empty_directory_tree(source_dir)
+    return moved_items
 
 
 def _delete_copied_directory_sources(source_dir, copied_items):
@@ -514,6 +574,41 @@ def _remove_empty_directory_tree(directory_path):
         except OSError:
             pass
 
+def _organized_filename(filename, task):
+    """Apply ordered regex rename rules to the destination filename."""
+    name = os.path.basename(str(filename or ""))
+    rules = (task or {}).get("sync_rename_rules") or []
+    if isinstance(rules, str):
+        rules = [rules]
+    for rule in rules:
+        if isinstance(rule, dict):
+            pattern, replacement = rule.get("pattern", ""), rule.get("replacement", "")
+        elif isinstance(rule, (list, tuple)) and len(rule) >= 2:
+            pattern, replacement = rule[0], rule[1]
+        else:
+            parts = str(rule).split("=>", 1)
+            if len(parts) != 2:
+                continue
+            pattern, replacement = parts
+        try:
+            name = re.sub(str(pattern), str(replacement), name)
+        except re.error:
+            log_message(f"⚠️ 无效重命名正则，已跳过: {pattern}", level="ERROR")
+    # Legacy prefix/suffix fields remain supported for old saved tasks.
+    prefix = str((task or {}).get("sync_name_prefix") or "")
+    suffix = str((task or {}).get("sync_name_suffix") or "")
+    if not prefix and not suffix:
+        return name
+    stem, ext = os.path.splitext(name)
+    return f"{prefix}{stem}{suffix}{ext}"
+
+def _file_meets_sync_size(filepath, task):
+    try:
+        minimum = int((task or {}).get("sync_min_file_size_bytes") or 0)
+        return minimum <= 0 or os.path.getsize(filepath) >= minimum
+    except (OSError, TypeError, ValueError):
+        return True
+
 
 def _process_directory_with_second_transfer(
     filepath,
@@ -526,10 +621,37 @@ def _process_directory_with_second_transfer(
     target_cid,
     extension_whitelist,
 ):
-    files = list(_iter_recursive_sync_files(filepath, extension_whitelist))
+    files = list(_iter_recursive_sync_files(filepath, extension_whitelist, task.get("extension_filter_mode", "whitelist")))
+    eligible_files = []
+    for source_file, rel_path in files:
+        if _file_meets_sync_size(source_file, task):
+            eligible_files.append((source_file, rel_path))
+            continue
+        if task.get("sync_delete_small_files", False):
+            try:
+                os.remove(source_file)
+                log_message(f"🗑️ 115 目录同步删除低于大小下限文件: {source_file}")
+            except OSError as exc:
+                log_message(f"⚠️ 删除低于大小下限文件失败: {source_file}: {exc}", level="ERROR")
+        else:
+            log_message(f"⏭️ 115 目录同步跳过低于大小下限文件: {source_file}")
+    files = eligible_files
     if not files:
         log_message(f"⚠️ 目录中没有可处理文件: {filename}")
         return {"success": False}
+    if len(files) == 1:
+        only_file, _rel_path = files[0]
+        flat_name = _organized_filename(os.path.basename(only_file), task)
+        log_message(f"📁 单文件目录扁平化: {os.path.basename(only_file)} -> {flat_name}")
+        flattened = perform_local_action(
+            only_file, flat_name, destination_dir, action_type, handle_duplicate,
+            extension_whitelist=extension_whitelist,
+            delete_source_after_transfer=task.get("delete_source_after_transfer", False),
+            sync_rename_rules=task.get("sync_rename_rules"),
+        )
+        if flattened and os.path.isdir(filepath):
+            shutil.rmtree(filepath)
+        return {"success": bool(flattened), "local_synced": 1 if flattened else 0, "failed": 0 if flattened else 1}
 
     ensure_folder = getattr(client_115, "ensure_folder_path", None)
     if not callable(ensure_folder):
@@ -577,7 +699,15 @@ def _process_directory_with_second_transfer(
                 remote_cid = str(folder_result["cid"])
                 remote_dir_cache[rel_dir] = remote_cid
 
-        basename = os.path.basename(source_file)
+        source_basename = os.path.basename(source_file)
+        basename = _organized_filename(source_basename, task)
+        if extension_whitelist and not _filename_passes_extension_filter(
+            source_basename, extension_whitelist, task.get("extension_filter_mode", "whitelist")
+        ):
+            log_message(f"⏭️ 115 目录秒传跳过非白名单文件: {source_basename}")
+            continue
+        if basename != source_basename:
+            log_message(f"✏️ 115 目录同步重命名: {source_basename} -> {basename}")
         check = {}
         if remote_cid:
             try:
@@ -619,13 +749,27 @@ def _process_directory_with_second_transfer(
         else:
             failed += 1
 
-    if delete_source:
+    processed = transferred + local_synced
+    all_files_processed = bool(files) and processed == len(files) and failed == 0
+    if all_files_processed and task.get("sync_remove_empty_subdirs", False) and os.path.isdir(filepath):
+        try:
+            shutil.rmtree(filepath)
+            log_message(f"🗑️ 115 目录同步完成，已删除源子目录: {filepath}")
+        except OSError as exc:
+            failed += 1
+            log_message(f"⚠️ 删除 115 源子目录失败: {filepath}: {exc}", level="ERROR")
+    elif delete_source and all_files_processed:
         _remove_empty_directory_tree(filepath)
+    if not all_files_processed:
+        log_message(
+            f"⚠️ 115 目录同步未完整完成，保留源目录: {filename} | 候选 {len(files)}，成功 {processed}，失败 {failed}",
+            level="ERROR",
+        )
     log_message(
         f"✅ 目录处理完成: {filename} | 秒传 {transferred} 个，本地同步 {local_synced} 个，失败 {failed} 个"
     )
     return {
-        "success": failed == 0,
+        "success": all_files_processed,
         "second_transferred": transferred,
         "local_synced": local_synced,
         "failed": failed,
@@ -696,7 +840,7 @@ def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, c
             pass
         raise e
 
-def perform_local_action(filepath, filename, destination_dir, action_type, handle_duplicate, enable_mid_copy_check=False, client_115=None, file_sha1=None, file_size=None, target=None, check_interval=30, chunk_size=8 * 1024 * 1024, delete_source_after_transfer=False, extension_whitelist=None, group_recordings_by_prefix=False):
+def perform_local_action(filepath, filename, destination_dir, action_type, handle_duplicate, enable_mid_copy_check=False, client_115=None, file_sha1=None, file_size=None, target=None, check_interval=30, chunk_size=8 * 1024 * 1024, delete_source_after_transfer=False, extension_whitelist=None, group_recordings_by_prefix=False, sync_rename_rules=None, sync_min_file_size_bytes=0, sync_delete_small_files=False):
     if not destination_dir:
         log_message(f"⚠️  未配置本地目标目录，跳过 {action_type} 操作: {filename}")
         return False
@@ -709,6 +853,37 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
         return False
     try:
         extension_whitelist = _normalize_extension_whitelist(extension_whitelist)
+        # A single-file source directory is flattened into the destination; retain
+        # the directory level when there are multiple eligible files.
+        if os.path.isdir(filepath):
+            eligible_files = []
+            for p, _rel in _iter_recursive_sync_files(filepath, extension_whitelist):
+                if _file_meets_sync_size(p, {"sync_min_file_size_bytes": sync_min_file_size_bytes}):
+                    eligible_files.append(p)
+                elif sync_delete_small_files:
+                    try:
+                        os.remove(p)
+                        log_message(f"🗑️ 已删除低于整理阈值的文件: {os.path.basename(p)}")
+                    except OSError as exc:
+                        log_message(f"⚠️ 删除低于整理阈值文件失败: {p}: {exc}", level="ERROR")
+            if len(eligible_files) == 1:
+                only_file = eligible_files[0]
+                organized_name = _organized_filename(os.path.basename(only_file), {"sync_rename_rules": sync_rename_rules})
+                flattened = perform_local_action(
+                    only_file, organized_name, destination_dir, action_type,
+                    handle_duplicate, enable_mid_copy_check=enable_mid_copy_check,
+                    client_115=client_115, file_sha1=file_sha1, file_size=file_size,
+                    target=target, check_interval=check_interval, chunk_size=chunk_size,
+                    delete_source_after_transfer=delete_source_after_transfer,
+                    extension_whitelist=extension_whitelist,
+                    group_recordings_by_prefix=group_recordings_by_prefix,
+                    sync_rename_rules=sync_rename_rules,
+                    sync_min_file_size_bytes=sync_min_file_size_bytes,
+                    sync_delete_small_files=sync_delete_small_files,
+                )
+                if flattened and os.path.exists(filepath):
+                    shutil.rmtree(filepath)
+                return flattened
         copied_directory_items = []
         group_this_file = bool(group_recordings_by_prefix and os.path.isfile(filepath))
         if os.path.isfile(filepath) and extension_whitelist and not _filename_matches_extension_whitelist(filename, extension_whitelist):
@@ -720,7 +895,7 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
             and file_sha1
             and file_size
             and target
-            and action_type in ("copy", "move", "copy_and_delete")
+            and action_type in ("copy", "copy_and_delete")
         )
 
         if use_mid_check:
@@ -783,13 +958,17 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
             
             if action_type == "move":
                 if os.path.isdir(filepath):
+                    if os.path.exists(target_path) and handle_duplicate == "overwrite":
+                        shutil.rmtree(target_path) if os.path.isdir(target_path) else os.remove(target_path)
                     if extension_whitelist:
-                        copied_directory_items = _copy_directory_with_extension_whitelist(
+                        _move_directory_with_extension_whitelist(
                             filepath,
                             target_path,
                             extension_whitelist,
+                            overwrite=(handle_duplicate == "overwrite"),
+                            sync_min_file_size_bytes=sync_min_file_size_bytes,
+                            sync_delete_small_files=sync_delete_small_files,
                         )
-                        _delete_copied_directory_sources(filepath, copied_directory_items)
                     else:
                         shutil.move(filepath, target_path)
                         if not os.path.exists(target_path):
@@ -797,21 +976,16 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                         if os.path.exists(filepath):
                             raise Exception(f"源目录仍然存在，移动可能未完成: {filepath}")
                 else:
-                    _copy_file_for_sync(filepath, target_path, overwrite=(handle_duplicate == "overwrite"))
-                    verified, detail = verify_file_integrity(
+                    _move_file_for_sync(
                         filepath,
                         target_path,
-                        attempts=_POST_COPY_VERIFY_ATTEMPTS,
-                        retry_delay=_POST_COPY_VERIFY_RETRY_DELAY_SECONDS,
+                        overwrite=(handle_duplicate == "overwrite"),
+                        display_name=filename,
                     )
-                    if not verified:
-                        raise Exception(f"移动前校验失败，已取消删除源文件: {detail}")
-                    log_message(f"✅ 移动前校验通过（大小+SHA1）: {filename} | {detail}")
-                    os.remove(filepath)
-                    if os.path.exists(filepath):
-                        raise Exception(f"源文件删除失败: {filepath}")
             else:
                 if os.path.isdir(filepath):
+                    if os.path.exists(target_path) and handle_duplicate == "overwrite":
+                        shutil.rmtree(target_path) if os.path.isdir(target_path) else os.remove(target_path)
                     if extension_whitelist:
                         copied_directory_items = _copy_directory_with_extension_whitelist(
                             filepath,
@@ -860,6 +1034,25 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
 
 
 def process_stable_item(filepath, filename, destination_dir, action_type, handle_duplicate, task, is_file, is_dir, current_state, client_115, last_check):
+    extension_whitelist = _normalize_extension_whitelist(task.get("extension_whitelist", task.get("allowed_extensions", [])))
+    sync_min_file_size_bytes = task.get("sync_min_file_size_bytes", 0)
+    sync_delete_small_files = bool(task.get("sync_delete_small_files", False))
+    if is_file and extension_whitelist:
+        matched = _filename_matches_extension_whitelist(os.path.basename(filepath), extension_whitelist)
+        if (str(task.get("extension_filter_mode") or "whitelist").lower() == "blacklist" and matched) or (str(task.get("extension_filter_mode") or "whitelist").lower() != "blacklist" and not matched):
+            return {"success": True, "filtered": True}
+    if is_file and not _file_meets_sync_size(filepath, task):
+        if task.get("sync_delete_small_files", False):
+            try:
+                os.remove(filepath)
+                log_message(f"🗑️ 已删除低于整理阈值的文件: {filename}")
+                return {"success": True, "filtered": True}
+            except OSError as exc:
+                log_message(f"⚠️ 删除低于阈值文件失败: {filename}: {exc}", level="ERROR")
+        else:
+            log_message(f"⏭️ 跳过低于整理阈值的文件: {filename}")
+        return {"success": True, "filtered": True}
+    filename = _organized_filename(filename, task)
     enable_mid_copy_check = task.get("enable_mid_copy_check", False)
     mid_copy_check_interval = task.get("mid_copy_check_interval", 30)
     mid_copy_chunk_size = task.get("mid_copy_chunk_size", 8 * 1024 * 1024)
@@ -876,6 +1069,23 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
         enable_second_transfer = False
     target_cid = (task.get('target_cid') or '').strip()
     target = f"U_1_{target_cid}" if target_cid else task.get('target', 'U_1_0')
+
+    if action_type == "move":
+        log_message(f"同挂载移动优先交由文件系统处理，跨挂载时自动回退复制: {filename}")
+        success = perform_local_action(
+            filepath,
+            filename,
+            destination_dir,
+            action_type,
+            handle_duplicate,
+            enable_mid_copy_check=False,
+            extension_whitelist=extension_whitelist,
+            group_recordings_by_prefix=group_recordings_by_prefix,
+            sync_rename_rules=task.get("sync_rename_rules"),
+            sync_min_file_size_bytes=sync_min_file_size_bytes,
+            sync_delete_small_files=sync_delete_small_files,
+        )
+        return {"success": success, "filesystem_move": success}
 
     if is_dir and client_115 and enable_second_transfer and target_cid:
         return _process_directory_with_second_transfer(
@@ -912,7 +1122,24 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             delete_source_after_transfer=task.get('delete_source_after_transfer', False),
             extension_whitelist=extension_whitelist,
             group_recordings_by_prefix=group_recordings_by_prefix,
+            sync_rename_rules=task.get("sync_rename_rules"),
         )
+        if success and task.get("sync_remove_empty_subdirs", False) and is_dir:
+            try:
+                shutil.rmtree(filepath)
+                log_message(f"🗑️ 同步完成后已删除源子文件夹: {filepath}")
+            except OSError as exc:
+                log_message(f"⚠️ 删除源子文件夹失败: {filepath}: {exc}", level="ERROR")
+        elif success and task.get("sync_remove_empty_subdirs", False) and is_file:
+            # Never remove the monitored root itself; only prune empty children.
+            source_root = os.path.abspath(str(task.get("source_dir") or ""))
+            current = os.path.abspath(os.path.dirname(filepath))
+            while current and current != source_root and current.startswith(source_root + os.sep):
+                try:
+                    os.rmdir(current)
+                except OSError:
+                    break
+                current = os.path.dirname(current)
         return {"success": success}
 
     try:
@@ -1227,7 +1454,7 @@ def monitor_files():
 
             if recursive_file_sync:
                 try:
-                    for filepath, filename in _iter_recursive_sync_files(source_dir, extension_whitelist):
+                    for filepath, filename in _iter_recursive_sync_files(source_dir, extension_whitelist, task.get("extension_filter_mode", "whitelist")):
                         now_mono = time.monotonic()
                         prev = monitored_file_states.get(filepath)
                         try:

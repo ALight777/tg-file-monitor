@@ -342,21 +342,48 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
                 )
 
             self.assertTrue(result.get("success"))
-            self.assertEqual(result.get("second_transferred"), 1)
-            self.assertEqual(result.get("local_synced"), 1)
-            self.assertEqual(client.ensure_calls, [
-                ("123", ("Series",)),
-                ("root-cid", ("Season 01",)),
-            ])
-            self.assertEqual(client.copy_calls[0]["target_cid"], "season-cid")
-            self.assertEqual(client.check_calls, [
-                ("hit.mkv", "U_1_season-cid"),
-                ("miss.srt", "U_1_season-cid"),
-            ])
+            self.assertTrue(result.get("filesystem_move"))
+            self.assertEqual(client.ensure_calls, [])
+            self.assertEqual(client.copy_calls, [])
+            self.assertEqual(client.check_calls, [])
             self.assertFalse(os.path.exists(source))
             copied_subtitle = os.path.join(dst_dir, "Series", "Season 01", "miss.srt")
             self.assertTrue(os.path.isfile(copied_subtitle))
-            self.assertFalse(os.path.exists(os.path.join(dst_dir, "Series", "Season 01", "hit.mkv")))
+            self.assertTrue(os.path.isfile(os.path.join(dst_dir, "Series", "Season 01", "hit.mkv")))
+
+    def test_single_file_directory_uses_filesystem_move_for_cd2_flatten(self):
+        with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
+            source = os.path.join(src_parent, "Single")
+            os.makedirs(source)
+            self._make_file(source, "489155.com@episode.mkv", b"already in 115")
+            client = _HitClient(check_result={})
+            task = {
+                "enable_second_transfer": True,
+                "target_cid": "123",
+                "delete_source_after_transfer": True,
+                "sync_rename_rules": ["489155\\.com@=>"],
+            }
+
+            with patch.object(file_monitor, "log_message"):
+                result = file_monitor.process_stable_item(
+                    source,
+                    "Single",
+                    dst_dir,
+                    "move",
+                    "overwrite",
+                    task,
+                    False,
+                    True,
+                    file_monitor.get_directory_state(source),
+                    client,
+                    0.0,
+                )
+
+            self.assertTrue(result.get("success"))
+            self.assertTrue(result.get("filesystem_move"))
+            self.assertEqual(client.copy_calls, [])
+            self.assertFalse(os.path.exists(source))
+            self.assertTrue(os.path.exists(os.path.join(dst_dir, "episode.mkv")))
 
 
 if __name__ == "__main__":

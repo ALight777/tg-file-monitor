@@ -99,7 +99,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.8.24"
+VERSION = "0.8.36"
 
 
 def _load_release_history() -> tuple:
@@ -603,6 +603,16 @@ def _default_emby_gap_fill_config() -> dict:
         "duplicate_scan_enrich_timeout_seconds": 0,
         # Emby media path -> this process' writable mount, used for poster.jpg sidecars.
         "poster_path_mappings": [],
+        "poster_scheduler_enabled": False,
+        "poster_scheduler_interval_minutes": 360,
+        "poster_scheduler_cron_expr": "",
+        "poster_scheduler_library_ids": "",
+        "poster_scheduler_item_types": "Movie,Series,Folder",
+        "poster_scheduler_image_mode": "portrait",
+        "poster_scheduler_replace_existing": False,
+        "poster_scheduler_max_items": 20,
+        "poster_scheduler_fast_mode": True,
+        "poster_scheduler_retry_count": 2,
         "duplicate_source_rules": [
             {"label": "115", "path": "/CloudNAS/115open/"},
             {"label": "123", "path": "/CloudNAS/123云盘/"},
@@ -7531,6 +7541,10 @@ _AVDB_SCHEDULER_STOP_EVENT = threading.Event()
 _AVDB_SCHEDULER_THREAD = None
 _AVDB_SCHEDULER_LOCK = threading.Lock()
 _AVDB_RUN_LOCK = threading.Lock()
+_EMBY_POSTER_SCHEDULER_STOP_EVENT = threading.Event()
+_EMBY_POSTER_SCHEDULER_THREAD = None
+_EMBY_POSTER_SCHEDULER_LOCK = threading.Lock()
+_EMBY_POSTER_RUN_LOCK = threading.Lock()
 _DRAMA_SCHEDULER_STATE = {
     'enabled': False,
     'running': False,
@@ -7608,6 +7622,12 @@ _AVDB_SCHEDULER_STATE = {
         'skipped': 0,
         'failed': 0,
     },
+}
+_EMBY_POSTER_SCHEDULER_STATE = {
+    'enabled': False, 'running': False, 'next_run_at': '未启用',
+    'last_run_at': '', 'last_status': '', 'last_message': '',
+    'last_summary': {'scanned': 0, 'succeeded': 0, 'failed': 0},
+    'schedule_mode': 'interval',
 }
 
 
@@ -7702,6 +7722,15 @@ def get_avdb_scheduler_state() -> dict:
     _ensure_avdb_scheduler_started()
     with _AVDB_SCHEDULER_LOCK:
         return copy.deepcopy(_AVDB_SCHEDULER_STATE)
+
+def _set_emby_poster_scheduler_state(**kwargs):
+    with _EMBY_POSTER_SCHEDULER_LOCK:
+        _EMBY_POSTER_SCHEDULER_STATE.update(kwargs)
+
+def get_emby_poster_scheduler_state() -> dict:
+    _ensure_emby_poster_scheduler_started()
+    with _EMBY_POSTER_SCHEDULER_LOCK:
+        return copy.deepcopy(_EMBY_POSTER_SCHEDULER_STATE)
 
 
 def _normalize_cron_expr(expr: str) -> str:
@@ -7827,6 +7856,18 @@ def _ensure_avdb_scheduler_started():
             _set_avdb_scheduler_state(enabled=True, running=False, next_run_at='即将启动')
         else:
             _set_avdb_scheduler_state(enabled=False, running=False, next_run_at='未启用')
+    except Exception:
+        pass
+
+def _ensure_emby_poster_scheduler_started():
+    if _EMBY_POSTER_SCHEDULER_THREAD and _EMBY_POSTER_SCHEDULER_THREAD.is_alive():
+        return
+    try:
+        cfg = _normalize_emby_gap_fill_config((load_config().get('drama_calendar') or {}).get('emby_gap_fill'))
+        if cfg.get('poster_scheduler_enabled'):
+            start_emby_poster_scheduler()
+        else:
+            _set_emby_poster_scheduler_state(enabled=False, running=False, next_run_at='未启用')
     except Exception:
         pass
 
@@ -17591,6 +17632,25 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     cfg["poster_path_mappings"] = _normalize_emby_poster_path_mappings(
         cfg.get("poster_path_mappings")
     )
+    cfg["poster_scheduler_enabled"] = bool(cfg.get("poster_scheduler_enabled", False))
+    try:
+        cfg["poster_scheduler_interval_minutes"] = max(1, int(cfg.get("poster_scheduler_interval_minutes") or 360))
+    except (TypeError, ValueError):
+        cfg["poster_scheduler_interval_minutes"] = 360
+    cfg["poster_scheduler_cron_expr"] = _normalize_cron_expr(str(cfg.get("poster_scheduler_cron_expr") or ""))
+    cfg["poster_scheduler_library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("poster_scheduler_library_ids")))
+    cfg["poster_scheduler_item_types"] = str(cfg.get("poster_scheduler_item_types") or "Movie,Series,Folder").strip()
+    cfg["poster_scheduler_image_mode"] = _normalize_emby_poster_image_mode(cfg.get("poster_scheduler_image_mode"))
+    cfg["poster_scheduler_replace_existing"] = bool(cfg.get("poster_scheduler_replace_existing", False))
+    try:
+        cfg["poster_scheduler_max_items"] = max(1, int(cfg.get("poster_scheduler_max_items") or 20))
+    except (TypeError, ValueError):
+        cfg["poster_scheduler_max_items"] = 20
+    cfg["poster_scheduler_fast_mode"] = bool(cfg.get("poster_scheduler_fast_mode", True))
+    try:
+        cfg["poster_scheduler_retry_count"] = max(0, min(5, int(cfg.get("poster_scheduler_retry_count") or 2)))
+    except (TypeError, ValueError):
+        cfg["poster_scheduler_retry_count"] = 2
 
     only_aired_raw = cfg.get("only_aired", True)
     if isinstance(only_aired_raw, str):
@@ -25383,11 +25443,12 @@ def _emby_fetch_poster_candidates(
     normalized_filter = str(poster_filter or "missing").strip().lower()
     if normalized_filter not in ("any", "all", "portrait", "landscape", "missing"):
         normalized_filter = "missing"
+    type_tokens = [token.strip().capitalize() for token in type_value.split(',') if token.strip()]
     include_types = {
         "movie": "Movie",
         "series": "Series",
         "folder": "Folder",
-    }.get(type_value, "Movie,Series,Folder")
+    }.get(type_value, ','.join(token for token in type_tokens if token in ("Movie", "Series", "Folder")) or "Movie,Series,Folder")
     try:
         cursor = max(0, int(start_index or 0))
     except Exception:
@@ -28815,6 +28876,24 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
     emby_gap_fill["poster_path_mappings"] = _normalize_emby_poster_path_mappings(
         request.form.get("drama_emby_poster_path_mappings") or ""
     )
+    emby_gap_fill["poster_scheduler_enabled"] = request.form.get("drama_emby_poster_scheduler_enabled") == "on"
+    try:
+        emby_gap_fill["poster_scheduler_interval_minutes"] = max(1, int(request.form.get("drama_emby_poster_scheduler_interval_minutes") or 360))
+    except (TypeError, ValueError):
+        emby_gap_fill["poster_scheduler_interval_minutes"] = 360
+    emby_gap_fill["poster_scheduler_cron_expr"] = _normalize_cron_expr(request.form.get("drama_emby_poster_scheduler_cron_expr") or "")
+    emby_gap_fill["poster_scheduler_library_ids"] = ",".join(_parse_emby_library_ids(request.form.get("drama_emby_poster_scheduler_library_ids") or ""))
+    scheduler_types = request.form.getlist("drama_emby_poster_scheduler_item_type")
+    allowed_scheduler_types = [value for value in scheduler_types if value in ("Movie", "Series", "Folder")]
+    emby_gap_fill["poster_scheduler_item_types"] = ",".join(allowed_scheduler_types or ["Movie", "Series", "Folder"])
+    try:
+        emby_gap_fill["poster_scheduler_max_items"] = max(1, min(200, int(request.form.get("drama_emby_poster_scheduler_max_items") or 20)))
+    except (TypeError, ValueError):
+        emby_gap_fill["poster_scheduler_max_items"] = 20
+    emby_gap_fill["poster_scheduler_image_mode"] = _normalize_emby_poster_image_mode(
+        request.form.get("drama_emby_poster_scheduler_image_mode") or emby_gap_fill.get("poster_scheduler_image_mode") or "portrait"
+    )
+    emby_gap_fill["poster_scheduler_replace_existing"] = request.form.get("drama_emby_poster_scheduler_replace_existing") == "on"
     for form_key, cfg_key, max_value in (
         ("drama_emby_duplicate_scan_max_items", "duplicate_scan_max_items", 300000),
         ("drama_emby_duplicate_scan_max_scan_seconds", "duplicate_scan_max_scan_seconds", 3600),
@@ -32711,6 +32790,162 @@ def start_avdb_scheduler():
     )
     _AVDB_SCHEDULER_THREAD.start()
 
+def _run_emby_poster_scheduler_once(config: dict) -> dict:
+    drama_cfg = config.get('drama_calendar') if isinstance(config, dict) else {}
+    cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get('emby_gap_fill'))
+    runtime = _resolve_emby_poster_api_runtime(config)[0]
+    if not runtime:
+        return {'scanned': 0, 'succeeded': 0, 'failed': 1, 'message': 'Emby 配置不完整'}
+    ids = _parse_emby_library_ids(cfg.get('poster_scheduler_library_ids'))
+    types = str(cfg.get('poster_scheduler_item_types') or 'Movie,Series,Folder').split(',')
+    scanned = succeeded = failed = 0
+    for library_id in ids or ['']:
+        remaining = int(cfg.get('poster_scheduler_max_items') or 20) - scanned
+        if remaining <= 0:
+            break
+        result, err = _emby_fetch_poster_candidates(
+            runtime['base_url'], runtime['api_key'], runtime['user_id'],
+            library_id=library_id, item_type=','.join(types), start_index=0,
+            result_limit=remaining, scan_limit=5000,
+            emby_cfg=runtime.get('emby_cfg') or {}, image_mode=cfg.get('poster_scheduler_image_mode'),
+            # Scheduling is for gap filling; replacement only affects the write
+            # conflict policy and must not consume the batch with existing covers.
+            poster_filter='missing')
+        if err:
+            return {'scanned': scanned, 'succeeded': succeeded, 'failed': failed, 'message': err}
+        for candidate in result.get('items', []):
+            scanned += 1
+            item, detail_err = _emby_fetch_poster_item_detail(runtime['base_url'], runtime['api_key'], runtime['user_id'], candidate.get('id'))
+            if not item:
+                failed += 1
+                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
+                continue
+            preview = {}; preview_err = ''
+            for attempt in range(int(cfg.get('poster_scheduler_retry_count') or 0) + 1):
+                preview, preview_err = _create_emby_poster_preview(runtime['base_url'], runtime['api_key'], runtime['user_id'], item,
+                    image_mode=cfg.get('poster_scheduler_image_mode'), fast_mode=cfg.get('poster_scheduler_fast_mode'),
+                    allow_existing=cfg.get('poster_scheduler_replace_existing'))
+                if preview:
+                    break
+            if not preview:
+                failed += 1
+                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报截帧失败', item_id=item.get('Id'), title=item.get('Name'), err=preview_err or '未知错误', attempts=attempt + 1)])
+                continue
+            try:
+                with open(_emby_poster_preview_paths(preview['token'])[0], 'rb') as handle:
+                    image_bytes = handle.read(12 * 1024 * 1024 + 1)
+                spec = _emby_poster_image_spec(cfg.get('poster_scheduler_image_mode'))
+                item = _emby_enrich_poster_storage_detail(
+                    runtime['base_url'], runtime['api_key'], item
+                )
+                # Emby folders do not accept a Primary upload like movies/series;
+                # their cover is the poster.jpg sidecar in the folder directory.
+                target_type = str(item.get('Type') or '').strip()
+                emby_saved_sidecar = False
+                if target_type != 'Folder':
+                    uploaded, upload_err = _emby_upload_primary_image(runtime['base_url'], runtime['api_key'], item['Id'], image_bytes, image_type=spec['image_type'])
+                    if not uploaded:
+                        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体封面写回失败', item_id=item.get('Id'), title=item.get('Name'), err=upload_err or '未知错误')])
+                        failed += 1; continue
+                    primary_image_info, _ = _emby_fetch_primary_image_info(
+                        runtime['base_url'], runtime['api_key'], item['Id'],
+                        image_type=spec['image_type'],
+                    )
+                    emby_saved_sidecar = _emby_primary_image_is_media_sidecar(
+                        item, primary_image_info, image_mode=spec['mode']
+                    )
+                sidecar_err = ''
+                if not emby_saved_sidecar:
+                    _, sidecar_err = _save_emby_poster_sidecar(
+                        item, runtime.get('emby_cfg') or {}, image_bytes,
+                        image_mode=spec['mode'],
+                        replace_existing=cfg.get('poster_scheduler_replace_existing'),
+                    )
+                if sidecar_err and '已经存在' not in sidecar_err:
+                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体目录海报保存失败', item_id=item.get('Id'), title=item.get('Name'), err=sidecar_err)])
+                    failed += 1; continue
+                succeeded += 1
+            except Exception as exc:
+                failed += 1
+                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报处理异常', item_id=item.get('Id'), title=item.get('Name'), err=f'{type(exc).__name__}: {exc}')])
+            finally:
+                _delete_emby_poster_preview(preview.get('token'))
+    return {'scanned': scanned, 'succeeded': succeeded, 'failed': failed, 'message': f'扫描 {scanned}，成功 {succeeded}，失败 {failed}'}
+
+def _run_emby_poster_scheduler_now(config: dict) -> None:
+    if not _EMBY_POSTER_RUN_LOCK.acquire(False):
+        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '已有海报任务运行，本次立即执行已跳过')])
+        return
+    _set_emby_poster_scheduler_state(running=True, last_status='running', last_message='立即执行中')
+    try:
+        result = _run_emby_poster_scheduler_once(config)
+        _set_emby_poster_scheduler_state(
+            last_run_at=_format_scheduler_ts(time.time()),
+            last_status='success' if not result.get('failed') else 'warning',
+            last_message=result.get('message', ''),
+            last_summary=result,
+        )
+        _append_emby_manage_log([_emby_manage_log_line(
+            'INFO' if not result.get('failed') else 'WARN', 'poster_scheduler',
+            '海报补全立即执行完成', scanned=result.get('scanned', 0),
+            succeeded=result.get('succeeded', 0), failed=result.get('failed', 0),
+            detail=result.get('message', ''),
+        )])
+    except Exception as exc:
+        _set_emby_poster_scheduler_state(running=False, last_status='error', last_message=str(exc), last_run_at=_format_scheduler_ts(time.time()))
+        _append_emby_manage_log([_emby_manage_log_line('ERROR', 'poster_scheduler', '海报补全立即执行异常', err=str(exc))])
+    finally:
+        _set_emby_poster_scheduler_state(running=False)
+        _EMBY_POSTER_RUN_LOCK.release()
+
+def _emby_poster_scheduler_loop():
+    next_run_ts = 0.0; signature = None
+    while not _EMBY_POSTER_SCHEDULER_STOP_EVENT.is_set():
+        config = load_config(); cfg = _normalize_emby_gap_fill_config((config.get('drama_calendar') or {}).get('emby_gap_fill'))
+        enabled = bool(cfg.get('poster_scheduler_enabled')); cron_expr = _normalize_cron_expr(cfg.get('poster_scheduler_cron_expr'))
+        sig = (enabled, cfg.get('poster_scheduler_interval_minutes'), cron_expr,
+               cfg.get('poster_scheduler_library_ids'), cfg.get('poster_scheduler_item_types'),
+               cfg.get('poster_scheduler_image_mode'), cfg.get('poster_scheduler_replace_existing'),
+               cfg.get('poster_scheduler_max_items'), cfg.get('poster_scheduler_fast_mode'),
+               cfg.get('poster_scheduler_retry_count'))
+        if sig != signature:
+            signature = sig; next_run_ts = time.time() + 5 if enabled else 0
+        if not enabled:
+            _set_emby_poster_scheduler_state(enabled=False, running=False, next_run_at='未启用'); _EMBY_POSTER_SCHEDULER_STOP_EVENT.wait(2); continue
+        use_cron = bool(cron_expr)
+        if use_cron and not _cron_expr_valid(cron_expr):
+            _set_emby_poster_scheduler_state(enabled=True, last_status='error', last_message=f'Cron 表达式无效: {cron_expr}', next_run_at='Cron 表达式无效'); _EMBY_POSTER_SCHEDULER_STOP_EVENT.wait(5); continue
+        now = time.time()
+        if now < next_run_ts:
+            _set_emby_poster_scheduler_state(enabled=True, schedule_mode='cron' if use_cron else 'interval', next_run_at=_format_scheduler_ts(next_run_ts)); _EMBY_POSTER_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts-now)))); continue
+        if not _EMBY_POSTER_RUN_LOCK.acquire(False):
+            next_run_ts = now + 30; continue
+        _set_emby_poster_scheduler_state(enabled=True, running=True)
+        try: result = _run_emby_poster_scheduler_once(config)
+        except Exception as exc: result = {'scanned': 0, 'succeeded': 0, 'failed': 1, 'message': str(exc)}
+        finally: _EMBY_POSTER_RUN_LOCK.release()
+        _append_emby_manage_log([
+            _emby_manage_log_line(
+                'INFO' if not result.get('failed') else 'WARN',
+                'poster_scheduler',
+                '海报补全定时任务执行完成',
+                scanned=result.get('scanned', 0),
+                succeeded=result.get('succeeded', 0),
+                failed=result.get('failed', 0),
+                detail=result.get('message', ''),
+            )
+        ])
+        next_run_ts = _next_run_by_cron(cron_expr, time.time()) if use_cron else time.time() + int(cfg.get('poster_scheduler_interval_minutes') or 360) * 60
+        _set_emby_poster_scheduler_state(enabled=True, running=False, last_run_at=_format_scheduler_ts(time.time()), last_status='success' if not result.get('failed') else 'warning', last_message=result.get('message'), last_summary=result, schedule_mode='cron' if use_cron else 'interval', next_run_at=_format_scheduler_ts(next_run_ts))
+    _set_emby_poster_scheduler_state(running=False, next_run_at='已停止')
+
+def start_emby_poster_scheduler():
+    global _EMBY_POSTER_SCHEDULER_THREAD
+    if _EMBY_POSTER_SCHEDULER_THREAD and _EMBY_POSTER_SCHEDULER_THREAD.is_alive(): return
+    _EMBY_POSTER_SCHEDULER_STOP_EVENT.clear()
+    _EMBY_POSTER_SCHEDULER_THREAD = threading.Thread(target=_emby_poster_scheduler_loop, name='emby-poster-scheduler', daemon=True)
+    _EMBY_POSTER_SCHEDULER_THREAD.start()
+
 
 def load_download_risk_stats():
     default_stats = {
@@ -36444,8 +36679,30 @@ def manage_file_config():
             mid_copy_chunk_size_mb = request.form.get('mid_copy_chunk_size_mb', 8)
             target_cid = (request.form.get('target_cid') or '').strip()
             extension_whitelist = _normalize_extension_whitelist(request.form.get('extension_whitelist'))
+            extension_filter_mode = request.form.get('extension_filter_mode', 'whitelist')
+            if extension_filter_mode not in ('whitelist', 'blacklist'):
+                extension_filter_mode = 'whitelist'
             group_recordings_by_prefix = request.form.get('group_recordings_by_prefix') == 'on'
             recursive_file_sync = request.form.get('recursive_file_sync') == 'on'
+            sync_name_prefix = (request.form.get('sync_name_prefix') or '').strip()
+            sync_name_suffix = (request.form.get('sync_name_suffix') or '').strip()
+            sync_rename_rules = []
+            for line in (request.form.get('sync_rename_rules') or '').splitlines():
+                if '=>' in line:
+                    pattern, replacement = line.split('=>', 1)
+                    pattern, replacement = pattern.strip(), replacement.strip()
+                    if pattern:
+                        try:
+                            re.compile(pattern)
+                            sync_rename_rules.append({'pattern': pattern, 'replacement': replacement})
+                        except re.error:
+                            flash(f"重命名规则正则无效，已忽略: {pattern}", "warning")
+            sync_delete_small_files = request.form.get('sync_delete_small_files') == 'on'
+            sync_remove_empty_subdirs = request.form.get('sync_remove_empty_subdirs') == 'on'
+            try:
+                sync_min_file_size_mb = max(0, int(request.form.get('sync_min_file_size_mb', 0) or 0))
+            except (TypeError, ValueError):
+                sync_min_file_size_mb = 0
 
             if source_dir == destination_dir:
                 flash("源目录和目标目录不能相同。", "error")
@@ -36488,9 +36745,15 @@ def manage_file_config():
                                     "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
                                     "target_cid": target_cid,
                                     "extension_whitelist": extension_whitelist,
+                                    "extension_filter_mode": extension_filter_mode,
                                     "group_recordings_by_prefix": group_recordings_by_prefix,
                                     "recursive_file_sync": recursive_file_sync,
                                     "delete_source_after_transfer": delete_source_after_transfer
+                                    ,"sync_name_prefix": sync_name_prefix, "sync_name_suffix": sync_name_suffix
+                                    ,"sync_rename_rules": sync_rename_rules
+                                    ,"sync_min_file_size_bytes": sync_min_file_size_mb * 1024 * 1024
+                                    ,"sync_delete_small_files": sync_delete_small_files
+                                    ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
                                 })
                                 updated = True
                                 break
@@ -36512,9 +36775,15 @@ def manage_file_config():
                                 "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
                                 "target_cid": target_cid,
                                 "extension_whitelist": extension_whitelist,
+                                "extension_filter_mode": extension_filter_mode,
                                 "group_recordings_by_prefix": group_recordings_by_prefix,
                                 "recursive_file_sync": recursive_file_sync,
                                 "delete_source_after_transfer": delete_source_after_transfer
+                                ,"sync_name_prefix": sync_name_prefix, "sync_name_suffix": sync_name_suffix
+                                ,"sync_rename_rules": sync_rename_rules
+                                ,"sync_min_file_size_bytes": sync_min_file_size_mb * 1024 * 1024
+                                ,"sync_delete_small_files": sync_delete_small_files
+                                ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
                             })
                             save_config(config)
                             flash("文件监控任务添加成功！", "success")
@@ -36536,9 +36805,15 @@ def manage_file_config():
                             "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
                             "target_cid": target_cid,
                             "extension_whitelist": extension_whitelist,
+                            "extension_filter_mode": extension_filter_mode,
                             "group_recordings_by_prefix": group_recordings_by_prefix,
                             "recursive_file_sync": recursive_file_sync,
                             "delete_source_after_transfer": delete_source_after_transfer
+                            ,"sync_name_prefix": sync_name_prefix, "sync_name_suffix": sync_name_suffix
+                            ,"sync_rename_rules": sync_rename_rules
+                            ,"sync_min_file_size_bytes": sync_min_file_size_mb * 1024 * 1024
+                            ,"sync_delete_small_files": sync_delete_small_files
+                            ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
                         })
                         save_config(config)
                         flash("文件监控任务添加成功！", "success")
@@ -37028,6 +37303,17 @@ def emby_manage():
             save_config(config)
             _ensure_emby_gap_fill_scheduler_started()
             _ensure_emby_library_notify_scheduler_started()
+            if request.form.get('drama_emby_poster_scheduler_run_now') == 'on':
+                _append_emby_manage_log([_emby_manage_log_line(
+                    'INFO', 'poster_scheduler', '已提交海报补全立即执行任务'
+                )])
+                threading.Thread(
+                    target=_run_emby_poster_scheduler_now,
+                    args=(config,),
+                    name='emby-poster-run-now',
+                    daemon=True,
+                ).start()
+                flash("Emby 配置已保存，海报补全已开始后台执行。", "info")
             _append_emby_manage_log([
                 _emby_manage_log_line("INFO", "settings", "Emby 配置已保存")
             ])
