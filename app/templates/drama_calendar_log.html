@@ -10,6 +10,7 @@
 {% set service_download_endpoint = service_download_endpoint|default('download_drama_calendar_log') %}
 {% set service_clear_endpoint = service_clear_endpoint|default('clear_drama_calendar_log') %}
 {% set service_clear_confirm = service_clear_confirm|default('确认清除追剧日志吗？') %}
+{% set service_status_endpoint = service_status_endpoint|default('') %}
 
 {% block title %}{{ service_title }}{% endblock %}
 
@@ -96,6 +97,27 @@
         overflow: hidden;
     }
 
+    .log-progress-card {
+        border: 1px solid rgba(14, 165, 233, 0.2);
+        background: linear-gradient(135deg, rgba(240, 249, 255, 0.92), rgba(248, 250, 252, 0.88));
+    }
+
+    .log-progress-bar {
+        height: 0.65rem;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.24);
+        overflow: hidden;
+    }
+
+    .log-progress-bar > span {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #0ea5e9, #14b8a6);
+        transition: width 0.35s ease;
+    }
+
     .log-viewer-title {
         font-size: 0.92rem;
         font-weight: 800;
@@ -155,6 +177,20 @@
         </div>
     </div>
 
+    {% if service_status_endpoint %}
+    <div class="card shadow-sm log-progress-card" id="serviceProgressCard">
+        <div class="card-body p-3">
+            <div class="d-flex justify-content-between align-items-center gap-2">
+                <div class="log-viewer-title"><i class="bi bi-speedometer2 me-2"></i>下载实时进度</div>
+                <span class="badge text-bg-secondary" id="serviceProgressStatus">读取中</span>
+            </div>
+            <div class="small text-muted mt-2" id="serviceProgressSummary">正在读取任务状态…</div>
+            <div class="log-progress-bar mt-2"><span id="serviceProgressBar"></span></div>
+            <div class="small mt-2" id="serviceProgressCurrent"></div>
+        </div>
+    </div>
+    {% endif %}
+
     <div class="card shadow-sm log-viewer-card">
         <div class="card-header">
             <div class="log-viewer-title"><i class="bi bi-terminal me-2"></i>实时日志输出</div>
@@ -207,6 +243,11 @@ const logContent = document.getElementById('logContent');
 const autoRefreshToggle = document.getElementById('autoRefreshToggle');
 const refreshCountdown = document.getElementById('refreshCountdown');
 const manualRefreshBtn = document.getElementById('manualRefreshBtn');
+const serviceStatusUrl = {% if service_status_endpoint %}"{{ url_for(service_status_endpoint) }}"{% else %}null{% endif %};
+const serviceProgressStatus = document.getElementById('serviceProgressStatus');
+const serviceProgressSummary = document.getElementById('serviceProgressSummary');
+const serviceProgressCurrent = document.getElementById('serviceProgressCurrent');
+const serviceProgressBar = document.getElementById('serviceProgressBar');
 
 function scrollToTop() {
     if (!logContainer) return;
@@ -230,6 +271,39 @@ function refreshLog() {
             }
         })
         .catch(error => console.error('日志刷新失败:', error));
+}
+
+function refreshServiceProgress() {
+    if (!serviceStatusUrl) return;
+    fetch(serviceStatusUrl, { cache: 'no-store' })
+        .then(response => response.json())
+        .then(state => {
+            const progress = state.progress || {};
+            const total = Number(progress.total || 0);
+            const processed = Number(progress.processed || 0);
+            const completed = Number(progress.completed || 0);
+            const failed = Number(progress.failed || 0);
+            const currentIndex = Number(progress.current_index || 0);
+            const currentPercent = Number(progress.current_percent || 0);
+            const batchPercent = total ? Math.min(100, ((processed + (state.running ? currentPercent / 100 : 0)) / total) * 100) : 0;
+            const phase = { checking_emby: '读取 Emby 独立库', fetching: '读取黄果目录', comparing: '差异比对', preparing: '整理候选', downloading: '下载缺失项', completed: '已完成', error: '出错', idle: '空闲' }[progress.phase] || progress.phase || '空闲';
+            if (serviceProgressStatus) {
+                serviceProgressStatus.textContent = state.running ? phase : (state.enabled ? '已启用' : '未启用');
+                serviceProgressStatus.className = `badge ${state.running ? 'text-bg-primary' : (progress.phase === 'error' ? 'text-bg-danger' : 'text-bg-secondary')}`;
+            }
+            if (serviceProgressSummary) {
+                serviceProgressSummary.textContent = total
+                    ? `${phase} · 批次 ${processed}/${total}（${batchPercent.toFixed(1)}%） · 成功 ${completed} · 失败 ${failed}`
+                    : `${phase} · ${state.last_message || '暂无正在处理的下载批次'}`;
+            }
+            if (serviceProgressBar) serviceProgressBar.style.width = `${batchPercent.toFixed(2)}%`;
+            if (serviceProgressCurrent) {
+                serviceProgressCurrent.textContent = state.running && total
+                    ? `当前文件 ${currentIndex}/${total} · ${currentPercent.toFixed(1)}%${progress.speed ? ` · 速度 ${progress.speed}` : ''}${progress.eta ? ` · 剩余 ${progress.eta}` : ''}${progress.current_title ? ` · ${progress.current_title}` : ''}`
+                    : `上次执行：${state.last_run_at || '暂无'}${state.next_run_at ? ` · 下次：${state.next_run_at}` : ''}`;
+            }
+        })
+        .catch(() => {});
 }
 
 function updateCountdown() {
@@ -273,6 +347,11 @@ if (manualRefreshBtn) {
             if (refreshCountdown) refreshCountdown.textContent = countdown;
         }
     });
+}
+
+if (serviceStatusUrl) {
+    refreshServiceProgress();
+    window.setInterval(refreshServiceProgress, 2000);
 }
 
 scrollToTop();

@@ -7,6 +7,7 @@ import hashlib
 import secrets
 import asyncio
 import subprocess
+import multiprocessing
 import threading
 import html # Import for escaping HTML
 import inspect # Import for iscoroutinefunction
@@ -62,6 +63,34 @@ except ImportError:
 
 from downloader_module import downloader
 try:
+    from .huangguo_module import (
+        HUANGGUO_DEFAULT_CATEGORY_URL,
+        HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
+        HUANGGUO_AI_MOGAI_CATEGORY_URL,
+        HuangguoEpisode,
+        HuangguoSeries,
+        iter_page_urls,
+        normalize_category_url,
+        parse_category_page,
+        parse_detail_cover_url,
+        parse_detail_episodes,
+        decrypt_cover_bytes,
+    )
+except ImportError:
+    from huangguo_module import (
+        HUANGGUO_DEFAULT_CATEGORY_URL,
+        HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
+        HUANGGUO_AI_MOGAI_CATEGORY_URL,
+        HuangguoEpisode,
+        HuangguoSeries,
+        iter_page_urls,
+        normalize_category_url,
+        parse_category_page,
+        parse_detail_cover_url,
+        parse_detail_episodes,
+        decrypt_cover_bytes,
+    )
+try:
     from api_115 import Client115
 except Exception:
     Client115 = None
@@ -82,6 +111,7 @@ try:
         normalize_avdb_config,
         parse_section_whitelist,
         parse_whitelist_keywords,
+        extract_rar_archives_in_directory,
         reset_avdb_state,
         run_avdb_automation,
     )
@@ -95,11 +125,12 @@ except ImportError:
         normalize_avdb_config,
         parse_section_whitelist,
         parse_whitelist_keywords,
+        extract_rar_archives_in_directory,
         reset_avdb_state,
         run_avdb_automation,
     )
 
-VERSION = "0.8.37"
+VERSION = "0.10.01"
 
 
 def _load_release_history() -> tuple:
@@ -209,6 +240,12 @@ EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE = os.path.join(CONFIG_DIR, 'emby_role_loc
 EMBY_ROLE_LOCALIZATION_FAILURES_FILE = os.path.join(CONFIG_DIR, 'emby_role_localization_failures.json')
 AVDB_STATE_FILE = os.path.join(CONFIG_DIR, 'avdb_state.json')
 AVDB_LOG_FILE = os.path.join(LOG_DIR, 'avdb.log')
+HUANGGUO_SHORT_DRAMA_STATE_FILE = os.path.join(CONFIG_DIR, 'huangguo_short_drama_state.json')
+HUANGGUO_SHORT_DRAMA_LOG_FILE = os.path.join(LOG_DIR, 'huangguo_short_drama.log')
+HUANGGUO_AI_HUANLIAN_STATE_FILE = os.path.join(CONFIG_DIR, 'huangguo_ai_huanlian_state.json')
+HUANGGUO_AI_HUANLIAN_LOG_FILE = os.path.join(LOG_DIR, 'huangguo_ai_huanlian.log')
+HUANGGUO_AI_MOGAI_STATE_FILE = os.path.join(CONFIG_DIR, 'huangguo_ai_mogai_state.json')
+HUANGGUO_AI_MOGAI_LOG_FILE = os.path.join(LOG_DIR, 'huangguo_ai_mogai.log')
 EMBY_POSTER_PREVIEW_DIR = os.path.abspath(os.path.join(CONFIG_DIR, 'emby_poster_previews'))
 EMBY_POSTER_PREVIEW_TTL_SECONDS = 2 * 60 * 60
 EMBY_POSTER_WIDTH = 1000
@@ -707,6 +744,273 @@ def _default_moviepilot_sync_config() -> dict:
     }
 
 
+def _default_huangguo_short_drama_config() -> dict:
+    return {
+        "enabled": False,
+        "category_url": HUANGGUO_DEFAULT_CATEGORY_URL,
+        "category_urls": [
+            HUANGGUO_DEFAULT_CATEGORY_URL,
+            HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
+            HUANGGUO_AI_MOGAI_CATEGORY_URL,
+        ],
+        "interval_minutes": 360,
+        "cron_expr": "",
+        "max_pages": 1,
+        "max_series": 20,
+        "max_episodes": 20,
+        "save_path": os.path.join("downloads", "黄果短剧"),
+        "category_save_paths": {
+            "duanju": os.path.join("downloads", "黄果短剧"),
+            "huanlian": os.path.join("downloads", "黄果AI换脸"),
+            "mogai": os.path.join("downloads", "黄果AI魔改"),
+        },
+        "quality_mode": "balanced_hd",
+        "request_timeout_seconds": 25,
+        "retry_count": 2,
+        "incremental_only": False,
+        # When Emby credentials are configured under drama_calendar.emby_gap_fill,
+        # use the library as the source of truth for Huangguo deduplication.
+        "emby_compare_enabled": True,
+        "emby_library_ids": "",
+        "run_now": False,
+    }
+
+
+def _default_huangguo_ai_huanlian_config() -> dict:
+    cfg = _default_huangguo_short_drama_config()
+    cfg.update({
+        "category_url": HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
+        "category_urls": [HUANGGUO_AI_HUANLIAN_CATEGORY_URL],
+        "save_path": os.path.join("downloads", "黄果AI换脸"),
+    })
+    return cfg
+
+
+def _default_huangguo_ai_mogai_config() -> dict:
+    cfg = _default_huangguo_short_drama_config()
+    cfg.update({
+        "category_url": HUANGGUO_AI_MOGAI_CATEGORY_URL,
+        "category_urls": [HUANGGUO_AI_MOGAI_CATEGORY_URL],
+        "save_path": os.path.join("downloads", "黄果AI魔改"),
+    })
+    return cfg
+
+
+def _normalize_huangguo_category_urls(raw, defaults=None) -> list:
+    default_urls = list(defaults or _default_huangguo_short_drama_config().get("category_urls") or [])
+    if isinstance(raw, str):
+        values = re.split(r"[\r\n,，;；、]+", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        values = list(raw)
+    else:
+        values = []
+    normalized = []
+    for value in values:
+        try:
+            url = normalize_category_url(str(value or "").strip())
+        except ValueError:
+            continue
+        if url not in normalized:
+            normalized.append(url)
+    if not normalized:
+        for value in default_urls:
+            try:
+                url = normalize_category_url(str(value or "").strip())
+            except ValueError:
+                continue
+            if url not in normalized:
+                normalized.append(url)
+    return normalized
+
+
+def _normalize_huangguo_short_drama_config(raw) -> dict:
+    cfg = _default_huangguo_short_drama_config()
+    raw_dict = raw if isinstance(raw, dict) else {}
+    cfg.update(raw_dict)
+    if "category_urls" in raw_dict:
+        category_urls = _normalize_huangguo_category_urls(
+            raw_dict.get("category_urls"), cfg.get("category_urls")
+        )
+    else:
+        legacy_url = str(raw_dict.get("category_url") or "").strip()
+        category_urls = _normalize_huangguo_category_urls(
+            [legacy_url] if legacy_url else cfg.get("category_urls"),
+            cfg.get("category_urls"),
+        )
+        # Configurations created before multi-source support should retain a
+        # custom category while also receiving the two built-in categories.
+        if legacy_url:
+            for built_in in (
+                HUANGGUO_DEFAULT_CATEGORY_URL,
+                HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
+                HUANGGUO_AI_MOGAI_CATEGORY_URL,
+            ):
+                try:
+                    built_in = normalize_category_url(built_in)
+                except ValueError:
+                    continue
+                if built_in not in category_urls:
+                    category_urls.append(built_in)
+    cfg["category_urls"] = category_urls
+    cfg["enabled"] = _parse_config_bool(cfg.get("enabled"), default=False)
+    cfg["incremental_only"] = _parse_config_bool(cfg.get("incremental_only"), default=False)
+    cfg["emby_compare_enabled"] = _parse_config_bool(cfg.get("emby_compare_enabled"), default=True)
+    cfg["emby_library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("emby_library_ids")))
+    try:
+        cfg["interval_minutes"] = max(1, min(7 * 24 * 60, int(cfg.get("interval_minutes") or 360)))
+    except (TypeError, ValueError):
+        cfg["interval_minutes"] = 360
+    cfg["cron_expr"] = _normalize_cron_expr(str(cfg.get("cron_expr") or ""))
+    try:
+        cfg["max_pages"] = max(1, min(100, int(cfg.get("max_pages") or 1)))
+    except (TypeError, ValueError):
+        cfg["max_pages"] = 1
+    try:
+        cfg["max_series"] = max(1, min(200, int(cfg.get("max_series") or 20)))
+    except (TypeError, ValueError):
+        cfg["max_series"] = 20
+    try:
+        cfg["max_episodes"] = max(1, min(500, int(cfg.get("max_episodes") or 20)))
+    except (TypeError, ValueError):
+        cfg["max_episodes"] = 20
+    try:
+        cfg["request_timeout_seconds"] = max(5, min(120, int(cfg.get("request_timeout_seconds") or 25)))
+    except (TypeError, ValueError):
+        cfg["request_timeout_seconds"] = 25
+    try:
+        cfg["retry_count"] = max(0, min(5, int(cfg.get("retry_count") or 2)))
+    except (TypeError, ValueError):
+        cfg["retry_count"] = 2
+    cfg["category_url"] = cfg["category_urls"][0] if cfg["category_urls"] else HUANGGUO_DEFAULT_CATEGORY_URL
+    cfg["save_path"] = str(cfg.get("save_path") or _default_huangguo_short_drama_config()["save_path"]).strip()
+    default_paths = _default_huangguo_short_drama_config().get("category_save_paths") or {}
+    raw_paths = raw_dict.get("category_save_paths")
+    if isinstance(raw_paths, dict):
+        category_save_paths = {
+            key: str(raw_paths.get(key) or cfg["save_path"]).strip()
+            for key in ("duanju", "huanlian", "mogai")
+        }
+    elif raw_dict:
+        # Existing unified configurations only had one save_path. Keep that
+        # directory for every source until the user chooses separate paths.
+        category_save_paths = {key: cfg["save_path"] for key in ("duanju", "huanlian", "mogai")}
+    else:
+        category_save_paths = {
+            key: str(default_paths.get(key) or cfg["save_path"]).strip()
+            for key in ("duanju", "huanlian", "mogai")
+        }
+    cfg["category_save_paths"] = category_save_paths
+    cfg["quality_mode"] = str(cfg.get("quality_mode") or "balanced_hd").strip()
+    if cfg["quality_mode"] not in ("super_fast_720p", "fast_compatible", "balanced_hd", "ultra_quality"):
+        cfg["quality_mode"] = "balanced_hd"
+    return cfg
+
+
+def _normalize_huangguo_ai_huanlian_config(raw) -> dict:
+    defaults = _default_huangguo_ai_huanlian_config()
+    raw_dict = raw if isinstance(raw, dict) else {}
+    cfg = dict(defaults)
+    cfg.update(raw_dict)
+    try:
+        cfg["category_url"] = normalize_category_url(str(cfg.get("category_url") or ""))
+    except ValueError:
+        cfg["category_url"] = HUANGGUO_AI_HUANLIAN_CATEGORY_URL
+    cfg["category_urls"] = [cfg["category_url"]]
+    category_save_paths = dict(defaults.get("category_save_paths") or {})
+    raw_paths = raw_dict.get("category_save_paths")
+    if isinstance(raw_paths, dict):
+        for key in ("duanju", "huanlian", "mogai"):
+            value = str(raw_paths.get(key) or "").strip()
+            if value:
+                category_save_paths[key] = value
+    save_path = str(cfg.get("save_path") or "").strip()
+    if save_path:
+        category_save_paths["huanlian"] = save_path
+    cfg["category_save_paths"] = category_save_paths
+    return _normalize_huangguo_source_config(cfg, defaults)
+
+
+def _normalize_huangguo_ai_mogai_config(raw) -> dict:
+    defaults = _default_huangguo_ai_mogai_config()
+    raw_dict = raw if isinstance(raw, dict) else {}
+    cfg = dict(defaults)
+    cfg.update(raw_dict)
+    try:
+        cfg["category_url"] = normalize_category_url(str(cfg.get("category_url") or ""))
+    except ValueError:
+        cfg["category_url"] = HUANGGUO_AI_MOGAI_CATEGORY_URL
+    cfg["category_urls"] = [cfg["category_url"]]
+    category_save_paths = dict(defaults.get("category_save_paths") or {})
+    raw_paths = raw_dict.get("category_save_paths")
+    if isinstance(raw_paths, dict):
+        for key in ("duanju", "huanlian", "mogai"):
+            value = str(raw_paths.get(key) or "").strip()
+            if value:
+                category_save_paths[key] = value
+    save_path = str(cfg.get("save_path") or "").strip()
+    if save_path:
+        category_save_paths["mogai"] = save_path
+    cfg["category_save_paths"] = category_save_paths
+    return _normalize_huangguo_source_config(cfg, defaults)
+
+
+def _normalize_huangguo_source_config(raw, defaults: dict) -> dict:
+    """Normalize a Huangguo source while retaining source-specific defaults."""
+    merged = dict(defaults or _default_huangguo_short_drama_config())
+    if isinstance(raw, dict):
+        merged.update(raw)
+        if "category_urls" not in raw and str(raw.get("category_url") or "").strip():
+            merged["category_urls"] = [raw.get("category_url")]
+    return _normalize_huangguo_short_drama_config(merged)
+
+
+def _normalize_huangguo_config_by_key(raw, config_key: str) -> dict:
+    """Normalize one Huangguo task using the task-specific defaults."""
+    if config_key == "huangguo_ai_huanlian":
+        return _normalize_huangguo_ai_huanlian_config(raw)
+    if config_key == "huangguo_ai_mogai":
+        return _normalize_huangguo_ai_mogai_config(raw)
+    return _normalize_huangguo_short_drama_config(raw)
+
+
+def _refresh_huangguo_runtime_paths(
+    initial_cfg: dict,
+    config_key: str,
+    *,
+    log_file: str = None,
+    task_label: str = "黄果短剧",
+    previous_paths=None,
+) -> tuple[dict, tuple]:
+    """Read current persisted settings and return only the latest save paths.
+
+    A running task intentionally keeps its discovery/download limits from the
+    initial snapshot.  Save directories are refreshed per episode so a web
+    configuration change takes effect without waiting for the next scheduler
+    run.
+    """
+    current_cfg = initial_cfg
+    try:
+        latest_config = load_config()
+        latest_raw = (latest_config or {}).get(config_key)
+        if isinstance(latest_raw, dict):
+            current_cfg = _normalize_huangguo_config_by_key(latest_raw, config_key)
+    except Exception:
+        # A transient config read failure should not interrupt an active run.
+        current_cfg = initial_cfg
+
+    paths = current_cfg.get("category_save_paths") if isinstance(current_cfg, dict) else None
+    path_signature = (
+        str(current_cfg.get("save_path") or "").strip(),
+        tuple(sorted((paths or {}).items())) if isinstance(paths, dict) else (),
+    )
+    if previous_paths is not None and path_signature != previous_paths:
+        _append_huangguo_short_drama_log(
+            "INFO", f"{task_label}保存目录已更新", file_path=log_file,
+            save_path=path_signature[0], category_save_paths=dict(paths or {}),
+        )
+    return current_cfg, path_signature
+
+
 def load_config():
     """Loads configuration from config.json with environment variable overrides."""
     default_config = {
@@ -724,7 +1028,9 @@ def load_config():
         "file_monitoring_tasks": [],
         "file_monitor_scan_interval": 5,
         "file_monitor_dir_state_check_interval": 0,
-        "file_monitor_max_workers": 1,
+        "file_monitor_max_workers": 5,
+        "file_monitor_local_workers": 2,
+        "file_monitor_rar_max_workers": 1,
         "download_concurrency": 2,
         "download_queue_maxsize": 200,
         "startup_tv_whitelist_scan_limit": 20,
@@ -792,6 +1098,8 @@ def load_config():
             "downloader": {},
         },
         "115_cookie": "",
+        "115_secondary_cookie": "",
+        "115_secondary_target_cid": "",
         "115_target_cid": "",
         "115_auto_cleanup_enabled": False,
         "115_auto_cleanup_cid": "",
@@ -802,6 +1110,9 @@ def load_config():
         "guangya_target_cid": "",
         "guangya_target_path": "",
         "avdb": normalize_avdb_config({}),
+        "huangguo_short_drama": _default_huangguo_short_drama_config(),
+        "huangguo_ai_huanlian": _default_huangguo_ai_huanlian_config(),
+        "huangguo_ai_mogai": _default_huangguo_ai_mogai_config(),
         "bot": {"token": ""},
         "debug_mode": False,
         "trace_media_detection": False,
@@ -927,6 +1238,8 @@ def load_config():
                     config["file_monitor_dir_state_check_interval"] = default_config["file_monitor_dir_state_check_interval"]
                 if "file_monitor_max_workers" not in config:
                     config["file_monitor_max_workers"] = default_config["file_monitor_max_workers"]
+                if "file_monitor_local_workers" not in config:
+                    config["file_monitor_local_workers"] = default_config["file_monitor_local_workers"]
                 if "115_auto_cleanup_enabled" not in config:
                     config["115_auto_cleanup_enabled"] = default_config["115_auto_cleanup_enabled"]
                 if "115_auto_cleanup_cid" not in config:
@@ -1130,6 +1443,34 @@ def load_config():
                 if "trace_media_detection" not in config:
                     config["trace_media_detection"] = False
                 config["avdb"] = normalize_avdb_config(config.get("avdb"))
+                raw_huangguo_cfg = config.get("huangguo_short_drama")
+                config["huangguo_short_drama"] = _normalize_huangguo_short_drama_config(raw_huangguo_cfg)
+                legacy_huanlian_present = "huangguo_ai_huanlian" in config
+                legacy_mogai_present = "huangguo_ai_mogai" in config
+                raw_huanlian_cfg = config.get("huangguo_ai_huanlian")
+                config["huangguo_ai_huanlian"] = _normalize_huangguo_ai_huanlian_config(raw_huanlian_cfg)
+                raw_mogai_cfg = config.get("huangguo_ai_mogai")
+                config["huangguo_ai_mogai"] = _normalize_huangguo_ai_mogai_config(raw_mogai_cfg)
+                # Migrate legacy per-category settings into the unified task.
+                legacy_sources = []
+                if legacy_huanlian_present:
+                    legacy_sources.append(config.get("huangguo_ai_huanlian") or {})
+                if legacy_mogai_present:
+                    legacy_sources.append(config.get("huangguo_ai_mogai") or {})
+                unified_cfg = config["huangguo_short_drama"]
+                merged_urls = list(unified_cfg.get("category_urls") or [])
+                for legacy_cfg in legacy_sources:
+                    for url in legacy_cfg.get("category_urls") or [legacy_cfg.get("category_url")]:
+                        try:
+                            normalized_url = normalize_category_url(str(url or ""))
+                        except ValueError:
+                            continue
+                        if normalized_url not in merged_urls:
+                            merged_urls.append(normalized_url)
+                    if legacy_cfg.get("enabled"):
+                        unified_cfg["enabled"] = True
+                unified_cfg["category_urls"] = _normalize_huangguo_category_urls(merged_urls)
+                unified_cfg["category_url"] = unified_cfg["category_urls"][0] if unified_cfg["category_urls"] else HUANGGUO_DEFAULT_CATEGORY_URL
                 if "download_risk_control" not in config or not isinstance(config.get("download_risk_control"), dict):
                     config["download_risk_control"] = default_config["download_risk_control"]
                 else:
@@ -1668,6 +2009,12 @@ def _fetch_latest_version_info(config: Optional[dict] = None) -> dict:
     }
     candidates = []
     errors = []
+
+    episode_name_re = re.compile(
+        r"^(?P<title>.+?)\s*(?:[-–—_]\s*)?第\s*0*(?P<number>\d{1,4})\s*集"
+        r"(?:\s*\[[^\]]+\])?\s*$",
+        re.IGNORECASE,
+    )
     for source in _version_check_sources():
         reader = readers.get(source)
         if not reader:
@@ -7541,6 +7888,67 @@ _AVDB_SCHEDULER_STOP_EVENT = threading.Event()
 _AVDB_SCHEDULER_THREAD = None
 _AVDB_SCHEDULER_LOCK = threading.Lock()
 _AVDB_RUN_LOCK = threading.Lock()
+_HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT = threading.Event()
+_HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD = None
+_HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK = threading.Lock()
+_HUANGGUO_SHORT_DRAMA_RUN_LOCK = threading.Lock()
+_HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT = threading.Event()
+_HUANGGUO_AI_HUANLIAN_SCHEDULER_THREAD = None
+_HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK = threading.Lock()
+_HUANGGUO_AI_HUANLIAN_RUN_LOCK = threading.Lock()
+_HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT = threading.Event()
+_HUANGGUO_AI_MOGAI_SCHEDULER_THREAD = None
+_HUANGGUO_AI_MOGAI_SCHEDULER_LOCK = threading.Lock()
+_HUANGGUO_AI_MOGAI_RUN_LOCK = threading.Lock()
+# Serializes state-file writes/clears so a running task cannot resurrect
+# records removed by the download-record cleanup action.
+_HUANGGUO_STATE_FILE_LOCK = threading.RLock()
+_HUANGGUO_SHORT_DRAMA_STATE = {
+    'enabled': False,
+    'running': False,
+    'next_run_at': '未启用',
+    'last_run_at': '',
+    'last_status': '',
+    'last_message': '',
+    'last_error': '',
+    'last_summary': {
+        'pages': 0,
+        'series': 0,
+        'discovered': 0,
+        'candidates': 0,
+        'covers_downloaded': 0,
+        'covers_failed': 0,
+        'downloaded': 0,
+        'skipped': 0,
+        'failed': 0,
+    },
+    # Volatile, in-memory progress exposed by the status API while a run is
+    # active.  It deliberately is not written to the download-record JSON:
+    # that file is a compact completed-item index and may be edited/cleaned
+    # concurrently.
+    'progress': {
+        'phase': 'idle',
+        'total': 0,
+        'processed': 0,
+        'completed': 0,
+        'skipped': 0,
+        'failed': 0,
+        'current_index': 0,
+        'current_title': '',
+        'current_percent': 0.0,
+        'downloaded_bytes': 0,
+        'total_bytes': 0,
+        'speed': '',
+        'eta': '',
+        'last_error': '',
+        'started_at': '',
+        'updated_at': '',
+        'stale_markers_removed': 0,
+    },
+    'schedule_mode': 'interval',
+}
+_HUANGGUO_AI_HUANLIAN_STATE = copy.deepcopy(_HUANGGUO_SHORT_DRAMA_STATE)
+_HUANGGUO_AI_MOGAI_STATE = copy.deepcopy(_HUANGGUO_SHORT_DRAMA_STATE)
 _EMBY_POSTER_SCHEDULER_STOP_EVENT = threading.Event()
 _EMBY_POSTER_SCHEDULER_THREAD = None
 _EMBY_POSTER_SCHEDULER_LOCK = threading.Lock()
@@ -7626,7 +8034,7 @@ _AVDB_SCHEDULER_STATE = {
 _EMBY_POSTER_SCHEDULER_STATE = {
     'enabled': False, 'running': False, 'next_run_at': '未启用',
     'last_run_at': '', 'last_status': '', 'last_message': '',
-    'last_summary': {'scanned': 0, 'succeeded': 0, 'failed': 0},
+    'last_summary': {'scanned': 0, 'candidates': 0, 'succeeded': 0, 'failed': 0},
     'schedule_mode': 'interval',
 }
 
@@ -22138,7 +22546,7 @@ def _emby_fetch_role_localization_items(
     if not unlimited:
         limit_total = max(1, min(limit_total, 10000))
     parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
-    user_path = f"/Users/{quote(uid, safe='')}/Items"
+    user_path = "/Items"
     items_out = []
     seen_ids = set()
     errors = []
@@ -22210,7 +22618,9 @@ def _emby_fetch_recent_role_localization_items(
         fetch_limit = 30
     fetch_limit = max(5, min(fetch_limit, 200))
     parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
-    user_path = f"/Users/{quote(uid, safe='')}/Items"
+    # Keep this aligned with the server-wide library choices shown in the UI.
+    # A configured playback user may not have access to the selected library.
+    user_path = "/Items"
     items_out = []
     seen_ids = set()
     errors = []
@@ -22307,6 +22717,36 @@ def _emby_update_item_people_roles(base_url: str, api_key: str, item: dict) -> T
         timeout=30,
     )
     return bool(ok), err
+
+
+def _emby_actor_from_domestic_media_path(item: dict) -> str:
+    """Infer an actor from .../<studio>/<actor>/<number>/<media> paths."""
+    if not isinstance(item, dict) or (item.get("People") or []):
+        return ""
+    path = str(item.get("Path") or "").replace("\\", "/").rstrip("/")
+    parts = [part.strip() for part in path.split("/") if part.strip()]
+    if len(parts) < 4:
+        return ""
+    number_dir = parts[-2] if "." in parts[-1] else parts[-1]
+    actor = parts[-3] if "." in parts[-1] else parts[-2]
+    if not re.fullmatch(r"[0-9A-Za-z]+(?:[-_][0-9A-Za-z]+)+", number_dir):
+        return ""
+    if not actor or len(actor) > 40 or re.search(r"(?:传媒|制片|工作室|片商|电影|影片|成人|CM$)", actor, re.I):
+        return ""
+    return actor
+
+
+def _emby_backfill_domestic_actor(base_url: str, api_key: str, item: dict) -> Tuple[bool, str]:
+    actor = _emby_actor_from_domestic_media_path(item)
+    if not actor:
+        return False, ""
+    updated = dict(item)
+    updated["People"] = [{"Name": actor, "Type": "Actor", "Role": actor}]
+    ok, err = _emby_update_item_people_roles(base_url, api_key, updated)
+    if ok:
+        item["People"] = updated["People"]
+        return True, actor
+    return False, err or "演员写回失败"
 
 
 def _run_emby_role_localization_once(
@@ -22547,6 +22987,21 @@ def _run_emby_role_localization_once(
     for pos, item in enumerate(items, 1):
         _raise_if_emby_role_localization_cancelled()
         item_id = str(item.get("Id") or "").strip()
+        actor_added, actor_result = _emby_backfill_domestic_actor(base_url, api_key, item)
+        if actor_added:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "INFO", "role_localization", "已从媒体目录补全演员",
+                    title=item.get("Name") or item_id, actor=actor_result,
+                )
+            ])
+        elif actor_result:
+            _append_emby_manage_log([
+                _emby_manage_log_line(
+                    "WARN", "role_localization", "媒体目录演员补全失败",
+                    title=item.get("Name") or item_id, err=actor_result,
+                )
+            ])
         # Quick pre-check from list payload: skip obvious no-op rows before per-item detail request.
         if isinstance(item.get("People"), list):
             preview_candidates = _emby_item_role_candidates(item, mode=mode, role_prefix_mode=role_prefix_mode)
@@ -23003,7 +23458,10 @@ def _start_emby_role_localization_background(
 
 def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = "", timeout: int = 20) -> Tuple[str, str]:
     preferred = str(preferred_user_id or "").strip()
-    if preferred:
+    # Emby user endpoints require a GUID. Keep already-valid IDs fast, while
+    # resolving the username accepted by the configuration form.
+    compact_preferred = preferred.replace("-", "")
+    if preferred and re.fullmatch(r"[0-9a-fA-F]{32}", compact_preferred):
         return preferred, ""
 
     ok, payload, err = _emby_request_json_cached(
@@ -23022,6 +23480,7 @@ def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = 
 
     admin_id = ""
     first_id = ""
+    preferred_lower = preferred.casefold()
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -23030,10 +23489,19 @@ def _emby_resolve_user_id(base_url: str, api_key: str, preferred_user_id: str = 
             continue
         if not first_id:
             first_id = user_id
+        user_name = str(item.get("Name") or "").strip()
+        if preferred and (
+            preferred_lower == user_id.casefold()
+            or preferred_lower == user_name.casefold()
+        ):
+            return user_id, ""
         policy = item.get("Policy") if isinstance(item.get("Policy"), dict) else {}
-        if bool(policy.get("IsAdministrator")):
+        if bool(policy.get("IsAdministrator")) and not admin_id:
             admin_id = user_id
-            break
+            if not preferred:
+                break
+    if preferred:
+        return "", f"未找到 Emby 用户：{preferred}"
     resolved = admin_id or first_id
     if not resolved:
         return "", "未找到可用 Emby 用户 ID"
@@ -25347,6 +25815,39 @@ def _emby_poster_item_summary(item: dict) -> dict:
     }
 
 
+def _emby_video_orientation(item: Optional[dict]) -> str:
+    """Return orientation from the first usable video stream dimensions."""
+    if not isinstance(item, dict):
+        return ""
+    streams = []
+    media_sources = item.get("MediaSources")
+    if isinstance(media_sources, list):
+        for source in media_sources:
+            if isinstance(source, dict) and isinstance(source.get("MediaStreams"), list):
+                streams.extend(source["MediaStreams"])
+    if isinstance(item.get("MediaStreams"), list):
+        streams.extend(item["MediaStreams"])
+    for stream in streams:
+        if not isinstance(stream, dict) or str(stream.get("Type") or "").lower() != "video":
+            continue
+        try:
+            width = float(stream.get("Width") or 0)
+            height = float(stream.get("Height") or 0)
+        except (TypeError, ValueError):
+            continue
+        if width > 0 and height > 0:
+            return "landscape" if width > height else "portrait"
+    for width_key, height_key in (("VideoWidth", "VideoHeight"), ("Width", "Height")):
+        try:
+            width = float(item.get(width_key) or 0)
+            height = float(item.get(height_key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if width > 0 and height > 0:
+            return "landscape" if width > height else "portrait"
+    return ""
+
+
 def _emby_poster_orientation(item: Optional[dict], emby_cfg: Optional[dict] = None) -> str:
     if not isinstance(item, dict):
         return ""
@@ -25372,6 +25873,9 @@ def _emby_poster_orientation(item: Optional[dict], emby_cfg: Optional[dict] = No
         # PrimaryImageAspectRatio 判断已入库文件夹海报的实际方向。
         if has_accessible_directory:
             return ""
+    video_orientation = _emby_video_orientation(item)
+    if video_orientation:
+        return video_orientation
     try:
         aspect_ratio = float(item.get("PrimaryImageAspectRatio") or 0)
     except Exception:
@@ -26421,6 +26925,8 @@ def _emby_poster_error_is_unplayable(error_text: str) -> bool:
         return False
     if "媒体读取超时，无法生成任何预览画面" in text:
         return True
+    if "server returned 404 not found" in text:
+        return True
     # These are operational failures and must never make a media item deletable.
     if any(marker in text for marker in (
         "未找到 ffmpeg",
@@ -26652,6 +27158,14 @@ def _create_emby_poster_preview(
         if not source_item:
             return {}, source_err or "该文件夹内没有可用于截帧的视频"
 
+    source_id = _normalize_emby_poster_item_id(source_item.get("Id"))
+    source_title = _emby_media_version_title(source_item)
+    failure_context = {
+        "source_item_id": source_id,
+        "source_item_type": str(source_item.get("Type") or "").strip(),
+        "source_title": source_title,
+    }
+
     ffmpeg_path = _emby_find_ffmpeg_executable()
     if not ffmpeg_path:
         return {}, "未找到 FFmpeg，请先在运行环境中安装 FFmpeg"
@@ -26844,8 +27358,6 @@ def _create_emby_poster_preview(
             return {}, "媒体读取超时，无法生成任何预览画面"
         return {}, f"视频截帧失败：{last_err or 'FFmpeg 无法读取媒体'}"
 
-    source_id = _normalize_emby_poster_item_id(source_item.get("Id"))
-    source_title = _emby_media_version_title(source_item)
     metadata = {
         "item_id": target_id,
         "item_name": str(target_item.get("Name") or target_id).strip(),
@@ -32666,9 +33178,8 @@ def start_emby_library_notify_scheduler():
     _EMBY_LIBRARY_NOTIFY_THREAD.start()
 
 
-def _execute_avdb_run(config: dict, trigger: str) -> dict:
-    now_str = _format_scheduler_ts(time.time())
-    _set_avdb_scheduler_state(running=True, last_status='running', last_message='正在查询 AVdb 资源...')
+def _avdb_child_entry(config: dict, trigger: str, result_queue) -> None:
+    """Run the memory-heavy AVdb request in a short-lived child process."""
     try:
         result = run_avdb_automation(
             config.get('avdb') if isinstance(config, dict) else {},
@@ -32677,6 +33188,53 @@ def _execute_avdb_run(config: dict, trigger: str) -> dict:
             proxies=_build_requests_proxies(config, 'service'),
             trigger=trigger,
         )
+        result_queue.put(result)
+    except Exception as exc:
+        result_queue.put({
+            'ok': False,
+            'status': 'error',
+            'message': f'AVdb 自动下载异常：{type(exc).__name__}: {exc}',
+            'summary': {'checked': 0, 'matched': 0, 'submitted': 0, 'skipped': 0, 'failed': 1},
+            'items': [],
+        })
+
+
+def _run_avdb_in_child_process(config: dict, trigger: str) -> dict:
+    context = multiprocessing.get_context('fork')
+    result_queue = context.Queue()
+    process = context.Process(target=_avdb_child_entry, args=(config, trigger, result_queue), name='avdb-runner')
+    process.start()
+    process.join(180)
+    if process.is_alive():
+        process.terminate()
+        process.join(10)
+        return {
+            'ok': False,
+            'status': 'error',
+            'message': 'AVdb 自动下载异常：子进程执行超时（180 秒）',
+            'summary': {'checked': 0, 'matched': 0, 'submitted': 0, 'skipped': 0, 'failed': 1},
+            'items': [],
+        }
+    try:
+        return result_queue.get(timeout=5)
+    except Exception:
+        return {
+            'ok': False,
+            'status': 'error',
+            'message': f'AVdb 自动下载异常：子进程退出码 {process.exitcode}',
+            'summary': {'checked': 0, 'matched': 0, 'submitted': 0, 'skipped': 0, 'failed': 1},
+            'items': [],
+        }
+    finally:
+        result_queue.close()
+        result_queue.join_thread()
+
+
+def _execute_avdb_run(config: dict, trigger: str) -> dict:
+    now_str = _format_scheduler_ts(time.time())
+    _set_avdb_scheduler_state(running=True, last_status='running', last_message='正在查询 AVdb 资源...')
+    try:
+        result = _run_avdb_in_child_process(config, trigger)
     except Exception as exc:
         result = {
             'ok': False,
@@ -32686,6 +33244,26 @@ def _execute_avdb_run(config: dict, trigger: str) -> dict:
             'items': [],
         }
     summary = result.get('summary') if isinstance(result.get('summary'), dict) else {}
+    # AVdb submits downloads asynchronously. Sweep configured local targets
+    # after each run so completed RAR downloads are unpacked in place.
+    rar_summary = {'scanned': 0, 'extracted': 0, 'failed': 0}
+    avdb_cfg = config.get('avdb') if isinstance(config, dict) else {}
+    for task in (normalize_avdb_config(avdb_cfg).get('tasks') or []):
+        save_path = str(task.get('save_path') or '').strip()
+        if not os.path.isabs(save_path) or not os.path.isdir(save_path):
+            continue
+        extracted = extract_rar_archives_in_directory(
+            save_path,
+            log=lambda line: append_avdb_log(AVDB_LOG_FILE, [f'[{now_str}] [INFO] {line}']),
+        )
+        for key in rar_summary:
+            rar_summary[key] += int(extracted.get(key) or 0)
+    if rar_summary['scanned']:
+        append_avdb_log(AVDB_LOG_FILE, [
+            f'[{now_str}] [INFO] RAR 处理 scanned={rar_summary["scanned"]} '
+            f'extracted={rar_summary["extracted"]} failed={rar_summary["failed"]}'
+        ])
+        result['rar_summary'] = rar_summary
     result_status = str(result.get('status') or ('success' if result.get('ok') else 'error'))
     log_level = 'ERROR' if not result.get('ok') or result_status == 'error' else ('WARNING' if result_status == 'warning' else 'INFO')
     append_avdb_log(AVDB_LOG_FILE, [
@@ -32790,87 +33368,2088 @@ def start_avdb_scheduler():
     )
     _AVDB_SCHEDULER_THREAD.start()
 
+
+def _set_huangguo_short_drama_state(**kwargs):
+    with _HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK:
+        _HUANGGUO_SHORT_DRAMA_STATE.update(kwargs)
+
+
+def get_huangguo_short_drama_state() -> dict:
+    _ensure_huangguo_short_drama_scheduler_started()
+    with _HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK:
+        return copy.deepcopy(_HUANGGUO_SHORT_DRAMA_STATE)
+
+
+def _set_huangguo_progress(config_key: str, **kwargs) -> None:
+    """Publish live Huangguo progress for the unified status endpoint."""
+    state_lock = {
+        "huangguo_short_drama": _HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK,
+        "huangguo_ai_huanlian": _HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK,
+        "huangguo_ai_mogai": _HUANGGUO_AI_MOGAI_SCHEDULER_LOCK,
+    }.get(config_key, _HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK)
+    state_obj = {
+        "huangguo_short_drama": _HUANGGUO_SHORT_DRAMA_STATE,
+        "huangguo_ai_huanlian": _HUANGGUO_AI_HUANLIAN_STATE,
+        "huangguo_ai_mogai": _HUANGGUO_AI_MOGAI_STATE,
+    }.get(config_key, _HUANGGUO_SHORT_DRAMA_STATE)
+    with state_lock:
+        progress = state_obj.setdefault("progress", {})
+        progress.update(kwargs)
+        progress["updated_at"] = _format_scheduler_ts(time.time())
+
+
+def _set_huangguo_ai_huanlian_state(**kwargs):
+    with _HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK:
+        _HUANGGUO_AI_HUANLIAN_STATE.update(kwargs)
+
+
+def get_huangguo_ai_huanlian_state() -> dict:
+    _ensure_huangguo_ai_huanlian_scheduler_started()
+    with _HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK:
+        return copy.deepcopy(_HUANGGUO_AI_HUANLIAN_STATE)
+
+
+def _set_huangguo_ai_mogai_state(**kwargs):
+    with _HUANGGUO_AI_MOGAI_SCHEDULER_LOCK:
+        _HUANGGUO_AI_MOGAI_STATE.update(kwargs)
+
+
+def get_huangguo_ai_mogai_state() -> dict:
+    _ensure_huangguo_ai_mogai_scheduler_started()
+    with _HUANGGUO_AI_MOGAI_SCHEDULER_LOCK:
+        return copy.deepcopy(_HUANGGUO_AI_MOGAI_STATE)
+
+
+def _append_huangguo_short_drama_log(level: str, message: str, file_path: str = None, **fields) -> None:
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        suffix = " ".join(
+            f"{key}={str(value).replace(chr(10), ' ')[:300]}"
+            for key, value in fields.items()
+            if value is not None and value != ""
+        )
+        line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{str(level or 'INFO').upper()}] {message}"
+        if suffix:
+            line += f" {suffix}"
+        with open(file_path or HUANGGUO_SHORT_DRAMA_LOG_FILE, "a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+    except Exception:
+        pass
+
+
+def _load_huangguo_short_drama_state(state_file: str = None) -> dict:
+    default = {"downloaded": {}, "covers": {}, "updated_at": "", "generation": 0}
+    try:
+        with open(state_file or HUANGGUO_SHORT_DRAMA_STATE_FILE, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if not isinstance(raw, dict):
+            return default
+        downloaded = raw.get("downloaded") if isinstance(raw.get("downloaded"), dict) else {}
+        covers = raw.get("covers") if isinstance(raw.get("covers"), dict) else {}
+        try:
+            generation = max(0, int(raw.get("generation") or 0))
+        except (TypeError, ValueError):
+            generation = 0
+        return {
+            "downloaded": downloaded,
+            "covers": covers,
+            "updated_at": str(raw.get("updated_at") or ""),
+            "generation": generation,
+        }
+    except (OSError, ValueError, TypeError):
+        return default
+
+
+def _save_huangguo_short_drama_state(state: dict, state_file: str = None) -> None:
+    target = state_file or HUANGGUO_SHORT_DRAMA_STATE_FILE
+    try:
+        generation = max(0, int(state.get("generation") or 0))
+    except (TypeError, ValueError):
+        generation = 0
+    # A cleanup increments generation.  If an older task attempts to save
+    # afterwards, leave the newer on-disk state untouched.
+    with _HUANGGUO_STATE_FILE_LOCK:
+        disk_state = _load_huangguo_short_drama_state(state_file=target)
+        try:
+            disk_generation = max(0, int(disk_state.get("generation") or 0))
+        except (TypeError, ValueError):
+            disk_generation = 0
+        if disk_generation > generation:
+            return
+        payload = {
+            "downloaded": state.get("downloaded") if isinstance(state.get("downloaded"), dict) else {},
+            "covers": state.get("covers") if isinstance(state.get("covers"), dict) else {},
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "generation": generation,
+        }
+        # Keep the state bounded while retaining the most recently completed URLs.
+        entries = list(payload["downloaded"].items())
+        if len(entries) > 20000:
+            entries.sort(key=lambda pair: str((pair[1] or {}).get("finished_at") or ""), reverse=True)
+            payload["downloaded"] = dict(entries[:20000])
+        cover_entries = list(payload["covers"].items())
+        if len(cover_entries) > 5000:
+            cover_entries.sort(key=lambda pair: str((pair[1] or {}).get("finished_at") or ""), reverse=True)
+            payload["covers"] = dict(cover_entries[:5000])
+        _atomic_write_json(target, payload, indent=2)
+
+
+def _huangguo_record_category_key(record: dict, cfg: dict = None) -> str:
+    if not isinstance(record, dict):
+        return ""
+    category_key = _huangguo_category_key(record.get("category_url"))
+    if category_key:
+        return category_key
+    category_key = str(record.get("category_key") or "").strip().lower()
+    if category_key in ("duanju", "huanlian", "mogai"):
+        return category_key
+    path = str(record.get("path") or "").strip()
+    if not path or not isinstance(cfg, dict):
+        return ""
+    category_paths = cfg.get("category_save_paths") or {}
+    for key in ("duanju", "huanlian", "mogai"):
+        raw_path = str(category_paths.get(key) or "").strip()
+        if not raw_path:
+            continue
+        path_cfg = dict(cfg)
+        path_cfg["save_path"] = raw_path
+        root = _resolve_huangguo_save_path(path_cfg)
+        try:
+            if os.path.commonpath([os.path.abspath(path), root]) == root:
+                return key
+        except (OSError, ValueError):
+            continue
+    return ""
+
+
+def _clear_huangguo_download_records(category_key: str, config: dict = None) -> int:
+    category_key = str(category_key or "").strip().lower()
+    valid_keys = {"duanju", "huanlian", "mogai", "all"}
+    if category_key not in valid_keys:
+        raise ValueError("无效的黄果内容类别")
+    cfg = _normalize_huangguo_short_drama_config(
+        (config or load_config()).get("huangguo_short_drama")
+    )
+    targets = [(HUANGGUO_SHORT_DRAMA_STATE_FILE, "")]
+    # Clear records left by releases that used per-category state files too.
+    if category_key in ("huanlian", "all"):
+        targets.append((HUANGGUO_AI_HUANLIAN_STATE_FILE, "huanlian"))
+    if category_key in ("mogai", "all"):
+        targets.append((HUANGGUO_AI_MOGAI_STATE_FILE, "mogai"))
+    removed = 0
+    for state_file, legacy_category in targets:
+        # Keep the complete read/filter/generation/write transaction locked so
+        # a running task cannot save an older snapshot over a cleanup.
+        with _HUANGGUO_STATE_FILE_LOCK:
+            state = _load_huangguo_short_drama_state(state_file=state_file)
+            downloaded = state.get("downloaded") if isinstance(state.get("downloaded"), dict) else {}
+            kept = {}
+            for url, record in downloaded.items():
+                record_category = legacy_category or _huangguo_record_category_key(record, cfg)
+                if category_key == "all" or record_category == category_key:
+                    removed += 1
+                    continue
+                kept[url] = record
+            state["downloaded"] = kept
+            try:
+                state["generation"] = max(0, int(state.get("generation") or 0)) + 1
+            except (TypeError, ValueError):
+                state["generation"] = 1
+            # Incrementing even when no record matched invalidates snapshots
+            # held by tasks that were already in progress.
+            _save_huangguo_short_drama_state(state, state_file=state_file)
+    label = {"duanju": "黄果短剧", "huanlian": "AI 换脸", "mogai": "AI 魔改", "all": "全部黄果内容"}[category_key]
+    _append_huangguo_short_drama_log(
+        "INFO", "黄果下载记录已清除", category=label, count=removed
+    )
+    return removed
+
+
+def _resolve_huangguo_save_path(cfg: dict) -> str:
+    raw = str((cfg or {}).get("save_path") or "").strip()
+    if not raw:
+        raw = os.path.join("downloads", "黄果短剧")
+    expanded = os.path.expanduser(raw)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(ROOT_DIR, expanded)
+    return os.path.abspath(expanded)
+
+
+def _huangguo_category_key(value: str) -> str:
+    text = str(value or "").lower()
+    if "ai-huanlian" in text:
+        return "huanlian"
+    if "ai-mogai" in text:
+        return "mogai"
+    if "ai-duanju" in text:
+        return "duanju"
+    return ""
+
+
+def _resolve_huangguo_episode_save_path(cfg: dict, episode) -> str:
+    source_key = _huangguo_category_key(getattr(episode, "category_url", ""))
+    category_paths = cfg.get("category_save_paths") if isinstance(cfg, dict) else None
+    selected = str(category_paths.get(source_key) or "").strip() if source_key and isinstance(category_paths, dict) else ""
+    if selected:
+        path_cfg = dict(cfg)
+        path_cfg["save_path"] = selected
+        return _resolve_huangguo_save_path(path_cfg)
+    return _resolve_huangguo_save_path(cfg)
+
+
+def _resolve_huangguo_series_save_path(root_path: str, episode) -> str:
+    """Create one readable subdirectory per series beneath the configured root."""
+    series_title = downloader._sanitize_filename_component(
+        getattr(episode, "series_title", "") or "黄果短剧", max_len=100
+    ) or "黄果短剧"
+    return os.path.join(os.path.abspath(root_path), series_title)
+
+
+def _huangguo_emby_compare_config(config: dict, cfg: dict) -> dict:
+    """Resolve the Emby settings used by Huangguo library reconciliation."""
+    if not bool((cfg or {}).get("emby_compare_enabled", True)):
+        return {"enabled": False, "reason": "配置已关闭 Emby 库校对"}
+    root = config if isinstance(config, dict) else {}
+    drama_cfg = root.get("drama_calendar") if isinstance(root.get("drama_calendar"), dict) else {}
+    emby_cfg = drama_cfg.get("emby_gap_fill") if isinstance(drama_cfg.get("emby_gap_fill"), dict) else {}
+    base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+    api_key = str(emby_cfg.get("api_key") or "").strip()
+    if not base_url or not api_key:
+        return {"enabled": False, "reason": "未配置 Emby 地址或 API Key"}
+    # Huangguo must be isolated from the general Emby gap-fill libraries.
+    # An empty value is intentionally not allowed to fall back, otherwise a
+    # title in another library could suppress a needed Huangguo download.
+    library_ids = _parse_emby_library_ids((cfg or {}).get("emby_library_ids"))
+    if not library_ids:
+        return {"enabled": False, "reason": "未设置黄果独立 Emby 媒体库 ID"}
+    user_id, user_error = _emby_resolve_user_id(
+        base_url, api_key, emby_cfg.get("user_id") or "", timeout=12
+    )
+    if not user_id:
+        return {
+            "enabled": True,
+            "available": False,
+            "reason": user_error or "无法解析 Emby 用户",
+        }
+    return {
+        "enabled": True,
+        "available": True,
+        "base_url": base_url,
+        "api_key": api_key,
+        "user_id": user_id,
+        "library_ids": library_ids,
+    }
+
+
+def _huangguo_fetch_emby_inventory(
+    config: dict,
+    cfg: dict,
+    episodes: Optional[list],
+    *,
+    log_file: str = None,
+    task_label: str = "黄果短剧",
+) -> dict:
+    """Build a per-title Emby inventory for the current Huangguo batch.
+
+    Each title is deliberately tracked as ``present``, ``missing`` or
+    ``unknown``.  An Emby request failure must never turn into a false
+    "already downloaded" result; unknown titles therefore fall back to the
+    local state/path checks in the scheduler.
+    """
+    if episodes is None:
+        return _huangguo_fetch_full_emby_inventory(
+            config, cfg, log_file=log_file, task_label=task_label
+        )
+    settings = _huangguo_emby_compare_config(config, cfg)
+    inventory = {
+        "enabled": bool(settings.get("enabled")),
+        "available": bool(settings.get("available")),
+        "titles": {},
+        "error": str(settings.get("reason") or ""),
+    }
+    if not settings.get("enabled") or not settings.get("available"):
+        if settings.get("reason"):
+            _append_huangguo_short_drama_log(
+                "INFO", f"{task_label}跳过 Emby 库校对", file_path=log_file,
+                reason=settings.get("reason"),
+            )
+        return inventory
+
+    title_items = {}
+    for episode in episodes or []:
+        title = str(
+            getattr(episode, "series_title", "")
+            or getattr(episode, "title", "")
+            or ""
+        ).strip()
+        title_key = _normalize_title_for_match(title)
+        if title and title_key:
+            title_items.setdefault(title_key, title)
+    if not title_items:
+        return inventory
+
+    def fetch_title(title_key: str, title: str) -> tuple[str, dict]:
+        base_params = {
+            "Recursive": "true",
+            "SearchTerm": title,
+            "IncludeItemTypes": "Series,Movie,Video,Episode",
+            "Fields": "Name,OriginalTitle,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Path",
+            "Limit": "50",
+        }
+        rows = []
+        query_errors = []
+        for library_id in settings.get("library_ids") or []:
+            params = dict(base_params)
+            params["ParentId"] = str(library_id)
+            ok, payload, err = _emby_request_json(
+                settings["base_url"], settings["api_key"],
+                "/Items",
+                params=params,
+                timeout=25,
+            )
+            if not ok or not isinstance(payload, dict):
+                query_errors.append(f"库 {library_id}: {err or 'Emby 查询失败'}")
+                continue
+            page_rows = payload.get("Items")
+            if not isinstance(page_rows, list):
+                query_errors.append(f"库 {library_id}: Emby 媒体列表格式异常")
+                continue
+            rows.extend(page_rows)
+
+        exact_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            candidate_names = {
+                _normalize_title_for_match(row.get("Name") or ""),
+                _normalize_title_for_match(row.get("OriginalTitle") or ""),
+                _normalize_title_for_match(row.get("SeriesName") or ""),
+            }
+            if title_key in candidate_names:
+                exact_rows.append(row)
+
+        present_episodes = set()
+        has_movie = False
+        matched_series_ids = set()
+        for row in exact_rows:
+            item_type = str(row.get("Type") or "").strip().lower()
+            if item_type == "series":
+                series_id = str(row.get("Id") or "").strip()
+                if series_id:
+                    matched_series_ids.add(series_id)
+            elif item_type in {"movie", "video"}:
+                has_movie = True
+            elif item_type == "episode":
+                series_name_key = _normalize_title_for_match(row.get("SeriesName") or "")
+                if series_name_key == title_key and not _huangguo_emby_item_is_missing(row):
+                    number = _coerce_episode_int(row.get("IndexNumber"))
+                    if not number:
+                        number = _extract_episode_index_from_name(str(row.get("Name") or ""))
+                    if number:
+                        present_episodes.add(number)
+
+        episode_errors = []
+        for series_id in sorted(matched_series_ids):
+            series_rows, series_error = _emby_fetch_episode_items(
+                settings["base_url"], settings["api_key"], settings["user_id"], series_id
+            )
+            if series_error:
+                episode_errors.append(series_error)
+                continue
+            for row in series_rows or []:
+                if not isinstance(row, dict) or _huangguo_emby_item_is_missing(row):
+                    continue
+                number = _coerce_episode_int(row.get("IndexNumber"))
+                if not number:
+                    number = _extract_episode_index_from_name(str(row.get("Name") or ""))
+                if number:
+                    present_episodes.add(number)
+
+        if episode_errors:
+            # We found the Series row but could not prove which episodes are
+            # physically present.  Treat this title as unknown so a transient
+            # Emby API error never becomes a false "already in library" skip.
+            return title_key, {"status": "unknown", "error": "; ".join(episode_errors[:2])}
+        if query_errors and not exact_rows:
+            # A failed isolated-library request cannot prove that a title is
+            # absent.  Keep it unknown so a transient/invalid library ID does
+            # not suppress a retry through the local state fallback.
+            return title_key, {"status": "unknown", "error": "; ".join(query_errors[:2])}
+        return title_key, {
+            "status": "present" if (present_episodes or has_movie) else "missing",
+            "episodes": present_episodes,
+            "movie": has_movie,
+            "error": "; ".join(query_errors[:2]),
+        }
+
+    with ThreadPoolExecutor(max_workers=min(6, len(title_items))) as executor:
+        future_map = {
+            executor.submit(fetch_title, title_key, title): title_key
+            for title_key, title in title_items.items()
+        }
+        for future in as_completed(future_map):
+            title_key = future_map[future]
+            try:
+                returned_key, entry = future.result()
+            except Exception as exc:
+                returned_key, entry = title_key, {"status": "unknown", "error": f"{type(exc).__name__}: {exc}"}
+            inventory["titles"][returned_key] = entry
+
+    known = sum(1 for item in inventory["titles"].values() if item.get("status") != "unknown")
+    inventory["available"] = bool(known or not inventory["titles"])
+    if any(item.get("error") for item in inventory["titles"].values()):
+        inventory["error"] = "; ".join(
+            str(item.get("error") or "")
+            for item in inventory["titles"].values()
+            if item.get("error")
+        )[:500]
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label} Emby 库校对完成", file_path=log_file,
+        titles=len(inventory["titles"]), known=known,
+        present=sum(1 for item in inventory["titles"].values() if item.get("status") == "present"),
+        missing=sum(1 for item in inventory["titles"].values() if item.get("status") == "missing"),
+        unknown=sum(1 for item in inventory["titles"].values() if item.get("status") == "unknown"),
+    )
+    return inventory
+
+
+def _huangguo_fetch_full_emby_inventory(
+    config: dict,
+    cfg: dict,
+    *,
+    log_file: str = None,
+    task_label: str = "黄果短剧",
+) -> dict:
+    """Read the selected Emby libraries once before crawling Huangguo.
+
+    A complete snapshot lets the task compare discovered source items locally.
+    If one selected library cannot be read completely, titles found in the
+    successful portion remain safe to skip, while absent titles are unknown.
+    """
+    settings = _huangguo_emby_compare_config(config, cfg)
+    inventory = {
+        "enabled": bool(settings.get("enabled")),
+        "available": bool(settings.get("available")),
+        "complete": False,
+        "titles": {},
+        "error": str(settings.get("reason") or ""),
+        "media_items": 0,
+    }
+    if not settings.get("enabled") or not settings.get("available"):
+        if settings.get("reason"):
+            _append_huangguo_short_drama_log(
+                "INFO", f"{task_label}跳过 Emby 独立库读取", file_path=log_file,
+                reason=settings.get("reason"),
+            )
+        return inventory
+
+    library_ids = [str(value) for value in settings.get("library_ids") or [] if str(value).strip()]
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label}开始读取 Emby 独立媒体库", file_path=log_file,
+        library_ids=",".join(library_ids),
+    )
+    # IDs from /Library/MediaFolders can represent CollectionFolder roots.
+    # Emby returns zero rows for those roots through /Users/{id}/Items with
+    # ParentId, while the server library endpoint returns their real contents.
+    user_path = "/Items"
+    page_size = 500
+
+    def fetch_library(library_id: str) -> tuple[list, str]:
+        rows = []
+        seen_ids = set()
+        start_index = 0
+        last_signature = None
+        for _page in range(600):
+            params = {
+                "ParentId": library_id,
+                "Recursive": "true",
+                "IncludeItemTypes": "Movie,Video,Episode",
+                "Fields": "Name,OriginalTitle,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Path",
+                "SortBy": "SortName",
+                "SortOrder": "Ascending",
+                "Limit": str(page_size),
+                "StartIndex": str(start_index),
+            }
+            ok, payload, err = _emby_request_json(
+                settings["base_url"], settings["api_key"], user_path,
+                params=params, timeout=30,
+            )
+            if not ok or not isinstance(payload, dict):
+                return rows, err or "Emby 媒体列表查询失败"
+            page_rows = payload.get("Items")
+            if not isinstance(page_rows, list):
+                return rows, "Emby 媒体列表格式异常"
+            if not page_rows:
+                return rows, ""
+            signature = (
+                len(page_rows),
+                str((page_rows[0] or {}).get("Id") or "") if isinstance(page_rows[0], dict) else "",
+                str((page_rows[-1] or {}).get("Id") or "") if isinstance(page_rows[-1], dict) else "",
+            )
+            if signature == last_signature:
+                return rows, "Emby 媒体列表分页重复"
+            last_signature = signature
+            for row in page_rows:
+                if not isinstance(row, dict):
+                    continue
+                item_id = str(row.get("Id") or "").strip()
+                if item_id and item_id in seen_ids:
+                    continue
+                if item_id:
+                    seen_ids.add(item_id)
+                rows.append(row)
+            start_index += len(page_rows)
+            try:
+                total = max(0, int(payload.get("TotalRecordCount") or 0))
+            except (TypeError, ValueError):
+                total = 0
+            if len(page_rows) < page_size or (total and start_index >= total):
+                return rows, ""
+        return rows, "Emby 媒体列表分页超过安全上限"
+
+    library_results = []
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(library_ids)))) as executor:
+        future_map = {
+            executor.submit(fetch_library, library_id): library_id
+            for library_id in library_ids
+        }
+        for future in as_completed(future_map):
+            library_id = future_map[future]
+            try:
+                rows, err = future.result()
+            except Exception as exc:
+                rows, err = [], f"{type(exc).__name__}: {exc}"
+            library_results.append((library_id, rows, err))
+
+    errors = []
+    episode_name_re = re.compile(
+        r"^(?P<title>.+?)\s*(?:[-–—_]\s*)?第\s*0*(?P<number>\d{1,4})\s*集"
+        r"(?:\s*\[[^\]]+\])?\s*$",
+        re.IGNORECASE,
+    )
+
+    def title_entry(raw_title) -> tuple[str, dict]:
+        title_key = _normalize_title_for_match(str(raw_title or ""))
+        if not title_key:
+            return "", {}
+        entry = inventory["titles"].setdefault(
+            title_key,
+            {"status": "present", "episodes": set(), "movie": False, "error": ""},
+        )
+        return title_key, entry
+
+    def add_movie_like_title(raw_title: str, *, episode_number: int = 0) -> None:
+        """Index a movie/video title, including our readable episode suffix."""
+        text = str(raw_title or "").strip()
+        if not text:
+            return
+        # Path fields can be used as a fallback by Emby installations that
+        # expose the filename as Name.  Never include the extension itself in
+        # the title key.
+        if "/" in text or "\\" in text:
+            text = os.path.splitext(os.path.basename(text.replace("\\", "/")))[0]
+        else:
+            text = re.sub(r"\.(?:mp4|mkv|avi|mov|webm)$", "", text, flags=re.IGNORECASE)
+        match = episode_name_re.match(text)
+        if match:
+            base_title = str(match.group("title") or "").strip(" -_")
+            try:
+                number = max(1, int(match.group("number") or 0))
+            except (TypeError, ValueError):
+                number = 0
+            if base_title:
+                _title_key, entry = title_entry(base_title)
+                if entry:
+                    entry["movie"] = True
+                    if number:
+                        entry["episodes"].add(number)
+                return
+        _title_key, entry = title_entry(text)
+        if entry:
+            entry["movie"] = True
+            if episode_number:
+                entry["episodes"].add(max(1, int(episode_number)))
+
+    for library_id, rows, err in library_results:
+        if err:
+            errors.append(f"库 {library_id}: {err}")
+        for row in rows:
+            if _huangguo_emby_item_is_missing(row):
+                continue
+            inventory["media_items"] += 1
+            item_type = str(row.get("Type") or "").strip().lower()
+            if item_type == "episode":
+                series_key, series_entry = title_entry(row.get("SeriesName"))
+                number = _coerce_episode_int(row.get("IndexNumber"))
+                if not number:
+                    number = _extract_episode_index_from_name(str(row.get("Name") or ""))
+                if series_entry and number:
+                    series_entry["episodes"].add(number)
+                if not series_key:
+                    add_movie_like_title(row.get("Name"), episode_number=number)
+                # An AI clip can be classified as an Episode whose own Name
+                # is the Huangguo item title, so index that exact title too.
+                for own_title in (row.get("Name"), row.get("OriginalTitle")):
+                    own_key = _normalize_title_for_match(str(own_title or ""))
+                    if own_key and own_key != series_key:
+                        add_movie_like_title(own_title, episode_number=number)
+            elif item_type in {"movie", "video"}:
+                for raw_title in (row.get("Name"), row.get("OriginalTitle")):
+                    add_movie_like_title(raw_title)
+                # Some Emby metadata providers expose only Path after a file
+                # was renamed by the monitor.  A readable parent folder still
+                # carries the original series title and episode suffix.
+                path_text = str(row.get("Path") or "").strip()
+                if path_text:
+                    path_name = os.path.basename(path_text.replace("\\", "/"))
+                    path_match = episode_name_re.match(os.path.splitext(path_name)[0])
+                    parent_name = os.path.basename(os.path.dirname(path_text.replace("\\", "/").rstrip("/")))
+                    if path_match and parent_name:
+                        try:
+                            path_number = max(1, int(path_match.group("number") or 0))
+                        except (TypeError, ValueError):
+                            path_number = 0
+                        _parent_key, parent_entry = title_entry(parent_name)
+                        if parent_entry:
+                            parent_entry["movie"] = True
+                            if path_number:
+                                parent_entry["episodes"].add(path_number)
+
+    inventory["complete"] = not errors
+    inventory["available"] = True
+    inventory["error"] = "; ".join(errors[:3])
+    _append_huangguo_short_drama_log(
+        "INFO" if not errors else "WARN",
+        f"{task_label} Emby 独立媒体库读取完成", file_path=log_file,
+        library_ids=",".join(library_ids), media_items=inventory["media_items"],
+        titles=len(inventory["titles"]), complete=inventory["complete"],
+        error=inventory["error"],
+    )
+    return inventory
+
+
+def _huangguo_emby_item_is_missing(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return True
+    return bool(
+        item.get("IsMissing") is True
+        or str(item.get("LocationType") or "").strip().lower() in ("virtual", "missing")
+    )
+
+
+def _huangguo_emby_presence(inventory: dict, episode) -> str:
+    """Return ``present``, ``missing`` or ``unknown`` for one Huangguo item."""
+    if not isinstance(inventory, dict) or not inventory.get("enabled"):
+        return "unknown"
+    title = str(getattr(episode, "series_title", "") or getattr(episode, "title", "") or "").strip()
+    title_key = _normalize_title_for_match(title)
+    entry = (inventory.get("titles") or {}).get(title_key) if title_key else None
+    if not isinstance(entry, dict):
+        if not inventory.get("available") or inventory.get("complete", True) is False:
+            return "unknown"
+        return "missing"
+    status = str(entry.get("status") or "unknown")
+    if status == "unknown":
+        return "unknown"
+    category_key = _huangguo_category_key(getattr(episode, "category_url", ""))
+    is_series = category_key in ("", "duanju")
+    if not is_series:
+        # Depending on library metadata, a single AI clip may be classified
+        # as Movie, Video, or an Episode under a generated Series.  Any
+        # physically present exact-title item is sufficient for dedupe.
+        return "present" if (entry.get("movie") or entry.get("episodes")) else "missing"
+    try:
+        number = max(1, int(getattr(episode, "episode_number", 0) or 0))
+    except (TypeError, ValueError):
+        number = 1
+    return "present" if number in (entry.get("episodes") or set()) else "missing"
+
+
+def _huangguo_download_lock_path(series_save_path: str) -> str:
+    """Hidden marker preventing directory organizers from moving a live job."""
+    return os.path.join(os.path.abspath(series_save_path), ".huangguo-downloading.part")
+
+
+HUANGGUO_STALE_MARKER_SECONDS = 30 * 60
+
+
+def _cleanup_stale_huangguo_markers(cfg: dict, *, max_age_seconds: int = HUANGGUO_STALE_MARKER_SECONDS) -> int:
+    """Remove orphaned Huangguo lock markers from an earlier interrupted run.
+
+    A marker is only removed when it is old and its series directory contains
+    no real video/temp file.  This keeps an active yt-dlp download protected
+    while allowing a restarted scheduler to recover empty folders left by a
+    killed worker.
+    """
+    roots = []
+    category_paths = cfg.get("category_save_paths") if isinstance(cfg, dict) else None
+    if isinstance(category_paths, dict):
+        roots.extend(str(value or "").strip() for value in category_paths.values())
+    roots.append(str((cfg or {}).get("save_path") or "").strip())
+    removed = 0
+    seen_roots = set()
+    cutoff = time.time() - max(60, int(max_age_seconds or HUANGGUO_STALE_MARKER_SECONDS))
+    for raw_root in roots:
+        if not raw_root:
+            continue
+        try:
+            root = os.path.abspath(_resolve_huangguo_save_path({**dict(cfg), "save_path": raw_root}))
+        except Exception:
+            continue
+        if root in seen_roots or not os.path.isdir(root):
+            continue
+        seen_roots.add(root)
+        for current_root, _dirs, files in os.walk(root):
+            if ".huangguo-downloading.part" not in files:
+                continue
+            marker = os.path.join(current_root, ".huangguo-downloading.part")
+            try:
+                if os.path.getmtime(marker) > cutoff:
+                    continue
+                # Posters/NFO files are not active downloads.  Only a real
+                # downloader temp file should keep an old marker protected.
+                real_files = [name for name in files if name != ".huangguo-downloading.part"]
+                if any(name.lower().endswith((".part", ".ytdl", ".download", ".crdownload", ".aria2")) for name in real_files):
+                    continue
+                os.remove(marker)
+                removed += 1
+            except OSError:
+                continue
+    return removed
+
+
+def _huangguo_progress_callback(config_key: str):
+    """Build a yt-dlp progress hook that feeds the status API."""
+    def callback(payload):
+        if not isinstance(payload, dict):
+            return
+        status = str(payload.get("status") or "").lower()
+        if status not in {"downloading", "finished"}:
+            return
+        percent = 0.0
+        raw_percent = str(payload.get("_percent_str") or "").replace("%", "").strip()
+        try:
+            percent = max(0.0, min(100.0, float(raw_percent)))
+        except (TypeError, ValueError):
+            if status == "finished":
+                percent = 100.0
+        def _as_bytes(value):
+            try:
+                return max(0, int(float(value or 0)))
+            except (TypeError, ValueError):
+                return 0
+
+        downloaded_bytes = _as_bytes(payload.get("downloaded_bytes"))
+        total_bytes = _as_bytes(payload.get("total_bytes") or payload.get("total_bytes_estimate"))
+        _set_huangguo_progress(
+            config_key,
+            current_percent=percent,
+            downloaded_bytes=downloaded_bytes,
+            total_bytes=total_bytes,
+            speed=str(payload.get("_speed_str") or "").strip(),
+            eta=str(payload.get("_eta_str") or "").strip(),
+        )
+    return callback
+
+
+def _ensure_huangguo_tvshow_nfo(
+    series_save_path: str,
+    series_title: str,
+    *,
+    root_save_path: str = None,
+) -> str:
+    """Create a minimal Emby marker, never at the configured root directory.
+
+    The root guard is kept here rather than only at the call sites because a
+    live task refreshes save paths while it runs.  It also protects against a
+    malformed/missing series title or a future path resolver regression.
+    """
+    series_dir = os.path.realpath(os.path.abspath(str(series_save_path or "")))
+    if root_save_path:
+        root_dir = os.path.realpath(os.path.abspath(str(root_save_path)))
+        if os.path.normcase(series_dir) == os.path.normcase(root_dir):
+            return ""
+    target = os.path.join(series_dir, "tvshow.nfo")
+    if os.path.isfile(target):
+        return target
+    title = str(series_title or "黄果短剧").strip() or "黄果短剧"
+    escaped_title = html.escape(title, quote=False)
+    payload = (
+        '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
+        '<tvshow>\n'
+        f'  <title>{escaped_title}</title>\n'
+        f'  <sorttitle>{escaped_title}</sorttitle>\n'
+        '</tvshow>\n'
+    )
+    temp = target + f".tmp.{os.getpid()}"
+    try:
+        with open(temp, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(temp, target)
+    except OSError:
+        try:
+            if os.path.exists(temp):
+                os.remove(temp)
+        except OSError:
+            pass
+    return target if os.path.isfile(target) else ""
+
+
+def _huangguo_output_template(
+    save_path: str,
+    episode,
+    *,
+    strip_site_id: bool = True,
+    include_episode: bool = True,
+) -> str:
+    """Return a stable, readable yt-dlp template for one Huangguo episode."""
+    title = downloader._sanitize_filename_component(
+        getattr(episode, "series_title", "") or getattr(episode, "title", "") or "黄果短剧",
+        max_len=100,
+    ) or "黄果短剧"
+    try:
+        number = max(1, int(getattr(episode, "episode_number", 0) or 0))
+    except (TypeError, ValueError):
+        number = 1
+    # All Huangguo categories use clean names without site IDs. AI短剧 keeps
+    # the episode number; AI换脸/魔改 are single-video items and omit it.
+    suffix = "" if strip_site_id else " [%(id)s]"
+    episode_suffix = f" - 第{number:02d}集" if include_episode else ""
+    return os.path.join(save_path, f"{title}{episode_suffix}{suffix}.%(ext)s")
+
+
+def _rename_huangguo_download_if_needed(
+    path: str,
+    save_path: str,
+    episode,
+    *,
+    strip_site_id: bool = True,
+    include_episode: bool = True,
+) -> str:
+    """Migrate files created by older releases to the readable naming scheme."""
+    source = os.path.abspath(str(path or "")) if path else ""
+    if not source or not os.path.isfile(source):
+        return source
+    extension = os.path.splitext(source)[1] or ".mp4"
+    # Existing names may include the yt-dlp id; preserve it when available.
+    match = re.search(r"\[([^\]]+)\]", os.path.basename(source))
+    suffix = f" [{match.group(1)}]" if match and not strip_site_id else ""
+    title = downloader._sanitize_filename_component(
+        getattr(episode, "series_title", "") or "黄果短剧", max_len=100
+    ) or "黄果短剧"
+    try:
+        number = max(1, int(getattr(episode, "episode_number", 0) or 0))
+    except (TypeError, ValueError):
+        number = 1
+    episode_suffix = f" - 第{number:02d}集" if include_episode else ""
+    target = os.path.join(save_path, f"{title}{episode_suffix}{suffix}{extension}")
+    if os.path.abspath(target) == source:
+        return source
+    if os.path.exists(target):
+        target = downloader._unique_path(target)
+    try:
+        os.replace(source, target)
+        return target
+    except OSError:
+        return source
+
+
+def _download_huangguo_series_cover(config: dict, episode, series_save_path: str, state: dict) -> tuple[bool, str]:
+    """Download a detail-page cover as ``poster.jpg`` for Emby sidecar use."""
+    cover_url = str(getattr(episode, "cover_url", "") or "").strip()
+    if not cover_url:
+        return False, "详情页没有封面地址"
+    covers = state.setdefault("covers", {})
+    series_key = str(getattr(episode, "series_id", "") or "").strip()
+    target = os.path.join(series_save_path, "poster.jpg")
+    existing = covers.get(series_key) if series_key else None
+    if isinstance(existing, dict) and existing.get("path") and os.path.isfile(str(existing.get("path"))):
+        existing_path = os.path.abspath(str(existing.get("path")))
+        if existing_path != os.path.abspath(target) and not os.path.exists(target):
+            try:
+                os.replace(existing_path, target)
+                existing_path = os.path.abspath(target)
+            except OSError:
+                pass
+        return True, existing_path
+    if os.path.isfile(target) and os.path.getsize(target) > 1024:
+        if series_key:
+            covers[series_key] = {
+                "path": os.path.abspath(target),
+                "url": cover_url,
+                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        return True, target
+
+    try:
+        response = _requests_get(
+            cover_url,
+            config=config,
+            proxy_scope="downloader",
+            headers={
+                "Referer": str(getattr(episode, "url", "") or ""),
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
+                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            },
+            timeout=30,
+        )
+        status = int(getattr(response, "status_code", 0) or 0)
+        content = bytes(getattr(response, "content", b"") or b"")
+        if status >= 400 or len(content) < 256:
+            return False, f"封面请求失败：HTTP {status} / {len(content)} bytes"
+        if len(content) > 12 * 1024 * 1024:
+            return False, f"封面文件过大：{len(content)} bytes"
+        decoded_content = decrypt_cover_bytes(content)
+        from PIL import Image
+        tmp_path = target + f".tmp.{os.getpid()}"
+        with Image.open(io.BytesIO(decoded_content)) as image:
+            image.convert("RGB").save(tmp_path, format="JPEG", quality=95, optimize=True)
+        if os.path.getsize(tmp_path) < 256:
+            raise ValueError("转换后的封面过小")
+        os.replace(tmp_path, target)
+        if series_key:
+            covers[series_key] = {
+                "path": os.path.abspath(target),
+                "url": cover_url,
+                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        return True, target
+    except Exception as exc:
+        try:
+            if os.path.exists(target + f".tmp.{os.getpid()}"):
+                os.remove(target + f".tmp.{os.getpid()}")
+        except Exception:
+            pass
+        return False, f"封面下载失败：{type(exc).__name__}: {exc}"
+
+
+def _huangguo_category_label(category_url: str, fallback: str = "黄果短剧") -> str:
+    value = str(category_url or "").lower()
+    if "ai-huanlian" in value:
+        return "黄果AI换脸"
+    if "ai-mogai" in value:
+        return "黄果AI魔改"
+    return fallback
+
+
+def _fetch_huangguo_short_drama_episodes(
+    config: dict,
+    cfg: dict,
+    *,
+    log_file: str = None,
+    task_label: str = "黄果短剧",
+) -> tuple[list, int, int, str]:
+    category_urls = _normalize_huangguo_category_urls(
+        cfg.get("category_urls") or [cfg.get("category_url")]
+    )
+    timeout = max(5, int(cfg.get("request_timeout_seconds") or 25))
+    max_pages = int(cfg.get("max_pages") or 1)
+    max_series = int(cfg.get("max_series") or 20)
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label}多栏目抓取开始", file_path=log_file,
+        category_urls=",".join(category_urls), max_pages=max_pages, max_series=max_series,
+    )
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    pages_fetched = 0
+    series_count = 0
+    errors = []
+    episodes_by_category = []
+    for category_url in category_urls:
+        source_label = _huangguo_category_label(category_url, task_label)
+        _append_huangguo_short_drama_log(
+            "INFO", f"{source_label}栏目抓取开始", file_path=log_file,
+            category_url=category_url, max_pages=max_pages, max_series=max_series,
+        )
+        series_by_id = {}
+        for page_url in iter_page_urls(category_url, max_pages):
+            try:
+                response = _requests_get(
+                    page_url, config=config, proxy_scope="downloader",
+                    headers=headers, timeout=timeout,
+                )
+                status = int(getattr(response, "status_code", 0) or 0)
+                if status >= 400:
+                    error = f"栏目请求失败：HTTP {status}"
+                    errors.append(f"{source_label}: {error}")
+                    _append_huangguo_short_drama_log(
+                        "ERROR", f"{source_label}栏目请求失败", file_path=log_file,
+                        page_url=page_url, status=status,
+                    )
+                    break
+                page_series = parse_category_page(str(getattr(response, "text", "") or ""), page_url)
+                pages_fetched += 1
+                for series in page_series:
+                    if series.series_id not in series_by_id:
+                        series_by_id[series.series_id] = series
+                    if len(series_by_id) >= max_series:
+                        break
+                if len(series_by_id) >= max_series:
+                    break
+            except Exception as exc:
+                error = f"栏目抓取失败：{type(exc).__name__}: {exc}"
+                errors.append(f"{source_label}: {error}")
+                _append_huangguo_short_drama_log(
+                    "ERROR", f"{source_label}栏目抓取失败", file_path=log_file,
+                    page_url=page_url, err=f"{type(exc).__name__}: {exc}",
+                )
+                break
+
+        source_episodes = []
+        for series in list(series_by_id.values())[:max_series]:
+            try:
+                response = _requests_get(
+                    series.detail_url, config=config, proxy_scope="downloader",
+                    headers={**headers, "Referer": category_url}, timeout=timeout,
+                )
+                status = int(getattr(response, "status_code", 0) or 0)
+                if status >= 400:
+                    _append_huangguo_short_drama_log(
+                        "WARN", f"{source_label}详情请求失败", file_path=log_file,
+                        series_id=series.series_id, status=status, url=series.detail_url,
+                    )
+                    continue
+                detail_text = str(getattr(response, "text", "") or "")
+                cover_url = parse_detail_cover_url(detail_text, series.detail_url, series.title)
+                source_episodes.extend(
+                    parse_detail_episodes(
+                        detail_text, series.detail_url, series,
+                        cover_url=cover_url, category_url=category_url,
+                    )
+                )
+            except Exception as exc:
+                _append_huangguo_short_drama_log(
+                    "WARN", f"{source_label}详情抓取失败", file_path=log_file,
+                    series_id=series.series_id, url=series.detail_url,
+                    err=f"{type(exc).__name__}: {exc}",
+                )
+        series_count += len(series_by_id)
+        episodes_by_category.append(source_episodes)
+        _append_huangguo_short_drama_log(
+            "INFO", f"{source_label}栏目抓取完成", file_path=log_file,
+            pages=pages_fetched, series=len(series_by_id), episodes=len(source_episodes),
+        )
+
+    # Interleave sources so the unified max-episode limit does not starve the
+    # AI categories behind a full short-drama page.
+    episodes = []
+    for index in range(max((len(items) for items in episodes_by_category), default=0)):
+        for items in episodes_by_category:
+            if index < len(items):
+                episodes.append(items[index])
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label}多栏目抓取完成", file_path=log_file,
+        pages=pages_fetched, series=series_count, episodes=len(episodes),
+    )
+    fetch_err = "; ".join(errors[:3]) if errors and not episodes else ""
+    return episodes, pages_fetched, series_count, fetch_err
+
+
+def _run_huangguo_short_drama_once(
+    config: dict,
+    *,
+    state_file: str = None,
+    log_file: str = None,
+    task_label: str = "黄果短剧",
+    config_key: str = "huangguo_short_drama",
+) -> dict:
+    raw_cfg = (config or {}).get(config_key)
+    cfg = (
+        _normalize_huangguo_ai_huanlian_config(raw_cfg)
+        if config_key == "huangguo_ai_huanlian"
+        else _normalize_huangguo_ai_mogai_config(raw_cfg)
+        if config_key == "huangguo_ai_mogai"
+        else _normalize_huangguo_short_drama_config(raw_cfg)
+    )
+    progress_started_at = _format_scheduler_ts(time.time())
+    stale_markers_removed = _cleanup_stale_huangguo_markers(cfg)
+    _set_huangguo_progress(
+        config_key,
+        phase="checking_emby",
+        total=0,
+        processed=0,
+        completed=0,
+        skipped=0,
+        failed=0,
+        current_index=0,
+        current_title="",
+        current_percent=0.0,
+        downloaded_bytes=0,
+        total_bytes=0,
+        speed="",
+        eta="",
+        last_error="",
+        started_at=progress_started_at,
+        stale_markers_removed=stale_markers_removed,
+    )
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label}任务开始", file_path=log_file,
+        category_urls=",".join(cfg.get("category_urls") or [cfg.get("category_url")]),
+        max_episodes=cfg.get("max_episodes") or 20,
+        incremental_only=bool(cfg.get("incremental_only")),
+    )
+    if stale_markers_removed:
+        _append_huangguo_short_drama_log(
+            "INFO", f"{task_label}清理残留下载标记", file_path=log_file,
+            count=stale_markers_removed,
+        )
+    target_state_file = state_file or HUANGGUO_SHORT_DRAMA_STATE_FILE
+    state = _load_huangguo_short_drama_state(state_file=target_state_file)
+    downloaded = state.setdefault("downloaded", {})
+    try:
+        state_generation = max(0, int(state.get("generation") or 0))
+    except (TypeError, ValueError):
+        state_generation = 0
+
+    def refresh_state_if_newer() -> bool:
+        """Adopt a newer on-disk snapshot, such as one produced by cleanup."""
+        nonlocal state, downloaded, state_generation
+        with _HUANGGUO_STATE_FILE_LOCK:
+            latest = _load_huangguo_short_drama_state(state_file=target_state_file)
+        try:
+            latest_generation = max(0, int(latest.get("generation") or 0))
+        except (TypeError, ValueError):
+            latest_generation = 0
+        if latest_generation <= state_generation:
+            return False
+        state = latest
+        downloaded = state.setdefault("downloaded", {})
+        state_generation = latest_generation
+        return True
+    _set_huangguo_progress(
+        config_key,
+        phase="checking_emby",
+        current_title="正在读取黄果独立 Emby 媒体库",
+    )
+    emby_inventory = _huangguo_fetch_emby_inventory(
+        config,
+        cfg,
+        None,
+        log_file=log_file,
+        task_label=task_label,
+    )
+    _set_huangguo_progress(
+        config_key,
+        phase="fetching",
+        current_title="正在读取黄果目录",
+    )
+    episodes, pages, series_count, fetch_err = _fetch_huangguo_short_drama_episodes(
+        config, cfg, log_file=log_file, task_label=task_label
+    )
+    _set_huangguo_progress(
+        config_key,
+        phase="comparing",
+        discovered=len(episodes or []),
+        current_title="正在与 Emby 独立媒体库做差异比对",
+        current_percent=0.0,
+    )
+    if fetch_err:
+        _append_huangguo_short_drama_log(
+            "ERROR", f"{task_label}任务抓取失败", file_path=log_file, err=fetch_err
+        )
+        _set_huangguo_progress(config_key, phase="error", last_error=fetch_err, current_title="")
+        return {
+            "pages": pages, "series": series_count, "discovered": 0,
+            "candidates": 0, "downloaded": 0, "skipped": 0, "failed": 1,
+            "covers_downloaded": 0, "covers_failed": 0,
+            "message": fetch_err,
+        }
+    discovered = len(episodes)
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label}候选集统计", file_path=log_file,
+        pages=pages, series=series_count, discovered=discovered,
+    )
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label}开始差异比对", file_path=log_file,
+        huangguo_items=discovered,
+        emby_media_items=emby_inventory.get("media_items", 0),
+        emby_titles=len(emby_inventory.get("titles") or {}),
+    )
+    max_episodes = int(cfg.get("max_episodes") or 20)
+    candidates = []
+    skipped = 0
+    covers_downloaded = covers_failed = 0
+    emby_skipped = 0
+    cover_attempted = set()
+    download_lock_paths = {}
+    force_redownload_urls = set()
+    successful_series_ids = set()
+    series_candidate_counts = {}
+    failed_series_ids = set()
+    runtime_cfg = cfg
+    path_signature = None
+    for episode in episodes:
+        refresh_state_if_newer()
+        emby_presence = _huangguo_emby_presence(emby_inventory, episode)
+        if emby_presence == "present":
+            successful_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
+            skipped += 1
+            emby_skipped += 1
+            _append_huangguo_short_drama_log(
+                "INFO", f"{task_label}条目已跳过", file_path=log_file,
+                title=getattr(episode, "title", ""),
+                reason="Emby 库已存在",
+            )
+            continue
+        runtime_cfg, path_signature = _refresh_huangguo_runtime_paths(
+            runtime_cfg,
+            config_key,
+            log_file=log_file,
+            task_label=task_label,
+            previous_paths=path_signature,
+        )
+        root_save_path = _resolve_huangguo_episode_save_path(runtime_cfg, episode)
+        series_save_path = _resolve_huangguo_series_save_path(root_save_path, episode)
+        os.makedirs(series_save_path, exist_ok=True)
+        # Only the ai-duanju source is a TV series. AI 换脸/魔改 remain movie
+        # content and must not receive a tvshow.nfo marker.
+        if config_key == "huangguo_short_drama" and _huangguo_category_key(
+            getattr(episode, "category_url", "")
+        ) in ("", "duanju"):
+            _ensure_huangguo_tvshow_nfo(
+                series_save_path,
+                str(getattr(episode, "series_title", "") or getattr(episode, "title", "") or "黄果短剧"),
+                root_save_path=root_save_path,
+            )
+        series_id = str(getattr(episode, "series_id", "") or "").strip()
+        # Lock before fetching the cover: the cover request precedes video
+        # download and must not expose a poster-only directory to file_monitor.
+        lock_path = _huangguo_download_lock_path(series_save_path)
+        try:
+            with open(lock_path, "a", encoding="utf-8"):
+                pass
+            download_lock_paths[lock_path] = series_id
+        except OSError:
+            pass
+        if series_id not in cover_attempted:
+            cover_attempted.add(series_id)
+            cover_record = state.get("covers", {}).get(series_id) if isinstance(state.get("covers"), dict) else None
+            cover_before = bool(
+                (isinstance(cover_record, dict) and os.path.isfile(str(cover_record.get("path") or "")))
+                or os.path.isfile(os.path.join(series_save_path, "poster.jpg"))
+            )
+            cover_ok, cover_result = _download_huangguo_series_cover(
+                config, episode, series_save_path, state
+            )
+            if cover_ok:
+                if not cover_before:
+                    covers_downloaded += 1
+                _append_huangguo_short_drama_log("INFO", f"{task_label}海报已保存", file_path=log_file, series_id=series_id, path=cover_result)
+            else:
+                covers_failed += 1
+                _append_huangguo_short_drama_log("WARN", f"{task_label}海报下载失败", file_path=log_file, series_id=series_id, err=cover_result)
+        record = downloaded.get(episode.url)
+        if isinstance(record, dict) and record.get("path"):
+            episode_category_key = _huangguo_category_key(getattr(episode, "category_url", ""))
+            if episode_category_key:
+                record["category_key"] = episode_category_key
+                record["category_url"] = str(getattr(episode, "category_url", "") or "")
+            recorded_path = str(record.get("path"))
+            recorded_exists = os.path.exists(recorded_path)
+            if recorded_exists:
+                is_ai_duanju = config_key == "huangguo_short_drama" and _huangguo_category_key(
+                    getattr(episode, "category_url", "")
+                ) in ("", "duanju")
+                migrated_path = _rename_huangguo_download_if_needed(
+                    recorded_path,
+                    series_save_path,
+                    episode,
+                    strip_site_id=True,
+                    include_episode=is_ai_duanju,
+                )
+                if migrated_path and migrated_path != recorded_path:
+                    record["path"] = migrated_path
+                    record["renamed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            # Emby is authoritative when its title was queried successfully.
+            # A local state record can therefore not hide a failed transfer or
+            # a file that disappeared from the library.  For an unavailable
+            # Emby title, retain the local-path fallback to avoid duplicates.
+            local_state_is_authoritative = emby_presence == "unknown"
+            if recorded_exists and (emby_presence != "missing" or local_state_is_authoritative):
+                successful_series_ids.add(series_id)
+                skipped += 1
+                _append_huangguo_short_drama_log(
+                    "INFO", f"{task_label}条目已跳过", file_path=log_file,
+                    title=getattr(episode, "title", ""),
+                    reason="已下载记录（Emby 未配置或查询失败）" if local_state_is_authoritative else "Emby 库已存在",
+                    path=record.get("path") or "",
+                )
+                continue
+            if recorded_exists and emby_presence == "missing":
+                # yt-dlp normally returns an existing output file without
+                # fetching it again.  Force the retry so a file left behind by
+                # a failed transfer is actually refreshed for the monitor.
+                force_redownload_urls.add(episode.url)
+            if isinstance(record, dict) and record.get("path") and not recorded_exists:
+                record["path_missing"] = True
+                record["last_checked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                _append_huangguo_short_drama_log(
+                    "INFO", f"{task_label}记录待补齐", file_path=log_file,
+                    title=getattr(episode, "title", ""),
+                    reason="本地文件不存在，Emby 未找到该资源" if emby_presence == "missing" else "本地文件不存在",
+                    path=record.get("path") or "",
+                )
+        candidates.append(episode)
+        series_candidate_counts[series_id] = series_candidate_counts.get(series_id, 0) + 1
+        _set_huangguo_progress(
+            config_key,
+            phase="preparing",
+            queued=len(candidates),
+            discovered=discovered,
+            skipped=skipped,
+            current_title=getattr(episode, "title", "") or "",
+        )
+        _append_huangguo_short_drama_log(
+            "INFO", f"{task_label}条目加入下载队列", file_path=log_file,
+            title=getattr(episode, "title", ""),
+            episode_url=getattr(episode, "url", ""),
+        )
+        if len(candidates) >= max_episodes:
+            break
+
+    _append_huangguo_short_drama_log(
+        "INFO", f"{task_label}差异比对完成", file_path=log_file,
+        checked=skipped + len(candidates), emby_existing=emby_skipped,
+        missing=len(candidates), download_limit=max_episodes,
+    )
+
+    proxy = _build_proxy_url_from_config(config, "downloader")
+    success = failed = 0
+    _set_huangguo_progress(
+        config_key,
+        phase="downloading" if candidates else "completed",
+        total=len(candidates),
+        processed=0,
+        completed=0,
+        skipped=skipped,
+        failed=0,
+        current_index=0,
+        current_title="",
+        current_percent=0.0,
+        downloaded_bytes=0,
+        total_bytes=0,
+        speed="",
+        eta="",
+    )
+    processed = 0
+    for current_index, episode in enumerate(candidates, start=1):
+        # A cleanup may have happened after candidate collection. Refresh
+        # immediately before deciding whether this URL can be downloaded.
+        refresh_state_if_newer()
+        record = downloaded.get(episode.url)
+        emby_presence = _huangguo_emby_presence(emby_inventory, episode)
+        if emby_presence == "present":
+            skipped += 1
+            emby_skipped += 1
+            current_series_id = str(getattr(episode, "series_id", "") or "").strip()
+            if current_series_id in series_candidate_counts:
+                series_candidate_counts[current_series_id] = max(
+                    0, series_candidate_counts[current_series_id] - 1
+                )
+                if series_candidate_counts[current_series_id] == 0 and current_series_id not in failed_series_ids:
+                    successful_series_ids.add(current_series_id)
+            _append_huangguo_short_drama_log(
+                "INFO", f"{task_label}条目已跳过", file_path=log_file,
+                title=getattr(episode, "title", ""), reason="Emby 库已存在",
+            )
+            processed += 1
+            _set_huangguo_progress(
+                config_key,
+                processed=processed,
+                completed=success,
+                skipped=skipped,
+                failed=failed,
+                current_index=current_index,
+                current_percent=100.0,
+            )
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("path")
+            and os.path.exists(str(record.get("path")))
+            and emby_presence == "unknown"
+        ):
+            skipped += 1
+            current_series_id = str(getattr(episode, "series_id", "") or "").strip()
+            if current_series_id in series_candidate_counts:
+                series_candidate_counts[current_series_id] = max(
+                    0, series_candidate_counts[current_series_id] - 1
+                )
+                if (
+                    series_candidate_counts[current_series_id] == 0
+                    and current_series_id not in failed_series_ids
+                ):
+                    successful_series_ids.add(current_series_id)
+            _append_huangguo_short_drama_log(
+                "INFO", f"{task_label}条目已跳过", file_path=log_file,
+                title=getattr(episode, "title", ""), reason="Emby 查询失败，保留本地已下载记录",
+                path=record.get("path") or "",
+            )
+            processed += 1
+            _set_huangguo_progress(
+                config_key,
+                processed=processed,
+                completed=success,
+                skipped=skipped,
+                failed=failed,
+                current_index=current_index,
+                current_percent=100.0,
+            )
+            continue
+        runtime_cfg, path_signature = _refresh_huangguo_runtime_paths(
+            runtime_cfg,
+            config_key,
+            log_file=log_file,
+            task_label=task_label,
+            previous_paths=path_signature,
+        )
+        root_save_path = _resolve_huangguo_episode_save_path(runtime_cfg, episode)
+        series_save_path = _resolve_huangguo_series_save_path(root_save_path, episode)
+        os.makedirs(series_save_path, exist_ok=True)
+        if config_key == "huangguo_short_drama" and _huangguo_category_key(
+            getattr(episode, "category_url", "")
+        ) in ("", "duanju"):
+            _ensure_huangguo_tvshow_nfo(
+                series_save_path,
+                str(getattr(episode, "series_title", "") or getattr(episode, "title", "") or "黄果短剧"),
+                root_save_path=root_save_path,
+            )
+        result_path = ""
+        last_error = ""
+        _set_huangguo_progress(
+            config_key,
+            phase="downloading",
+            total=len(candidates),
+            processed=processed,
+            completed=success,
+            skipped=skipped,
+            failed=failed,
+            current_index=current_index,
+            current_title=getattr(episode, "title", "") or "",
+            current_percent=0.0,
+            downloaded_bytes=0,
+            total_bytes=0,
+            speed="",
+            eta="",
+            last_error="",
+        )
+        progress_callback = _huangguo_progress_callback(config_key)
+        progress_log_state = {"milestone": -1}
+        lock_path = _huangguo_download_lock_path(series_save_path)
+
+        def on_progress(payload):
+            try:
+                progress_callback(payload)
+            except Exception:
+                # Progress reporting must never abort an otherwise healthy
+                # yt-dlp transfer.
+                pass
+            # Refresh the marker mtime while yt-dlp is alive so the file
+            # monitor can distinguish a live download from an orphaned one.
+            try:
+                os.utime(lock_path, None)
+            except OSError:
+                pass
+            if not isinstance(payload, dict) or str(payload.get("status") or "").lower() != "downloading":
+                return
+            raw_percent = str(payload.get("_percent_str") or "").replace("%", "").strip()
+            try:
+                percent = max(0.0, min(100.0, float(raw_percent)))
+            except (TypeError, ValueError):
+                return
+            milestone = int(percent // 10) * 10
+            if milestone <= progress_log_state["milestone"] or milestone <= 0:
+                return
+            progress_log_state["milestone"] = milestone
+            _append_huangguo_short_drama_log(
+                "INFO", f"{task_label}下载进度", file_path=log_file,
+                index=current_index, total=len(candidates), title=getattr(episode, "title", ""),
+                percent=f"{percent:.1f}%", downloaded_bytes=payload.get("downloaded_bytes") or 0,
+                total_bytes=payload.get("total_bytes") or payload.get("total_bytes_estimate") or 0,
+                speed=str(payload.get("_speed_str") or "").strip(),
+                eta=str(payload.get("_eta_str") or "").strip(),
+            )
+        _append_huangguo_short_drama_log(
+            "INFO", f"{task_label}开始下载", file_path=log_file,
+            index=current_index, total=len(candidates), title=getattr(episode, "title", ""),
+        )
+        for attempt in range(int(cfg.get("retry_count") or 0) + 1):
+            progress_log_state["milestone"] = -1
+            _append_huangguo_short_drama_log(
+                "INFO", f"{task_label}下载尝试", file_path=log_file,
+                index=current_index, total=len(candidates), attempt=attempt + 1,
+                attempts=int(cfg.get("retry_count") or 0) + 1,
+                title=getattr(episode, "title", ""),
+            )
+            try:
+                is_ai_duanju = config_key == "huangguo_short_drama" and _huangguo_category_key(
+                    getattr(episode, "category_url", "")
+                ) in ("", "duanju")
+                result_path = downloader.download_video(
+                    episode.url,
+                    series_save_path,
+                    proxy=proxy,
+                    quality_mode_override=cfg.get("quality_mode"),
+                    outtmpl_override=_huangguo_output_template(
+                        series_save_path,
+                        episode,
+                        strip_site_id=True,
+                        include_episode=is_ai_duanju,
+                    ),
+                    progress_callback=on_progress,
+                    force_overwrite=episode.url in force_redownload_urls,
+                    http_headers={
+                        "Referer": episode.url,
+                        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
+                    },
+                ) or ""
+                if result_path and os.path.exists(result_path):
+                    break
+                last_error = downloader.get_last_error() or "下载器未返回文件"
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+            if attempt < int(cfg.get("retry_count") or 0):
+                time.sleep(min(5, attempt + 1))
+        if result_path and os.path.exists(result_path):
+            downloaded[episode.url] = {
+                "path": os.path.abspath(result_path),
+                "title": episode.title,
+                "series_id": episode.series_id,
+                "episode_number": episode.episode_number,
+                "category_url": str(getattr(episode, "category_url", "") or ""),
+                "category_key": _huangguo_category_key(getattr(episode, "category_url", "")),
+                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            current_series_id = str(getattr(episode, "series_id", "") or "").strip()
+            series_candidate_counts[current_series_id] = max(
+                0, series_candidate_counts.get(current_series_id, 1) - 1
+            )
+            if series_candidate_counts[current_series_id] == 0:
+                successful_series_ids.add(current_series_id)
+            success += 1
+            processed += 1
+            _set_huangguo_progress(
+                config_key,
+                processed=processed,
+                completed=success,
+                skipped=skipped,
+                failed=failed,
+                current_index=current_index,
+                current_percent=100.0,
+                downloaded_bytes=0,
+                total_bytes=0,
+                speed="",
+                eta="",
+            )
+            _append_huangguo_short_drama_log("INFO", f"{task_label}下载完成", file_path=log_file, title=episode.title, path=result_path)
+            _save_huangguo_short_drama_state(state, state_file=target_state_file)
+        else:
+            failed_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
+            failed += 1
+            processed += 1
+            _set_huangguo_progress(
+                config_key,
+                processed=processed,
+                completed=success,
+                skipped=skipped,
+                failed=failed,
+                current_index=current_index,
+                current_percent=0.0,
+                last_error=last_error or "下载失败",
+            )
+            _append_huangguo_short_drama_log("WARN", f"{task_label}下载失败", file_path=log_file, title=episode.title, url=episode.url, err=last_error)
+    _save_huangguo_short_drama_state(state, state_file=target_state_file)
+    # The state index determines whether an item is complete/retryable.  Lock
+    # files only protect this active run and must never survive a normal task
+    # finish, including partial failure.
+    for lock_path in download_lock_paths:
+        try:
+            if os.path.exists(lock_path):
+                os.remove(lock_path)
+        except OSError:
+            pass
+    result = {
+        "pages": pages,
+        "series": series_count,
+        "discovered": discovered,
+        "candidates": len(candidates),
+        "downloaded": success,
+        "skipped": skipped,
+        "failed": failed,
+        "covers_downloaded": covers_downloaded,
+        "covers_failed": covers_failed,
+        "emby_skipped": emby_skipped,
+        "message": f"抓取 {series_count} 部条目、发现 {discovered} 集，Emby 已有跳过 {emby_skipped}，海报新增 {covers_downloaded}，本轮下载 {success}，跳过 {skipped}，失败 {failed}",
+    }
+    log_result = dict(result)
+    log_result["summary"] = log_result.pop("message", "")
+    _append_huangguo_short_drama_log(
+        "INFO" if not failed else "WARN", f"{task_label}任务完成", file_path=log_file, **log_result
+    )
+    _set_huangguo_progress(
+        config_key,
+        phase="completed",
+        total=len(candidates),
+        processed=processed,
+        completed=success,
+        skipped=skipped,
+        failed=failed,
+        current_index=len(candidates),
+        current_title="",
+        current_percent=100.0 if candidates and not failed else (0.0 if candidates else 100.0),
+        downloaded_bytes=0,
+        total_bytes=0,
+        speed="",
+        eta="",
+        last_error="" if not failed else (last_error or "下载失败"),
+        stale_markers_removed=stale_markers_removed,
+    )
+    return result
+
+
+def _run_huangguo_ai_huanlian_once(config: dict) -> dict:
+    return _run_huangguo_short_drama_once(
+        config,
+        state_file=HUANGGUO_AI_HUANLIAN_STATE_FILE,
+        log_file=HUANGGUO_AI_HUANLIAN_LOG_FILE,
+        task_label="黄果AI换脸",
+        config_key="huangguo_ai_huanlian",
+    )
+
+
+def _run_huangguo_ai_mogai_once(config: dict) -> dict:
+    return _run_huangguo_short_drama_once(
+        config,
+        state_file=HUANGGUO_AI_MOGAI_STATE_FILE,
+        log_file=HUANGGUO_AI_MOGAI_LOG_FILE,
+        task_label="黄果AI魔改",
+        config_key="huangguo_ai_mogai",
+    )
+
+
+def _run_huangguo_short_drama_now(config: dict) -> None:
+    if not _HUANGGUO_SHORT_DRAMA_RUN_LOCK.acquire(False):
+        _append_huangguo_short_drama_log("WARN", "已有黄果短剧任务运行，本次立即执行已跳过")
+        return
+    _set_huangguo_short_drama_state(running=True, last_status="running", last_message="立即执行中")
+    try:
+        result = _run_huangguo_short_drama_once(config)
+        _set_huangguo_short_drama_state(
+            running=False,
+            last_run_at=_format_scheduler_ts(time.time()),
+            last_status="success" if not result.get("failed") else "warning",
+            last_message=result.get("message", ""),
+            last_error="" if not result.get("failed") else result.get("message", ""),
+            last_summary=result,
+        )
+    except Exception as exc:
+        _set_huangguo_short_drama_state(
+            running=False, last_status="error", last_message=str(exc),
+            last_error=str(exc), last_run_at=_format_scheduler_ts(time.time()),
+        )
+        _append_huangguo_short_drama_log("ERROR", "黄果短剧立即执行异常", err=str(exc))
+    finally:
+        _HUANGGUO_SHORT_DRAMA_RUN_LOCK.release()
+
+
+def _run_huangguo_ai_huanlian_now(config: dict) -> None:
+    if not _HUANGGUO_AI_HUANLIAN_RUN_LOCK.acquire(False):
+        _append_huangguo_short_drama_log("WARN", "已有黄果AI换脸任务运行，本次立即执行已跳过", file_path=HUANGGUO_AI_HUANLIAN_LOG_FILE)
+        return
+    _set_huangguo_ai_huanlian_state(running=True, last_status="running", last_message="立即执行中")
+    try:
+        result = _run_huangguo_ai_huanlian_once(config)
+        _set_huangguo_ai_huanlian_state(
+            running=False,
+            last_run_at=_format_scheduler_ts(time.time()),
+            last_status="success" if not result.get("failed") else "warning",
+            last_message=result.get("message", ""),
+            last_error="" if not result.get("failed") else result.get("message", ""),
+            last_summary=result,
+        )
+    except Exception as exc:
+        _set_huangguo_ai_huanlian_state(
+            running=False, last_status="error", last_message=str(exc),
+            last_error=str(exc), last_run_at=_format_scheduler_ts(time.time()),
+        )
+        _append_huangguo_short_drama_log("ERROR", "黄果AI换脸立即执行异常", file_path=HUANGGUO_AI_HUANLIAN_LOG_FILE, err=str(exc))
+    finally:
+        _HUANGGUO_AI_HUANLIAN_RUN_LOCK.release()
+
+
+def _run_huangguo_ai_mogai_now(config: dict) -> None:
+    if not _HUANGGUO_AI_MOGAI_RUN_LOCK.acquire(False):
+        _append_huangguo_short_drama_log("WARN", "已有黄果AI魔改任务运行，本次立即执行已跳过", file_path=HUANGGUO_AI_MOGAI_LOG_FILE)
+        return
+    _set_huangguo_ai_mogai_state(running=True, last_status="running", last_message="立即执行中")
+    try:
+        result = _run_huangguo_ai_mogai_once(config)
+        _set_huangguo_ai_mogai_state(
+            running=False,
+            last_run_at=_format_scheduler_ts(time.time()),
+            last_status="success" if not result.get("failed") else "warning",
+            last_message=result.get("message", ""),
+            last_error="" if not result.get("failed") else result.get("message", ""),
+            last_summary=result,
+        )
+    except Exception as exc:
+        _set_huangguo_ai_mogai_state(
+            running=False, last_status="error", last_message=str(exc),
+            last_error=str(exc), last_run_at=_format_scheduler_ts(time.time()),
+        )
+        _append_huangguo_short_drama_log("ERROR", "黄果AI魔改立即执行异常", file_path=HUANGGUO_AI_MOGAI_LOG_FILE, err=str(exc))
+    finally:
+        _HUANGGUO_AI_MOGAI_RUN_LOCK.release()
+
+
+def _huangguo_short_drama_scheduler_loop():
+    next_run_ts = 0.0
+    signature = None
+    while not _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.is_set():
+        config = load_config()
+        cfg = _normalize_huangguo_short_drama_config(config.get("huangguo_short_drama"))
+        enabled = bool(cfg.get("enabled"))
+        cron_expr = _normalize_cron_expr(cfg.get("cron_expr"))
+        sig = (
+            enabled, cfg.get("interval_minutes"), cron_expr, tuple(cfg.get("category_urls") or [cfg.get("category_url")]),
+            cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
+            cfg.get("save_path"), tuple(sorted((cfg.get("category_save_paths") or {}).items())),
+            cfg.get("quality_mode"), cfg.get("retry_count"),
+            cfg.get("incremental_only"),
+        )
+        if sig != signature:
+            signature = sig
+            next_run_ts = time.time() + 5 if enabled else 0
+        if not enabled:
+            _set_huangguo_short_drama_state(enabled=False, running=False, next_run_at="未启用")
+            _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.wait(2)
+            continue
+        use_cron = bool(cron_expr)
+        if use_cron and not _cron_expr_valid(cron_expr):
+            _set_huangguo_short_drama_state(enabled=True, last_status="error", last_message=f"Cron 表达式无效: {cron_expr}", next_run_at="Cron 表达式无效")
+            _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.wait(5)
+            continue
+        now = time.time()
+        if now < next_run_ts:
+            _set_huangguo_short_drama_state(enabled=True, schedule_mode="cron" if use_cron else "interval", next_run_at=_format_scheduler_ts(next_run_ts))
+            _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
+            continue
+        if not _HUANGGUO_SHORT_DRAMA_RUN_LOCK.acquire(False):
+            next_run_ts = now + 30
+            continue
+        _set_huangguo_short_drama_state(enabled=True, running=True)
+        try:
+            result = _run_huangguo_short_drama_once(config)
+        except Exception as exc:
+            result = {"pages": 0, "series": 0, "discovered": 0, "candidates": 0, "downloaded": 0, "skipped": 0, "failed": 1, "message": str(exc)}
+            _set_huangguo_progress("huangguo_short_drama", phase="error", last_error=str(exc), current_title="")
+            _append_huangguo_short_drama_log("ERROR", "黄果短剧定时任务异常", err=str(exc))
+        finally:
+            _HUANGGUO_SHORT_DRAMA_RUN_LOCK.release()
+        next_run_ts = _next_run_by_cron(cron_expr, time.time()) if use_cron else time.time() + int(cfg.get("interval_minutes") or 360) * 60
+        _set_huangguo_short_drama_state(
+            enabled=True, running=False, last_run_at=_format_scheduler_ts(time.time()),
+            last_status="success" if not result.get("failed") else "warning",
+            last_message=result.get("message", ""), last_error="" if not result.get("failed") else result.get("message", ""),
+            last_summary=result, schedule_mode="cron" if use_cron else "interval", next_run_at=_format_scheduler_ts(next_run_ts),
+        )
+    _set_huangguo_short_drama_state(running=False, next_run_at="已停止")
+
+
+def _huangguo_ai_huanlian_scheduler_loop():
+    next_run_ts = 0.0
+    signature = None
+    while not _HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.is_set():
+        config = load_config()
+        cfg = _normalize_huangguo_ai_huanlian_config(config.get("huangguo_ai_huanlian"))
+        enabled = bool(cfg.get("enabled"))
+        cron_expr = _normalize_cron_expr(cfg.get("cron_expr"))
+        sig = (
+            enabled, cfg.get("interval_minutes"), cron_expr, cfg.get("category_url"),
+            cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
+            cfg.get("save_path"), cfg.get("quality_mode"), cfg.get("retry_count"),
+            cfg.get("incremental_only"),
+        )
+        if sig != signature:
+            signature = sig
+            next_run_ts = time.time() + 5 if enabled else 0
+        if not enabled:
+            _set_huangguo_ai_huanlian_state(enabled=False, running=False, next_run_at="未启用")
+            _HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.wait(2)
+            continue
+        use_cron = bool(cron_expr)
+        if use_cron and not _cron_expr_valid(cron_expr):
+            _set_huangguo_ai_huanlian_state(enabled=True, last_status="error", last_message=f"Cron 表达式无效: {cron_expr}", next_run_at="Cron 表达式无效")
+            _HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.wait(5)
+            continue
+        now = time.time()
+        if now < next_run_ts:
+            _set_huangguo_ai_huanlian_state(enabled=True, schedule_mode="cron" if use_cron else "interval", next_run_at=_format_scheduler_ts(next_run_ts))
+            _HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
+            continue
+        if not _HUANGGUO_AI_HUANLIAN_RUN_LOCK.acquire(False):
+            next_run_ts = now + 30
+            continue
+        _set_huangguo_ai_huanlian_state(enabled=True, running=True)
+        try:
+            result = _run_huangguo_ai_huanlian_once(config)
+        except Exception as exc:
+            result = {"pages": 0, "series": 0, "discovered": 0, "candidates": 0, "downloaded": 0, "skipped": 0, "failed": 1, "message": str(exc)}
+            _set_huangguo_progress("huangguo_ai_huanlian", phase="error", last_error=str(exc), current_title="")
+            _append_huangguo_short_drama_log("ERROR", "黄果AI换脸定时任务异常", file_path=HUANGGUO_AI_HUANLIAN_LOG_FILE, err=str(exc))
+        finally:
+            _HUANGGUO_AI_HUANLIAN_RUN_LOCK.release()
+        next_run_ts = _next_run_by_cron(cron_expr, time.time()) if use_cron else time.time() + int(cfg.get("interval_minutes") or 360) * 60
+        _set_huangguo_ai_huanlian_state(
+            enabled=True, running=False, last_run_at=_format_scheduler_ts(time.time()),
+            last_status="success" if not result.get("failed") else "warning",
+            last_message=result.get("message", ""), last_error="" if not result.get("failed") else result.get("message", ""),
+            last_summary=result, schedule_mode="cron" if use_cron else "interval", next_run_at=_format_scheduler_ts(next_run_ts),
+        )
+    _set_huangguo_ai_huanlian_state(running=False, next_run_at="已停止")
+
+
+def _huangguo_ai_mogai_scheduler_loop():
+    next_run_ts = 0.0
+    signature = None
+    while not _HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.is_set():
+        config = load_config()
+        cfg = _normalize_huangguo_ai_mogai_config(config.get("huangguo_ai_mogai"))
+        enabled = bool(cfg.get("enabled"))
+        cron_expr = _normalize_cron_expr(cfg.get("cron_expr"))
+        sig = (
+            enabled, cfg.get("interval_minutes"), cron_expr, cfg.get("category_url"),
+            cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
+            cfg.get("save_path"), cfg.get("quality_mode"), cfg.get("retry_count"),
+            cfg.get("incremental_only"),
+        )
+        if sig != signature:
+            signature = sig
+            next_run_ts = time.time() + 5 if enabled else 0
+        if not enabled:
+            _set_huangguo_ai_mogai_state(enabled=False, running=False, next_run_at="未启用")
+            _HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.wait(2)
+            continue
+        use_cron = bool(cron_expr)
+        if use_cron and not _cron_expr_valid(cron_expr):
+            _set_huangguo_ai_mogai_state(enabled=True, last_status="error", last_message=f"Cron 表达式无效: {cron_expr}", next_run_at="Cron 表达式无效")
+            _HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.wait(5)
+            continue
+        now = time.time()
+        if now < next_run_ts:
+            _set_huangguo_ai_mogai_state(enabled=True, schedule_mode="cron" if use_cron else "interval", next_run_at=_format_scheduler_ts(next_run_ts))
+            _HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
+            continue
+        if not _HUANGGUO_AI_MOGAI_RUN_LOCK.acquire(False):
+            next_run_ts = now + 30
+            continue
+        _set_huangguo_ai_mogai_state(enabled=True, running=True)
+        try:
+            result = _run_huangguo_ai_mogai_once(config)
+        except Exception as exc:
+            result = {"pages": 0, "series": 0, "discovered": 0, "candidates": 0, "downloaded": 0, "skipped": 0, "failed": 1, "message": str(exc)}
+            _set_huangguo_progress("huangguo_ai_mogai", phase="error", last_error=str(exc), current_title="")
+            _append_huangguo_short_drama_log("ERROR", "黄果AI魔改定时任务异常", file_path=HUANGGUO_AI_MOGAI_LOG_FILE, err=str(exc))
+        finally:
+            _HUANGGUO_AI_MOGAI_RUN_LOCK.release()
+        next_run_ts = _next_run_by_cron(cron_expr, time.time()) if use_cron else time.time() + int(cfg.get("interval_minutes") or 360) * 60
+        _set_huangguo_ai_mogai_state(
+            enabled=True, running=False, last_run_at=_format_scheduler_ts(time.time()),
+            last_status="success" if not result.get("failed") else "warning",
+            last_message=result.get("message", ""), last_error="" if not result.get("failed") else result.get("message", ""),
+            last_summary=result, schedule_mode="cron" if use_cron else "interval", next_run_at=_format_scheduler_ts(next_run_ts),
+        )
+    _set_huangguo_ai_mogai_state(running=False, next_run_at="已停止")
+
+
+def start_huangguo_short_drama_scheduler():
+    global _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD
+    if _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD and _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD.is_alive():
+        return
+    _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.clear()
+    _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD = threading.Thread(
+        target=_huangguo_short_drama_scheduler_loop,
+        name="huangguo-short-drama-scheduler",
+        daemon=True,
+    )
+    _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD.start()
+
+
+def start_huangguo_ai_huanlian_scheduler():
+    global _HUANGGUO_AI_HUANLIAN_SCHEDULER_THREAD
+    if _HUANGGUO_AI_HUANLIAN_SCHEDULER_THREAD and _HUANGGUO_AI_HUANLIAN_SCHEDULER_THREAD.is_alive():
+        return
+    _HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.clear()
+    _HUANGGUO_AI_HUANLIAN_SCHEDULER_THREAD = threading.Thread(
+        target=_huangguo_ai_huanlian_scheduler_loop,
+        name="huangguo-ai-huanlian-scheduler",
+        daemon=True,
+    )
+    _HUANGGUO_AI_HUANLIAN_SCHEDULER_THREAD.start()
+
+
+def start_huangguo_ai_mogai_scheduler():
+    global _HUANGGUO_AI_MOGAI_SCHEDULER_THREAD
+    if _HUANGGUO_AI_MOGAI_SCHEDULER_THREAD and _HUANGGUO_AI_MOGAI_SCHEDULER_THREAD.is_alive():
+        return
+    _HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.clear()
+    _HUANGGUO_AI_MOGAI_SCHEDULER_THREAD = threading.Thread(
+        target=_huangguo_ai_mogai_scheduler_loop,
+        name="huangguo-ai-mogai-scheduler",
+        daemon=True,
+    )
+    _HUANGGUO_AI_MOGAI_SCHEDULER_THREAD.start()
+
+
+def _ensure_huangguo_short_drama_scheduler_started():
+    if _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD and _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD.is_alive():
+        return
+    try:
+        cfg = _normalize_huangguo_short_drama_config(load_config().get("huangguo_short_drama"))
+        if cfg.get("enabled"):
+            start_huangguo_short_drama_scheduler()
+            _set_huangguo_short_drama_state(enabled=True, running=False, next_run_at="即将启动")
+        else:
+            _set_huangguo_short_drama_state(enabled=False, running=False, next_run_at="未启用")
+    except Exception:
+        pass
+
+
+def _ensure_huangguo_ai_huanlian_scheduler_started():
+    # Kept as a compatibility shim for old callers; all Huangguo sources now
+    # run through the unified short-drama scheduler and configuration.
+    _set_huangguo_ai_huanlian_state(enabled=False, running=False, next_run_at="已并入黄果内容任务")
+
+
+def _ensure_huangguo_ai_mogai_scheduler_started():
+    # Compatibility shim; handled by the unified scheduler.
+    _set_huangguo_ai_mogai_state(enabled=False, running=False, next_run_at="已并入黄果内容任务")
+
 def _run_emby_poster_scheduler_once(config: dict) -> dict:
     drama_cfg = config.get('drama_calendar') if isinstance(config, dict) else {}
     cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get('emby_gap_fill'))
     runtime = _resolve_emby_poster_api_runtime(config)[0]
     if not runtime:
-        return {'scanned': 0, 'succeeded': 0, 'failed': 1, 'message': 'Emby 配置不完整'}
+        return {'scanned': 0, 'candidates': 0, 'succeeded': 0, 'failed': 1, 'message': 'Emby 配置不完整'}
     ids = _parse_emby_library_ids(cfg.get('poster_scheduler_library_ids'))
     types = str(cfg.get('poster_scheduler_item_types') or 'Movie,Series,Folder').split(',')
-    scanned = succeeded = failed = 0
+    # ``scanned`` is the number of Emby records inspected, while
+    # ``candidates`` is the number of missing-poster records selected for
+    # processing.  Keep those counters separate so the scheduler status and
+    # log do not report ``scanned=0`` after inspecting a full page with no
+    # missing posters.
+    scanned = candidates = succeeded = failed = 0
     for library_id in ids or ['']:
-        remaining = int(cfg.get('poster_scheduler_max_items') or 20) - scanned
-        if remaining <= 0:
-            break
-        result, err = _emby_fetch_poster_candidates(
-            runtime['base_url'], runtime['api_key'], runtime['user_id'],
-            library_id=library_id, item_type=','.join(types), start_index=0,
-            result_limit=remaining, scan_limit=5000,
-            emby_cfg=runtime.get('emby_cfg') or {}, image_mode=cfg.get('poster_scheduler_image_mode'),
-            # Scheduling is for gap filling; replacement only affects the write
-            # conflict policy and must not consume the batch with existing covers.
-            poster_filter='missing')
-        if err:
-            return {'scanned': scanned, 'succeeded': succeeded, 'failed': failed, 'message': err}
-        for candidate in result.get('items', []):
-            scanned += 1
-            item, detail_err = _emby_fetch_poster_item_detail(runtime['base_url'], runtime['api_key'], runtime['user_id'], candidate.get('id'))
-            if not item:
-                failed += 1
-                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
-                continue
-            preview = {}; preview_err = ''
-            for attempt in range(int(cfg.get('poster_scheduler_retry_count') or 0) + 1):
-                preview, preview_err = _create_emby_poster_preview(runtime['base_url'], runtime['api_key'], runtime['user_id'], item,
-                    image_mode=cfg.get('poster_scheduler_image_mode'), fast_mode=cfg.get('poster_scheduler_fast_mode'),
-                    allow_existing=cfg.get('poster_scheduler_replace_existing'))
-                if preview:
-                    break
-            if not preview:
-                failed += 1
-                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报截帧失败', item_id=item.get('Id'), title=item.get('Name'), err=preview_err or '未知错误', attempts=attempt + 1)])
-                continue
+        cursor = 0
+        seen_cursors = set()
+        while candidates < int(cfg.get('poster_scheduler_max_items') or 20):
+            remaining = int(cfg.get('poster_scheduler_max_items') or 20) - candidates
+            if remaining <= 0:
+                break
+            result, err = _emby_fetch_poster_candidates(
+                runtime['base_url'], runtime['api_key'], runtime['user_id'],
+                library_id=library_id, item_type=','.join(types), start_index=cursor,
+                result_limit=remaining, scan_limit=5000,
+                emby_cfg=runtime.get('emby_cfg') or {}, image_mode=cfg.get('poster_scheduler_image_mode'),
+                # Scheduling is for gap filling; replacement only affects the write
+                # conflict policy and must not consume the batch with existing covers.
+                poster_filter='missing')
+            if err:
+                return {
+                    'scanned': scanned,
+                    'candidates': candidates,
+                    'succeeded': succeeded,
+                    'failed': failed,
+                    'message': err,
+                }
+
             try:
-                with open(_emby_poster_preview_paths(preview['token'])[0], 'rb') as handle:
-                    image_bytes = handle.read(12 * 1024 * 1024 + 1)
-                spec = _emby_poster_image_spec(cfg.get('poster_scheduler_image_mode'))
-                item = _emby_enrich_poster_storage_detail(
-                    runtime['base_url'], runtime['api_key'], item
-                )
-                # Emby folders do not accept a Primary upload like movies/series;
-                # their cover is the poster.jpg sidecar in the folder directory.
-                target_type = str(item.get('Type') or '').strip()
-                emby_saved_sidecar = False
-                if target_type != 'Folder':
-                    uploaded, upload_err = _emby_upload_primary_image(runtime['base_url'], runtime['api_key'], item['Id'], image_bytes, image_type=spec['image_type'])
-                    if not uploaded:
-                        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体封面写回失败', item_id=item.get('Id'), title=item.get('Name'), err=upload_err or '未知错误')])
+                scanned += max(0, int(result.get('scanned_count') or 0))
+            except (TypeError, ValueError, AttributeError):
+                pass
+
+            for candidate in result.get('items', []):
+                candidates += 1
+                item, detail_err = _emby_fetch_poster_item_detail(runtime['base_url'], runtime['api_key'], runtime['user_id'], candidate.get('id'))
+                if not item:
+                    failed += 1
+                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
+                    continue
+                preview = {}; preview_err = ''
+                for attempt in range(int(cfg.get('poster_scheduler_retry_count') or 0) + 1):
+                    preview, preview_err = _create_emby_poster_preview(runtime['base_url'], runtime['api_key'], runtime['user_id'], item,
+                        image_mode=cfg.get('poster_scheduler_image_mode'), fast_mode=cfg.get('poster_scheduler_fast_mode'),
+                        allow_existing=cfg.get('poster_scheduler_replace_existing'))
+                    if preview:
+                        break
+                if not preview:
+                    failed += 1
+                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报截帧失败', item_id=item.get('Id'), title=item.get('Name'), err=preview_err or '未知错误', attempts=attempt + 1)])
+                    continue
+                try:
+                    with open(_emby_poster_preview_paths(preview['token'])[0], 'rb') as handle:
+                        image_bytes = handle.read(12 * 1024 * 1024 + 1)
+                    spec = _emby_poster_image_spec(cfg.get('poster_scheduler_image_mode'))
+                    item = _emby_enrich_poster_storage_detail(
+                        runtime['base_url'], runtime['api_key'], item
+                    )
+                    # Emby folders do not accept a Primary upload like movies/series;
+                    # their cover is the poster.jpg sidecar in the folder directory.
+                    target_type = str(item.get('Type') or '').strip()
+                    emby_saved_sidecar = False
+                    if target_type != 'Folder':
+                        uploaded, upload_err = _emby_upload_primary_image(runtime['base_url'], runtime['api_key'], item['Id'], image_bytes, image_type=spec['image_type'])
+                        if not uploaded:
+                            _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体封面写回失败', item_id=item.get('Id'), title=item.get('Name'), err=upload_err or '未知错误')])
+                            failed += 1; continue
+                        primary_image_info, _ = _emby_fetch_primary_image_info(
+                            runtime['base_url'], runtime['api_key'], item['Id'],
+                            image_type=spec['image_type'],
+                        )
+                        emby_saved_sidecar = _emby_primary_image_is_media_sidecar(
+                            item, primary_image_info, image_mode=spec['mode']
+                        )
+                    sidecar_err = ''
+                    if not emby_saved_sidecar:
+                        _, sidecar_err = _save_emby_poster_sidecar(
+                            item, runtime.get('emby_cfg') or {}, image_bytes,
+                            image_mode=spec['mode'],
+                            replace_existing=cfg.get('poster_scheduler_replace_existing'),
+                        )
+                    if sidecar_err and '已经存在' not in sidecar_err:
+                        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体目录海报保存失败', item_id=item.get('Id'), title=item.get('Name'), err=sidecar_err)])
                         failed += 1; continue
-                    primary_image_info, _ = _emby_fetch_primary_image_info(
-                        runtime['base_url'], runtime['api_key'], item['Id'],
-                        image_type=spec['image_type'],
-                    )
-                    emby_saved_sidecar = _emby_primary_image_is_media_sidecar(
-                        item, primary_image_info, image_mode=spec['mode']
-                    )
-                sidecar_err = ''
-                if not emby_saved_sidecar:
-                    _, sidecar_err = _save_emby_poster_sidecar(
-                        item, runtime.get('emby_cfg') or {}, image_bytes,
-                        image_mode=spec['mode'],
-                        replace_existing=cfg.get('poster_scheduler_replace_existing'),
-                    )
-                if sidecar_err and '已经存在' not in sidecar_err:
-                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体目录海报保存失败', item_id=item.get('Id'), title=item.get('Name'), err=sidecar_err)])
-                    failed += 1; continue
-                succeeded += 1
-            except Exception as exc:
-                failed += 1
-                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报处理异常', item_id=item.get('Id'), title=item.get('Name'), err=f'{type(exc).__name__}: {exc}')])
-            finally:
-                _delete_emby_poster_preview(preview.get('token'))
-    return {'scanned': scanned, 'succeeded': succeeded, 'failed': failed, 'message': f'扫描 {scanned}，成功 {succeeded}，失败 {failed}'}
+                    succeeded += 1
+                except Exception as exc:
+                    failed += 1
+                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报处理异常', item_id=item.get('Id'), title=item.get('Name'), err=f'{type(exc).__name__}: {exc}')])
+                finally:
+                    _delete_emby_poster_preview(preview.get('token'))
+
+            if not result.get('has_more'):
+                break
+            try:
+                next_cursor = int(result.get('next_start_index'))
+            except (TypeError, ValueError):
+                break
+            if next_cursor <= cursor or next_cursor in seen_cursors:
+                # Protect the daemon from a broken/non-advancing Emby cursor.
+                _append_emby_manage_log([_emby_manage_log_line(
+                    'WARN', 'poster_scheduler', '海报媒体扫描游标未继续前进',
+                    library_id=library_id, cursor=cursor, next_cursor=next_cursor,
+                )])
+                break
+            seen_cursors.add(cursor)
+            cursor = next_cursor
+    return {
+        'scanned': scanned,
+        'candidates': candidates,
+        'succeeded': succeeded,
+        'failed': failed,
+        'message': f'检查 {scanned}，发现候选 {candidates}，成功 {succeeded}，失败 {failed}',
+    }
 
 def _run_emby_poster_scheduler_now(config: dict) -> None:
     if not _EMBY_POSTER_RUN_LOCK.acquire(False):
@@ -32888,6 +35467,7 @@ def _run_emby_poster_scheduler_now(config: dict) -> None:
         _append_emby_manage_log([_emby_manage_log_line(
             'INFO' if not result.get('failed') else 'WARN', 'poster_scheduler',
             '海报补全立即执行完成', scanned=result.get('scanned', 0),
+            candidates=result.get('candidates', 0),
             succeeded=result.get('succeeded', 0), failed=result.get('failed', 0),
             detail=result.get('message', ''),
         )])
@@ -32922,7 +35502,7 @@ def _emby_poster_scheduler_loop():
             next_run_ts = now + 30; continue
         _set_emby_poster_scheduler_state(enabled=True, running=True)
         try: result = _run_emby_poster_scheduler_once(config)
-        except Exception as exc: result = {'scanned': 0, 'succeeded': 0, 'failed': 1, 'message': str(exc)}
+        except Exception as exc: result = {'scanned': 0, 'candidates': 0, 'succeeded': 0, 'failed': 1, 'message': str(exc)}
         finally: _EMBY_POSTER_RUN_LOCK.release()
         _append_emby_manage_log([
             _emby_manage_log_line(
@@ -32930,6 +35510,7 @@ def _emby_poster_scheduler_loop():
                 'poster_scheduler',
                 '海报补全定时任务执行完成',
                 scanned=result.get('scanned', 0),
+                candidates=result.get('candidates', 0),
                 succeeded=result.get('succeeded', 0),
                 failed=result.get('failed', 0),
                 detail=result.get('message', ''),
@@ -33085,6 +35666,10 @@ class ProcessManager:
         self.name = name
         self.process = None
         self.start_time = None
+        # Whether the process is expected to stay up.  This distinguishes an
+        # unexpected crash (for example, a transient network outage) from a
+        # deliberate stop made in the web UI.
+        self.desired_running = False
         self.log_buffer = []
         self.log_buffer_size = log_buffer_size
         self.log_file_path = os.path.join(LOG_DIR, f"{self.name.replace(' ', '_')}.log")
@@ -33217,6 +35802,7 @@ class ProcessManager:
         if self.process and self.process.poll() is None:
             return True
         try:
+            self.desired_running = True
             self.log_buffer.clear()
             launch_cmd = [sys.executable, '-u', self.script_path]
             if self.script_path == 'app/bot_monitor.py':
@@ -33239,6 +35825,7 @@ class ProcessManager:
             return False
 
     def stop(self):
+        self.desired_running = False
         if self.process and self.process.poll() is None:
             self.process.terminate()
             try:
@@ -33255,6 +35842,11 @@ class ProcessManager:
         ret = self.process.poll()
         if ret is None: return "运行中"
         return f"已停止 (Exit Code: {ret})"
+
+    def ensure_running(self):
+        """Restart an unexpectedly exited child process."""
+        if self.desired_running and (not self.process or self.process.poll() is not None):
+            self.start()
 
     def _read_output(self, pipe, is_error):
         for line in iter(pipe.readline, ''):
@@ -33291,6 +35883,20 @@ class ProcessManager:
 tg_monitor_mgr = ProcessManager('telegram_monitor.py', 'Telegram 监控程序')
 file_monitor_mgr = ProcessManager('file_monitor.py', '文件监控程序')
 bot_monitor_mgr = ProcessManager('app/bot_monitor.py', 'Bot 监控程序')
+
+def _bot_monitor_watchdog():
+    """Keep the bot child alive after transient Telegram/network failures."""
+    while True:
+        try:
+            if bot_monitor_mgr.desired_running and (
+                not bot_monitor_mgr.process or bot_monitor_mgr.process.poll() is not None
+            ):
+                bot_monitor_mgr.ensure_running()
+        except Exception as exc:
+            print(f"Bot watchdog error: {exc}")
+        time.sleep(10)
+
+threading.Thread(target=_bot_monitor_watchdog, name="bot-monitor-watchdog", daemon=True).start()
 
 # Define buffers and processes for backward compatibility with templates and routes
 monitor_log_buffer = tg_monitor_mgr.log_buffer
@@ -34904,6 +37510,55 @@ def api_guangya_flash_import_status():
     return jsonify(_get_guangya_flash_import_state())
 
 
+def _build_local_rename_transform(pattern: str, replacement: str, mode: str = "regex"):
+    """Build one shared filename transformer for preview and apply actions."""
+    raw_pattern = str(pattern or "")
+    raw_replacement = str(replacement or "")
+    normalized_mode = "literal" if str(mode or "").strip().lower() in {
+        "literal", "text", "plain", "direct"
+    } else "regex"
+    if normalized_mode == "literal":
+        if not raw_pattern:
+            # Empty find text means scan all files without changing names.
+            return lambda filename, serial: filename
+
+        def transform(filename: str, serial: int) -> str:
+            if raw_pattern not in filename:
+                return filename
+            return filename.replace(
+                raw_pattern,
+                raw_replacement.replace("{n}", str(serial)),
+            )
+
+        return transform
+
+    if not raw_pattern:
+        # Python's empty regex matches at every position; keep an empty
+        # pattern as an identity transform for an explicit full-directory scan.
+        return lambda filename, serial: filename
+
+    try:
+        compiled = re.compile(raw_pattern)
+    except re.error as exc:
+        raise ValueError(f"重命名正则无效：{exc}") from exc
+
+    def transform(filename: str, serial: int) -> str:
+        return compiled.sub(raw_replacement.replace("{n}", str(serial)), filename)
+
+    return transform
+
+
+def _resolve_local_rename_target(rename_transform, filename: str, index: int, occupied: set, replacement: str):
+    serial = index
+    target_name = rename_transform(filename, serial)
+    if "{n}" not in str(replacement or ""):
+        return target_name, bool(target_name and target_name in occupied)
+    while target_name and target_name in occupied:
+        serial += 1
+        target_name = rename_transform(filename, serial)
+    return target_name, False
+
+
 @app.route('/extension_config', methods=['GET', 'POST'])
 @login_required
 def extension_config():
@@ -34914,6 +37569,7 @@ def extension_config():
     if request.method == 'POST':
         action = (request.form.get('action') or '').strip()
         anchor = 'section-overview'
+        rename_result = None
         restart_monitor = False
         restart_file_monitor = False
 
@@ -34931,6 +37587,75 @@ def extension_config():
             save_config(config)
             restart_monitor = True
             flash("监控启动回溯设置已更新！", "success")
+
+        elif action == 'rename_local_files':
+            anchor = 'section-local-rename'
+            directory = os.path.abspath(os.path.expanduser((request.form.get('rename_directory') or '').strip()))
+            pattern = request.form.get('rename_pattern') or ''
+            replacement = request.form.get('rename_replacement') or ''
+            rename_mode = request.form.get('rename_mode') or 'regex'
+            try:
+                rename_transform = _build_local_rename_transform(pattern, replacement, rename_mode)
+            except ValueError as exc:
+                flash(str(exc), "error")
+            else:
+                if not os.path.isdir(directory):
+                    flash("本地目录不存在或不可访问。", "error")
+                else:
+                    files = sorted((entry for entry in os.scandir(directory) if entry.is_file()), key=lambda entry: [int(part) if part.isdigit() else part.casefold() for part in re.split(r'(\d+)', entry.name)])
+                    renamed = skipped = 0
+                    details = []
+                    occupied = {entry.name for entry in files}
+                    scan_all = not str(pattern or '').strip()
+                    for index, entry in enumerate(files, 1):
+                        if not scan_all and rename_transform(entry.name, index) == entry.name:
+                            continue
+                        occupied.discard(entry.name)
+                        target_name, conflict = _resolve_local_rename_target(
+                            rename_transform, entry.name, index, occupied, replacement
+                        )
+                        if not target_name or target_name == entry.name:
+                            skipped += 1
+                            details.append({'source': entry.name, 'target': target_name or '', 'status': 'skipped'})
+                            continue
+                        target = os.path.join(directory, target_name)
+                        if conflict or os.path.exists(target):
+                            skipped += 1
+                            details.append({'source': entry.name, 'target': target_name, 'status': 'conflict'})
+                            continue
+                        os.replace(entry.path, target)
+                        occupied.add(target_name)
+                        renamed += 1
+                        details.append({'source': entry.name, 'target': target_name, 'status': 'renamed'})
+                    rename_result = {'directory': directory, 'items': details, 'renamed': renamed, 'skipped': skipped, 'applied': True}
+                    flash(f"本地文件重命名完成：成功 {renamed} 个，跳过 {skipped} 个。", "success")
+
+        elif action == 'rename_local_preview':
+            directory = os.path.abspath(os.path.expanduser((request.form.get('rename_directory') or '').strip()))
+            pattern = request.form.get('rename_pattern') or ''
+            replacement = request.form.get('rename_replacement') or ''
+            rename_mode = request.form.get('rename_mode') or 'regex'
+            try:
+                rename_transform = _build_local_rename_transform(pattern, replacement, rename_mode)
+            except ValueError as exc:
+                return jsonify({'success': False, 'message': str(exc)}), 400
+            if not os.path.isdir(directory):
+                return jsonify({'success': False, 'message': '本地目录不存在或不可访问。'}), 400
+            files = sorted((entry for entry in os.scandir(directory) if entry.is_file()), key=lambda entry: [int(part) if part.isdigit() else part.casefold() for part in re.split(r'(\d+)', entry.name)])
+            items = []
+            occupied = {entry.name for entry in files}
+            scan_all = not str(pattern or '').strip()
+            for index, entry in enumerate(files, 1):
+                if not scan_all and rename_transform(entry.name, index) == entry.name:
+                    continue
+                occupied.discard(entry.name)
+                target_name, conflict = _resolve_local_rename_target(
+                    rename_transform, entry.name, index, occupied, replacement
+                )
+                if target_name:
+                    occupied.add(target_name)
+                items.append({'source': entry.name, 'target': target_name, 'changed': bool(target_name and target_name != entry.name), 'conflict': conflict})
+            return jsonify({'success': True, 'directory': directory, 'items': items})
 
         elif action == 'update_bot':
             anchor = 'section-bot'
@@ -35078,6 +37803,132 @@ def extension_config():
             save_config(config)
             flash("MP 联动 / TMDB 判定配置已更新！", "success")
 
+        elif action == 'update_huangguo_short_drama':
+            anchor = 'section-huangguo-short-drama'
+            current_cfg = _normalize_huangguo_short_drama_config(config.get('huangguo_short_drama'))
+            raw_cfg = {
+                'enabled': request.form.get('huangguo_short_drama_enabled') == 'on',
+                'category_url': (request.form.get('huangguo_short_drama_category_url') or current_cfg.get('category_url') or HUANGGUO_DEFAULT_CATEGORY_URL).strip(),
+                'category_urls': request.form.get('huangguo_short_drama_category_urls') or None,
+                'interval_minutes': request.form.get('huangguo_short_drama_interval_minutes'),
+                'cron_expr': request.form.get('huangguo_short_drama_cron_expr') or '',
+                'max_pages': request.form.get('huangguo_short_drama_max_pages'),
+                'max_series': request.form.get('huangguo_short_drama_max_series'),
+                'max_episodes': request.form.get('huangguo_short_drama_max_episodes'),
+                'save_path': (request.form.get('huangguo_short_drama_save_path') or current_cfg.get('save_path') or '').strip(),
+                'quality_mode': request.form.get('huangguo_short_drama_quality_mode') or current_cfg.get('quality_mode') or 'balanced_hd',
+                'request_timeout_seconds': request.form.get('huangguo_short_drama_timeout_seconds'),
+                'retry_count': request.form.get('huangguo_short_drama_retry_count'),
+                'incremental_only': request.form.get('huangguo_short_drama_incremental_only') == 'on',
+                'emby_compare_enabled': (
+                    request.form.get('huangguo_short_drama_emby_compare_enabled') == 'on'
+                    if 'huangguo_short_drama_emby_compare_enabled' in request.form
+                    else current_cfg.get('emby_compare_enabled', True)
+                ),
+                'emby_library_ids': (
+                    request.form.get('huangguo_short_drama_emby_library_ids') or current_cfg.get('emby_library_ids') or ''
+                ).strip(),
+            }
+            category_save_paths = {
+                "duanju": (request.form.get('huangguo_short_drama_save_path_duanju') or '').strip(),
+                "huanlian": (request.form.get('huangguo_short_drama_save_path_huanlian') or '').strip(),
+                "mogai": (request.form.get('huangguo_short_drama_save_path_mogai') or '').strip(),
+            }
+            if any(category_save_paths.values()):
+                raw_cfg['category_save_paths'] = category_save_paths
+            if not raw_cfg.get('category_urls'):
+                raw_cfg.pop('category_urls', None)
+            try:
+                normalized_cfg = _normalize_huangguo_short_drama_config(raw_cfg)
+            except Exception as exc:
+                flash(f"黄果短剧配置无效：{exc}", "error")
+            else:
+                config['huangguo_short_drama'] = normalized_cfg
+                save_config(config)
+                _ensure_huangguo_short_drama_scheduler_started()
+                if request.form.get('huangguo_short_drama_run_now') == 'on':
+                    threading.Thread(
+                        target=_run_huangguo_short_drama_now,
+                        args=(config,),
+                        name='huangguo-short-drama-run-now',
+                        daemon=True,
+                    ).start()
+                    flash("黄果短剧配置已保存，后台抓取已开始。", "success")
+                else:
+                    flash("黄果短剧配置已保存。", "success")
+
+        elif action == 'update_huangguo_ai_huanlian':
+            anchor = 'section-huangguo-ai-huanlian'
+            current_cfg = _normalize_huangguo_ai_huanlian_config(config.get('huangguo_ai_huanlian'))
+            current_category_paths = dict(current_cfg.get('category_save_paths') or {})
+            submitted_save_path = (request.form.get('huangguo_ai_huanlian_save_path') or '').strip()
+            raw_cfg = {
+                'enabled': request.form.get('huangguo_ai_huanlian_enabled') == 'on',
+                'category_url': (request.form.get('huangguo_ai_huanlian_category_url') or current_cfg.get('category_url') or HUANGGUO_AI_HUANLIAN_CATEGORY_URL).strip(),
+                'interval_minutes': request.form.get('huangguo_ai_huanlian_interval_minutes'),
+                'cron_expr': request.form.get('huangguo_ai_huanlian_cron_expr') or '',
+                'max_pages': request.form.get('huangguo_ai_huanlian_max_pages'),
+                'max_series': request.form.get('huangguo_ai_huanlian_max_series'),
+                'max_episodes': request.form.get('huangguo_ai_huanlian_max_episodes'),
+                'save_path': submitted_save_path or current_category_paths.get('huanlian') or current_cfg.get('save_path') or '',
+                'quality_mode': request.form.get('huangguo_ai_huanlian_quality_mode') or current_cfg.get('quality_mode') or 'balanced_hd',
+                'request_timeout_seconds': request.form.get('huangguo_ai_huanlian_timeout_seconds'),
+                'retry_count': request.form.get('huangguo_ai_huanlian_retry_count'),
+                'incremental_only': request.form.get('huangguo_ai_huanlian_incremental_only') == 'on',
+                'category_save_paths': current_category_paths,
+            }
+            if submitted_save_path:
+                raw_cfg['category_save_paths']['huanlian'] = submitted_save_path
+            try:
+                normalized_cfg = _normalize_huangguo_ai_huanlian_config(raw_cfg)
+            except Exception as exc:
+                flash(f"黄果AI换脸配置无效：{exc}", "error")
+            else:
+                config['huangguo_ai_huanlian'] = normalized_cfg
+                save_config(config)
+                _ensure_huangguo_ai_huanlian_scheduler_started()
+                if request.form.get('huangguo_ai_huanlian_run_now') == 'on':
+                    threading.Thread(target=_run_huangguo_ai_huanlian_now, args=(config,), name='huangguo-ai-huanlian-run-now', daemon=True).start()
+                    flash("黄果AI换脸配置已保存，后台抓取已开始。", "success")
+                else:
+                    flash("黄果AI换脸配置已保存。", "success")
+
+        elif action == 'update_huangguo_ai_mogai':
+            anchor = 'section-huangguo-ai-mogai'
+            current_cfg = _normalize_huangguo_ai_mogai_config(config.get('huangguo_ai_mogai'))
+            current_category_paths = dict(current_cfg.get('category_save_paths') or {})
+            submitted_save_path = (request.form.get('huangguo_ai_mogai_save_path') or '').strip()
+            raw_cfg = {
+                'enabled': request.form.get('huangguo_ai_mogai_enabled') == 'on',
+                'category_url': (request.form.get('huangguo_ai_mogai_category_url') or current_cfg.get('category_url') or HUANGGUO_AI_MOGAI_CATEGORY_URL).strip(),
+                'interval_minutes': request.form.get('huangguo_ai_mogai_interval_minutes'),
+                'cron_expr': request.form.get('huangguo_ai_mogai_cron_expr') or '',
+                'max_pages': request.form.get('huangguo_ai_mogai_max_pages'),
+                'max_series': request.form.get('huangguo_ai_mogai_max_series'),
+                'max_episodes': request.form.get('huangguo_ai_mogai_max_episodes'),
+                'save_path': submitted_save_path or current_category_paths.get('mogai') or current_cfg.get('save_path') or '',
+                'quality_mode': request.form.get('huangguo_ai_mogai_quality_mode') or current_cfg.get('quality_mode') or 'balanced_hd',
+                'request_timeout_seconds': request.form.get('huangguo_ai_mogai_timeout_seconds'),
+                'retry_count': request.form.get('huangguo_ai_mogai_retry_count'),
+                'incremental_only': request.form.get('huangguo_ai_mogai_incremental_only') == 'on',
+                'category_save_paths': current_category_paths,
+            }
+            if submitted_save_path:
+                raw_cfg['category_save_paths']['mogai'] = submitted_save_path
+            try:
+                normalized_cfg = _normalize_huangguo_ai_mogai_config(raw_cfg)
+            except Exception as exc:
+                flash(f"黄果AI魔改配置无效：{exc}", "error")
+            else:
+                config['huangguo_ai_mogai'] = normalized_cfg
+                save_config(config)
+                _ensure_huangguo_ai_mogai_scheduler_started()
+                if request.form.get('huangguo_ai_mogai_run_now') == 'on':
+                    threading.Thread(target=_run_huangguo_ai_mogai_now, args=(config,), name='huangguo-ai-mogai-run-now', daemon=True).start()
+                    flash("黄果AI魔改配置已保存，后台抓取已开始。", "success")
+                else:
+                    flash("黄果AI魔改配置已保存。", "success")
+
         elif action == 'update_hdhive_symedia_bridge':
             anchor = 'section-hdhive'
             hdhive_base_url = (
@@ -35172,6 +38023,8 @@ def extension_config():
         elif action == 'update_115':
             anchor = 'section-storage'
             cookie_115 = (request.form.get('cookie_115') or '').strip()
+            secondary_cookie_115 = (request.form.get('secondary_cookie_115') or '').strip()
+            secondary_target_cid = (request.form.get('secondary_target_cid') or '').strip()
             target_115_cid = (request.form.get('target_115_cid') or '').strip()
             auto_cleanup_enabled = request.form.get('auto_cleanup_115_enabled') == 'on'
             auto_cleanup_cid = (request.form.get('auto_cleanup_115_cid') or '').strip()
@@ -35185,6 +38038,8 @@ def extension_config():
                 flash("115 定时清理间隔无效，已回退为 1440 分钟。", "warning")
             auto_cleanup_interval_minutes = max(1, min(auto_cleanup_interval_minutes, 60 * 24 * 30))
             _set_115_cookie(config, cookie_115)
+            config['115_secondary_cookie'] = secondary_cookie_115
+            config['115_secondary_target_cid'] = secondary_target_cid
             config['115_target_cid'] = target_115_cid
             config['115_auto_cleanup_enabled'] = auto_cleanup_enabled
             config['115_auto_cleanup_cid'] = auto_cleanup_cid
@@ -35288,6 +38143,12 @@ def extension_config():
             else:
                 stop_file_monitor_process()
 
+        if action == 'rename_local_files' and rename_result is not None:
+            return render_template('extension_config.html', config=config, download_risk_stats=download_risk_stats,
+                                   symedia_relay_stats=_get_hdhive_symedia_bridge_relay_stats(), rename_result=rename_result,
+                                   huangguo_short_drama_state=get_huangguo_short_drama_state(),
+                                   huangguo_ai_huanlian_state=get_huangguo_ai_huanlian_state(),
+                                   huangguo_ai_mogai_state=get_huangguo_ai_mogai_state())
         return _extension_config_redirect(anchor)
 
     return render_template(
@@ -35295,7 +38156,28 @@ def extension_config():
         config=config,
         download_risk_stats=download_risk_stats,
         symedia_relay_stats=_get_hdhive_symedia_bridge_relay_stats(),
+        huangguo_short_drama_state=get_huangguo_short_drama_state(),
+        huangguo_ai_huanlian_state=get_huangguo_ai_huanlian_state(),
+        huangguo_ai_mogai_state=get_huangguo_ai_mogai_state(),
     )
+
+
+@app.route('/api/huangguo-short-drama/status')
+@login_required
+def huangguo_short_drama_status_api():
+    return jsonify(get_huangguo_short_drama_state())
+
+
+@app.route('/api/huangguo-ai-huanlian/status')
+@login_required
+def huangguo_ai_huanlian_status_api():
+    return jsonify(get_huangguo_ai_huanlian_state())
+
+
+@app.route('/api/huangguo-ai-mogai/status')
+@login_required
+def huangguo_ai_mogai_status_api():
+    return jsonify(get_huangguo_ai_mogai_state())
 
 
 def _render_avdb_page(config: dict, *, search_keyword: str = '', search_results: Optional[list] = None):
@@ -35391,6 +38273,7 @@ def avdb_page():
                 'downloader': (request.form.get('downloader') or '').strip(),
                 'save_path': (request.form.get('save_path') or '').strip(),
                 'whitelist_keywords': request.form.get('whitelist_keywords') or '',
+                'blacklist_keywords': request.form.get('blacklist_keywords') or '',
                 'section_whitelist': request.form.get('section_whitelist') or '',
                 'scan_mode': request.form.get('scan_mode') or 'incremental',
                 'start_date': request.form.get('start_date') or '',
@@ -35477,7 +38360,13 @@ def avdb_page():
                 timeout=current_cfg.get('timeout_seconds'),
                 proxies=_build_requests_proxies(config, 'service'),
             )
-            client.manual_download(tid, selected_task.get('downloader'), selected_task.get('save_path'))
+            client.manual_download(
+                tid,
+                selected_task.get('downloader'),
+                selected_task.get('save_path'),
+                selected_task.get('rename_rules'),
+                selected_task.get('traditional_to_simplified', True),
+            )
             append_avdb_log(AVDB_LOG_FILE, [
                 f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] trigger=manual-search "
                 f"task={selected_task.get('id') or '-'} tid={tid} status=success message=已提交下载"
@@ -36361,6 +39250,15 @@ def logs():
             "meta": "下载日志",
         },
         {
+            "title": "黄果内容日志",
+            "icon": "bi-camera-reels",
+            "tone": "violet",
+            "endpoint": "huangguo_short_drama_log",
+            "source": "黄果内容统一定时任务 / 手动执行",
+            "summary": "黄果短剧日志（含 AI 换脸、AI 魔改）栏目抓取、海报处理、下载和失败重试记录。",
+            "meta": "下载日志",
+        },
+        {
             "title": "转存日志",
             "icon": "bi-cloud-arrow-down",
             "tone": "cyan",
@@ -36504,6 +39402,132 @@ def avdb_log_data():
     return jsonify({"changed": True, "key": current_key, "log_output": log_output})
 
 
+@app.route('/huangguo_short_drama_log')
+@login_required
+def huangguo_short_drama_log():
+    cfg = load_config()
+    interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    log_lines = _tail_file_lines(HUANGGUO_SHORT_DRAMA_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无黄果短剧日志。"
+    return render_template(
+        'drama_calendar_log.html',
+        log_output=log_output,
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+        service_title='黄果短剧日志（含 AI 换脸 / AI 魔改）',
+        service_icon='bi-camera-reels',
+        service_description='集中查看黄果短剧、AI 换脸、AI 魔改栏目抓取、海报处理、下载、跳过和调度结果。',
+        service_source='黄果内容统一定时任务 / 手动执行',
+        service_config_endpoint='extension_config',
+        service_config_label='黄果短剧配置',
+        service_data_endpoint='huangguo_short_drama_log_data',
+        service_status_endpoint='huangguo_short_drama_status_api',
+        service_download_endpoint='download_huangguo_short_drama_log',
+        service_clear_endpoint='clear_huangguo_short_drama_log',
+        service_clear_confirm='确认清除黄果短剧日志吗？',
+    )
+
+
+@app.route('/huangguo_short_drama_log_data')
+@login_required
+def huangguo_short_drama_log_data():
+    cfg = load_config()
+    _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    last_key = (request.args.get("last_key") or "").strip()
+    current_key = _file_log_cache_key(
+        HUANGGUO_SHORT_DRAMA_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes
+    )
+    if last_key and last_key == current_key:
+        return jsonify({"changed": False, "key": current_key})
+    log_lines = _tail_file_lines(HUANGGUO_SHORT_DRAMA_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无黄果短剧日志。"
+    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+
+
+@app.route('/huangguo_ai_huanlian_log')
+@login_required
+def huangguo_ai_huanlian_log():
+    cfg = load_config()
+    interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    log_lines = _tail_file_lines(HUANGGUO_AI_HUANLIAN_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无黄果 AI 换脸日志。"
+    return render_template(
+        'drama_calendar_log.html',
+        log_output=log_output,
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+        service_title='黄果 AI 换脸日志',
+        service_icon='bi-person-bounding-box',
+        service_description='集中查看黄果 AI 换脸栏目抓取、封面处理、视频下载、跳过和调度结果。',
+        service_source='黄果 AI 换脸定时任务 / 手动执行',
+        service_config_endpoint='extension_config',
+        service_config_label='AI 换脸配置',
+        service_data_endpoint='huangguo_ai_huanlian_log_data',
+        service_download_endpoint='download_huangguo_ai_huanlian_log',
+        service_clear_endpoint='clear_huangguo_ai_huanlian_log',
+        service_clear_confirm='确认清除黄果 AI 换脸日志吗？',
+    )
+
+
+@app.route('/huangguo_ai_huanlian_log_data')
+@login_required
+def huangguo_ai_huanlian_log_data():
+    cfg = load_config()
+    _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    last_key = (request.args.get("last_key") or "").strip()
+    current_key = _file_log_cache_key(HUANGGUO_AI_HUANLIAN_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    if last_key and last_key == current_key:
+        return jsonify({"changed": False, "key": current_key})
+    log_lines = _tail_file_lines(HUANGGUO_AI_HUANLIAN_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无黄果 AI 换脸日志。"
+    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+
+
+@app.route('/huangguo_ai_mogai_log')
+@login_required
+def huangguo_ai_mogai_log():
+    cfg = load_config()
+    interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    log_lines = _tail_file_lines(HUANGGUO_AI_MOGAI_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无黄果 AI 魔改日志。"
+    return render_template(
+        'drama_calendar_log.html',
+        log_output=log_output,
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+        service_title='黄果 AI 魔改日志',
+        service_icon='bi-stars',
+        service_description='集中查看黄果 AI 魔改栏目抓取、封面处理、视频下载、跳过和调度结果。',
+        service_source='黄果 AI 魔改定时任务 / 手动执行',
+        service_config_endpoint='extension_config',
+        service_config_label='AI 魔改配置',
+        service_data_endpoint='huangguo_ai_mogai_log_data',
+        service_download_endpoint='download_huangguo_ai_mogai_log',
+        service_clear_endpoint='clear_huangguo_ai_mogai_log',
+        service_clear_confirm='确认清除黄果 AI 魔改日志吗？',
+    )
+
+
+@app.route('/huangguo_ai_mogai_log_data')
+@login_required
+def huangguo_ai_mogai_log_data():
+    cfg = load_config()
+    _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    last_key = (request.args.get("last_key") or "").strip()
+    current_key = _file_log_cache_key(HUANGGUO_AI_MOGAI_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    if last_key and last_key == current_key:
+        return jsonify({"changed": False, "key": current_key})
+    log_lines = _tail_file_lines(HUANGGUO_AI_MOGAI_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
+    colored_log_lines = [colorize_log_line(line) for line in log_lines]
+    log_output = "\n".join(reversed(colored_log_lines)) if colored_log_lines else "暂无黄果 AI 魔改日志。"
+    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+
+
 @app.route('/emby_manage_log')
 @login_required
 def emby_manage_log():
@@ -36615,19 +39639,34 @@ def _update_file_global_settings_from_request(config):
     allowed_browse_path = (request.form.get('allowed_browse_path') or '').strip()
     trace_media_detection = request.form.get('trace_media_detection') == 'on'
     max_workers_raw = (request.form.get('file_monitor_max_workers') or '').strip()
+    local_workers_raw = (request.form.get('file_monitor_local_workers') or '').strip()
+    rar_workers_raw = (request.form.get('file_monitor_rar_max_workers') or '').strip()
     try:
         file_monitor_max_workers = int(max_workers_raw or config.get('file_monitor_max_workers', 1) or 1)
     except Exception:
         file_monitor_max_workers = 1
         flash("文件同步并行任务数无效，已回退为 1。", "warning")
-    file_monitor_max_workers = max(1, min(file_monitor_max_workers, 16))
+    file_monitor_max_workers = max(1, min(file_monitor_max_workers, 10))
+    try:
+        file_monitor_local_workers = int(local_workers_raw or config.get('file_monitor_local_workers', 2) or 2)
+    except Exception:
+        file_monitor_local_workers = 2
+    file_monitor_local_workers = max(1, min(file_monitor_local_workers, 4))
+    try:
+        file_monitor_rar_max_workers = int(rar_workers_raw or config.get('file_monitor_rar_max_workers', 1) or 1)
+    except Exception:
+        file_monitor_rar_max_workers = 1
+        flash("RAR 解压并行任务数无效，已回退为 1。", "warning")
+    file_monitor_rar_max_workers = max(1, min(file_monitor_rar_max_workers, 4))
     config['trace_media_detection'] = trace_media_detection
     if os.path.isdir(allowed_browse_path):
         config['allowed_browse_path'] = os.path.abspath(allowed_browse_path)
         config['file_monitor_max_workers'] = file_monitor_max_workers
+        config['file_monitor_local_workers'] = file_monitor_local_workers
+        config['file_monitor_rar_max_workers'] = file_monitor_rar_max_workers
         save_config(config)
         flash(
-            f"浏览与追踪设置已更新！并行同步: {file_monitor_max_workers}；媒体追踪日志: {'[开启]' if trace_media_detection else '[关闭]'}",
+            f"浏览与追踪设置已更新！并行同步: {file_monitor_max_workers}；RAR 解压: {file_monitor_rar_max_workers}；媒体追踪日志: {'[开启]' if trace_media_detection else '[关闭]'}",
             "success"
         )
     else:
@@ -36667,6 +39706,32 @@ def manage_file_config():
     download_risk_stats = load_download_risk_stats()
     if request.method == 'POST':
         action = request.form.get('action')
+        if action == 'cleanup_task_empty_dirs':
+            task_source_dir = request.form.get('source_dir') or ''
+            task = next((item for item in config.get('file_monitoring_tasks', [])
+                         if str(item.get('source_dir') or '') == task_source_dir), None)
+            if not task or not str(task.get('source_cid') or '').strip():
+                flash('该任务未配置 115 源目录 CID，无法清理。', 'warning')
+                return redirect(url_for('manage_file_config'))
+            cookie_key = '115_secondary_cookie' if task.get('source_115_account') == 'secondary' else '115_cookie'
+            cookie = config.get(cookie_key) or (config.get('web_115_cookie') if cookie_key == '115_cookie' else '')
+            if not Client115 or not cookie:
+                flash('源账号 115 客户端不可用或未配置 Cookie。', 'error')
+                return redirect(url_for('manage_file_config'))
+            try:
+                source_cid = str(task.get('source_cid')).strip()
+                if source_cid.startswith('U_'):
+                    source_cid = source_cid.split('_')[-1]
+                if not source_cid or source_cid == '0':
+                    raise ValueError('拒绝清理根目录或空 CID')
+                client = Client115(cookie=cookie)
+                from file_monitor import cleanup_empty_remote_dirs_for_task
+                result = cleanup_empty_remote_dirs_for_task(client, source_cid, task)
+                level = 'success' if result.get('success') else 'error'
+                flash(result.get('message') or '一次性清理完成', level)
+            except Exception as exc:
+                flash(f'一次性清理失败: {exc}', 'error')
+            return redirect(url_for('manage_file_config'))
         if action == 'add':
             source_dir = os.path.abspath(request.form['source_dir'])
             destination_dir = os.path.abspath(request.form['destination_dir'])
@@ -36678,6 +39743,11 @@ def manage_file_config():
             mid_copy_check_interval = request.form.get('mid_copy_check_interval', 30)
             mid_copy_chunk_size_mb = request.form.get('mid_copy_chunk_size_mb', 8)
             target_cid = (request.form.get('target_cid') or '').strip()
+            source_cid = (request.form.get('source_cid') or '').strip()
+            source_115_account = request.form.get('source_115_account', 'primary')
+            target_115_account = request.form.get('target_115_account', 'primary')
+            if source_115_account not in ('primary', 'secondary'): source_115_account = 'primary'
+            if target_115_account not in ('primary', 'secondary'): target_115_account = 'primary'
             extension_whitelist = _normalize_extension_whitelist(request.form.get('extension_whitelist'))
             extension_filter_mode = request.form.get('extension_filter_mode', 'whitelist')
             if extension_filter_mode not in ('whitelist', 'blacklist'):
@@ -36686,6 +39756,7 @@ def manage_file_config():
             recursive_file_sync = request.form.get('recursive_file_sync') == 'on'
             sync_name_prefix = (request.form.get('sync_name_prefix') or '').strip()
             sync_name_suffix = (request.form.get('sync_name_suffix') or '').strip()
+            sync_inherit_parent_name_for_alnum_single_file = request.form.get('sync_inherit_parent_name_for_alnum_single_file') == 'on'
             sync_rename_rules = []
             for line in (request.form.get('sync_rename_rules') or '').splitlines():
                 if '=>' in line:
@@ -36697,8 +39768,22 @@ def manage_file_config():
                             sync_rename_rules.append({'pattern': pattern, 'replacement': replacement})
                         except re.error:
                             flash(f"重命名规则正则无效，已忽略: {pattern}", "warning")
+            sync_keyword_routes = []
+            for line in (request.form.get('sync_keyword_routes') or '').splitlines():
+                if '=>' not in line:
+                    continue
+                keyword_text, route_destination = line.split('=>', 1)
+                route_destination = route_destination.strip()
+                keywords = [part.strip() for part in re.split(r'[|｜]', keyword_text) if part.strip()]
+                for keyword in keywords:
+                    if route_destination:
+                        sync_keyword_routes.append({
+                            'keyword': keyword,
+                            'destination': route_destination,
+                        })
             sync_delete_small_files = request.form.get('sync_delete_small_files') == 'on'
             sync_remove_empty_subdirs = request.form.get('sync_remove_empty_subdirs') == 'on'
+            sync_extract_rar = request.form.get('sync_extract_rar') == 'on'
             try:
                 sync_min_file_size_mb = max(0, int(request.form.get('sync_min_file_size_mb', 0) or 0))
             except (TypeError, ValueError):
@@ -36744,16 +39829,22 @@ def manage_file_config():
                                     "mid_copy_check_interval": mid_copy_check_interval,
                                     "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
                                     "target_cid": target_cid,
+                                    "source_cid": source_cid,
+                                    "source_115_account": source_115_account,
+                                    "target_115_account": target_115_account,
                                     "extension_whitelist": extension_whitelist,
                                     "extension_filter_mode": extension_filter_mode,
                                     "group_recordings_by_prefix": group_recordings_by_prefix,
                                     "recursive_file_sync": recursive_file_sync,
+                                    "sync_inherit_parent_name_for_alnum_single_file": sync_inherit_parent_name_for_alnum_single_file,
                                     "delete_source_after_transfer": delete_source_after_transfer
                                     ,"sync_name_prefix": sync_name_prefix, "sync_name_suffix": sync_name_suffix
                                     ,"sync_rename_rules": sync_rename_rules
+                                    ,"sync_keyword_routes": sync_keyword_routes
                                     ,"sync_min_file_size_bytes": sync_min_file_size_mb * 1024 * 1024
                                     ,"sync_delete_small_files": sync_delete_small_files
                                     ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
+                                    ,"sync_extract_rar": sync_extract_rar
                                 })
                                 updated = True
                                 break
@@ -36773,17 +39864,23 @@ def manage_file_config():
                                 "enable_mid_copy_check": enable_mid_copy_check,
                                 "mid_copy_check_interval": mid_copy_check_interval,
                                 "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
-                                "target_cid": target_cid,
+                        "target_cid": target_cid,
+                        "source_cid": source_cid,
+                        "source_115_account": source_115_account,
+                        "target_115_account": target_115_account,
                                 "extension_whitelist": extension_whitelist,
                                 "extension_filter_mode": extension_filter_mode,
                                 "group_recordings_by_prefix": group_recordings_by_prefix,
                                 "recursive_file_sync": recursive_file_sync,
+                                "sync_inherit_parent_name_for_alnum_single_file": sync_inherit_parent_name_for_alnum_single_file,
                                 "delete_source_after_transfer": delete_source_after_transfer
                                 ,"sync_name_prefix": sync_name_prefix, "sync_name_suffix": sync_name_suffix
                                 ,"sync_rename_rules": sync_rename_rules
+                                ,"sync_keyword_routes": sync_keyword_routes
                                 ,"sync_min_file_size_bytes": sync_min_file_size_mb * 1024 * 1024
                                 ,"sync_delete_small_files": sync_delete_small_files
                                 ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
+                                ,"sync_extract_rar": sync_extract_rar
                             })
                             save_config(config)
                             flash("文件监控任务添加成功！", "success")
@@ -36803,17 +39900,21 @@ def manage_file_config():
                             "enable_mid_copy_check": enable_mid_copy_check,
                             "mid_copy_check_interval": mid_copy_check_interval,
                             "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
-                            "target_cid": target_cid,
+                                "target_cid": target_cid,
+                                "source_cid": source_cid,
                             "extension_whitelist": extension_whitelist,
                             "extension_filter_mode": extension_filter_mode,
                             "group_recordings_by_prefix": group_recordings_by_prefix,
                             "recursive_file_sync": recursive_file_sync,
+                            "sync_inherit_parent_name_for_alnum_single_file": sync_inherit_parent_name_for_alnum_single_file,
                             "delete_source_after_transfer": delete_source_after_transfer
                             ,"sync_name_prefix": sync_name_prefix, "sync_name_suffix": sync_name_suffix
                             ,"sync_rename_rules": sync_rename_rules
+                            ,"sync_keyword_routes": sync_keyword_routes
                             ,"sync_min_file_size_bytes": sync_min_file_size_mb * 1024 * 1024
                             ,"sync_delete_small_files": sync_delete_small_files
                             ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
+                            ,"sync_extract_rar": sync_extract_rar
                         })
                         save_config(config)
                         flash("文件监控任务添加成功！", "success")
@@ -36834,6 +39935,8 @@ def manage_file_config():
 
         elif action == 'update_115':
             cookie_115 = (request.form.get('cookie_115') or '').strip()
+            secondary_cookie_115 = (request.form.get('secondary_cookie_115') or '').strip()
+            secondary_target_cid = (request.form.get('secondary_target_cid') or '').strip()
             target_115_cid = (request.form.get('target_115_cid') or '').strip()
             auto_cleanup_enabled = request.form.get('auto_cleanup_115_enabled') == 'on'
             auto_cleanup_cid = (request.form.get('auto_cleanup_115_cid') or '').strip()
@@ -36847,6 +39950,8 @@ def manage_file_config():
                 flash("115 定时清理间隔无效，已回退为 1440 分钟。", "warning")
             auto_cleanup_interval_minutes = max(1, min(auto_cleanup_interval_minutes, 60 * 24 * 30))
             _set_115_cookie(config, cookie_115)
+            config['115_secondary_cookie'] = secondary_cookie_115
+            config['115_secondary_target_cid'] = secondary_target_cid
             config['115_target_cid'] = target_115_cid
             config['115_auto_cleanup_enabled'] = auto_cleanup_enabled
             config['115_auto_cleanup_cid'] = auto_cleanup_cid
@@ -37024,6 +40129,60 @@ def clear_avdb_log():
     return redirect(url_for('avdb_log'))
 
 
+@app.route('/clear_huangguo_short_drama_log', methods=['POST'])
+@login_required
+def clear_huangguo_short_drama_log():
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(HUANGGUO_SHORT_DRAMA_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("黄果短剧日志已清除。", "info")
+    except Exception:
+        flash("黄果短剧日志清除失败。", "error")
+    return redirect(url_for('huangguo_short_drama_log'))
+
+
+@app.route('/clear_huangguo_download_records', methods=['POST'])
+@login_required
+def clear_huangguo_download_records():
+    category = request.form.get('category') or request.args.get('category') or ''
+    try:
+        removed = _clear_huangguo_download_records(category)
+        labels = {"duanju": "黄果短剧", "huanlian": "AI 换脸", "mogai": "AI 魔改", "all": "全部黄果内容"}
+        flash(f"已清除 {labels.get(str(category).strip().lower(), '黄果内容')} 下载记录 {removed} 条；已下载文件未删除。", "info")
+    except ValueError as exc:
+        flash(str(exc), "error")
+    except Exception as exc:
+        flash(f"黄果下载记录清除失败：{exc}", "error")
+    return redirect(url_for('extension_config') + '#section-huangguo-short-drama')
+
+
+@app.route('/clear_huangguo_ai_huanlian_log', methods=['POST'])
+@login_required
+def clear_huangguo_ai_huanlian_log():
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(HUANGGUO_AI_HUANLIAN_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("黄果 AI 换脸日志已清除。", "info")
+    except Exception:
+        flash("黄果 AI 换脸日志清除失败。", "error")
+    return redirect(url_for('huangguo_ai_huanlian_log'))
+
+
+@app.route('/clear_huangguo_ai_mogai_log', methods=['POST'])
+@login_required
+def clear_huangguo_ai_mogai_log():
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(HUANGGUO_AI_MOGAI_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("黄果 AI 魔改日志已清除。", "info")
+    except Exception:
+        flash("黄果 AI 魔改日志清除失败。", "error")
+    return redirect(url_for('huangguo_ai_mogai_log'))
+
+
 @app.route('/clear_emby_manage_log', methods=['POST'])
 @login_required
 def clear_emby_manage_log():
@@ -37118,6 +40277,48 @@ def download_avdb_log():
         AVDB_LOG_FILE,
         as_attachment=True,
         download_name=f"avdb_{time.strftime('%Y%m%d_%H%M%S')}.log",
+        mimetype='text/plain'
+    )
+
+
+@app.route('/download_huangguo_short_drama_log')
+@login_required
+def download_huangguo_short_drama_log():
+    if not os.path.exists(HUANGGUO_SHORT_DRAMA_LOG_FILE):
+        flash("暂无黄果短剧日志可下载。", "warning")
+        return redirect(url_for('huangguo_short_drama_log'))
+    return send_file(
+        HUANGGUO_SHORT_DRAMA_LOG_FILE,
+        as_attachment=True,
+        download_name=f"huangguo_short_drama_{time.strftime('%Y%m%d_%H%M%S')}.log",
+        mimetype='text/plain'
+    )
+
+
+@app.route('/download_huangguo_ai_huanlian_log')
+@login_required
+def download_huangguo_ai_huanlian_log():
+    if not os.path.exists(HUANGGUO_AI_HUANLIAN_LOG_FILE):
+        flash("暂无黄果 AI 换脸日志可下载。", "warning")
+        return redirect(url_for('huangguo_ai_huanlian_log'))
+    return send_file(
+        HUANGGUO_AI_HUANLIAN_LOG_FILE,
+        as_attachment=True,
+        download_name=f"huangguo_ai_huanlian_{time.strftime('%Y%m%d_%H%M%S')}.log",
+        mimetype='text/plain'
+    )
+
+
+@app.route('/download_huangguo_ai_mogai_log')
+@login_required
+def download_huangguo_ai_mogai_log():
+    if not os.path.exists(HUANGGUO_AI_MOGAI_LOG_FILE):
+        flash("暂无黄果 AI 魔改日志可下载。", "warning")
+        return redirect(url_for('huangguo_ai_mogai_log'))
+    return send_file(
+        HUANGGUO_AI_MOGAI_LOG_FILE,
+        as_attachment=True,
+        download_name=f"huangguo_ai_mogai_{time.strftime('%Y%m%d_%H%M%S')}.log",
         mimetype='text/plain'
     )
 
@@ -37704,7 +40905,22 @@ def api_emby_poster_preview():
         fast_mode=body.get("fast_mode") is True,
         allow_existing=replace_existing,
     )
-    if not preview:
+    if preview_err or not preview:
+        unplayable = _emby_poster_error_is_unplayable(preview_err)
+        source_item_id = _normalize_emby_poster_item_id(preview.get("source_item_id"))
+        source_item_type = str(preview.get("source_item_type") or "").strip().lower()
+        if unplayable and not source_item_id and target_type.lower() == "folder":
+            source_item, _ = _emby_select_folder_poster_source(
+                runtime["base_url"], runtime["api_key"], runtime["user_id"], item_id,
+            )
+            source_item_id = _normalize_emby_poster_item_id((source_item or {}).get("Id"))
+            source_item_type = str((source_item or {}).get("Type") or "").strip().lower()
+            preview["source_title"] = _emby_media_version_title(source_item or {})
+        delete_item_id = source_item_id if source_item_type == "movie" else ""
+        delete_item_name = str(preview.get("source_title") or "").strip()
+        if not delete_item_id and target_type.lower() == "movie":
+            delete_item_id = item_id
+            delete_item_name = str(target_item.get("Name") or item_id).strip()
         _append_emby_manage_log([
             _emby_manage_log_line(
                 "WARN",
@@ -37718,7 +40934,9 @@ def api_emby_poster_preview():
         return jsonify({
             "success": False,
             "message": preview_err or "随机海报截取失败",
-            "deletable": _emby_poster_error_is_unplayable(preview_err),
+            "deletable": bool(unplayable and delete_item_id),
+            "delete_item_id": delete_item_id if unplayable else "",
+            "delete_item_name": delete_item_name if unplayable else "",
         }), 422
 
     preview_url = url_for("emby_poster_preview_image", token=preview["token"])
@@ -39398,6 +42616,33 @@ def api_browse_dir():
     return jsonify({"path": abs_path, "items": items})
 
 
+@app.route('/api/115/browse', methods=['POST'])
+@login_required
+def api_115_browse():
+    data = request.get_json(silent=True) or {}
+    account = str(data.get('account') or 'primary').strip().lower()
+    if account not in ('primary', 'secondary'):
+        return jsonify({"error": "无效的 115 账号"}), 400
+
+    config = load_config()
+    cookie_key = '115_secondary_cookie' if account == 'secondary' else '115_cookie'
+    cookie = str(config.get(cookie_key) or '').strip()
+    if not cookie or not Client115:
+        return jsonify({"error": "所选 115 账号未配置或客户端不可用"}), 400
+
+    cid = str(data.get('cid') or '0').strip()
+    client = Client115(cookie=cookie)
+    result = client.list_folder_items(cid, limit=1150)
+    if not result.get('success'):
+        return jsonify({"error": result.get('message') or "目录读取失败"}), 400
+    folders = [
+        {"cid": str(item.get('id') or ''), "name": str(item.get('name') or '')}
+        for item in result.get('items') or [] if item.get('is_dir') and item.get('id')
+    ]
+    folders.sort(key=lambda item: item['name'].casefold())
+    return jsonify({"cid": str(result.get('cid') or cid), "items": folders})
+
+
 @app.route('/api/hdhive/test_connection', methods=['POST'])
 @login_required
 def api_hdhive_test_connection():
@@ -39529,5 +42774,6 @@ if __name__ == "__main__":
         start_emby_role_localization_auto_scheduler()
         start_emby_library_notify_scheduler()
         start_avdb_scheduler()
+        start_huangguo_short_drama_scheduler()
 
     app.run(host="0.0.0.0", port=5001, debug=debug_mode, use_reloader=debug_mode)

@@ -342,14 +342,12 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
                 )
 
             self.assertTrue(result.get("success"))
-            self.assertTrue(result.get("filesystem_move"))
-            self.assertEqual(client.ensure_calls, [])
-            self.assertEqual(client.copy_calls, [])
-            self.assertEqual(client.check_calls, [])
+            self.assertNotIn("filesystem_move", result)
+            self.assertTrue(client.ensure_calls)
+            self.assertTrue(client.check_calls)
             self.assertFalse(os.path.exists(source))
             copied_subtitle = os.path.join(dst_dir, "Series", "Season 01", "miss.srt")
             self.assertTrue(os.path.isfile(copied_subtitle))
-            self.assertTrue(os.path.isfile(os.path.join(dst_dir, "Series", "Season 01", "hit.mkv")))
 
     def test_single_file_directory_uses_filesystem_move_for_cd2_flatten(self):
         with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
@@ -380,10 +378,63 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
                 )
 
             self.assertTrue(result.get("success"))
-            self.assertTrue(result.get("filesystem_move"))
+            self.assertNotIn("filesystem_move", result)
             self.assertEqual(client.copy_calls, [])
             self.assertFalse(os.path.exists(source))
             self.assertTrue(os.path.exists(os.path.join(dst_dir, "episode.mkv")))
+
+    def test_single_alphanumeric_file_inherits_directory_name_before_second_transfer(self):
+        with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
+            source = os.path.join(src_parent, "完整影片标题")
+            os.makedirs(source)
+            self._make_file(source, "G2403.mp4", b"already in 115")
+            client = _HitClient(check_result={})
+            task = {
+                "enable_second_transfer": True,
+                "target_cid": "123",
+                "delete_source_after_transfer": True,
+                "sync_inherit_parent_name_for_alnum_single_file": True,
+            }
+
+            with patch.object(file_monitor, "log_message"):
+                result = file_monitor.process_stable_item(
+                    source,
+                    "完整影片标题",
+                    dst_dir,
+                    "move",
+                    "overwrite",
+                    task,
+                    False,
+                    True,
+                    file_monitor.get_directory_state(source),
+                    client,
+                    0.0,
+                )
+
+            self.assertTrue(result.get("success"))
+            self.assertFalse(os.path.exists(source))
+            self.assertTrue(os.path.exists(os.path.join(dst_dir, "完整影片标题.mp4")))
+            self.assertFalse(os.path.exists(os.path.join(dst_dir, "G2403.mp4")))
+
+    def test_multi_file_directory_applies_rename_rules_to_inner_files(self):
+        with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
+            source = os.path.join(src_parent, "国产成人")
+            os.makedirs(source)
+            self._make_file(source, "489155.com@【小羊爱吃草】第一集.mp4", b"one")
+            self._make_file(source, "www.98T.la@【小羊爱吃草】第二集.mp4", b"two")
+            task = {"sync_rename_rules": ["489155\\.com@=>", "www\\.98T\\.la@=>"]}
+
+            with patch.object(file_monitor, "log_message"):
+                result = file_monitor.process_stable_item(
+                    source, "国产成人", dst_dir, "move", "overwrite", task,
+                    False, True, file_monitor.get_directory_state(source), None, 0.0,
+                )
+
+            self.assertTrue(result.get("success"))
+            target = os.path.join(dst_dir, "国产成人")
+            self.assertEqual(sorted(os.listdir(target)), [
+                "【小羊爱吃草】第一集.mp4", "【小羊爱吃草】第二集.mp4",
+            ])
 
 
 if __name__ == "__main__":

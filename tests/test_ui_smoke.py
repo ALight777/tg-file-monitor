@@ -1,5 +1,7 @@
 import unittest
 import time
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import app.app as app_module
@@ -29,6 +31,90 @@ class UISmokeTestCase(unittest.TestCase):
                 self.assertEqual(response.status_code, expected_status)
                 self.assertIn(marker, body)
 
+    def test_local_rename_direct_character_preview_and_apply(self):
+        self._login()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            (directory / "2048.cc-2048-A.mp4").write_bytes(b"a")
+            (directory / "2048.cc-2048-B.mp4").write_bytes(b"b")
+
+            response = self.client.post(
+                "/extension_config",
+                data={
+                    "action": "rename_local_preview",
+                    "rename_directory": str(directory),
+                    "rename_mode": "literal",
+                    "rename_pattern": "2048.cc-2048",
+                    "rename_replacement": "",
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            payload = response.get_json()
+            self.assertTrue(payload["success"])
+            self.assertEqual(
+                [item["target"] for item in payload["items"]],
+                ["-A.mp4", "-B.mp4"],
+            )
+
+            response = self.client.post(
+                "/extension_config",
+                data={
+                    "action": "rename_local_files",
+                    "rename_directory": str(directory),
+                    "rename_mode": "literal",
+                    "rename_pattern": "2048.cc-2048",
+                    "rename_replacement": "",
+                },
+                follow_redirects=False,
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue((directory / "-A.mp4").exists())
+            self.assertTrue((directory / "-B.mp4").exists())
+
+    def test_local_rename_empty_find_text_scans_all_files(self):
+        self._login()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            (directory / "one.mp4").write_bytes(b"1")
+            (directory / "two.jpg").write_bytes(b"2")
+            response = self.client.post(
+                "/extension_config",
+                data={
+                    "action": "rename_local_preview",
+                    "rename_directory": str(directory),
+                    "rename_mode": "literal",
+                    "rename_pattern": "",
+                    "rename_replacement": "",
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            payload = response.get_json()
+            self.assertTrue(payload["success"])
+            self.assertEqual([item["source"] for item in payload["items"]], ["one.mp4", "two.jpg"])
+            self.assertEqual([item["target"] for item in payload["items"]], ["one.mp4", "two.jpg"])
+
+    def test_local_rename_literal_reports_existing_target_without_looping(self):
+        self._login()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            directory = Path(tmpdir)
+            (directory / "prefix-movie.mp4").write_bytes(b"source")
+            (directory / "movie.mp4").write_bytes(b"target")
+            response = self.client.post(
+                "/extension_config",
+                data={
+                    "action": "rename_local_preview",
+                    "rename_directory": str(directory),
+                    "rename_mode": "literal",
+                    "rename_pattern": "prefix-",
+                    "rename_replacement": "",
+                },
+            )
+
+            self.assertEqual(response.status_code, 200)
+            item = response.get_json()["items"][0]
+            self.assertEqual(item["target"], "movie.mp4")
+            self.assertTrue(item["conflict"])
+
     def test_theme_assets_and_controls_render(self):
         self._login()
         private_body = self.client.get("/", follow_redirects=False).get_data(as_text=True)
@@ -47,6 +133,7 @@ class UISmokeTestCase(unittest.TestCase):
             "section-hdhive",
             "section-self-service",
             "section-drama-linkage",
+            "section-huangguo-short-drama",
             "section-bot",
             "section-guangya",
             "section-proxy",
@@ -54,6 +141,19 @@ class UISmokeTestCase(unittest.TestCase):
             "section-risk",
         ):
             self.assertIn(f'id="{section_id}"', extension_body)
+        self.assertIn('name="rename_mode"', extension_body)
+        self.assertIn("直接字符替换", extension_body)
+        self.assertIn("黄果短剧", extension_body)
+        self.assertIn('name="huangguo_short_drama_category_urls"', extension_body)
+        self.assertIn('name="huangguo_short_drama_save_path_duanju"', extension_body)
+        self.assertIn('name="huangguo_short_drama_save_path_huanlian"', extension_body)
+        self.assertIn('name="huangguo_short_drama_save_path_mogai"', extension_body)
+        self.assertIn('name="category" value="duanju"', extension_body)
+        self.assertIn('name="category" value="huanlian"', extension_body)
+        self.assertIn('name="category" value="mogai"', extension_body)
+        self.assertIn('name="huangguo_short_drama_incremental_only"', extension_body)
+        self.assertNotIn('id="section-huangguo-ai-huanlian"', extension_body)
+        self.assertNotIn('id="section-huangguo-ai-mogai"', extension_body)
 
         theme_css = self.client.get("/static/moviepilot-theme.css").get_data(as_text=True)
         self.assertIn(
@@ -295,6 +395,9 @@ class UISmokeTestCase(unittest.TestCase):
             ("/file_monitor_log", "文件同步日志中心"),
             ("/drama_calendar_log", "追剧日志中心"),
             ("/avdb_log", "AVDB 自动下载日志"),
+            ("/huangguo_short_drama_log", "黄果短剧日志"),
+            ("/huangguo_ai_huanlian_log", "黄果 AI 换脸日志"),
+            ("/huangguo_ai_mogai_log", "黄果 AI 魔改日志"),
             ("/downloader", "万能下载工具"),
             ("/self_service", "自助观影中心"),
         ]
@@ -315,6 +418,12 @@ class UISmokeTestCase(unittest.TestCase):
             "/file_monitor_log_data",
             "/drama_calendar_log_data",
             "/avdb_log_data",
+            "/huangguo_short_drama_log_data",
+            "/huangguo_ai_huanlian_log_data",
+            "/huangguo_ai_mogai_log_data",
+            "/api/huangguo-short-drama/status",
+            "/api/huangguo-ai-huanlian/status",
+            "/api/huangguo-ai-mogai/status",
             "/downloader/log_data",
             "/self_service_result",
         ]

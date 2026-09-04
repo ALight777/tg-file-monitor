@@ -240,6 +240,27 @@ class Client115:
             f.seek(start)
             return f.read(end - start + 1)
 
+    def read_remote_range(self, pickcode: str, sign_check: str) -> bytes:
+        """Read only the byte range requested by 115 from a source-account file."""
+        match = re.search(r"(\d+)-(\d+)", str(sign_check or ""))
+        if not match:
+            raise ValueError(f"无法解析 sign_check: {sign_check}")
+        start, end = int(match.group(1)), int(match.group(2))
+        if end < start:
+            raise ValueError(f"非法字节范围: {sign_check}")
+        download = self.p115_client.download_url(str(pickcode), strict=True)
+        url = str(download)
+        headers = {"Range": f"bytes={start}-{end}"}
+        download_headers = getattr(download, "headers", None)
+        if isinstance(download_headers, dict):
+            headers.update(download_headers)
+        response = self.session.get(url, headers=headers, timeout=_P115_API_CALL_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        expected = end - start + 1
+        if len(response.content) != expected:
+            raise IOError(f"115 Range 长度异常: expected={expected}, actual={len(response.content)}")
+        return response.content
+
     def _extract_upload_credentials(self, payload: Dict[str, Any]) -> tuple[str, str]:
         candidates = []
         if isinstance(payload, dict):
@@ -376,7 +397,7 @@ class Client115:
             resp['state'] = status in (1, 2)
         return resp
 
-    def _call_upload_init_payload(self, caller, payload: Dict[str, Any], file_path: str) -> Dict[str, Any]:
+    def _call_upload_init_payload(self, caller, payload: Dict[str, Any], file_path: str, range_reader=None) -> Dict[str, Any]:
         payload = dict(payload)
         resp = self._call_p115_with_timeout(
             caller,
@@ -386,14 +407,24 @@ class Client115:
         status = resp.get('status') if isinstance(resp, dict) else None
 
         if status == 7:
-            if not file_path or not os.path.exists(file_path):
-                raise FileNotFoundError(f"文件路径无效: {file_path}")
+            if not callable(range_reader) and (not file_path or not os.path.exists(file_path)):
+                if isinstance(resp, dict):
+                    resp.update({
+                        'state': False,
+                        'reuse': False,
+                        'error': 'SIGN_CHECK_REQUIRES_RANGE',
+                        'message': '115 要求分段二次校验，但当前为跨账号 API 秒传，禁止读取挂载文件',
+                    })
+                return resp
             sign_key = str(resp.get('sign_key') or '').strip()
             sign_check = str(resp.get('sign_check') or '').strip()
             if not sign_key or not sign_check:
                 raise ValueError(f"二次校验信息缺失: {resp}")
             payload['sign_key'] = sign_key
-            payload['sign_val'] = self._upload_range_sha1_for_sign_check(file_path, sign_check)
+            if callable(range_reader):
+                payload['sign_val'] = hashlib.sha1(range_reader(sign_check)).hexdigest().upper()
+            else:
+                payload['sign_val'] = self._upload_range_sha1_for_sign_check(file_path, sign_check)
             resp = self._call_p115_with_timeout(
                 caller,
                 _P115_API_CALL_TIMEOUT_SECONDS,
@@ -473,6 +504,7 @@ class Client115:
         file_sha1: str,
         target: str,
         file_path: str,
+        range_reader=None,
         user_id: str = "",
         user_key: str = "",
     ) -> Dict[str, Any]:
@@ -486,11 +518,17 @@ class Client115:
         )
 
         try:
-            return self._call_upload_init_payload(
+            result = self._call_upload_init_payload(
                 self.p115_client.upload_init,
                 payload,
                 file_path,
+                range_reader,
             )
+            return result if isinstance(result, dict) else {
+                "success": False, "status": 0,
+                "message": "上传初始化返回为空或格式异常",
+                "error": "EMPTY_UPLOAD_INIT_RESULT", "response": result,
+            }
         except Exception as e:
             if not _p115_looks_like_http_status(e, 405):
                 raise
@@ -500,6 +538,7 @@ class Client115:
                     self._call_p115_legacy_upload_init,
                     payload,
                     file_path,
+                    range_reader,
                 )
             except Exception as fallback_error:
                 if _p115_looks_like_http_status(fallback_error, 405):
@@ -510,7 +549,7 @@ class Client115:
                     ) from fallback_error
                 raise
     
-    def check_file_exists(self, file_sha1: str, file_size: int, file_name: str, target: str = 'U_1_0', file_path: str = None) -> Dict[str, Any]:
+    def check_file_exists(self, file_sha1: str, file_size: int, file_name: str, target: str = 'U_1_0', file_path: str = None, range_reader=None) -> Dict[str, Any]:
         """
         检查文件是否秒传可用（真正的秒传逻辑）
         使用115的upload_file API，会自动判断秒传
@@ -587,6 +626,7 @@ class Client115:
                 file_path=file_path,
                 user_id=user_id,
                 user_key=user_key,
+                range_reader=range_reader,
             )
 
             print(f"[初始化结果] {json.dumps(init_result, ensure_ascii=False, indent=2)}")
@@ -960,6 +1000,8 @@ class Client115:
                 or entry.get("title")
             )
             size = entry.get("s") or entry.get("file_size") or entry.get("size") or entry.get("fs") or 0
+            sha1 = entry.get("sha1") or entry.get("sha") or entry.get("file_sha1") or ""
+            pickcode = entry.get("pc") or entry.get("pickcode") or entry.get("pick_code") or ""
 
             is_dir = bool(entry.get("is_dir") or entry.get("is_directory") or entry.get("isfolder"))
             if not is_dir and (not fid) and cid:
@@ -975,6 +1017,8 @@ class Client115:
                     "name": str(name or item_id),
                     "is_dir": bool(is_dir),
                     "size": size,
+                    "sha1": str(sha1 or "").upper(),
+                    "pickcode": str(pickcode or ""),
                 }
             )
         return items
@@ -1078,16 +1122,20 @@ class Client115:
                     new_cid = str(response.get("cid") or response.get("file_id") or response.get("id") or "")
                 if not new_cid and isinstance(data, dict):
                     new_cid = str(data.get("cid") or data.get("file_id") or data.get("id") or "")
-                if not new_cid:
-                    relisted = self.list_folder_items(current_cid, limit=1150)
-                    created = next(
-                        (
-                            item for item in relisted.get("items") or []
-                            if item.get("is_dir") and str(item.get("name") or "") == folder_name
-                        ),
-                        None,
-                    )
-                    new_cid = str((created or {}).get("id") or "")
+                # Always resolve the directory again through fs_files. The
+                # fs_mkdir response CID can be a transient ID which upload
+                # initialization rejects with status 10014.
+                relisted = self.list_folder_items(current_cid, limit=1150)
+                created = next(
+                    (
+                        item for item in relisted.get("items") or []
+                        if item.get("is_dir") and str(item.get("name") or "") == folder_name
+                    ),
+                    None,
+                )
+                listed_cid = str((created or {}).get("id") or "")
+                if listed_cid:
+                    new_cid = listed_cid
                 if not new_cid:
                     return {
                         "success": False,

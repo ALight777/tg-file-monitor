@@ -54,6 +54,7 @@ def post_worker_init(worker):
         start_emby_role_localization_auto_scheduler,
         start_emby_library_notify_scheduler,
         start_avdb_scheduler,
+        start_huangguo_short_drama_scheduler,
         start_emby_poster_scheduler,
     )
 
@@ -65,6 +66,7 @@ def post_worker_init(worker):
     start_emby_role_localization_auto_scheduler()
     start_emby_library_notify_scheduler()
     start_avdb_scheduler()
+    start_huangguo_short_drama_scheduler()
     start_emby_poster_scheduler()
     worker.log.info("Background monitor tasks started in worker pid=%s", worker.pid)
 
@@ -80,6 +82,7 @@ def worker_exit(server, worker):
             _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT,
             _EMBY_LIBRARY_NOTIFY_STOP_EVENT,
             _AVDB_SCHEDULER_STOP_EVENT,
+            _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT,
             _EMBY_POSTER_SCHEDULER_STOP_EVENT,
         )
 
@@ -91,6 +94,7 @@ def worker_exit(server, worker):
         _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.set()
         _EMBY_LIBRARY_NOTIFY_STOP_EVENT.set()
         _AVDB_SCHEDULER_STOP_EVENT.set()
+        _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.set()
         _EMBY_POSTER_SCHEDULER_STOP_EVENT.set()
     except Exception as exc:
         worker.log.warning("Worker exit cleanup failed: %s", exc)

@@ -237,7 +237,7 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
         calls = []
 
         def fake_request_json(base_url, api_key, path, params=None, timeout=30):
-            calls.append(dict(params or {}))
+            calls.append((path, dict(params or {})))
             start = int((params or {}).get("StartIndex") or 0)
             limit = int((params or {}).get("Limit") or 100)
             total = 205
@@ -255,11 +255,15 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
 
         self.assertEqual(err, "")
         self.assertEqual(len(items), 205)
-        self.assertEqual([call.get("Limit") for call in calls], ["100", "100", "100"])
-        self.assertEqual([call.get("StartIndex") for call in calls], ["0", "100", "200"])
+        self.assertEqual([path for path, _ in calls], ["/Items", "/Items", "/Items"])
+        self.assertEqual([call.get("Limit") for _, call in calls], ["100", "100", "100"])
+        self.assertEqual([call.get("StartIndex") for _, call in calls], ["0", "100", "200"])
 
     def test_fetch_recent_role_localization_items_sorts_and_deduplicates(self):
+        paths = []
+
         def fake_request_json(base_url, api_key, path, params=None, timeout=30):
+            paths.append(path)
             parent_id = (params or {}).get("ParentId") or ""
             if parent_id == "lib2":
                 return True, {"Items": [
@@ -282,6 +286,7 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
 
         self.assertEqual(err, "")
         self.assertEqual([item["Id"] for item in items], ["c", "b", "a"])
+        self.assertEqual(paths, ["/Items", "/Items"])
 
     def test_emby_settings_form_does_not_store_role_config_in_gap_fill(self):
         form = MultiDict({

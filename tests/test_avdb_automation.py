@@ -8,6 +8,7 @@ import app.app as app_module
 from app.avdb_module import (
     AvdbClient,
     candidate_in_date_range,
+    candidate_matches_blacklist,
     candidate_matches_sections,
     extract_torrent_candidates,
     extract_section_options,
@@ -47,6 +48,78 @@ class _Session:
 
 
 class AvdbAutomationTestCase(unittest.TestCase):
+    def test_blacklist_matches_candidate_number_or_title_case_insensitively(self):
+        candidate = {"number": "ABC-123", "title": "AI Enhanced Sample"}
+        self.assertTrue(candidate_matches_blacklist(candidate, "abc-123"))
+        self.assertTrue(candidate_matches_blacklist(candidate, "enhanced"))
+        self.assertFalse(candidate_matches_blacklist(candidate, "allowed"))
+
+    def test_task_blacklist_excludes_matching_resources_before_download(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            session = _Session({"data": [
+                {"tid": 801, "number": "KEEP-1", "title": "保留资源", "section": "国内成人"},
+                {"tid": 802, "number": "BLOCK-2", "title": "普通标题", "section": "国内成人"},
+                {"tid": 803, "number": "KEEP-3", "title": "广告合集", "section": "国内成人"},
+            ]})
+            result = run_avdb_automation(
+                {
+                    "base_url": "https://avdb.example", "api_key": "secret",
+                    "downloader": "115", "save_path": "/downloads",
+                    "whitelist_keywords": "KEEP", "blacklist_keywords": "BLOCK\n广告",
+                    "section_whitelist": "国内成人", "scan_mode": "full",
+                },
+                state_file=str(Path(tmpdir) / "state.json"),
+                log_file=str(Path(tmpdir) / "avdb.log"), session=session,
+            )
+            self.assertEqual(result["summary"]["submitted"], 1)
+            download_calls = [call for call in session.calls if call[1].endswith("/download/manul")]
+            self.assertEqual([call[2]["params"]["tid"] for call in download_calls], [801])
+
+    def test_empty_keyword_search_sends_empty_keyword_parameter(self):
+        session = _Session()
+        client = AvdbClient("https://avdb.example", "secret", session=session)
+        client.search_torrents("")
+        method, url, kwargs = session.calls[0]
+        self.assertEqual(method, "GET")
+        self.assertEqual(kwargs["params"], {"keyword": ""})
+
+    def test_empty_whitelist_scans_all_resources_with_section_and_date_filters(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            session = _Session({
+                "data": [
+                    {"tid": 701, "section": "国内成人", "release_date": "2026-08-17", "title": "new"},
+                    {"tid": 704, "section": "国内成人", "release_date": "2026-08-17", "title": "new 2"},
+                    {"tid": 705, "section": "国内成人", "release_date": "2026-08-17", "title": "new 3"},
+                    {"tid": 706, "section": "国内成人", "release_date": "2026-08-17", "title": "new 4"},
+                    {"tid": 702, "section": "亚洲无码", "release_date": "2026-08-17", "title": "other"},
+                    {"tid": 703, "section": "国内成人", "release_date": "2026-08-15", "title": "old"},
+                ]
+            })
+            result = run_avdb_automation(
+                {
+                    "base_url": "https://avdb.example",
+                    "api_key": "secret",
+                    "tasks": [{
+                        "id": "domestic",
+                        "name": "国产成人",
+                        "enabled": True,
+                        "downloader": "115",
+                        "save_path": "/国产成人",
+                        "whitelist_keywords": "",
+                        "section_whitelist": "国内成人",
+                        "scan_mode": "since_date",
+                        "start_date": "2026-08-16",
+                        "max_downloads_per_keyword": 3,
+                    }],
+                },
+                state_file=str(Path(tmpdir) / "state.json"),
+                log_file=str(Path(tmpdir) / "avdb.log"),
+                session=session,
+            )
+            self.assertEqual(result["summary"]["checked"], 1)
+            self.assertEqual(result["summary"]["matched"], 1)
+            self.assertEqual(result["summary"]["submitted"], 4)
+            self.assertEqual(session.calls[0][2]["params"], {"keyword": ""})
     def test_client_uses_api_key_and_real_manul_path(self):
         session = _Session()
         client = AvdbClient("https://avdb.example/", "secret", session=session)

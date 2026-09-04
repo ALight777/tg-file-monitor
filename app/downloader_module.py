@@ -733,7 +733,7 @@ class Downloader:
                 return 'BiliBiliBangumi'
         return ''
 
-    def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None):
+    def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None, http_headers=None, outtmpl_override=None, progress_callback=None, force_overwrite=False):
         """
         Downloads a video using yt-dlp synchronously. 
         Should be run in a separate thread/executor.
@@ -798,13 +798,20 @@ class Downloader:
             return None
 
         # Base options
+        progress_hooks = [self._log_hook]
+        if callable(progress_callback):
+            # Keep the callback scoped to this invocation.  Huangguo uses it
+            # to publish live task progress without changing the downloader's
+            # shared last-error/last-path interface.
+            progress_hooks.append(progress_callback)
         base_ydl_opts = {
             'outtmpl': os.path.join(output_dir, '%(title)s [%(id)s].%(ext)s'),
-            'progress_hooks': [self._log_hook],
+            'progress_hooks': progress_hooks,
             'logger': self, 
             'restrictfilenames': True, 
             'nocheckcertificate': True, 
             'ignoreerrors': False,
+            'overwrites': bool(force_overwrite),
             'format': format_spec,
             'http_headers': {
                 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
@@ -812,6 +819,14 @@ class Downloader:
             'noplaylist': True,
             'remote_components': {'ejs:github', 'ejs:npm'},
         }
+        if outtmpl_override:
+            base_ydl_opts['outtmpl'] = str(outtmpl_override)
+        if isinstance(http_headers, dict):
+            base_ydl_opts['http_headers'].update({
+                str(key): str(value)
+                for key, value in http_headers.items()
+                if str(key or '').strip() and value is not None
+            })
 
         # Pin ffmpeg location (system or bundled) to guarantee merge capability.
         base_ydl_opts['ffmpeg_location'] = ffmpeg_path

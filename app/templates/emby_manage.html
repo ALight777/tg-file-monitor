@@ -2138,7 +2138,7 @@
                                     value="{{ emby_cfg.get('api_key', '') }}" placeholder="Emby API Key">
                             </div>
                             <div class="col-md-6">
-                                <label class="form-label small" for="drama_emby_user_id">Emby 用户 ID</label>
+                                <label class="form-label small" for="drama_emby_user_id">Emby 用户 ID 或用户名</label>
                                 <input type="text" class="form-control form-control-sm" id="drama_emby_user_id" name="drama_emby_user_id"
                                     value="{{ emby_cfg.get('user_id', '') }}" placeholder="留空自动选取管理员/首个用户">
                             </div>
@@ -4342,6 +4342,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!response.ok || payload.success === false) {
             const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);
             error.deletable = Boolean(payload.deletable);
+            error.deleteItemId = String(payload.delete_item_id || '');
+            error.deleteItemName = String(payload.delete_item_name || '');
             error.conflict = String(payload.conflict || '');
             error.canReplace = Boolean(payload.can_replace);
             error.existingFilename = String(payload.existing_filename || '');
@@ -4985,6 +4987,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const failedResultCount = getPosterOrderedEntries().filter(([itemId, item]) => {
             const state = posterItemStates.get(itemId) || {};
             return state.previewUnplayable
+                && Boolean(state.previewDeleteItemId)
                 && String(item?.type || '').toLowerCase() === 'movie'
                 && !isPosterItemStateCompleted(item, state);
         }).length;
@@ -5222,6 +5225,8 @@ document.addEventListener('DOMContentLoaded', () => {
         let cardWorking = false;
         let previewFailed = Boolean(restoredState?.previewFailed);
         let previewUnplayable = Boolean(restoredState?.previewUnplayable);
+        let previewDeleteItemId = String(restoredState?.previewDeleteItemId || '');
+        let previewDeleteItemName = String(restoredState?.previewDeleteItemName || '');
         const replaceExisting = Boolean(item.has_poster);
 
         function selectTargetMode(mode, { resetCompletion = true, deferBulkUpdate = false } = {}) {
@@ -5338,7 +5343,7 @@ document.addEventListener('DOMContentLoaded', () => {
             applyButton.disabled = loading || cardWorking || bulkWorking || completed || !hasAllPendingPreviews();
             portraitButton.disabled = loading || cardWorking || bulkWorking;
             landscapeButton.disabled = loading || cardWorking || bulkWorking;
-            const canDelete = previewUnplayable && !cardWorking && !completed && String(item.type || '').toLowerCase() === 'movie';
+            const canDelete = previewUnplayable && Boolean(previewDeleteItemId) && !cardWorking && !completed;
             deleteButton.classList.toggle('d-none', !canDelete);
             deleteButton.disabled = loading || cardWorking || bulkWorking || !canDelete;
         }
@@ -5346,10 +5351,10 @@ document.addEventListener('DOMContentLoaded', () => {
         selectTargetMode(initialPreviewMode, { resetCompletion: false });
 
         async function deleteUnplayableMedia({ skipConfirm = false, deferRender = false } = {}) {
-            if (!previewUnplayable || isCardCompleted() || String(item.type || '').toLowerCase() !== 'movie' || cardWorking) {
+            if (!previewUnplayable || !previewDeleteItemId || isCardCompleted() || cardWorking) {
                 return { ok: false, error: '当前媒体不满足删除条件' };
             }
-            if (!skipConfirm && !window.confirm(`确认删除无法生成海报预览的电影《${item.name || '未命名媒体'}》吗？此操作会从 Emby 移除媒体条目。`)) {
+            if (!skipConfirm && !window.confirm(`确认删除无法生成海报预览的电影《${previewDeleteItemName || item.name || '未命名媒体'}》吗？此操作会调用 Emby 删除接口，并可能按 Emby 设置同时删除源媒体文件。`)) {
                 return { ok: false, cancelled: true };
             }
             cardWorking = true;
@@ -5363,7 +5368,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         'Content-Type': 'application/json',
                         'X-Requested-With': 'XMLHttpRequest',
                     },
-                    body: JSON.stringify({ item_id: item.id }),
+                    body: JSON.stringify({ item_id: previewDeleteItemId }),
                 });
                 const payload = await readJsonResponse(response);
                 renderedIds.delete(item.id);
@@ -5422,6 +5427,8 @@ document.addEventListener('DOMContentLoaded', () => {
             let generated = 0;
             let failed = 0;
             let unplayableFailures = 0;
+            let failedDeleteItemId = '';
+            let failedDeleteItemName = '';
             let lastError = '';
             let cancelled = false;
             for (let index = 0; index < modesToGenerate.length; index += 1) {
@@ -5492,6 +5499,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     failed += 1;
                     if (error?.deletable) {
                         unplayableFailures += 1;
+                        failedDeleteItemId = error.deleteItemId || failedDeleteItemId;
+                        failedDeleteItemName = error.deleteItemName || failedDeleteItemName;
                     }
                     lastError = error.message || String(error);
                 }
@@ -5521,7 +5530,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 previewFailed = generated === 0 && failed > 0;
                 previewUnplayable = previewFailed
                     && failed === modesToGenerate.length
-                    && unplayableFailures === failed;
+                    && unplayableFailures === failed
+                    && Boolean(failedDeleteItemId);
+                previewDeleteItemId = previewUnplayable ? failedDeleteItemId : '';
+                previewDeleteItemName = previewUnplayable ? failedDeleteItemName : '';
                 setCardStatus(
                     itemStatus,
                     `预览尚未全部生成：成功 ${generated}，失败 ${failed}${lastError ? `；${lastError}` : ''}。点击“继续生成”重试。`,
@@ -5698,7 +5710,8 @@ document.addEventListener('DOMContentLoaded', () => {
             isPreviewFailed: () => previewFailed,
             isDeletablePreviewFailure: () => previewUnplayable
                 && !isCardCompleted()
-                && String(item.type || '').toLowerCase() === 'movie',
+                && String(item.type || '').toLowerCase() === 'movie'
+                && Boolean(previewDeleteItemId),
             deleteUnplayableMedia,
             selectTargetMode,
             requiredModes: () => [...requiredModes],
@@ -5714,6 +5727,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 statusTone: getPosterStatusTone(itemStatus),
                 previewFailed,
                 previewUnplayable,
+                previewDeleteItemId,
+                previewDeleteItemName,
                 requiredModes: [...requiredModes],
             }),
         };
@@ -6208,13 +6223,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const failedEntries = getPosterOrderedEntries().filter(([itemId, item]) => {
             const state = posterItemStates.get(itemId) || {};
             return state.previewUnplayable
+                && Boolean(state.previewDeleteItemId)
                 && String(item?.type || '').toLowerCase() === 'movie'
                 && !isPosterItemStateCompleted(item, state);
         });
         if (!failedEntries.length) {
             return;
         }
-        if (!window.confirm(`确认删除全部结果中 ${failedEntries.length} 个无法生成任何海报预览的电影吗？此操作会从 Emby 移除这些媒体条目。`)) {
+        if (!window.confirm(`确认删除全部结果中 ${failedEntries.length} 个无法生成任何海报预览的电影吗？此操作会调用 Emby 删除接口，并可能按 Emby 设置同时删除源媒体文件。`)) {
             return;
         }
         let deleted = 0;

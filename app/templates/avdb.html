@@ -201,10 +201,13 @@
                         <div class="col-md-3"><label class="form-label small fw-bold">下载器</label><input class="form-control form-control-sm" id="avdbEditorDownloader" value="115"></div>
                         <div class="col-md-4 d-flex align-items-end"><div class="form-check form-switch mb-1"><input class="form-check-input" type="checkbox" id="avdbEditorEnabled" checked><label class="form-check-label fw-bold" for="avdbEditorEnabled">启用此任务</label></div></div>
                         <div class="col-12"><label class="form-label small fw-bold">保存路径</label><input class="form-control form-control-sm" id="avdbEditorPath" placeholder="例如 /AV/中文字幕"><div class="form-text">这里是 AVdb 下载器识别的远端目录，不是本容器的本地目录。</div></div>
+                        <div class="col-12"><label class="form-label small fw-bold">文件重命名规则</label><textarea class="form-control form-control-sm" id="avdbEditorRenameRules" rows="3" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：\s+ =>&#10;例如：\[.*?\]\s* =>"></textarea><div class="form-text">下载时传给 AVdb，按顺序执行；支持正则分组和反向引用。</div></div>
+                        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="avdbEditorTraditionalToSimplified" checked><label class="form-check-label fw-bold" for="avdbEditorTraditionalToSimplified">文件名繁体自动转简体</label></div><div class="form-text">先转换繁体中文，再按顺序执行上方重命名规则。</div></div>
                         <div class="col-md-5"><label class="form-label small fw-bold">扫描模式</label><select class="form-select form-select-sm" id="avdbEditorMode"><option value="incremental">增量：首次只建立基线</option><option value="since_date">从指定日期起增量</option><option value="full">全量：逐批处理历史资源</option></select></div>
                         <div class="col-md-3" id="avdbEditorDateWrap"><label class="form-label small fw-bold">起始日期</label><input class="form-control form-control-sm" id="avdbEditorDate" type="date"></div>
                         <div class="col-md-4"><label class="form-label small fw-bold">每关键词单次最多提交</label><input class="form-control form-control-sm" id="avdbEditorLimit" type="number" min="1" max="50" value="3"></div>
-                        <div class="col-lg-5"><label class="form-label small fw-bold">白名单关键词</label><textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorKeywords" rows="5" placeholder="每行一个关键词，也支持逗号分隔"></textarea><div class="form-text">每个关键词独立建立增量基线。</div></div>
+                        <div class="col-lg-4"><label class="form-label small fw-bold">白名单关键词</label><textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorKeywords" rows="5" placeholder="每行一个关键词，也支持逗号分隔"></textarea><div class="form-text">每个关键词独立建立增量基线。</div></div>
+                        <div class="col-lg-4"><label class="form-label small fw-bold">黑名单关键词</label><textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorBlacklist" rows="5" placeholder="命中编号或标题即跳过"></textarea><div class="form-text">每行一个关键词，也支持逗号分隔。</div></div>
                         <div class="col-lg-7">
                             <div class="avdb-section-toolbar mb-2"><label class="form-label small fw-bold mb-0">板块范围</label><div class="d-flex gap-1"><button type="button" class="btn btn-outline-secondary btn-sm" id="avdbEditorSelectSections">全选</button><button type="button" class="btn btn-outline-secondary btn-sm" id="avdbEditorClearSections">不限板块</button></div></div>
                             <div class="avdb-section-picker avdb-editor-sections" id="avdbEditorSections"></div>
@@ -326,6 +329,7 @@
                 <div class="flex-grow-1">
                     <div class="avdb-task-title"><span class="badge ${task.enabled !== false ? 'bg-primary' : 'bg-secondary'}">${escapeHtml(modeLabel(task.scan_mode))}</span><span>${escapeHtml(task.name || '未命名任务')}</span><span class="avdb-task-destination"><i class="bi bi-arrow-right-short"></i>${escapeHtml(task.save_path || '未配置保存路径')}</span></div>
                     <div class="avdb-task-source"><i class="bi bi-search"></i><code>${escapeHtml(splitKeywords(task.whitelist_keywords).join('、') || '未配置白名单关键词')}</code></div>
+                    ${splitKeywords(task.blacklist_keywords).length ? `<div class="avdb-task-source text-danger"><i class="bi bi-slash-circle"></i><code>${escapeHtml(splitKeywords(task.blacklist_keywords).join('、'))}</code></div>` : ''}
                     <div class="avdb-task-meta"><span><i class="bi bi-cloud-arrow-down me-1"></i>下载器 ${escapeHtml(task.downloader || '115')}</span><span><i class="bi bi-grid-3x3-gap me-1"></i>${splitSections(task.section_whitelist).length ? `${splitSections(task.section_whitelist).length} 个板块` : '不限板块'}</span><span><i class="bi bi-box-arrow-in-down me-1"></i>每词最多 ${Number(task.max_downloads_per_keyword || 3)}</span></div>
                     <div class="avdb-task-tags"><span class="avdb-task-tag">${task.enabled !== false ? '任务已启用' : '任务已停用'}</span>${task.scan_mode === 'since_date' ? `<span class="avdb-task-tag">起始 ${escapeHtml(task.start_date || '未设置')}</span>` : ''}</div>
                 </div>
@@ -357,10 +361,13 @@
         document.getElementById('avdbEditorDownloader').value = task?.downloader || '115';
         document.getElementById('avdbEditorEnabled').checked = task?.enabled !== false;
         document.getElementById('avdbEditorPath').value = task?.save_path || '';
+        document.getElementById('avdbEditorRenameRules').value = Array.isArray(task?.rename_rules) ? task.rename_rules.map(rule => `${rule.pattern || ''} => ${rule.replacement || ''}`).join('\n') : (task?.rename_rules || '');
+        document.getElementById('avdbEditorTraditionalToSimplified').checked = task?.traditional_to_simplified !== false;
         document.getElementById('avdbEditorMode').value = task?.scan_mode || 'incremental';
         document.getElementById('avdbEditorDate').value = task?.start_date || '';
         document.getElementById('avdbEditorLimit').value = Number(task?.max_downloads_per_keyword || 3);
         document.getElementById('avdbEditorKeywords').value = task?.whitelist_keywords || '';
+        document.getElementById('avdbEditorBlacklist').value = task?.blacklist_keywords || '';
         renderEditorSections(task?.section_whitelist || '');
         updateEditorMode();
         editorModal?.show();
@@ -396,7 +403,7 @@
         if (enabled && (!downloader || !savePath)) { window.alert('启用的任务必须填写下载器和保存路径。'); return; }
         if (enabled && scanMode === 'since_date' && !startDate) { window.alert('日期增量任务必须填写起始日期。'); return; }
         const taskId = document.getElementById('avdbEditorTaskId').value || createId();
-        const task = {id: taskId, name, enabled, downloader, save_path: savePath, whitelist_keywords: document.getElementById('avdbEditorKeywords').value, section_whitelist: Array.from(editorSections.querySelectorAll('.avdb-section-check:checked')).map(item => item.value).join('\n'), scan_mode: scanMode, start_date: startDate, max_downloads_per_keyword: document.getElementById('avdbEditorLimit').value};
+        const task = {id: taskId, name, enabled, downloader, save_path: savePath, rename_rules: document.getElementById('avdbEditorRenameRules').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean), traditional_to_simplified: document.getElementById('avdbEditorTraditionalToSimplified').checked, whitelist_keywords: document.getElementById('avdbEditorKeywords').value, blacklist_keywords: document.getElementById('avdbEditorBlacklist').value, section_whitelist: Array.from(editorSections.querySelectorAll('.avdb-section-check:checked')).map(item => item.value).join('\n'), scan_mode: scanMode, start_date: startDate, max_downloads_per_keyword: document.getElementById('avdbEditorLimit').value};
         const existingIndex = currentTasks.findIndex(item => item.id === taskId);
         if (existingIndex >= 0) currentTasks[existingIndex] = task; else currentTasks.push(task);
         renderTasks();

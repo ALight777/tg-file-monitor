@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically backfill missing Emby domestic adult root STRM media info
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=15min
+Persistent=true
+Unit=emby-domestic-mediainfo-backfill.service
+
+[Install]
+WantedBy=timers.target

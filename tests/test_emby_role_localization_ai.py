@@ -18,6 +18,14 @@ class _FakeResponse:
 
 
 class EmbyRoleLocalizationAiTestCase(unittest.TestCase):
+    def test_domestic_actor_is_inferred_from_studio_actor_number_path(self):
+        item = {"Path": "/media/av/国产传媒/果冻传媒/苏然/91CM-209/91CM-209.strm", "People": []}
+        self.assertEqual(app_module._emby_actor_from_domestic_media_path(item), "苏然")
+
+    def test_domestic_actor_inference_rejects_studio_name(self):
+        item = {"Path": "/media/av/国产传媒/果冻传媒/91CM-209/91CM-209.strm", "People": []}
+        self.assertEqual(app_module._emby_actor_from_domestic_media_path(item), "")
+
     def setUp(self):
         with app_module._DOUBAN_ROLE_CACHE_LOCK:
             app_module._DOUBAN_ROLE_CACHE.clear()

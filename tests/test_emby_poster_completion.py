@@ -24,6 +24,46 @@ class _FakeCompletedProcess:
 
 
 class EmbyPosterCompletionTestCase(unittest.TestCase):
+    def test_resolve_emby_username_to_guid(self):
+        payload = {
+            "Items": [
+                {"Id": "37adc488782f4ca498371bbad6121504", "Name": "av", "Policy": {"IsAdministrator": True}},
+                {"Id": "60b421357d4d40e59bd2474da8945334", "Name": "zhoujun", "Policy": {"IsAdministrator": True}},
+            ]
+        }
+        with patch.object(app_module, "_emby_request_json_cached", return_value=(True, payload, "")):
+            user_id, err = app_module._emby_resolve_user_id("http://emby:8096", "key", "ZhouJun")
+
+        self.assertEqual(err, "")
+        self.assertEqual(user_id, "60b421357d4d40e59bd2474da8945334")
+
+    def test_resolve_emby_user_keeps_valid_guid_without_query(self):
+        user_id = "60b42135-7d4d-40e5-9bd2-474da8945334"
+        with patch.object(app_module, "_emby_request_json_cached") as request_mock:
+            resolved, err = app_module._emby_resolve_user_id("http://emby:8096", "key", user_id)
+
+        self.assertEqual((resolved, err), (user_id, ""))
+        request_mock.assert_not_called()
+
+    def test_resolve_emby_unknown_username_returns_clear_error(self):
+        payload = {"Items": [{"Id": "37adc488782f4ca498371bbad6121504", "Name": "av"}]}
+        with patch.object(app_module, "_emby_request_json_cached", return_value=(True, payload, "")):
+            user_id, err = app_module._emby_resolve_user_id("http://emby:8096", "key", "missing-user")
+
+        self.assertEqual(user_id, "")
+        self.assertEqual(err, "未找到 Emby 用户：missing-user")
+
+    def test_poster_orientation_prefers_video_stream_dimensions(self):
+        item = {
+            "Type": "Movie",
+            "PrimaryImageAspectRatio": 0.667,
+            "MediaSources": [{"MediaStreams": [{"Type": "Video", "Width": 1920, "Height": 1080}]}],
+        }
+        self.assertEqual(app_module._emby_poster_orientation(item), "landscape")
+
+    def test_poster_orientation_falls_back_to_image_ratio_without_video_dimensions(self):
+        item = {"Type": "Movie", "PrimaryImageAspectRatio": 1.778}
+        self.assertEqual(app_module._emby_poster_orientation(item), "landscape")
     def setUp(self):
         self.client = app_module.app.test_client()
         with self.client.session_transaction() as session:
@@ -121,6 +161,54 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertEqual(result["items"][0]["type_label"], "文件夹")
         self.assertEqual(request_mock.call_args.kwargs["params"]["IncludeItemTypes"], "Folder")
         self.assertIn("Path", request_mock.call_args.kwargs["params"]["Fields"])
+
+    def test_poster_scheduler_pages_through_entire_library_before_giving_up(self):
+        config = {
+            "drama_calendar": {
+                "emby_gap_fill": {
+                    "poster_scheduler_enabled": True,
+                    "poster_scheduler_library_ids": "library-1",
+                    "poster_scheduler_item_types": "Movie,Series,Folder",
+                    "poster_scheduler_max_items": 20,
+                    "poster_scheduler_image_mode": "portrait",
+                    "poster_scheduler_retry_count": 0,
+                }
+            }
+        }
+        runtime = {
+            "base_url": "http://emby:8096",
+            "api_key": "secret",
+            "user_id": "user-1",
+            "emby_cfg": {},
+        }
+        page_results = [
+            ({
+                "items": [],
+                "scanned_count": 5000,
+                "total_count": 6869,
+                "next_start_index": 5000,
+                "has_more": True,
+            }, ""),
+            ({
+                "items": [{"id": "missing-1"}],
+                "scanned_count": 1869,
+                "total_count": 6869,
+                "next_start_index": None,
+                "has_more": False,
+            }, ""),
+        ]
+        with patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
+             patch.object(app_module, "_emby_fetch_poster_candidates", side_effect=page_results) as fetch_mock, \
+             patch.object(app_module, "_emby_fetch_poster_item_detail", return_value=({}, "详情失败")):
+            result = app_module._run_emby_poster_scheduler_once(config)
+
+        self.assertEqual(result["scanned"], 6869)
+        self.assertEqual(result["candidates"], 1)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(fetch_mock.call_count, 2)
+        self.assertEqual(fetch_mock.call_args_list[0].kwargs["start_index"], 0)
+        self.assertEqual(fetch_mock.call_args_list[1].kwargs["start_index"], 5000)
+        self.assertEqual(fetch_mock.call_args_list[0].kwargs["poster_filter"], "missing")
 
     def test_folder_poster_falls_back_to_emby_image_metadata_when_mapping_is_unavailable(self):
         item = {
@@ -879,6 +967,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         target = {"Id": "movie-1", "Name": "损坏电影", "Type": "Movie"}
         cases = (
             ("视频截帧失败：moov atom not found", True),
+            ("视频截帧失败：https://emby/Videos/movie-1/stream: Server returned 404 Not Found", True),
             ("无法访问媒体文件，也无法建立 Emby 视频流", True),
             ("媒体读取超时，无法生成任何预览画面", True),
             ("未找到 FFmpeg，请先在运行环境中安装 FFmpeg", False),
@@ -1300,6 +1389,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertIn('id="embyPosterDeleteFailed"', body)
         self.assertIn("deleteUnplayableMedia", body)
         self.assertIn("仅删除无法生成任何预览的电影媒体", body)
+        self.assertIn("可能按 Emby 设置同时删除源媒体文件", body)
         self.assertIn('id="embyPosterPagination"', body)
         self.assertIn('id="embyPosterPagePrevious"', body)
         self.assertIn('id="embyPosterPageNext"', body)

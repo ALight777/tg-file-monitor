@@ -78,7 +78,18 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.8.15`
+### 🎬 Huangguo scheduled content downloads
+
+在 Web 管理 → 扩展配置 → 黄果短剧中填写保存目录并启用任务。程序会定时抓取
+`https://db6sgy.frmdvopen.cc/ai-duanju/` 的最新短剧详情和集数，使用镜像内置的
+`yt-dlp + FFmpeg` 下载 HLS 视频，并在 `config/huangguo_short_drama_state.json`
+中记录已完成的集数，避免重复下载。任务默认关闭；可配置轮询间隔或 Cron、抓取页数、
+每轮下载上限、画质、失败重试次数以及下载器代理。
+每部短剧会建立独立的剧名目录，集数文件命名为“剧名 - 第01集 [站点ID].mp4”。
+任务还会从每部短剧详情页抓取封面并保存为该目录下的 `poster.jpg`，可直接作为 Emby 文件夹海报。
+The state file is only used for acceleration and bookkeeping. When Emby reconciliation is enabled, Huangguo checks only the dedicated Emby library IDs configured in its own panel; it never falls back to the general gap-fill libraries. Only media confirmed missing from those dedicated libraries is queued again.
+
+Current image: `y1nf0x/tg-file-monitor:0.10.01`
 
 升级示例：
 
@@ -90,7 +101,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.8.15
+y1nf0x/tg-file-monitor:0.9.88
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -456,7 +467,73 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.8.24 (2026-08-13) - 当前版本
+### v0.10.01 (2026-09-03) - Current
+- Huangguo now matches the save-time `Title - Episode` filename format, including movie-type Emby items, by title and episode number
+- Filename/path-only Emby metadata is normalized so existing media is not falsely treated as missing
+- Published Docker image `y1nf0x/tg-file-monitor:0.10.01` and updated `latest`
+
+### v0.10.00 (2026-09-03)
+- Fixed reading CollectionFolder Emby libraries by using the actual library endpoint and full media inventory
+- Huangguo now reads the dedicated Emby inventory first and downloads only items confirmed missing after comparison
+- Published Docker image `y1nf0x/tg-file-monitor:0.10.00` and updated `latest`
+
+### v0.9.99 (2026-09-03)
+- Huangguo now reads the dedicated Emby libraries first, then compares the Huangguo catalog against that inventory
+- Only media confirmed missing from the dedicated libraries enters the download queue; progress now shows library, comparison, and download phases
+- Published Docker image `y1nf0x/tg-file-monitor:0.9.99` and updated `latest`
+
+### v0.9.98 (2026-09-03)
+- Huangguo reconciliation now uses only its dedicated Emby library IDs, supports multiple libraries, and never falls back to the general gap-fill libraries
+- Downloads are retried only when media is confirmed missing; an Emby query failure is not treated as a missing item
+- Published Docker image `y1nf0x/tg-file-monitor:0.9.98` and updated `latest`
+
+### v0.9.88 (2026-09-01)
+- Added independent download-record clearing for Huangguo Short Drama, AI Face Swap, and AI Mod categories
+- Clearing records resets only the selected category's incremental state, keeps downloaded videos, and allows them to be fetched again
+- Published Docker image `y1nf0x/tg-file-monitor:0.9.88` and updated `latest`
+
+### v0.9.81 (2026-09-01) - Current
+- Fixed parsing of AES-encrypted Huangguo detail-page covers and save the decrypted image as poster.jpg
+- Backfill posters for existing downloaded episodes and recursively sync covers with each series directory
+- Published Docker image `y1nf0x/tg-file-monitor:0.9.81` and updated `latest`
+
+### v0.9.80 (2026-08-31)
+- Fixed recursive file synchronization dropping relative parent directories; series and nested folder levels are now preserved
+- Recursive synchronization applies rename rules only to basenames and no longer flattens nested files into the destination root
+- Published Docker image `y1nf0x/tg-file-monitor:0.9.80` and updated `latest`
+
+### v0.9.69 (2026-08-31)
+- Create a separate series-title directory for every Huangguo short drama and name episode files with the series title and episode number
+- Migrate old numeric filenames on the next scan and apply readable names to temporary download files
+- Published Docker image `y1nf0x/tg-file-monitor:0.9.69` and updated `latest`
+
+### v0.9.68 (2026-08-31)
+- Added scheduled Huangguo short-drama scraping and yt-dlp downloads to Extension Configuration
+- Added category pagination, episode deduplication, output path, quality, Cron, retry, and runtime status controls
+- Published Docker image `y1nf0x/tg-file-monitor:0.9.68` and updated `latest`
+
+### v0.9.66 (2026-08-31)
+- ✅ Fixed the Emby poster scheduler so it paginates through the entire library instead of scanning only the first 5,000 media items
+- ✅ Corrected scheduler statistics to distinguish inspected media records from missing-poster candidates
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.9.66` and updated `latest`
+
+### v0.9.09 (2026-08-23)
+- ✅ Added one-shot remote empty-directory cleanup for file sync tasks, recursively scanning the source CID with the task's current rules
+- ✅ Use the task-selected 115 source account, delete only top-level trees without pending files, and never delete the source CID
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.9.09` and updated `latest`
+
+### v0.8.52 (2026-08-20)
+- ✅ Route directory tasks by matching eligible contained video filenames, instead of only the btih directory name
+- ✅ Apply the matched keyword destination to both flattened single-file directories and multi-file directory sync
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.52` and updated `latest`
+
+### v0.8.51 (2026-08-20)
+- ✅ Retry cleanup for organized source directories that are empty or contain only filtered files, without creating matching empty destination directories
+- ✅ Run AVDB automation in a child process to release large responses, with per-task blacklists and download rename handling
+- ✅ Prefer actual video-stream dimensions for Emby poster orientation and retain preview failure context
+- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.51` and updated `latest`
+
+### v0.8.24 (2026-08-13)
 - ✅ Enabled Telegram auto-reconnect by default with five retries at three-second intervals, while retaining environment-variable overrides
 - ✅ Catch up on Telegram updates missed during a disconnect after reconnecting; catch-up failures no longer stop live monitoring
 - ✅ Added `python-socks[asyncio]` to the Docker image, fixing the missing `python-socks` error when SOCKS5 is configured

@@ -7,6 +7,8 @@ import datetime
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 from typing import Any, Dict, Iterable, List, Optional
@@ -22,6 +24,7 @@ DEFAULT_AVDB_CONFIG: Dict[str, Any] = {
     "downloader": "115",
     "save_path": "",
     "whitelist_keywords": "",
+    "blacklist_keywords": "",
     "section_whitelist": "",
     "scan_mode": "incremental",
     "start_date": "",
@@ -38,13 +41,73 @@ DEFAULT_AVDB_TASK: Dict[str, Any] = {
     "downloader": "115",
     "save_path": "",
     "whitelist_keywords": "",
+    "blacklist_keywords": "",
     "section_whitelist": "",
     "scan_mode": "incremental",
     "start_date": "",
     "max_downloads_per_keyword": 3,
+    "rename_rules": [],
+    "traditional_to_simplified": True,
 }
 
 _STATE_LOCK = threading.Lock()
+
+
+def extract_rar_archives_in_directory(root: str, *, log=None) -> dict:
+    """Extract completed local RAR downloads in place, deleting only successes."""
+    root_path = os.path.abspath(os.path.expanduser(str(root or "").strip()))
+    result = {"scanned": 0, "extracted": 0, "failed": 0, "skipped": 0, "errors": []}
+    if not root_path or not os.path.isdir(root_path):
+        return result
+    extractor = shutil.which("7z") or shutil.which("7zz") or shutil.which("unrar")
+    if not extractor:
+        result["errors"].append("未找到 7z、7zz 或 unrar")
+        return result
+    for dirpath, _dirnames, filenames in os.walk(root_path):
+        for filename in filenames:
+            if not filename.casefold().endswith(".rar"):
+                continue
+            archive = os.path.join(dirpath, filename)
+            result["scanned"] += 1
+            before = {
+                os.path.join(dirpath, name)
+                for name in os.listdir(dirpath)
+                if name != filename
+            }
+            if os.path.basename(extractor).casefold().startswith("unrar"):
+                command = [extractor, "x", "-o+", "-y", archive, dirpath + os.sep]
+            else:
+                command = [extractor, "x", "-y", f"-o{dirpath}", archive]
+            try:
+                completed = subprocess.run(command, capture_output=True, text=True, timeout=900)
+            except (OSError, subprocess.SubprocessError) as exc:
+                result["failed"] += 1
+                result["errors"].append(f"{archive}: {exc}")
+                continue
+            if completed.returncode != 0:
+                result["failed"] += 1
+                detail = (completed.stderr or completed.stdout or "解压命令失败").strip().splitlines()[-1]
+                result["errors"].append(f"{archive}: {detail[:300]}")
+                continue
+            after = {
+                os.path.join(dirpath, name)
+                for name in os.listdir(dirpath)
+                if name != filename
+            }
+            if not after - before:
+                result["failed"] += 1
+                result["errors"].append(f"{archive}: 解压后未发现文件")
+                continue
+            try:
+                os.remove(archive)
+            except OSError as exc:
+                result["failed"] += 1
+                result["errors"].append(f"{archive}: 解压成功但删除原文件失败: {exc}")
+                continue
+            result["extracted"] += 1
+            if log:
+                log(f"RAR 解压成功并删除原文件: {archive}")
+    return result
 
 
 class AvdbApiError(RuntimeError):
@@ -64,6 +127,7 @@ def normalize_avdb_config(raw: Optional[dict]) -> dict:
     cfg["save_path"] = str(cfg.get("save_path") or "").strip()
     legacy_watch_codes = str(cfg.get("watch_codes") or "").strip()
     cfg["whitelist_keywords"] = str(cfg.get("whitelist_keywords") or legacy_watch_codes).strip()
+    cfg["blacklist_keywords"] = str(cfg.get("blacklist_keywords") or "").strip()
     cfg["section_whitelist"] = str(cfg.get("section_whitelist") or "").strip()
     cfg.pop("watch_codes", None)
     raw_scan_mode = str(raw_cfg.get("scan_mode") or "").strip().lower()
@@ -93,6 +157,7 @@ def normalize_avdb_config(raw: Optional[dict]) -> dict:
             "downloader": cfg["downloader"],
             "save_path": cfg["save_path"],
             "whitelist_keywords": cfg["whitelist_keywords"],
+            "blacklist_keywords": cfg["blacklist_keywords"],
             "section_whitelist": cfg["section_whitelist"],
             "scan_mode": cfg["scan_mode"],
             "start_date": cfg["start_date"],
@@ -106,6 +171,7 @@ def normalize_avdb_config(raw: Optional[dict]) -> dict:
             "downloader",
             "save_path",
             "whitelist_keywords",
+            "blacklist_keywords",
             "section_whitelist",
             "scan_mode",
             "start_date",
@@ -137,10 +203,28 @@ def _normalize_avdb_tasks(raw_tasks: list) -> List[dict]:
         task["downloader"] = str(task.get("downloader") or "115").strip() or "115"
         task["save_path"] = str(task.get("save_path") or "").strip()
         task["whitelist_keywords"] = str(task.get("whitelist_keywords") or "").strip()
+        task["blacklist_keywords"] = str(task.get("blacklist_keywords") or "").strip()
         task["section_whitelist"] = str(task.get("section_whitelist") or "").strip()
         scan_mode = str(task.get("scan_mode") or "incremental").strip().lower()
         task["scan_mode"] = scan_mode if scan_mode in {"full", "incremental", "since_date"} else "incremental"
         task["start_date"] = normalize_date_text(task.get("start_date"))
+        raw_rules = task.get("rename_rules")
+        if isinstance(raw_rules, str):
+            raw_rules = raw_rules.splitlines()
+        rules = []
+        for rule in raw_rules if isinstance(raw_rules, list) else []:
+            if isinstance(rule, dict):
+                pattern = str(rule.get("pattern") or "")
+                replacement = str(rule.get("replacement") or "")
+            else:
+                parts = str(rule).split("=>", 1)
+                if len(parts) != 2:
+                    continue
+                pattern, replacement = parts
+            if pattern:
+                rules.append({"pattern": pattern, "replacement": replacement})
+        task["rename_rules"] = rules
+        task["traditional_to_simplified"] = _as_bool(task.get("traditional_to_simplified", True))
         task["max_downloads_per_keyword"] = _bounded_int(
             task.get("max_downloads_per_keyword"), 3, 1, 50
         )
@@ -175,6 +259,14 @@ def parse_watch_codes(raw: Any) -> List[str]:
 
 def parse_section_whitelist(raw: Any) -> List[str]:
     return parse_whitelist_keywords(raw)
+
+
+def candidate_matches_blacklist(candidate: dict, blacklist: Any) -> bool:
+    terms = parse_whitelist_keywords(blacklist)
+    if not terms:
+        return False
+    haystack = " ".join(str(candidate.get(key) or "") for key in ("number", "title")).casefold()
+    return any(term.casefold() in haystack for term in terms)
 
 
 def extract_section_options(stats_payload: Any) -> List[dict]:
@@ -388,11 +480,9 @@ class AvdbClient:
 
     def search_torrents(self, keyword: str) -> Any:
         query = str(keyword or "").strip()
-        if not query:
-            raise AvdbApiError("番号关键词不能为空")
         return self._request("GET", "/api/v1/articles/torrents", params={"keyword": query})
 
-    def manual_download(self, tid: int, downloader: str, save_path: str) -> Any:
+    def manual_download(self, tid: int, downloader: str, save_path: str, rename_rules=None, traditional_to_simplified=True) -> Any:
         parsed_tid = _positive_int(tid)
         if parsed_tid is None:
             raise AvdbApiError("tid 必须是正整数")
@@ -403,10 +493,12 @@ class AvdbClient:
                 "tid": parsed_tid,
                 "downloader": str(downloader or "").strip(),
                 "save_path": str(save_path or "").strip(),
+                "rename_rules": rename_rules or [],
+                "traditional_to_simplified": bool(traditional_to_simplified),
             },
         )
 
-    def raw_manual_download(self, magnet: str, downloader: str, save_path: str) -> Any:
+    def raw_manual_download(self, magnet: str, downloader: str, save_path: str, rename_rules=None, traditional_to_simplified=True) -> Any:
         raw_magnet = str(magnet or "").strip()
         if not raw_magnet.lower().startswith("magnet:?"):
             raise AvdbApiError("原始资源不是有效的磁力链接")
@@ -417,6 +509,8 @@ class AvdbClient:
                 "magnet": raw_magnet,
                 "downloader": str(downloader or "").strip() or "115",
                 "save_path": str(save_path or "").strip(),
+                "rename_rules": rename_rules or [],
+                "traditional_to_simplified": bool(traditional_to_simplified),
             },
         )
 
@@ -547,6 +641,7 @@ def _run_avdb_task(
 ) -> dict:
     cfg = normalize_avdb_config(raw_config)
     keywords = parse_whitelist_keywords(cfg.get("whitelist_keywords"))
+    blacklist = parse_whitelist_keywords(cfg.get("blacklist_keywords"))
     sections = parse_section_whitelist(cfg.get("section_whitelist"))
     summary = {
         "checked": 0,
@@ -571,14 +666,16 @@ def _run_avdb_task(
     if cfg.get("scan_mode") == "since_date" and not cfg.get("start_date"):
         result["message"] = "“指定日期起增量”模式必须配置开始日期"
         return result
-    if not keywords:
-        result.update(ok=True, status="warning", message="白名单关键词为空")
-        return result
+    # An empty whitelist means all resources. The API accepts an explicit
+    # empty keyword; section/date filters are applied locally afterward.
+    search_keywords = keywords or [""]
 
     client = AvdbClient(
         cfg["base_url"],
         cfg["api_key"],
-        timeout=cfg["timeout_seconds"],
+        # Empty-keyword board scans return the complete board result set and
+        # need more time than the normal keyword request timeout.
+        timeout=max(cfg["timeout_seconds"], 120) if not keywords else cfg["timeout_seconds"],
         proxies=proxies,
         session=session,
     )
@@ -625,22 +722,30 @@ def _run_avdb_task(
         history = state.setdefault("history", [])
 
         seen_candidates_this_run = set()
-        for keyword in keywords:
+        for keyword in search_keywords:
             summary["checked"] += 1
             try:
                 payload = client.search_torrents(keyword)
                 raw_candidates = extract_torrent_candidates(payload)
-                all_candidates = [
+                section_candidates = [
                     candidate
                     for candidate in raw_candidates
                     if candidate_matches_sections(candidate, sections)
                 ]
+                all_candidates = [
+                    candidate for candidate in section_candidates
+                    if not candidate_matches_blacklist(candidate, blacklist)
+                ]
                 if raw_candidates and not all_candidates:
                     configured_sections = "、".join(sections)
+                    if section_candidates and blacklist:
+                        message = f"查询到 {len(section_candidates)} 条板块资源，但均命中黑名单：{'、'.join(blacklist)}"
+                    else:
+                        message = f"查询到 {len(raw_candidates)} 条资源，但均不属于板块白名单：{configured_sections}"
                     item = {
                         "keyword": keyword,
                         "status": "filtered",
-                        "message": f"查询到 {len(raw_candidates)} 条资源，但均不属于板块白名单：{configured_sections}",
+                        "message": message,
                     }
                     result["items"].append(item)
                     _append_history(history, item, trigger)
@@ -696,7 +801,7 @@ def _run_avdb_task(
                 successful = []
                 submitted_for_keyword = 0
                 for candidate in candidates:
-                    if len(successful) >= cfg["max_downloads_per_keyword"]:
+                    if keywords and len(successful) >= cfg["max_downloads_per_keyword"]:
                         break
                     tid = candidate.get("tid")
                     magnet = str(candidate.get("magnet") or "").strip()
@@ -722,11 +827,11 @@ def _run_avdb_task(
                         continue
 
                     if tid is not None:
-                        response = client.manual_download(tid, cfg["downloader"], cfg["save_path"])
+                        response = client.manual_download(tid, cfg["downloader"], cfg["save_path"], cfg.get("rename_rules"), cfg.get("traditional_to_simplified", True))
                         submitted_tids.add(str(tid))
                         seen_tids.add(str(tid))
                     else:
-                        response = client.raw_manual_download(magnet, cfg["downloader"], cfg["save_path"])
+                        response = client.raw_manual_download(magnet, cfg["downloader"], cfg["save_path"], cfg.get("rename_rules"), cfg.get("traditional_to_simplified", True))
                         submitted_magnets.add(magnet.casefold())
                         seen_magnets.add(magnet.casefold())
                     successful.append({**candidate, "response": _compact_payload(response)})

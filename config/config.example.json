@@ -128,6 +128,32 @@
     "youtube_quality_mode": "ultra_quality",
     "upload_mode": "transcode"
   },
+  "huangguo_short_drama": {
+    "enabled": false,
+    "category_url": "https://db6sgy.frmdvopen.cc/ai-duanju/",
+    "category_urls": [
+      "https://db6sgy.frmdvopen.cc/ai-duanju/",
+      "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+      "https://db6sgy.frmdvopen.cc/ai-mogai/"
+    ],
+    "interval_minutes": 360,
+    "cron_expr": "",
+    "max_pages": 1,
+    "max_series": 20,
+    "max_episodes": 20,
+    "save_path": "downloads/黄果短剧",
+    "category_save_paths": {
+      "duanju": "downloads/黄果短剧",
+      "huanlian": "downloads/黄果AI换脸",
+      "mogai": "downloads/黄果AI魔改"
+    },
+    "quality_mode": "balanced_hd",
+    "request_timeout_seconds": 25,
+    "retry_count": 2,
+    "incremental_only": false,
+    "emby_compare_enabled": true,
+    "emby_library_ids": ""
+  },
   "bot": {
     "token": ""
   },

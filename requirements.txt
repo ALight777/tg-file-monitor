@@ -7,6 +7,7 @@ emoji
 requests
 PySocks
 python-socks[asyncio]
+cryptography>=41.0.0
 croniter
 imageio-ffmpeg
 lottie>=0.7.2

@@ -102,6 +102,10 @@ is_semver_like() {
   [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 }
 
+version_digits_allowed() {
+  [[ "$1" =~ ^[0-9]+\.[^47]+\.[^47]+$ ]]
+}
+
 bump_patch() {
   local v="$1"
   local major minor patch patch_num patch_width
@@ -111,12 +115,16 @@ bump_patch() {
   # Keep patch segment within 0-99. When exceeded, roll to the next minor and reset patch to 0.
   if (( patch_num > 99 )); then
     minor=$((10#$minor + 1))
-    echo "${major}.${minor}.0"
-  elif (( patch_width >= 2 || patch_num < 10 )); then
-    printf '%s.%s.%02d\n' "$major" "$minor" "$patch_num"
-  else
-    echo "${major}.${minor}.${patch_num}"
+    patch_num=0
   fi
+  local candidate
+  candidate="$(printf '%s.%s.%02d' "$major" "$minor" "$patch_num")"
+  while ! version_digits_allowed "$candidate"; do
+    patch_num=$((patch_num + 1))
+    if (( patch_num > 99 )); then minor=$((10#$minor + 1)); patch_num=0; fi
+    candidate="$(printf '%s.%s.%02d' "$major" "$minor" "$patch_num")"
+  done
+  echo "$candidate"
 }
 
 local_tag_exists() {
@@ -236,6 +244,11 @@ if [[ -z "$IMAGE_TAG" ]]; then
     usage
     exit 1
   fi
+fi
+
+if is_semver_like "$IMAGE_TAG" && ! version_digits_allowed "$IMAGE_TAG"; then
+  echo "[ERROR] tag '$IMAGE_TAG' contains forbidden digit 4 or 7 after the major version" >&2
+  exit 1
 fi
 
 require_cmd docker
