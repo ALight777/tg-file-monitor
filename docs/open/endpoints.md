@@ -1,6 +1,6 @@
 # OpenAPI 接口列表
 
-本文档列出当前公开 OpenAPI 接口。生产环境示例域名为 `https://hdhive.com`。
+本文档列出当前公开 OpenAPI 接口。生产环境示例域名为 `https://re0.me`。
 
 ## 总览
 
@@ -140,7 +140,7 @@ Content-Type: application/json
 ### 请求示例
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/token \
+curl -X POST https://re0.me/api/public/openapi/oauth/token \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{
@@ -204,7 +204,7 @@ Content-Type: application/json
 ### 请求示例
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/revoke \
+curl -X POST https://re0.me/api/public/openapi/oauth/revoke \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{"refresh_token":"refresh-token"}'
@@ -223,7 +223,7 @@ X-API-Key: app-secret
 ### 请求示例
 
 ```bash
-curl -H "X-API-Key: app-secret" https://hdhive.com/api/open/ping
+curl -H "X-API-Key: app-secret" https://re0.me/api/open/ping
 ```
 
 ### 成功响应
@@ -274,7 +274,7 @@ X-API-Key: app-secret
 
 ```bash
 curl -H "X-API-Key: app-secret" \
-  "https://hdhive.com/api/open/usage?start_date=2026-05-01&end_date=2026-05-19"
+  "https://re0.me/api/open/usage?start_date=2026-05-01&end_date=2026-05-19"
 ```
 
 ### 响应字段
@@ -322,7 +322,7 @@ curl -H "X-API-Key: app-secret" \
 ```bash
 curl -H "X-API-Key: app-secret" \
   -H "Authorization: Bearer user-access-token" \
-  https://hdhive.com/api/open/resources/movie/550
+  https://re0.me/api/open/resources/movie/550
 ```
 
 ### 响应字段
@@ -373,7 +373,7 @@ curl -H "X-API-Key: app-secret" \
 ### 请求示例
 
 ```bash
-curl -X POST https://hdhive.com/api/open/resources/unlock \
+curl -X POST https://re0.me/api/open/resources/unlock \
   -H "X-API-Key: app-secret" \
   -H "Authorization: Bearer user-access-token" \
   -H "Content-Type: application/json" \
@@ -381,7 +381,7 @@ curl -X POST https://hdhive.com/api/open/resources/unlock \
 ```
 
 ```bash
-curl -X POST https://hdhive.com/api/open/resources/unlock \
+curl -X POST https://re0.me/api/open/resources/unlock \
   -H "X-API-Key: app-secret" \
   -H "Authorization: Bearer user-access-token" \
   -H "Content-Type: application/json" \

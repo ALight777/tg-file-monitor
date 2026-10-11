@@ -39,3 +39,7 @@ config/drama_calendar_state.json
 config/emby_role_localization_auto_state.json
 config/emby_role_localization_failures.json
 config/tmdb_tv_status_cache.json
+
+config/emby_poster_guard.json
+config/emby_poster_guard.lock
+config/emby_poster_save.lock

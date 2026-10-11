@@ -8,7 +8,7 @@ Node.js 18+ with native `fetch`.
 
 ```js
 const oauth = new HDHiveOAuthClient({
-  baseURL: 'https://hdhive.com',
+  baseURL: 'https://re0.me',
   clientID: 'app_client',
   appSecret: 'app_secret',
 });
@@ -25,7 +25,7 @@ const authorizeURL = oauth.buildAuthorizeURL({
 
 ```js
 const client = new HDHiveClient({
-  baseURL: 'https://hdhive.com',
+  baseURL: 'https://re0.me',
   apiKey: 'app_secret',
 }).withAccessToken('user-access-token');
 

@@ -84,7 +84,29 @@ class _DirectoryTransferClient:
         return {"success": True, "transferred": True}
 
 
+class _EmptyTargetDirectoryTransferClient(_DirectoryTransferClient):
+    def __init__(self):
+        super().__init__()
+        self.list_calls = []
+        self.deleted_ids = []
+
+    def list_folder_items(self, cid, **kwargs):
+        self.list_calls.append(str(cid))
+        return {"success": True, "items": []}
+
+    def delete_items(self, ids):
+        self.deleted_ids.extend(str(item) for item in ids)
+        return {"success": True}
+
+
 class FileMonitorSecondTransferTestCase(unittest.TestCase):
+    def setUp(self):
+        receipts = tempfile.TemporaryDirectory()
+        self.addCleanup(receipts.cleanup)
+        config_patch = patch.object(file_monitor, "CONFIG_DIR", receipts.name)
+        config_patch.start()
+        self.addCleanup(config_patch.stop)
+
     def _make_file(self, directory: str, name: str, content: bytes) -> str:
         path = os.path.join(directory, name)
         with open(path, "wb") as f:
@@ -236,7 +258,7 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             with open(existing, "rb") as f:
                 self.assertEqual(f.read(), b"existing-target")
 
-    def test_initial_relogin_required_disables_mid_copy_recheck_and_logs_message(self):
+    def test_initial_relogin_required_preserves_source_without_upload(self):
         with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
             content = b"episode-content"
             src = self._make_file(src_dir, "episode.mkv", content)
@@ -266,15 +288,17 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
                     0.0,
                 )
 
-            self.assertTrue(result.get("success"))
+            self.assertFalse(result.get("success"))
+            self.assertGreater(result["retry_after"], 0)
+            self.assertTrue(os.path.exists(src))
             self.assertEqual(client.calls, 1)
             copied = os.path.join(dst_dir, "episode.mkv")
-            self.assertTrue(os.path.exists(copied))
+            self.assertFalse(os.path.exists(copied))
             joined_logs = "\n".join(str(call.args[0]) for call in log_mock.call_args_list if call.args)
             self.assertIn("请重新登录 115", joined_logs)
             self.assertIn("COOKIE_RELOGIN_REQUIRED", joined_logs)
 
-    def test_initial_upload_init_restricted_disables_mid_copy_recheck(self):
+    def test_initial_upload_init_restricted_preserves_source_without_upload(self):
         with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
             content = b"episode-content"
             src = self._make_file(src_dir, "episode.mkv", content)
@@ -304,10 +328,12 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
                     0.0,
                 )
 
-            self.assertTrue(result.get("success"))
+            self.assertFalse(result.get("success"))
+            self.assertGreater(result["retry_after"], 0)
+            self.assertTrue(os.path.exists(src))
             self.assertEqual(client.calls, 1)
             copied = os.path.join(dst_dir, "episode.mkv")
-            self.assertTrue(os.path.exists(copied))
+            self.assertFalse(os.path.exists(copied))
             joined_logs = "\n".join(str(call.args[0]) for call in log_mock.call_args_list if call.args)
             self.assertIn("UPLOAD_INIT_RESTRICTED", joined_logs)
 
@@ -349,12 +375,48 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             copied_subtitle = os.path.join(dst_dir, "Series", "Season 01", "miss.srt")
             self.assertTrue(os.path.isfile(copied_subtitle))
 
+    def test_directory_sync_never_deletes_configured_target_cid_when_remote_listing_is_empty(self):
+        with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
+            source = os.path.join(src_parent, "New Series")
+            os.makedirs(source)
+            self._make_file(source, "episode-01.mkv", b"first upload")
+            self._make_file(source, "episode-02.mkv", b"second upload")
+            client = _EmptyTargetDirectoryTransferClient()
+            task = {
+                "source_dir": src_parent,
+                "enable_second_transfer": True,
+                "target_cid": "configured-root-cid",
+                "sync_remove_empty_subdirs": True,
+                "delete_source_after_transfer": False,
+            }
+
+            with patch.object(file_monitor, "log_message"):
+                result = file_monitor.process_stable_item(
+                    source,
+                    "New Series",
+                    dst_dir,
+                    "copy",
+                    "overwrite",
+                    task,
+                    False,
+                    True,
+                    file_monitor.get_directory_state(source),
+                    client,
+                    0.0,
+                )
+
+            self.assertTrue(result.get("success"))
+            self.assertEqual(client.deleted_ids, [])
+            self.assertNotIn("configured-root-cid", client.deleted_ids)
+            self.assertTrue(os.path.isfile(os.path.join(dst_dir, "New Series", "episode-01.mkv")))
+            self.assertTrue(os.path.isfile(os.path.join(dst_dir, "New Series", "episode-02.mkv")))
+
     def test_single_file_directory_uses_filesystem_move_for_cd2_flatten(self):
         with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
             source = os.path.join(src_parent, "Single")
             os.makedirs(source)
             self._make_file(source, "489155.com@episode.mkv", b"already in 115")
-            client = _HitClient(check_result={})
+            client = _HitClient(check_result={"need_upload": True})
             task = {
                 "enable_second_transfer": True,
                 "target_cid": "123",
@@ -388,7 +450,7 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             source = os.path.join(src_parent, "完整影片标题")
             os.makedirs(source)
             self._make_file(source, "G2403.mp4", b"already in 115")
-            client = _HitClient(check_result={})
+            client = _HitClient(check_result={"need_upload": True})
             task = {
                 "enable_second_transfer": True,
                 "target_cid": "123",
@@ -415,6 +477,92 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             self.assertFalse(os.path.exists(source))
             self.assertTrue(os.path.exists(os.path.join(dst_dir, "完整影片标题.mp4")))
             self.assertFalse(os.path.exists(os.path.join(dst_dir, "G2403.mp4")))
+
+    def test_directory_api_failure_does_not_copy_or_hash(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as dest:
+            self._make_file(source, "one.mkv", b"one")
+            self._make_file(source, "two.mkv", b"two")
+            client = _DirectoryTransferClient()
+            with patch.object(client, "ensure_folder_path", return_value={"success": False, "message": "登录超时，请重新登录"}), \
+                    patch.object(file_monitor, "perform_local_action") as copy, \
+                    patch.object(file_monitor, "compute_sha1") as sha, patch.object(file_monitor, "log_message"):
+                result = file_monitor._process_directory_with_second_transfer(source, "TV", dest, "copy", "overwrite", {}, client, "123", [])
+            self.assertFalse(result["success"])
+            self.assertGreater(result["retry_after"], 0)
+            copy.assert_not_called()
+            sha.assert_not_called()
+
+    def test_directory_retry_skips_successful_files_and_tracks_changes(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as dest:
+            first = self._make_file(source, "one.mkv", b"one")
+            second = self._make_file(source, "two.mkv", b"two")
+            client = _DirectoryTransferClient()
+            task = {"enable_mid_copy_check": True, "mid_copy_check_interval": 7}
+            def run():
+                return file_monitor._process_directory_with_second_transfer(source, "TV", dest, "copy", "overwrite", task, client, "123", [])
+            with patch.object(file_monitor, "log_message"), patch.object(file_monitor, "perform_local_action", side_effect=lambda path, *a, **kw: path == first):
+                result = run()
+            self.assertFalse(result["success"])
+            with patch.object(file_monitor, "log_message"), patch.object(file_monitor, "perform_local_action", return_value=True) as copy:
+                result = run()
+            self.assertTrue(result["success"])
+            self.assertEqual(result["skipped"], 1)
+            self.assertEqual(copy.call_args.args[0], second)
+            self.assertEqual(copy.call_count, 1)
+            self.assertTrue(copy.call_args.kwargs["enable_mid_copy_check"])
+            self.assertEqual(copy.call_args.kwargs["check_interval"], 7)
+            self.assertTrue(copy.call_args.kwargs["file_sha1"])
+            self.assertEqual(client.ensure_calls[0], ("123", ("TV",)))
+            # New calls reload persisted receipts, including after a process restart.
+            with patch.object(file_monitor, "log_message"), patch.object(file_monitor, "perform_local_action") as copy:
+                self.assertEqual(run()["skipped"], 2)
+                copy.assert_not_called()
+            with open(first, "ab") as stream:
+                stream.write(b"changed")
+            with patch.object(file_monitor, "log_message"), patch.object(file_monitor, "perform_local_action", return_value=True) as copy:
+                self.assertTrue(run()["success"])
+                self.assertEqual(copy.call_count, 1)
+                self.assertEqual(copy.call_args.args[0], first)
+
+    def test_target_removed_during_hash_is_resolved_again_from_configured_root(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as dest:
+            self._make_file(source, "one.mkv", b"one")
+            client = _DirectoryTransferClient()
+            with patch.object(file_monitor, "log_message"), \
+                    patch.object(client, "ensure_folder_path", side_effect=[
+                        {"success": True, "cid": "old-root"},
+                        {"success": True, "cid": "old-target"},
+                        {"success": True, "cid": "fresh-target"},
+                    ]) as ensure, patch.object(file_monitor, "perform_local_action", return_value=True):
+                result = file_monitor._process_directory_with_second_transfer(source, "TV", dest, "copy", "overwrite", {}, client, "123", [])
+            self.assertTrue(result["success"])
+            self.assertEqual(client.check_calls, [("one.mkv", "U_1_fresh-target")])
+            self.assertTrue(all(call.args == ("123", ["TV"]) for call in ensure.call_args_list))
+
+    def test_changing_source_is_not_submitted_to_115(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as dest:
+            original = self._make_file(source, "one.mkv", b"one")
+            client = _DirectoryTransferClient()
+            def changing_hash(path):
+                with open(path, "ab") as stream:
+                    stream.write(b"still downloading")
+                return "STALEHASH"
+            with patch.object(file_monitor, "log_message"), patch.object(file_monitor, "compute_sha1", side_effect=changing_hash), \
+                    patch.object(file_monitor, "perform_local_action") as copy:
+                result = file_monitor._process_directory_with_second_transfer(source, "TV", dest, "copy", "overwrite", {}, client, "123", [])
+            self.assertFalse(result["success"])
+            self.assertEqual(client.check_calls, [])
+            copy.assert_not_called()
+            self.assertTrue(os.path.exists(original))
+
+    def test_single_file_copy_preserves_source_and_directory_level(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as dest:
+            original = self._make_file(source, "one.mkv", b"one")
+            with patch.object(file_monitor, "log_message"):
+                result = file_monitor._process_directory_with_second_transfer(source, "TV", dest, "copy", "overwrite", {}, _DirectoryTransferClient(), "123", [])
+            self.assertTrue(result["success"])
+            self.assertTrue(os.path.exists(original))
+            self.assertTrue(os.path.exists(os.path.join(dest, "TV", "one.mkv")))
 
     def test_multi_file_directory_applies_rename_rules_to_inner_files(self):
         with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:

@@ -69,12 +69,18 @@ RUN pip install --no-cache-dir --default-timeout=1000 gunicorn
 COPY file_monitor.py .
 COPY telegram_monitor.py .
 COPY scripts/update_drama_calendar_env.py scripts/update_drama_calendar_env.py
+COPY scripts/wait_for_cloudfs.py scripts/wait_for_cloudfs.py
 COPY app/ app/
 # Copy sanitized default configuration file (no secrets)
 COPY config/config.example.json config/config.json
 
 # Expose the port on which the Flask app runs
 EXPOSE 5001
+
+# The guard is a no-op unless CLOUDFS_REQUIRED_MOUNT is configured. On hosts
+# that use CloudDrive2, it prevents Gunicorn and background jobs from starting
+# while the bind-mounted path is only a bare local directory.
+ENTRYPOINT ["python", "/app/scripts/wait_for_cloudfs.py"]
 
 # Command to run the Flask application via production WSGI server
 CMD ["gunicorn", "-c", "app/gunicorn_conf.py", "app.app:app"]

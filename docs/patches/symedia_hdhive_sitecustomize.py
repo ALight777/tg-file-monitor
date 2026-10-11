@@ -304,7 +304,7 @@ def _extract_resource_url(payload: dict[str, Any]) -> str:
     slug = payload.get("slug") or payload.get("resource_slug")
     if isinstance(slug, str) and slug.strip():
         cloud_type = payload.get("cloud_type") or payload.get("pan") or "115"
-        return f"https://hdhive.com/resource/{cloud_type}/{slug.strip()}"
+        return f"https://re0.me/resource/{cloud_type}/{slug.strip()}"
     return ""
 
 
@@ -326,7 +326,11 @@ def _looks_like_share_url(value: str) -> bool:
         "115.com" in lower
         or "115cdn.com" in lower
         or "anxia.com" in lower
-        or "hdhive.com/resource/" not in lower
+        or (
+            "hdhive.com/resource/" not in lower
+            and "re0.me/resource/" not in lower
+            and "re0.me/user/" not in lower
+        )
     )
 
 

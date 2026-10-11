@@ -1540,6 +1540,11 @@
             </a>
         </li>
         <li class="nav-item">
+            <a class="nav-link {% if active_tab == 'low_rating' %}active{% endif %}" href="{{ url_for('emby_manage', tab='low_rating') }}">
+                <i class="bi bi-star-half me-1"></i>低评分筛选
+            </a>
+        </li>
+        <li class="nav-item">
             <a class="nav-link {% if active_tab == 'poster' %}active{% endif %}" href="{{ url_for('emby_manage', tab='poster') }}">
                 <i class="bi bi-image me-1"></i>🖼️ 海报补全
             </a>
@@ -1937,6 +1942,7 @@
         </div>
     </div>
     {% elif active_tab == 'poster' %}
+    <div class="small mb-2"><a href="{{ url_for('emby_manage', tab='settings') }}#poster-protection">配置手动 / 自动海报请求保护</a></div>
     {% set poster_ready = base_url and has_api_key and user_id %}
     <div class="card emby-panel is-blue" id="embyPosterPanel" data-poster-ready="{{ '1' if poster_ready else '0' }}" data-poster-scope="{{ poster_state_scope|default('') }}">
         <div class="card-body">
@@ -1988,6 +1994,7 @@
                 <div>
                     <label class="form-label" for="embyPosterImageMode">封面方向</label>
                     <select class="form-select form-select-sm" id="embyPosterImageMode" name="image_mode">
+                        <option value="auto">跟随 Emby（默认）</option>
                         <option value="portrait">生成竖向海报 · 1000 × 1500</option>
                         <option value="landscape">生成横向海报 · 1920 × 1080</option>
                     </select>
@@ -2005,6 +2012,7 @@
             <div class="emby-poster-guide">
                 <span><i class="bi bi-shuffle"></i>随机换图不限次数</span>
                 <span><i class="bi bi-person-bounding-box"></i>智能优先人脸和人物</span>
+                <span title="优先沿用 Emby 海报比例；无比例时电影、剧集使用竖屏，普通视频使用视频方向。客户端仍可自行设置显示方式。"><i class="bi bi-display"></i>默认跟随 Emby 媒体信息</span>
                 <span><i class="bi bi-crop"></i>竖屏 1000 × 1500 / 横屏 1920 × 1080</span>
                 <span><i class="bi bi-folder-check"></i>横竖屏均保存为 poster.jpg</span>
                 <span><i class="bi bi-shield-check"></i>已有 poster.jpg 可选择覆盖或跳过</span>
@@ -2070,6 +2078,7 @@
                 </div>
                 <div class="emby-poster-bulk-actions">
                     <div class="btn-group btn-group-sm" role="group" aria-label="批量海报方向">
+                        <button class="btn btn-outline-secondary" id="embyPosterBatchAuto" type="button" disabled>批量跟随 Emby</button>
                         <button class="btn btn-outline-secondary" id="embyPosterBatchPortrait" type="button" disabled>
                             <i class="bi bi-file-image me-1"></i>批量设为竖屏
                         </button>
@@ -2286,12 +2295,31 @@
                                     封面补全会在电影 STRM 同级目录、剧集目录或混合库文件夹中创建 poster.jpg；横竖方向由图片尺寸决定。若 Emby 返回 <code>/media/光鸭/...</code>，而本程序挂载为 <code>/CloudNAS/guangya/...</code>，请按上例映射；目标目录必须实际挂载且具有写权限。
                                 </div>
                             </div>
-                            <div class="col-12 poster-scheduler-section"><hr class="my-2"><div class="fw-semibold small mb-2">海报补全定时任务</div><div class="row g-2">
+                            <div id="poster-protection" class="col-12 poster-scheduler-section"><hr class="my-2"><div class="fw-semibold small mb-2">海报补全定时任务</div><div class="row g-2">
+                            <div class="col-12"><div class="form-text mb-2">以下参数用于扫描和读取视频生成海报预览。已生成海报的本地保存及 Emby 写入不受这些间隔或冷却影响。手动、自动分别使用下面的参数，两者共享正在生效的读取冷却，重启或切换模式不会绕过；修改参数只影响后续请求。手动批量任务串行执行，限速时自动等待，受限时暂停整批。间隔和失败媒体跳过设为 0 表示不等待；覆盖已有海报仍按原有选项及确认处理。</div></div>
+{% for mode, title in [('auto', '自动补全请求保护'), ('manual', '手动补全请求保护')] %}
+<div class="col-12"><details class="border rounded p-2"><summary class="small fw-semibold">{{ title }}</summary><div class="row g-2 mt-1">
+{% set protection = emby_cfg.get('poster_' ~ mode ~ '_protection', {}) %}
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_item_interval_seconds">媒体处理间隔（秒）</label><input id="poster_{{ mode }}_item_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="3600" step="1" name="drama_emby_poster_{{ mode }}_protection_item_interval_seconds" value="{{ protection.get('item_interval_seconds', 30) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_frame_interval_seconds">截帧请求间隔（秒）</label><input id="poster_{{ mode }}_frame_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="60" step="1" name="drama_emby_poster_{{ mode }}_protection_frame_interval_seconds" value="{{ protection.get('frame_interval_seconds', 30) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_metadata_interval_seconds">媒体查询间隔（秒）</label><input id="poster_{{ mode }}_metadata_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="30" step="1" name="drama_emby_poster_{{ mode }}_protection_metadata_interval_seconds" value="{{ protection.get('metadata_interval_seconds', 2) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_max_frames">单媒体截帧尝试上限</label><input id="poster_{{ mode }}_max_frames" class="form-control form-control-sm" type="number" min="1" max="10" step="1" name="drama_emby_poster_{{ mode }}_protection_max_frames" value="{{ protection.get('max_frames', 1) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_cooldown_minutes">405/429 初始冷却（分钟）</label><input id="poster_{{ mode }}_cooldown_minutes" class="form-control form-control-sm" type="number" min="1" max="1440" step="1" name="drama_emby_poster_{{ mode }}_protection_cooldown_minutes" value="{{ protection.get('cooldown_minutes', 60) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_max_cooldown_minutes">最大冷却（分钟）</label><input id="poster_{{ mode }}_max_cooldown_minutes" class="form-control form-control-sm" type="number" min="1" max="10080" step="1" name="drama_emby_poster_{{ mode }}_protection_max_cooldown_minutes" value="{{ protection.get('max_cooldown_minutes', 1440) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_backoff_multiplier">重复受限冷却倍数</label><input id="poster_{{ mode }}_backoff_multiplier" class="form-control form-control-sm" type="number" min="1" max="5" step="1" name="drama_emby_poster_{{ mode }}_protection_backoff_multiplier" value="{{ protection.get('backoff_multiplier', 2) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_item_failure_minutes">失败媒体跳过（分钟）</label><input id="poster_{{ mode }}_item_failure_minutes" class="form-control form-control-sm" type="number" min="0" max="10080" step="1" name="drama_emby_poster_{{ mode }}_protection_item_failure_minutes" value="{{ protection.get('item_failure_minutes', 360) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_failure_threshold">连续失败暂停阈值</label><input id="poster_{{ mode }}_failure_threshold" class="form-control form-control-sm" type="number" min="1" max="100" step="1" name="drama_emby_poster_{{ mode }}_protection_failure_threshold" value="{{ protection.get('failure_threshold', 3) }}"></div>
+<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_failure_pause_minutes">连续失败暂停（分钟）</label><input id="poster_{{ mode }}_failure_pause_minutes" class="form-control form-control-sm" type="number" min="1" max="1440" step="1" name="drama_emby_poster_{{ mode }}_protection_failure_pause_minutes" value="{{ protection.get('failure_pause_minutes', 15) }}"></div>
+</div></details></div>
+{% endfor %}
                             <div class="col-md-3"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_enabled" {% if emby_cfg.get('poster_scheduler_enabled') %}checked{% endif %}><label class="form-check-label small">启用定时补全海报</label></div></div>
                             <div class="col-md-3"><label class="form-label small">执行间隔（分钟）</label><input class="form-control form-control-sm" type="number" min="1" name="drama_emby_poster_scheduler_interval_minutes" value="{{ emby_cfg.get('poster_scheduler_interval_minutes', 360) }}"></div>
                             <div class="col-md-3"><label class="form-label small">Cron（可选）</label><input class="form-control form-control-sm" name="drama_emby_poster_scheduler_cron_expr" value="{{ emby_cfg.get('poster_scheduler_cron_expr', '') }}" placeholder="0 */6 * * *"></div>
+                            <div class="col-12 small text-muted">首次分批检查存量媒体，之后按入库时间扫描新增媒体；多个媒体库轮流处理。游标和失败候选会保存，重启后继续。旧媒体改名、删除海报或回填较早入库时间的变更，由周期复查发现。</div>
+                            <div class="col-md-3"><label class="form-label small" for="posterScanLimit">每轮最多扫描条目</label><input id="posterScanLimit" class="form-control form-control-sm" type="number" min="0" max="50000" name="drama_emby_poster_scheduler_scan_limit" value="{{ emby_cfg.get('poster_scheduler_scan_limit', 0) }}"><div class="form-text">0 = 完整扫描媒体库</div></div>
+                            <div class="col-md-3"><label class="form-label small" for="posterReviewHours">存量复查周期（小时）</label><input id="posterReviewHours" class="form-control form-control-sm" type="number" min="1" max="8760" name="drama_emby_poster_scheduler_review_hours" value="{{ emby_cfg.get('poster_scheduler_review_hours', 168) }}"></div>
                             <div class="col-md-3"><label class="form-label small">每次最多处理</label><input class="form-control form-control-sm" type="number" min="1" max="200" name="drama_emby_poster_scheduler_max_items" value="{{ emby_cfg.get('poster_scheduler_max_items', 20) }}"></div>
-                            <div class="col-md-3"><label class="form-label small" for="drama_emby_poster_scheduler_image_mode">海报方向</label><select class="form-select form-select-sm" id="drama_emby_poster_scheduler_image_mode" name="drama_emby_poster_scheduler_image_mode"><option value="portrait" {% if emby_cfg.get('poster_scheduler_image_mode', 'portrait') == 'portrait' %}selected{% endif %}>竖屏（1000 × 1500）</option><option value="landscape" {% if emby_cfg.get('poster_scheduler_image_mode') == 'landscape' %}selected{% endif %}>横屏（1920 × 1080）</option></select></div>
+                            <div class="col-md-3"><label class="form-label small" for="drama_emby_poster_scheduler_image_mode">海报方向</label><select class="form-select form-select-sm" id="drama_emby_poster_scheduler_image_mode" name="drama_emby_poster_scheduler_image_mode"><option value="auto" {% if emby_cfg.get('poster_scheduler_image_mode', 'auto') == 'auto' %}selected{% endif %}>跟随 Emby（默认）</option><option value="portrait" {% if emby_cfg.get('poster_scheduler_image_mode', 'auto') == 'portrait' %}selected{% endif %}>竖屏（1000 × 1500）</option><option value="landscape" {% if emby_cfg.get('poster_scheduler_image_mode') == 'landscape' %}selected{% endif %}>横屏（1920 × 1080）</option></select></div>
                             <div class="col-md-6"><label class="form-label small">媒体库 ID（逗号分隔，留空为全部）</label><input class="form-control form-control-sm" name="drama_emby_poster_scheduler_library_ids" value="{{ emby_cfg.get('poster_scheduler_library_ids', '') }}"></div>
                             {% set poster_scheduler_types = emby_cfg.get('poster_scheduler_item_types', 'Movie,Series,Folder').split(',') %}
                             <div class="col-md-6"><label class="form-label small d-block">媒体类型</label><div class="d-flex flex-wrap gap-3 pt-1">{% for value, label in [('Movie', '电影'), ('Series', '剧集'), ('Folder', '混合库文件夹')] %}<div class="form-check"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_item_type" value="{{ value }}" id="posterSchedulerType{{ value }}" {% if value in poster_scheduler_types %}checked{% endif %}><label class="form-check-label small" for="posterSchedulerType{{ value }}">{{ label }}</label></div>{% endfor %}</div></div>
@@ -2889,6 +2917,132 @@
                     </div>
                 </div>
             </div>
+        </div>
+    </div>
+    {% elif active_tab == 'low_rating' %}
+    {% set duplicate_scan_status = (duplicate_scan_state or {}).get('status') or 'idle' %}
+    <div class="card emby-panel">
+        <div class="card-body">
+            <div class="emby-duplicate-toolbar">
+                <div>
+                    <h2 class="emby-panel-title"><i class="bi bi-star-half me-1"></i>低评分筛选</h2>
+                    <div class="text-muted small mt-1">
+                        {% if scan_duplicates %}
+                        已扫描 {{ duplicate_scanned_count }} 部电影/电视剧，找到 {{ duplicate_groups|length }} 部低评分媒体。
+                        {% else %}
+                        按社区评分筛选电影和电视剧；媒体库可以多选，不选时扫描全部媒体库。
+                        {% endif %}
+                    </div>
+                </div>
+                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2 flex-wrap" id="embyScanForm" data-emby-scan-form>
+                    <input type="hidden" name="action" value="scan_duplicates">
+                    <input type="hidden" name="tab" value="low_rating">
+                    <div class="btn-group">
+                        <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside">
+                            <i class="bi bi-collection me-1"></i>{% if selected_duplicate_library_ids %}{{ selected_duplicate_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}
+                        </button>
+                        <div class="dropdown-menu dropdown-menu-end emby-library-menu">
+                            <div class="small fw-semibold text-muted px-2 mb-1">筛选媒体库</div>
+                            {% for library in emby_libraries %}
+                            <label class="emby-library-option">
+                                <input class="form-check-input" type="checkbox" name="library_id" value="{{ library.id }}" {% if library.id in selected_duplicate_library_ids %}checked{% endif %}>
+                                <span>{{ library.name }}{% if library.type %}<small>· {{ library.type }}</small>{% endif %}</span>
+                            </label>
+                            {% else %}
+                            <div class="emby-library-empty">未读取到媒体库列表，将按全部媒体库扫描。</div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <div class="input-group input-group-sm" style="width: 11rem;">
+                        <span class="input-group-text">低于</span>
+                        <input class="form-control" type="number" name="max_rating" min="0.1" max="10" step="0.1" value="{{ low_rating_filter.max_rating or 6.0 }}" aria-label="最高社区评分">
+                        <span class="input-group-text">分</span>
+                    </div>
+                    <div class="form-check align-self-center mb-0">
+                        <input class="form-check-input" type="checkbox" name="include_unrated" id="embyIncludeUnrated" {% if low_rating_filter.include_unrated %}checked{% endif %}>
+                        <label class="form-check-label small" for="embyIncludeUnrated">包含未评分</label>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm" data-emby-scan-button>
+                        <i class="bi bi-search me-1" data-emby-scan-icon></i><span data-emby-scan-label>开始筛选</span>
+                    </button>
+                </form>
+            </div>
+
+            <div class="emby-scan-status {% if duplicate_scan_status == 'running' %}is-visible is-loading{% elif duplicate_scan_status == 'success' %}is-visible is-success{% elif duplicate_scan_status in ['stopped', 'error'] %}is-visible is-danger{% endif %}" id="embyScanStatus" role="status" aria-live="polite">
+                <span class="emby-scan-spinner" aria-hidden="true"></span>
+                <span id="embyScanStatusText">{{ (duplicate_scan_state or {}).get('message') or '正在读取评分数据...' }}</span>
+            </div>
+            <div class="alert {% if delete_auth_configured %}alert-success{% else %}alert-warning{% endif %} mt-3 mb-0 py-2 small">
+                {% if delete_auth_configured %}
+                <i class="bi bi-shield-check me-1"></i>已配置 Emby 用户删除认证，可以删除筛选结果中的媒体。
+                {% else %}
+                <i class="bi bi-shield-exclamation me-1"></i>删除前请先在“媒体整理”页配置 Emby 用户名和密码，保存后才能删除媒体。
+                {% endif %}
+            </div>
+            {% if duplicate_scan_error %}<div class="alert alert-warning mt-3 mb-0">{{ duplicate_scan_error }}</div>{% endif %}
+
+            {% if scan_duplicates and duplicate_groups %}
+            <form method="post" action="{{ url_for('emby_manage') }}" id="embyLowRatingBulkDeleteForm">
+                <input type="hidden" name="action" value="bulk_delete_emby_versions">
+                <input type="hidden" name="tab" value="low_rating">
+                <input type="hidden" name="max_rating" value="{{ low_rating_filter.max_rating or 6.0 }}">
+                {% if low_rating_filter.include_unrated %}<input type="hidden" name="include_unrated" value="on">{% endif %}
+                {% for library_id in selected_duplicate_library_ids %}<input type="hidden" name="library_id" value="{{ library_id }}">{% endfor %}
+                <div class="d-flex flex-wrap align-items-center gap-2 mt-3 mb-2">
+                    <div class="form-check mb-0">
+                        <input class="form-check-input" type="checkbox" id="embyLowRatingSelectAll">
+                        <label class="form-check-label small" for="embyLowRatingSelectAll">全选结果</label>
+                    </div>
+                    <span class="text-muted small">已选择 <strong id="embyLowRatingSelectedCount">0</strong> 部</span>
+                    <button type="submit" class="btn btn-outline-danger btn-sm" id="embyLowRatingBulkDeleteButton" disabled {% if not delete_auth_configured %}title="请先配置 Emby 删除认证"{% endif %}>
+                        <i class="bi bi-trash me-1"></i>批量删除所选
+                    </button>
+                </div>
+            </form>
+            <div class="table-responsive mt-3">
+                <table class="table table-sm align-middle mb-0">
+                    <thead><tr><th style="width:2rem;"></th><th>媒体</th><th>类型</th><th>年份</th><th>社区评分</th><th>影评人评分</th><th>路径</th><th class="text-end">操作</th></tr></thead>
+                    <tbody>
+                    {% for item in duplicate_groups %}
+                    <tr>
+                        <td><input class="form-check-input" type="checkbox" form="embyLowRatingBulkDeleteForm" name="selected_version" value='{{ {"action": "item", "item_id": item.id, "label": item.name}|tojson }}' data-low-rating-checkbox {% if not delete_auth_configured %}disabled{% endif %}></td>
+                        <td>
+                            <div class="d-flex align-items-center gap-2">
+                                {% if item.image_tag %}<img src="{{ url_for('emby_item_primary_image', item_id=item.id, h=96, tag=item.image_tag) }}" alt="" width="40" height="60" style="object-fit:cover;border-radius:4px;" loading="lazy">{% endif %}
+                                <div><div class="fw-semibold">{{ item.name }}</div>{% if item.original_title and item.original_title != item.name %}<div class="text-muted small">{{ item.original_title }}</div>{% endif %}</div>
+                            </div>
+                        </td>
+                        <td><span class="badge text-bg-light">{{ item.type_label }}</span></td>
+                        <td>{{ item.year or '-' }}</td>
+                        <td>{% if item.rating is none %}<span class="text-muted">未评分</span>{% else %}<strong class="text-danger">{{ '%.1f'|format(item.rating) }}</strong>{% endif %}</td>
+                        <td>{{ item.critic_rating if item.critic_rating is not none else '-' }}</td>
+                        <td><div class="emby-path" title="{{ item.path }}">{{ item.path or '-' }}</div></td>
+                        <td class="text-end">
+                            <form method="post" action="{{ url_for('emby_manage') }}" class="d-inline" data-emby-delete-form data-confirm-text="确认从 Emby 删除“{{ item.name }}”吗？此操作不可撤销，请先确认媒体名称和路径。">
+                                <input type="hidden" name="action" value="delete_emby_item">
+                                <input type="hidden" name="tab" value="low_rating">
+                                <input type="hidden" name="item_id" value="{{ item.id }}">
+                                <input type="hidden" name="item_name" value="{{ item.name }}">
+                                <input type="hidden" name="max_rating" value="{{ low_rating_filter.max_rating or 6.0 }}">
+                                {% if low_rating_filter.include_unrated %}<input type="hidden" name="include_unrated" value="on">{% endif %}
+                                {% for library_id in selected_duplicate_library_ids %}<input type="hidden" name="library_id" value="{{ library_id }}">{% endfor %}
+                                <button type="submit" class="btn btn-outline-danger btn-sm" {% if not delete_auth_configured %}disabled title="请先配置 Emby 删除认证"{% endif %}>
+                                    <i class="bi bi-trash me-1"></i>删除
+                                </button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% elif scan_duplicates and duplicate_scan_status == 'running' %}
+            <div class="text-center text-muted py-5"><i class="bi bi-hourglass-split d-block fs-2 mb-2"></i>筛选正在后台运行，完成后本页会自动刷新。</div>
+            {% elif scan_duplicates %}
+            <div class="text-center text-muted py-5"><i class="bi bi-check2-circle d-block fs-2 mb-2"></i>没有找到符合当前条件的媒体。</div>
+            {% else %}
+            <div class="text-center text-muted py-5"><i class="bi bi-star d-block fs-2 mb-2"></i>选择媒体库和评分阈值后开始筛选。</div>
+            {% endif %}
         </div>
     </div>
     {% elif active_tab in ['duplicates', 'organize'] %}
@@ -4162,7 +4316,7 @@ document.addEventListener('DOMContentLoaded', () => {
 	        });
 	    });
 
-	    if (bulkForm) {
+    if (bulkForm) {
         bulkForm.addEventListener('submit', async (event) => {
             event.preventDefault();
             const count = updateBulkState();
@@ -4190,6 +4344,53 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (bulkButton) {
                     bulkButton.innerHTML = '<i class="bi bi-trash me-1"></i>批量删除所选';
                     updateBulkState();
+                }
+            }
+        });
+    }
+
+    const lowRatingBulkForm = document.getElementById('embyLowRatingBulkDeleteForm');
+    const lowRatingBulkButton = document.getElementById('embyLowRatingBulkDeleteButton');
+    const lowRatingCount = document.getElementById('embyLowRatingSelectedCount');
+    const lowRatingSelectAll = document.getElementById('embyLowRatingSelectAll');
+    const lowRatingCheckboxes = () => Array.from(document.querySelectorAll('[data-low-rating-checkbox]'));
+    const updateLowRatingBulkState = () => {
+        const checked = lowRatingCheckboxes().filter((item) => item.checked);
+        if (lowRatingCount) lowRatingCount.textContent = String(checked.length);
+        if (lowRatingBulkButton) lowRatingBulkButton.disabled = checked.length === 0 || lowRatingBulkButton.hasAttribute('title');
+        if (lowRatingSelectAll) {
+            lowRatingSelectAll.checked = checked.length > 0 && checked.length === lowRatingCheckboxes().length;
+            lowRatingSelectAll.indeterminate = checked.length > 0 && checked.length < lowRatingCheckboxes().length;
+        }
+        return checked;
+    };
+    lowRatingCheckboxes().forEach((checkbox) => checkbox.addEventListener('change', updateLowRatingBulkState));
+    if (lowRatingSelectAll) {
+        lowRatingSelectAll.addEventListener('change', () => {
+            lowRatingCheckboxes().forEach((checkbox) => { checkbox.checked = lowRatingSelectAll.checked; });
+            updateLowRatingBulkState();
+        });
+    }
+    if (lowRatingBulkForm) {
+        lowRatingBulkForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const checked = updateLowRatingBulkState();
+            if (!checked.length || !confirm(`确认删除选中的 ${checked.length} 部媒体吗？`)) return;
+            if (lowRatingBulkButton) {
+                lowRatingBulkButton.disabled = true;
+                lowRatingBulkButton.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>删除中...';
+            }
+            try {
+                const payload = await postFormJson(lowRatingBulkForm);
+                checked.forEach((checkbox) => checkbox.closest('tr')?.remove());
+                showInlineStatus(payload.message || `已删除 ${checked.length} 部媒体`, 'success');
+                updateLowRatingBulkState();
+            } catch (error) {
+                showInlineStatus(`删除失败：${error.message}`, 'danger');
+            } finally {
+                if (lowRatingBulkButton) {
+                    lowRatingBulkButton.innerHTML = '<i class="bi bi-trash me-1"></i>批量删除所选';
+                    updateLowRatingBulkState();
                 }
             }
         });
@@ -4255,6 +4456,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const selectedCountElement = document.getElementById('embyPosterSelectedCount');
     const batchPreviewButton = document.getElementById('embyPosterBatchPreview');
     const batchApplyButton = document.getElementById('embyPosterBatchApply');
+    const batchAutoButton = document.getElementById('embyPosterBatchAuto');
     const batchPortraitButton = document.getElementById('embyPosterBatchPortrait');
     const batchLandscapeButton = document.getElementById('embyPosterBatchLandscape');
     const deleteFailedButton = document.getElementById('embyPosterDeleteFailed');
@@ -4280,7 +4482,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const posterStateTtlMs = 2 * 60 * 60 * 1000;
     const posterStateMaxItems = 2000;
     const posterPageSize = 50;
-    const batchPreviewConcurrency = 3;
+    const batchPreviewConcurrency = 1;
     let nextStartIndex = 0;
     let hasMore = false;
     let loading = false;
@@ -4328,6 +4530,32 @@ document.addEventListener('DOMContentLoaded', () => {
         element.textContent = message || '';
     }
 
+    async function guardedPosterFetch(url, options = {}) {
+        while (true) {
+            const response = await fetch(url, options);
+            if (response.status !== 429) return response;
+            const payload = await response.clone().json().catch(() => ({}));
+            if (payload.code !== 'poster_wait' && payload.code !== 'poster_paused') return response;
+            const until = Number(payload.retry_at || 0) * 1000;
+            if (!until || until <= Date.now()) return response;
+            const waitLabel = payload.code === 'poster_paused'
+                ? '海报保护暂时暂停，等待冷却后继续…'
+                : '按请求保护配置等待后继续…';
+            setGlobalStatus(waitLabel, 'paused');
+            while (Date.now() < until) {
+                if (options.signal?.aborted || (bulkWorking && batchPreviewPauseRequested)) {
+                    throw new DOMException('已暂停', 'AbortError');
+                }
+                const remaining = Math.max(0, until - Date.now());
+                setGlobalStatus(
+                    `${waitLabel}（约 ${Math.ceil(remaining / 1000)} 秒）`,
+                    'paused'
+                );
+                await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining)));
+            }
+        }
+    }
+
     async function readJsonResponse(response) {
         const text = await response.text();
         let payload = {};
@@ -4341,6 +4569,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (!response.ok || payload.success === false) {
             const error = new Error(payload.message || payload.error || `HTTP ${response.status}`);
+            error.posterPaused = Boolean(payload.paused);
+            error.posterRetryAt = Number(payload.retry_at || 0);
+            error.posterCode = String(payload.code || '');
+            if (error.posterPaused) {
+                batchPreviewPauseRequested = true;
+                batchPreviewPaused = true;
+            }
             error.deletable = Boolean(payload.deletable);
             error.deleteItemId = String(payload.delete_item_id || '');
             error.deleteItemName = String(payload.delete_item_name || '');
@@ -4362,8 +4597,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function getPosterImageSpec(mode = '') {
-        const rawMode = String(mode || imageModeSelect?.value || 'portrait').toLowerCase();
-        const normalizedMode = rawMode === 'landscape' ? 'landscape' : 'portrait';
+        const rawMode = String(mode || imageModeSelect?.value || 'auto').toLowerCase();
+        const normalizedMode = ['auto', 'portrait', 'landscape'].includes(rawMode) ? rawMode : 'auto';
+        if (normalizedMode === 'auto') {
+            return { mode: 'auto', modes: ['auto'], label: '跟随 Emby', filename: 'poster.jpg',
+                width: 0, height: 0, dimensions: '由 Emby 媒体信息决定' };
+        }
         if (normalizedMode === 'landscape') {
             return {
                 mode: 'landscape',
@@ -4392,7 +4631,7 @@ document.addEventListener('DOMContentLoaded', () => {
             q: String(formData.get('q') || ''),
             libraryId: String(formData.get('library_id') || ''),
             itemType: String(formData.get('item_type') || 'all'),
-            imageMode: String(formData.get('image_mode') || 'portrait'),
+            imageMode: String(formData.get('image_mode') || 'auto'),
             posterFilter: String(formData.get('poster_filter') || 'missing'),
         };
     }
@@ -4841,7 +5080,7 @@ document.addEventListener('DOMContentLoaded', () => {
             q: String(state.criteria.q || ''),
             libraryId: String(state.criteria.libraryId || ''),
             itemType: String(state.criteria.itemType || 'all'),
-            imageMode: String(state.criteria.imageMode || 'portrait'),
+            imageMode: String(state.criteria.imageMode || 'auto'),
             posterFilter: String(state.criteria.posterFilter || 'missing'),
         };
         const keywordInput = document.getElementById('embyPosterKeyword');
@@ -4927,7 +5166,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function getPosterItemRequiredModes(item) {
         const modes = Array.isArray(item?.missing_image_modes)
-            ? item.missing_image_modes.filter((mode) => mode === 'portrait' || mode === 'landscape')
+            ? item.missing_image_modes.filter((mode) => ['auto', 'portrait', 'landscape'].includes(mode))
             : [];
         return modes.length ? modes : [...(getPosterImageSpec().modes || [getPosterImageSpec().mode])];
     }
@@ -5033,6 +5272,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (batchApplyButton) {
             batchApplyButton.disabled = controlsLocked || previewReadyCount === 0;
         }
+        if (batchAutoButton) {
+            batchAutoButton.disabled = controlsLocked || selectedEntries.length === 0;
+        }
         if (batchPortraitButton) {
             batchPortraitButton.disabled = controlsLocked || selectedEntries.length === 0;
         }
@@ -5086,13 +5328,13 @@ document.addEventListener('DOMContentLoaded', () => {
     function createPosterCard(item, restoredState = null) {
         const requestedImageSpec = getPosterImageSpec();
         const restoredModes = Array.isArray(restoredState?.requiredModes)
-            ? restoredState.requiredModes.filter((mode) => mode === 'portrait' || mode === 'landscape')
+            ? restoredState.requiredModes.filter((mode) => ['auto', 'portrait', 'landscape'].includes(mode))
             : [];
         const requestedModes = restoredModes.length
             ? [restoredModes[0]]
             : (requestedImageSpec.modes || [requestedImageSpec.mode]);
         const backendMissingModes = Array.isArray(item.missing_image_modes)
-            ? item.missing_image_modes.filter((mode) => mode === 'portrait' || mode === 'landscape')
+            ? item.missing_image_modes.filter((mode) => ['auto', 'portrait', 'landscape'].includes(mode))
             : [];
         const requiredModes = requestedModes.filter((mode) => (
             !backendMissingModes.length || backendMissingModes.includes(mode)
@@ -5103,7 +5345,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const requiredSpecs = requiredModes.map((mode) => getPosterImageSpec(mode));
         const requiredFilenameLabel = requiredSpecs.map((spec) => spec.filename).join(' + ');
         const requiredLabel = requiredSpecs.map((spec) => spec.label).join(' + ');
-        const initialPreviewMode = requiredModes[0] || 'portrait';
+        const initialPreviewMode = requiredModes[0] || 'auto';
 
         const card = document.createElement('article');
         card.className = 'card emby-poster-card';
@@ -5139,7 +5381,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const switchButton = document.createElement('button');
                 switchButton.type = 'button';
                 switchButton.disabled = true;
-                switchButton.textContent = mode === 'landscape' ? '横屏' : '竖屏';
+                switchButton.textContent = modeSpec.label;
                 switchButton.title = `${modeSpec.label} · ${modeSpec.dimensions}`;
                 previewSwitchButtons.set(mode, switchButton);
                 previewSwitch.appendChild(switchButton);
@@ -5173,8 +5415,8 @@ document.addEventListener('DOMContentLoaded', () => {
         appendMeta(meta, item.year ? `${item.year} 年` : '');
         appendMeta(meta, item.runtime_minutes ? `${item.runtime_minutes} 分钟` : '');
         appendMeta(meta, item.has_poster
-            ? `当前：${item.poster_orientation === 'landscape' ? '横向' : '竖向'} · 目标：${requestedImageSpec.mode === 'landscape' ? '横向' : '竖向'}`
-            : `待补：${requiredModes.map((mode) => mode === 'landscape' ? '横屏' : '竖屏').join(' + ')}`);
+            ? `当前：${item.poster_orientation === 'landscape' ? '横向' : '竖向'} · 目标：${requestedImageSpec.label}`
+            : `待补：${requiredModes.map((mode) => getPosterImageSpec(mode).label).join(' + ')}`);
         const overview = document.createElement('div');
         overview.className = 'emby-poster-overview';
         overview.textContent = item.overview || '暂无简介；可直接随机截取画面作为封面。';
@@ -5192,6 +5434,10 @@ document.addEventListener('DOMContentLoaded', () => {
         directionGroup.className = 'btn-group btn-group-sm';
         directionGroup.setAttribute('role', 'group');
         directionGroup.setAttribute('aria-label', '选择海报截取方向');
+        const autoButton = document.createElement('button');
+        autoButton.type = 'button';
+        autoButton.className = 'btn btn-outline-secondary';
+        autoButton.textContent = '跟随 Emby';
         const portraitButton = document.createElement('button');
         portraitButton.type = 'button';
         portraitButton.className = 'btn btn-outline-secondary';
@@ -5200,7 +5446,7 @@ document.addEventListener('DOMContentLoaded', () => {
         landscapeButton.type = 'button';
         landscapeButton.className = 'btn btn-outline-secondary';
         landscapeButton.innerHTML = '<i class="bi bi-card-image me-1"></i>横向';
-        directionGroup.append(portraitButton, landscapeButton);
+        directionGroup.append(autoButton, portraitButton, landscapeButton);
         const randomButton = document.createElement('button');
         randomButton.type = 'button';
         randomButton.className = 'btn btn-outline-primary btn-sm';
@@ -5230,7 +5476,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const replaceExisting = Boolean(item.has_poster);
 
         function selectTargetMode(mode, { resetCompletion = true, deferBulkUpdate = false } = {}) {
-            const normalizedMode = mode === 'landscape' ? 'landscape' : 'portrait';
+            const normalizedMode = getPosterImageSpec(mode).mode;
             requiredModes.splice(0, requiredModes.length, normalizedMode);
             card.dataset.imageMode = normalizedMode;
             card.dataset.requiredImageModes = normalizedMode;
@@ -5239,6 +5485,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 embyAppliedModes.delete(normalizedMode);
                 card.classList.remove('is-applied');
             }
+            autoButton.classList.toggle('btn-primary', normalizedMode === 'auto');
+            autoButton.classList.toggle('btn-outline-secondary', normalizedMode !== 'auto');
             portraitButton.classList.toggle('btn-primary', normalizedMode === 'portrait');
             portraitButton.classList.toggle('btn-outline-secondary', normalizedMode !== 'portrait');
             landscapeButton.classList.toggle('btn-primary', normalizedMode === 'landscape');
@@ -5255,6 +5503,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        autoButton.addEventListener('click', () => selectTargetMode('auto'));
         portraitButton.addEventListener('click', () => selectTargetMode('portrait'));
         landscapeButton.addEventListener('click', () => selectTargetMode('landscape'));
 
@@ -5288,7 +5537,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             displayedMode = mode;
             image.src = data.url;
-            previewBox.classList.toggle('is-landscape', mode === 'landscape');
+            previewBox.classList.toggle('is-landscape', (data.resolvedMode || mode) === 'landscape');
             previewBox.classList.add('has-image');
             previewSwitchButtons.forEach((button, buttonMode) => {
                 button.classList.toggle('is-active', buttonMode === mode);
@@ -5341,6 +5590,7 @@ document.addEventListener('DOMContentLoaded', () => {
             selectInput.disabled = loading || bulkWorking || completed;
             randomButton.disabled = loading || cardWorking || bulkWorking || completed || !canGenerate;
             applyButton.disabled = loading || cardWorking || bulkWorking || completed || !hasAllPendingPreviews();
+            autoButton.disabled = loading || cardWorking || bulkWorking;
             portraitButton.disabled = loading || cardWorking || bulkWorking;
             landscapeButton.disabled = loading || cardWorking || bulkWorking;
             const canDelete = previewUnplayable && Boolean(previewDeleteItemId) && !cardWorking && !completed;
@@ -5430,6 +5680,7 @@ document.addEventListener('DOMContentLoaded', () => {
             let failedDeleteItemId = '';
             let failedDeleteItemName = '';
             let lastError = '';
+            let retryAt = 0;
             let cancelled = false;
             for (let index = 0; index < modesToGenerate.length; index += 1) {
                 if (signal?.aborted) {
@@ -5445,7 +5696,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     'loading'
                 );
                 try {
-                    const response = await fetch(previewUrl, {
+                    const response = await guardedPosterFetch(previewUrl, {
                         method: 'POST',
                         headers: {
                             'Accept': 'application/json',
@@ -5480,7 +5731,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     previewTokens.set(mode, nextPreviewToken);
                     previewData.set(mode, {
                         url: nextPreviewUrl,
-                        sourceText: payload.source_title ? `来源：${payload.source_title}` : '影片随机画面',
+                        resolvedMode: payload.image_mode || mode,
+                        sourceText: (mode === 'auto' ? `跟随 Emby：${getPosterImageSpec(payload.image_mode).label} · ` : '')
+                            + (payload.source_title ? `来源：${payload.source_title}` : '影片随机画面'),
                         positionText: payload.position_label ? ` · ${payload.position_label}` : '',
                         selectionText: payload.selection_label ? ` · ${payload.selection_label}` : '',
                     });
@@ -5491,9 +5744,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     showPreviewMode(mode);
                     generated += 1;
                 } catch (error) {
-                    if (signal?.aborted || error?.name === 'AbortError') {
+                    if (signal?.aborted || error?.name === 'AbortError' || error?.posterPaused) {
                         cancelled = true;
-                        lastError = '预览生成已暂停';
+                        lastError = error?.posterPaused ? error.message : '预览生成已暂停';
+                        retryAt = Number(error?.posterRetryAt || 0);
                         break;
                     }
                     failed += 1;
@@ -5551,6 +5805,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 reused: !cancelled && generated === 0 && failed === 0,
                 partial: failed > 0 && generated > 0,
                 error: lastError,
+                retryAt,
             };
         }
 
@@ -5663,6 +5918,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 } catch (error) {
                     failed += 1;
                     lastError = error.message || String(error);
+                    if (error?.posterPaused) break;
                 }
             }
 
@@ -6027,7 +6283,7 @@ document.addEventListener('DOMContentLoaded', () => {
             updatePosterBulkState();
             return;
         }
-        const normalizedMode = mode === 'landscape' ? 'landscape' : 'portrait';
+        const normalizedMode = getPosterImageSpec(mode).mode;
         const selectedEntries = getSelectedPosterEntries();
         for (const [itemId, item] of selectedEntries) {
             const card = getPosterCardForBatch(itemId, item);
@@ -6038,11 +6294,12 @@ document.addEventListener('DOMContentLoaded', () => {
         updatePosterBulkState();
         persistPosterState();
         setGlobalStatus(
-            `已将 ${selectedEntries.length} 个所选媒体的目标方向统一设为${normalizedMode === 'landscape' ? '横屏' : '竖屏'}；可开始批量生成预览。`,
+            `已将 ${selectedEntries.length} 个所选媒体的目标方向统一设为${getPosterImageSpec(normalizedMode).label}；可开始批量生成预览。`,
             'success'
         );
     }
 
+    batchAutoButton?.addEventListener('click', () => setSelectedPostersDirection('auto'));
     batchPortraitButton?.addEventListener('click', () => setSelectedPostersDirection('portrait'));
     batchLandscapeButton?.addEventListener('click', () => setSelectedPostersDirection('landscape'));
 
@@ -6066,6 +6323,8 @@ document.addEventListener('DOMContentLoaded', () => {
         let failed = 0;
         let processed = 0;
         let paused = false;
+        let pauseReason = '';
+        let pauseRetryAt = 0;
         batchPreviewPauseRequested = false;
         batchPreviewPaused = false;
         const previewController = typeof AbortController === 'undefined'
@@ -6078,7 +6337,7 @@ document.addEventListener('DOMContentLoaded', () => {
             let activeCount = 0;
             const updateConcurrentPreviewStatus = () => {
                 setGlobalStatus(
-                    `3 路并发生成预览：已处理 ${processed} / ${selectedEntries.length}，处理中 ${activeCount}，新生成 ${generated}，已有 ${reused}，失败 ${failed}…`,
+                    `按配置间隔生成预览：已处理 ${processed} / ${selectedEntries.length}，处理中 ${activeCount}，新生成 ${generated}，已有 ${reused}，失败 ${failed}…`,
                     'loading'
                 );
             };
@@ -6103,6 +6362,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         saveBatchPosterCardState(itemId, card);
                         if (result.cancelled) {
                             paused = true;
+                            pauseReason = result.error || '预览生成已暂停';
+                            pauseRetryAt = Number(result.retryAt || 0);
                             return;
                         }
                         processed += 1;
@@ -6133,8 +6394,11 @@ document.addEventListener('DOMContentLoaded', () => {
             setPosterBulkWorking(false);
         }
         if (paused) {
+            const retryText = pauseRetryAt > 0
+                ? `预计 ${new Date(pauseRetryAt * 1000).toLocaleString()} 后可重试。`
+                : '';
             setGlobalStatus(
-                `批量预览已暂停：已处理 ${processed} / ${selectedEntries.length}，新生成 ${generated}，已有 ${reused}，失败 ${failed}。再次点击可继续。`,
+                `批量预览已暂停：已处理 ${processed} / ${selectedEntries.length}，新生成 ${generated}，已有 ${reused}，失败 ${failed}。${pauseReason ? `原因：${pauseReason}。` : ''}${retryText}再次点击可继续。`,
                 'paused'
             );
         } else {
@@ -6180,9 +6444,11 @@ document.addEventListener('DOMContentLoaded', () => {
         let partial = 0;
         let skipped = 0;
         let failed = 0;
+        batchPreviewPauseRequested = false;
         setPosterBulkWorking(true, 'apply');
         try {
             for (let index = 0; index < readyEntries.length; index += 1) {
+                if (batchPreviewPauseRequested) break;
                 setGlobalStatus(
                     `批量保存海报：${index + 1} / ${readyEntries.length}，成功 ${succeeded}，跳过 ${skipped}，待重试 ${partial}，失败 ${failed}…`,
                     'loading'
@@ -6209,7 +6475,7 @@ document.addEventListener('DOMContentLoaded', () => {
             renderPosterPage();
         }
         setGlobalStatus(
-            `批量保存完成：成功 ${succeeded} 个，跳过 ${skipped} 个，需重试 ${batchImageSpec.filename} ${partial} 个，失败 ${failed} 个。`,
+            `${batchPreviewPauseRequested ? '批量保存已暂停' : '批量保存完成'}：成功 ${succeeded} 个，跳过 ${skipped} 个，需重试 ${batchImageSpec.filename} ${partial} 个，失败 ${failed} 个。`,
             partial || failed ? 'danger' : 'success'
         );
         persistPosterState();

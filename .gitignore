@@ -110,3 +110,7 @@ user.env.*
 conversation_*.md
 web.out
 scripts/fix_drama_calendar_state_split.py
+
+config/emby_poster_guard.json
+config/emby_poster_guard.lock
+config/emby_poster_save.lock

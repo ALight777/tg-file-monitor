@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Emby episode media streams every two minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+AccuracySec=5s
+Unit=emby-episode-mediainfo-guard.service
+
+[Install]
+WantedBy=timers.target

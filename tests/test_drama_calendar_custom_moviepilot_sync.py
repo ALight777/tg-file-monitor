@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import app.app as app_module
 
@@ -19,6 +19,22 @@ class DramaCalendarCustomMoviePilotSyncTestCase(unittest.TestCase):
                 },
             },
         }
+
+
+
+
+    def test_manual_sync_uses_shared_all_seasons_and_emby_check(self):
+        drama = self.config["drama_calendar"]
+        drama["emby_gap_fill"] = {"base_url": "http://emby", "api_key": "key", "user_id": "user", "library_ids": "55,153"}
+        with (
+            patch("scripts.update_drama_calendar_env._sync_moviepilot_subscriptions", return_value={"added": 0}) as sync_mp,
+            patch("scripts.update_drama_calendar_env._guard_moviepilot_tv_subscription_states", return_value={"skipped": True}),
+            patch("app.app._append_drama_calendar_log"),
+        ):
+            app_module._sync_added_titles_to_moviepilot(["示例剧"], drama, "test")
+        self.assertTrue(sync_mp.call_args.kwargs["all_seasons"])
+        self.assertEqual(sync_mp.call_args.kwargs["emby_library_ids"], "55,153")
+        self.assertEqual(sync_mp.call_args.args[0], ["示例剧"])
 
     def test_add_custom_category_syncs_new_titles_to_moviepilot(self):
         filters = {

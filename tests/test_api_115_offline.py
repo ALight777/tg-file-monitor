@@ -9,6 +9,29 @@ from app import api_115 as api115
 from app.api_115 import Client115
 
 
+class Client115InitializationTestCase(unittest.TestCase):
+    def test_broken_stdout_does_not_turn_successful_init_into_failure(self):
+        p115_client = object()
+        with patch.object(api115, "P115CLIENT_AVAILABLE", True), patch.object(
+            api115, "_create_p115_client", return_value=p115_client
+        ), patch("sys.stdout.write", side_effect=BrokenPipeError(32, "Broken pipe")):
+            client = Client115(cookie="UID=1")
+        self.addCleanup(client.session.close)
+
+        self.assertIs(client.p115_client, p115_client)
+        self.assertEqual(client.p115_client_init_error, "")
+
+    def test_broken_stdout_does_not_mask_p115_init_error(self):
+        with patch.object(api115, "P115CLIENT_AVAILABLE", True), patch.object(
+            api115, "_create_p115_client", side_effect=ValueError("invalid cookie")
+        ), patch("sys.stdout.write", side_effect=BrokenPipeError(32, "Broken pipe")):
+            client = Client115(cookie="UID=1")
+        self.addCleanup(client.session.close)
+
+        self.assertIsNone(client.p115_client)
+        self.assertEqual(client.p115_client_init_error, "invalid cookie")
+
+
 class _OfflineP115Client:
     def __init__(self):
         self.calls = []
@@ -78,6 +101,37 @@ class _FolderP115Client:
         self.children.setdefault(str(pid), []).append({"cid": cid, "n": name, "is_dir": True})
         self.children[cid] = []
         return {"state": True, "cid": cid}
+
+
+class _DelayedFolderP115Client:
+    """Expose a newly-created folder only after a few directory listings."""
+
+    def __init__(self, visible_after=3):
+        self.visible_after = int(visible_after)
+        self.list_calls = 0
+        self.mkdir_calls = []
+
+    def fs_files(self, payload):
+        self.list_calls += 1
+        if self.list_calls > self.visible_after:
+            return {"state": True, "data": [{"cid": "stable-cid", "n": "New folder", "is_dir": True}]}
+        return {"state": True, "data": []}
+
+    def fs_mkdir(self, name, pid=0):
+        self.mkdir_calls.append((name, str(pid)))
+        return {"state": True, "cid": "transient-cid"}
+
+
+class _NeverVisibleFolderP115Client:
+    def __init__(self):
+        self.list_calls = 0
+
+    def fs_files(self, payload):
+        self.list_calls += 1
+        return {"state": True, "data": []}
+
+    def fs_mkdir(self, name, pid=0):
+        return {"state": True, "cid": "transient-cid"}
 
 
 class _ShareP115Client:
@@ -233,6 +287,68 @@ class Client115OfflineTestCase(unittest.TestCase):
         self.assertTrue(result.get("success"))
         self.assertEqual(result.get("cid"), "201")
         self.assertEqual(fake.mkdir_calls, [("Season 01", "101")])
+
+    def test_list_folder_items_propagates_explicit_upstream_failures(self):
+        responses = [
+            {"state": False, "errno": 0, "error": "目录读取失败"},
+            {"state": True, "errno": 10014, "error": "云端目录不存在，请恢复后重新上传。"},
+            {
+                "state": True,
+                "data": {"state": False, "errno": 10014, "error_msg": "云端目录不存在，请恢复后重新上传。"},
+            },
+        ]
+
+        for response in responses:
+            with self.subTest(response=response):
+                client = Client115(cookie="")
+
+                class FailedListClient:
+                    def fs_files(self, payload):
+                        return dict(response)
+
+                client.p115_client = FailedListClient()
+                result = client.list_folder_items("dead-cid")
+
+                self.assertFalse(result.get("success"))
+                self.assertEqual(result.get("error"), "FS_FILES_FAILED")
+                self.assertEqual(result.get("items"), [])
+                self.assertIs(result.get("response", {}).get("state"), response.get("state"))
+                expected_errno = response.get("errno") or (response.get("data") or {}).get("errno")
+                if expected_errno:
+                    self.assertEqual(result.get("error_code"), expected_errno)
+                    self.assertIn("云端目录不存在", result.get("message", ""))
+
+    def test_ensure_folder_path_waits_for_listed_stable_cid(self):
+        client = Client115(cookie="")
+        fake = _DelayedFolderP115Client(visible_after=3)
+        client.p115_client = fake
+
+        with patch.object(api115, "_P115_FOLDER_CONFIRM_ATTEMPTS", 4), patch.object(
+            api115.time, "sleep"
+        ) as sleep_mock:
+            result = client.ensure_folder_path("123", ["New folder"])
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(result.get("cid"), "stable-cid")
+        self.assertNotEqual(result.get("cid"), "transient-cid")
+        self.assertEqual(fake.mkdir_calls, [("New folder", "123")])
+        self.assertEqual(sleep_mock.call_count, 2)
+
+    def test_ensure_folder_path_rejects_unconfirmed_transient_cid(self):
+        client = Client115(cookie="")
+        fake = _NeverVisibleFolderP115Client()
+        client.p115_client = fake
+
+        with patch.object(api115, "_P115_FOLDER_CONFIRM_ATTEMPTS", 3), patch.object(
+            api115, "_P115_FOLDER_CONFIRM_DELAY_SECONDS", 0
+        ):
+            result = client.ensure_folder_path("123", ["New folder"])
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "FS_MKDIR_CONFIRM_TIMEOUT")
+        self.assertNotEqual(result.get("cid"), "transient-cid")
+        self.assertEqual(result.get("cid"), "123")
+        self.assertEqual(fake.list_calls, 4)
 
     def test_check_file_exists_tries_upload_init_when_credentials_timeout(self):
         client = Client115(cookie="UID=1")

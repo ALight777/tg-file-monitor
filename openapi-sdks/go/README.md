@@ -7,7 +7,7 @@ Copy the `go/` directory into your project or import it as a local module during
 ## OAuth Helpers
 
 ```go
-oauth := hdhiveopenapi.NewOAuthClient("https://hdhive.com", "app_client", "app_secret")
+oauth := hdhiveopenapi.NewOAuthClient("https://re0.me", "app_client", "app_secret")
 authorizeURL, _ := oauth.BuildAuthorizeURL(
   "https://client.example.com/callback",
   "state-123",
@@ -19,7 +19,7 @@ authorizeURL, _ := oauth.BuildAuthorizeURL(
 ## Business Client
 
 ```go
-client := hdhiveopenapi.NewClient("https://hdhive.com", "app_secret").WithAccessToken("user-access-token")
+client := hdhiveopenapi.NewClient("https://re0.me", "app_secret").WithAccessToken("user-access-token")
 quota, err := client.GetQuota(context.Background())
 ```
 

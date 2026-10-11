@@ -1411,6 +1411,7 @@
                                                     </button>
                                                     {% endif %}
                                                     <span class="channel-item-id">{{ entry.channel_id }}</span>
+                                                    {% if not entry.get('enabled', true) %}<span class="badge bg-secondary ms-1">已暂停</span>{% endif %}
                                                 </div>
                                                 {% set entry_types = entry.monitor_types or [] %}
                                                 <div class="channel-item-path">
@@ -1458,6 +1459,9 @@
 	                                                        <i class="bi bi-link-45deg"></i>影巢转换
 	                                                    </span>
 	                                                    {% endif %}
+	                                                    <span class="channel-item-chip {% if not entry.get('guangya_use_message_title', true) %}is-positive{% endif %}">
+	                                                        <i class="bi bi-folder2-open"></i>{% if entry.get('guangya_use_message_title', true) %}光鸭标题命名{% else %}光鸭保留原名{% endif %}
+	                                                    </span>
 	                                                    {% if entry.hdhive_include_keywords or entry.hdhive_exclude_keywords %}
 	                                                    <span class="channel-item-chip">
 	                                                        <i class="bi bi-funnel"></i>HDHive 筛选
@@ -1466,6 +1470,13 @@
 	                                                </div>
 	                                            </div>
                                             <div class="channel-item-actions">
+                                                <form action="{{ url_for('manage_config') }}" method="post" style="display: inline;">
+                                                    <input type="hidden" name="action" value="toggle_restricted">
+                                                    <input type="hidden" name="restricted_channel_id" value="{{ entry.channel_id }}">
+                                                    <button type="submit" class="btn btn-sm {% if entry.get('enabled', true) %}btn-outline-warning{% else %}btn-outline-success{% endif %}" title="{% if entry.get('enabled', true) %}暂停任务{% else %}重新开启任务{% endif %}">
+                                                        <i class="bi {% if entry.get('enabled', true) %}bi-pause-fill{% else %}bi-play-fill{% endif %}"></i>
+                                                    </button>
+                                                </form>
                                                 <button type="button"
                                                     class="btn btn-sm btn-outline-primary edit-btn"
                                                     data-entry='{{ entry | tojson | safe }}' title="编辑">
@@ -1639,6 +1650,16 @@
                                                             </label>
                                                         </div>
                                                     </div>
+	                                                    <div class="col-md-12 mb-2">
+	                                                        <div class="form-check">
+	                                                            <input class="form-check-input" type="checkbox" id="guangya_use_message_title_channel"
+	                                                                name="guangya_use_message_title_channel" checked>
+	                                                            <label class="form-check-label small" for="guangya_use_message_title_channel">
+                                                                光鸭转存按消息标题创建文件夹
+                                                            </label>
+                                                            <div class="form-text small">关闭后，该监控频道的光鸭分享保留原目录和文件名。</div>
+                                                        </div>
+                                                    </div>
                                                     <div class="col-md-6 mb-2">
                                                         <div class="form-check pt-2">
                                                             <input type="checkbox" class="form-check-input" id="download_video"
@@ -1790,8 +1811,8 @@
                                                             <div class="col-sm-6">
                                                                 <label for="hdhive_base_url" class="form-label small">HDHive 地址:</label>
                                                                 <input type="text" class="form-control form-control-sm" id="hdhive_base_url"
-                                                                    name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://hdhive.com') }}"
-                                                                    placeholder="https://hdhive.com">
+                                                                    name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://re0.me') }}"
+                                                                    placeholder="https://re0.me">
                                                             </div>
                                                         </div>
                                                         <div class="form-check form-switch mb-2">
@@ -2304,7 +2325,15 @@
                                     <div class="form-text">找不到目录 ID 时可填路径；Bot 也支持消息里带 <code>gypath=影视/电视剧</code>。</div>
                                 </div>
                             </div>
+                            <div class="form-check form-switch mt-3">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                    id="guangya_use_message_title" name="guangya_use_message_title"
+                                    {% if config.get('guangya_use_message_title', true) %}checked{% endif %}>
+                                <label class="form-check-label" for="guangya_use_message_title">光鸭转存默认按消息标题创建文件夹</label>
+                            </div>
+                            <div class="form-text">作为未单独配置监控频道的默认值。每个 TG 监控频道可在“编辑频道 → 高级规则与动作”中单独关闭标题命名，关闭后保留分享原目录和文件名。</div>
                             <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
+                            <div class="form-text mt-2">开启标题命名后，将带标题的资源消息完整转发给 Bot，会自动按“片名 (年份)”创建或复用文件夹。例如“律界战争（2026）4K…”保存到“律界战争 (2026)”；分享的单层主文件夹会替换为标题目录，分季目录和文件名保留。只有链接时保留原目录名。</div>
                         </form>
                     </div>
                 </div>
@@ -2594,6 +2623,7 @@
 	        safeSetValue('hdhive_exclude_keywords', (data.hdhive_exclude_keywords || []).join(', '));
 	        safeSetValue('target_user_ids_restricted', (data.target_user_ids || []).join(', '));
 	        safeSetChecked('use_tvchannel_filters', data.use_tvchannel_filters);
+        safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
 
         safeSetChecked('download_video', data.download_video);
         safeSetChecked('keep_video_message', data.keep_video_message);
@@ -2720,6 +2750,8 @@
 	        safeReset('hdhive_exclude_keywords');
 	        safeReset('target_user_ids_restricted');
 	        safeReset('use_tvchannel_filters');
+        safeReset('guangya_use_message_title_channel');
+        safeSetChecked('guangya_use_message_title_channel', true);
         safeReset('download_video');
         safeReset('keep_video_message');
         safeReset('force_forward_all');

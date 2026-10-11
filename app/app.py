@@ -1,3 +1,6 @@
+from app.poster_scan import PosterScan
+from app import drama_subscriptions
+from app.poster_guard import ACTIVE_POSTER_GUARD, PosterGuard, PosterPaused, PosterWait, POLICY_FIELDS, normalize_poster_policy
 # app/app.py
 import os
 import json
@@ -28,6 +31,7 @@ from telethon.sync import TelegramClient # Using sync version for simpler Flask 
 from telethon.errors import SessionPasswordNeededError, PhoneCodeExpiredError, PhoneCodeInvalidError
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
+from contextlib import contextmanager
 from dotenv import load_dotenv
 from croniter import croniter
 
@@ -130,7 +134,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.10.01"
+VERSION = "0.10.82"
 
 
 def _load_release_history() -> tuple:
@@ -399,6 +403,8 @@ _PUBLIC_RATE_LIMIT_CACHE = {}
 _TMDB_SEARCH_CACHE = {}
 _TMDB_TV_DETAIL_CACHE = {}
 _WATCH_CALENDAR_CACHE = {}
+_DRAMA_SUBSCRIPTIONS_CACHE = {}
+_DRAMA_SUBSCRIPTIONS_CACHE_LOCK = threading.Lock()
 _OPEN_API_RESOURCES_CACHE = {}
 _OPEN_API_RESOURCES_NEGATIVE_CACHE = {}
 _HDHIVE_UNLOCK_RESULT_CACHE = {}
@@ -645,11 +651,16 @@ def _default_emby_gap_fill_config() -> dict:
         "poster_scheduler_cron_expr": "",
         "poster_scheduler_library_ids": "",
         "poster_scheduler_item_types": "Movie,Series,Folder",
-        "poster_scheduler_image_mode": "portrait",
+        "poster_scheduler_image_mode": "auto",
         "poster_scheduler_replace_existing": False,
         "poster_scheduler_max_items": 20,
+        # 0 means scan the complete selected library; requests remain paginated.
+        "poster_scheduler_scan_limit": 0,
+        "poster_scheduler_review_hours": 168,
         "poster_scheduler_fast_mode": True,
-        "poster_scheduler_retry_count": 2,
+        "poster_scheduler_retry_count": 0,
+        "poster_auto_protection": normalize_poster_policy(),
+        "poster_manual_protection": normalize_poster_policy(),
         "duplicate_source_rules": [
             {"label": "115", "path": "/CloudNAS/115open/"},
             {"label": "123", "path": "/CloudNAS/123云盘/"},
@@ -1063,7 +1074,7 @@ def load_config():
             "window_seconds": 300,
             "max_requests": 3
         },
-        "hdhive_base_url": "https://hdhive.com",
+        "hdhive_base_url": "https://re0.me",
         "hdhive_open_api_key": "",
         "hdhive_open_api_client_id": "",
         "hdhive_open_api_access_token": "",
@@ -1109,6 +1120,7 @@ def load_config():
         "guangya_refresh_token": "",
         "guangya_target_cid": "",
         "guangya_target_path": "",
+        "guangya_use_message_title": True,
         "avdb": normalize_avdb_config({}),
         "huangguo_short_drama": _default_huangguo_short_drama_config(),
         "huangguo_ai_huanlian": _default_huangguo_ai_huanlian_config(),
@@ -2832,10 +2844,10 @@ def _clean_extracted_title(title: str) -> str:
     s = html.unescape(s)
     s = s.replace('\u3000', ' ')
     s = re.sub(r'\s+第[一二三四五六七八九十百零两0-9]+季$', '', s).strip()
-    s = re.sub(r'[`~!@#$%^&*=|\\\\/;\"\'<>,.?•…\\-—_]', '', s)
-    s = re.sub(r'[！＠＃￥％……＆＊［\\[\\]］【】｛{}｝「」『』《》〈〉〔〕〖〗“”‘’、，。；？～｜×✕]', '', s)
+    s = re.sub(r'[`~!@#$%^&*=|\\\\/;\"\'<>,.?•…\-—_]', '', s)
+    s = re.sub(r'[！＠＃￥％……＆＊［\[\]］【】｛{}｝「」『』《》〈〉〔〕〖〗“”‘’、，。；？～｜×✕]', '', s)
     s = re.sub(r'\s+', ' ', s).strip()
-    return s
+    return s if any(char.isalnum() for char in s) else ''
 
 
 def _extract_titles_from_regex_value(regex_value: str) -> list:
@@ -3801,6 +3813,44 @@ def _watch_calendar_local_subscription_items(drama_cfg: dict, titles: list) -> t
     return resolved, ""
 
 
+def _drama_emby_library_states(config: dict, items: list, *, force_refresh=False) -> dict:
+    emby_cfg = (config.get('drama_calendar') or {}).get('emby_gap_fill') or {}
+    base_url = str(emby_cfg.get('base_url') or '').strip().rstrip('/')
+    api_key = str(emby_cfg.get('api_key') or '').strip()
+    unknown = {'state': 'unknown', 'label': 'Emby 未配置', 'episodes': [], 'count': 0}
+    if not base_url or not api_key:
+        return {drama_subscriptions.library_key(item): dict(unknown) for item in items}
+    signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+    results, pending = {}, []
+    for item in items:
+        key = drama_subscriptions.library_key(item)
+        cache_key = ('emby-library', signature, key, item.get('total_episode', 0))
+        cached = None if force_refresh else _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 60)
+        if cached is not None:
+            results[key] = cached
+        else:
+            pending.append((item, key, cache_key))
+    if not pending:
+        return results
+    user_id = ''
+    if emby_cfg.get('user_id'):
+        user_id, error = _emby_resolve_user_id(base_url, api_key, emby_cfg['user_id'], timeout=12)
+        if not user_id:
+            results.update({key: {**unknown, 'label': 'Emby 暂时无法连接'} for _, key, _ in pending})
+            return results
+
+    def fetch(entry):
+        item, key, cache_key = entry
+        status = drama_subscriptions.emby_library_status(_emby_request_json, base_url, api_key, user_id, item)
+        if status['state'] != 'unknown':
+            _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=1024)
+        return key, status
+
+    with ThreadPoolExecutor(max_workers=min(6, len(pending))) as executor:
+        results.update(executor.map(fetch, pending))
+    return results
+
+
 def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
     drama_cfg = config.get("drama_calendar") if isinstance(config.get("drama_calendar"), dict) else {}
     emby_cfg = drama_cfg.get("emby_gap_fill") if isinstance(drama_cfg.get("emby_gap_fill"), dict) else {}
@@ -3816,7 +3866,7 @@ def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
     if not series_items:
         return {}
 
-    wanted_tmdb_ids = {_watch_calendar_int(item.get("tmdbid")) for item in subscriptions}
+    wanted_tmdb_ids = {drama_subscriptions.tmdb_id(item) for item in subscriptions}
     wanted_titles = {
         _normalize_title_for_match(item.get("_local_title") or item.get("name") or "")
         for item in subscriptions
@@ -3968,7 +4018,7 @@ def _watch_calendar_library_meta(subscribe: dict, episode_numbers: list) -> dict
 
     best_version = subscribe.get("best_version") in (True, 1, "1", "true", "True", "on")
     explicit_numbers = _watch_calendar_episode_numbers(subscribe.get("_library_episode_numbers"))
-    if explicit_numbers:
+    if '_library_episode_numbers' in subscribe:
         library_numbers = explicit_numbers
         library_count = len(explicit_numbers)
     elif best_version:
@@ -3999,7 +4049,7 @@ def _watch_calendar_library_meta(subscribe: dict, episode_numbers: list) -> dict
         "library_episode": library_count,
         "lack_episode": max(0, total - library_count) if total > 0 else max(0, _watch_calendar_int(subscribe.get("lack_episode"))),
         "total_episode": total,
-        "updated_text": _watch_calendar_relative_time(subscribe.get("last_update")),
+        "updated_text": 'Emby 实时核对' if subscribe.get('_library_source') == 'emby' else _watch_calendar_relative_time(subscribe.get("last_update")),
     }
 
 
@@ -4045,11 +4095,11 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
     tmdb_api_key = str(drama_cfg.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "").strip()
     language = str(drama_cfg.get("tmdb_language") or "zh-CN").strip() or "zh-CN"
     config_sig = hashlib.sha1(
-        f"{runtime.get('base_url')}|{runtime.get('api_token')}|{tmdb_api_key}|{language}|{'|'.join(local_titles)}".encode("utf-8", errors="ignore")
+        f"{runtime.get('base_url')}|{runtime.get('api_token')}|{tmdb_api_key}|{language}|{json.dumps(drama_cfg.get('emby_gap_fill') or {}, sort_keys=True)}|{'|'.join(local_titles)}".encode("utf-8", errors="ignore")
     ).hexdigest()[:16]
     cache_key = (month["key"], config_sig)
     if not force_refresh:
-        cached = _cache_get(_WATCH_CALENDAR_CACHE, _WATCH_CALENDAR_CACHE_LOCK, cache_key, WATCH_CALENDAR_CACHE_TTL_SECONDS)
+        cached = _cache_get(_WATCH_CALENDAR_CACHE, _WATCH_CALENDAR_CACHE_LOCK, cache_key, 60)
         if isinstance(cached, dict):
             return cached
 
@@ -4080,23 +4130,6 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
             return items
         base_result["source"] = "local"
         base_result["source_label"] = "本机追剧白名单"
-        emby_episode_map = _watch_calendar_emby_episode_map(config, items)
-        for item in items:
-            season = max(1, _watch_calendar_int(item.get("season"), 1))
-            tmdb_id = _watch_calendar_int(item.get("tmdbid"))
-            title_norm = _normalize_title_for_match(item.get("_local_title") or item.get("name") or "")
-            episode_numbers = (
-                emby_episode_map.get(("tmdb", tmdb_id, season))
-                or emby_episode_map.get(("title", title_norm, season))
-                or []
-            )
-            if episode_numbers:
-                item["_library_known"] = True
-                item["_library_episode_numbers"] = episode_numbers
-                item["completed_episode"] = len(episode_numbers)
-                total = max(0, _watch_calendar_int(item.get("total_episode")))
-                item["lack_episode"] = max(0, total - len(episode_numbers)) if total else None
-                base_result["source_label"] = "本机追剧白名单 + Emby"
         return items
 
     if moviepilot_ready:
@@ -4162,7 +4195,7 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
     for item in subscriptions:
         if not _is_moviepilot_tv_type(item.get("type")):
             continue
-        tmdb_id = _watch_calendar_int(item.get("tmdbid"))
+        tmdb_id = drama_subscriptions.tmdb_id(item)
         season = _watch_calendar_int(item.get("season"), 1)
         sub_id = str(item.get("id") or f"{tmdb_id}:{season}")
         if tmdb_id <= 0 or season <= 0 or sub_id in seen_subscriptions:
@@ -4172,10 +4205,25 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
         if len(tv_subscriptions) >= 160:
             break
 
+    emby_cfg = drama_cfg.get('emby_gap_fill') or {}
+    if tv_subscriptions and emby_cfg.get('base_url') and emby_cfg.get('api_key'):
+        cards = drama_subscriptions.subscription_cards(tv_subscriptions)
+        library_states = _drama_emby_library_states(config, cards, force_refresh=force_refresh)
+        for item in tv_subscriptions:
+            key = drama_subscriptions.library_key({'media_type': 'tv', 'tmdb_id': drama_subscriptions.tmdb_id(item), 'season': item.get('season', 1)})
+            status = library_states.get(key) or {'state': 'unknown', 'episodes': []}
+            item['_library_known'] = status['state'] != 'unknown'
+            item['_library_episode_numbers'] = status['episodes']
+            item['_library_source'] = 'emby'
+        base_result['source_label'] += ' + Emby'
+    else:
+        for item in tv_subscriptions:
+            item['_library_known'] = False
+
     events_by_date = {}
 
     def _fetch_subscription_events(subscribe: dict) -> list:
-        tmdb_id = _watch_calendar_int(subscribe.get("tmdbid"))
+        tmdb_id = drama_subscriptions.tmdb_id(subscribe)
         season = max(1, _watch_calendar_int(subscribe.get("season"), 1))
         season_detail = _tmdb_fetch_tv_season_detail(tmdb_api_key, str(tmdb_id), season, language=language)
         if not isinstance(season_detail, dict):
@@ -4604,6 +4652,7 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
     try:
         from scripts import update_drama_calendar_env as drama_env
 
+        emby_cfg = drama_cfg.get('emby_gap_fill') or {}
         result = drama_env._sync_moviepilot_subscriptions(
             dedup_titles,
             enabled=True,
@@ -4616,6 +4665,11 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
             tmdb_timeout=8,
             tmdb_year_tolerance=max(0, int(drama_cfg.get('tmdb_year_tolerance', 2) or 2)),
             tmdb_min_score=max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70)),
+            all_seasons=True,
+            emby_base_url=str(emby_cfg.get('base_url') or ''),
+            emby_api_key=str(emby_cfg.get('api_key') or ''),
+            emby_user_id=str(emby_cfg.get('user_id') or ''),
+            emby_library_ids=str(emby_cfg.get('library_ids') or emby_cfg.get('gap_fill_library_ids') or ''),
         )
     except Exception as e:
         _append_drama_calendar_log([
@@ -4632,11 +4686,39 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
     log_lines = [
         f'[{ts}] [INFO] [DRAMA][MP-ADD] trigger={trigger} added_input={len(dedup_titles)} '
         f'attempted={int(result.get("attempted") or 0)} added={int(result.get("added") or 0)} '
-        f'existing={int(result.get("existing") or 0)} failed={int(result.get("failed") or 0)}'
+        f'existing={int(result.get("existing") or 0)} library_complete={int(result.get("library_complete") or 0)} '
+        f'deferred={int(result.get("deferred") or 0)} failed={int(result.get("failed") or 0)}'
     ]
     for item in (result.get("failures") or [])[:40]:
         log_lines.append(f'[{ts}] [WARN] [DRAMA][MP-ADD] {item}')
     _append_drama_calendar_log(log_lines)
+
+    # Reconcile the newly added subscription: remove completed non-wash items,
+    # keep wash items running for higher-quality replacements, and resume
+    # incomplete items when a previous run left them paused.
+    try:
+        guard_result = drama_env._guard_moviepilot_tv_subscription_states(
+            dedup_titles,
+            enabled=True,
+            base_url=base_url,
+            api_token=api_token,
+            timeout=timeout,
+            pending_total_episode_le=1,
+            resume_total_episode_gt=1,
+        )
+        if not guard_result.get("skipped"):
+            _append_drama_calendar_log([
+                f'[{ts}] [INFO] [DRAMA][MP-GUARD] trigger={trigger} '
+                f'attempted={int(guard_result.get("attempted") or 0)} '
+                f'deleted={int(guard_result.get("deleted") or 0)} '
+                f'set_pending={int(guard_result.get("set_pending") or 0)} '
+                f'set_running={int(guard_result.get("set_running") or 0)} '
+                f'failed={int(guard_result.get("failed") or 0)}',
+            ])
+    except Exception as e:
+        _append_drama_calendar_log([
+            f'[{ts}] [WARN] [DRAMA][MP-GUARD] trigger={trigger} 状态保护异常: {e}',
+        ])
 
 
 def _sync_removed_titles_to_moviepilot(removed_titles: list, drama_cfg: dict, trigger: str) -> None:
@@ -5664,6 +5746,9 @@ def _is_generic_hdhive_title(value) -> bool:
         "hd hive",
         "hdhive.com",
         "www.hdhive.com",
+        "re0",
+        "re0.me",
+        "www.re0.me",
         "影巢",
     }
     if lowered in generic_titles:
@@ -7683,6 +7768,17 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
             cmd.extend(['--moviepilot-token', moviepilot_api_token])
         cmd.extend(['--moviepilot-timeout', str(moviepilot_timeout)])
 
+        emby_gap_fill_cfg = drama_cfg.get('emby_gap_fill') if isinstance(drama_cfg.get('emby_gap_fill'), dict) else {}
+        emby_url = (emby_gap_fill_cfg.get('base_url') or '').strip()
+        emby_api_key = (emby_gap_fill_cfg.get('api_key') or '').strip()
+        if emby_url and emby_api_key:
+            cmd.extend(['--emby-url', emby_url, '--emby-api-key', emby_api_key])
+            cmd.extend(['--emby-user-id', str(emby_gap_fill_cfg.get('user_id') or '').strip()])
+            cmd.extend([
+                '--emby-library-ids',
+                str(emby_gap_fill_cfg.get('library_ids') or emby_gap_fill_cfg.get('gap_fill_library_ids') or '').strip(),
+            ])
+
     post_url = (drama_cfg.get('post_url') or '').strip()
     if post_url:
         cmd.extend(['--post-url', post_url])
@@ -8334,7 +8430,7 @@ def _hdhive_unlock_cache_key(base_url: str, slug: str):
     if not slug_keys:
         return None
     slug_key = slug_keys[-1]
-    base = str(base_url or "https://hdhive.com").strip().rstrip("/").lower() or "https://hdhive.com"
+    base = str(base_url or "https://re0.me").strip().rstrip("/").lower() or "https://re0.me"
     return (base, slug_key)
 
 
@@ -9116,7 +9212,7 @@ def _hdhive_open_api_base_from_url(url: str) -> str:
             return f"{parsed.scheme}://{parsed.netloc}"
     except Exception:
         pass
-    return "https://hdhive.com"
+    return "https://re0.me"
 
 
 def _extract_hdhive_open_api_token_pair(resp: dict, old_refresh_token: str = "") -> tuple[str, str]:
@@ -10525,7 +10621,21 @@ def _is_hdhive_resource_url(url: str) -> bool:
         return False
     host = (parsed.netloc or "").lower()
     path = (parsed.path or "").strip("/")
-    return host.endswith("hdhive.com") and path.startswith("resource/")
+    return _is_hdhive_host(host) and path.startswith("resource/")
+
+
+def _is_hdhive_host(host: str) -> bool:
+    """Return whether *host* is the current RE0 or a legacy HDHive host."""
+    normalized = str(host or "").lower().rstrip(".")
+    if ":" in normalized and not normalized.startswith("["):
+        normalized = normalized.split(":", 1)[0]
+    return bool(
+        normalized == "re0.me"
+        or normalized.endswith(".re0.me")
+        or normalized == "hdhive.com"
+        or normalized.endswith(".hdhive.com")
+        or re.search(r"(?:^|\.)hdhive\.[a-z]{2,}$", normalized)
+    )
 
 
 def _symedia_bridge_storage_from_url(url: str) -> str:
@@ -10551,7 +10661,7 @@ def _resource_is_symedia_bridge_item(item: dict) -> bool:
     return provider == "symedia" or source == "symedia_hdhive" or bool(item.get("_symedia_bridge"))
 
 
-def _symedia_bridge_resource_url_for_item(item: dict, *, base_url: str = "https://hdhive.com") -> str:
+def _symedia_bridge_resource_url_for_item(item: dict, *, base_url: str = "https://re0.me") -> str:
     if not isinstance(item, dict):
         return ""
     for key in ("resource_url", "full_url", "url"):
@@ -10568,10 +10678,11 @@ def _symedia_bridge_resource_url_for_item(item: dict, *, base_url: str = "https:
         pan_type = "123"
     elif pan_type not in ("115", "123"):
         pan_type = "115"
-    return f"{str(base_url or 'https://hdhive.com').strip().rstrip('/')}/resource/{pan_type}/{slug}"
+    normalized_base = str(base_url or 'https://re0.me').strip().rstrip('/')
+    return f"{normalized_base}/resource/{pan_type}/{slug}"
 
 
-def _symedia_bridge_normalize_resource_item(item: dict, *, base_url: str = "https://hdhive.com") -> dict:
+def _symedia_bridge_normalize_resource_item(item: dict, *, base_url: str = "https://re0.me") -> dict:
     normalized = dict(item or {})
     resource_url = _symedia_bridge_resource_url_for_item(normalized, base_url=base_url)
     if resource_url:
@@ -10602,7 +10713,7 @@ def _symedia_bridge_search_resources(
     title: str = "",
     year: str = "",
     max_results: int = 20,
-    base_url: str = "https://hdhive.com",
+    base_url: str = "https://re0.me",
 ) -> dict:
     bridge = _symedia_bridge_client_config(cfg)
     if not bridge.get("auth_ready"):
@@ -10707,7 +10818,7 @@ def _test_hdhive_symedia_bridge_api(config_obj: Optional[dict] = None) -> dict:
             }
         details.append("symedia_login:ok")
 
-    base_url = str((cfg or {}).get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str((cfg or {}).get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     query_resp = _symedia_bridge_search_resources(
         cfg,
         "movie",
@@ -10962,7 +11073,7 @@ def _symedia_bridge_resolve_115_share_response(real_url: str, payload: dict) -> 
         }
 
     if clean_slug and _is_hdhive_resource_url(real_url):
-        base_url = str((payload or {}).get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+        base_url = str((payload or {}).get("hdhive_base_url") or "https://re0.me").strip() or "https://re0.me"
         return _hdhive_unlock_response_once(base_url, clean_slug, _resolve)
     return _resolve()
 
@@ -10976,7 +11087,7 @@ def _hdhive_resolve_115_via_configured_open_api(
 ) -> dict:
     cfg = config_obj if isinstance(config_obj, dict) else {}
     clean_slug = _normalize_hdhive_test_slug(slug or target_url)
-    base_url = str((cfg or {}).get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+    base_url = str((cfg or {}).get("hdhive_base_url") or "https://re0.me").strip() or "https://re0.me"
     if not clean_slug:
         return {"success": False, "code": "400", "message": "HDHive OpenAPI 解析参数无效，缺少资源 slug", "local_validation": True}
 
@@ -11461,7 +11572,7 @@ def api_hdhive_open_api_relay_oauth_start():
     if not _hdhive_open_api_relay_server_enabled(config):
         return jsonify({"success": False, "message": "Open API 中转站未启用"}), 404
 
-    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
     client_id = str(config.get("hdhive_open_api_client_id") or "").strip()
     if not api_key or not client_id:
@@ -11527,7 +11638,7 @@ def api_hdhive_open_api_relay_oauth_callback():
     if not pending_entry:
         return _hdhive_open_api_relay_html("授权失败", ["授权 state 无效或已过期，请重新发起授权。"], status_code=400)
 
-    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
     token_resp = _hdhive_open_api_exchange_authorization_code(
         base_url,
@@ -11585,7 +11696,7 @@ def api_hdhive_open_api_relay_status():
     if err:
         _log_relay_bridge_call("openapi", "status", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
         return err
-    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
     force_refresh = str(request.args.get("force") or "").strip().lower() in {"1", "true", "yes", "on"}
     status_interval = _hdhive_open_api_relay_status_interval_minutes(config)
@@ -11639,7 +11750,7 @@ def api_hdhive_open_api_relay_check_resource():
     if not target_url:
         _log_relay_bridge_call("openapi", "check_resource", start_ts, 400, success=False, token_hash=token_hash, client=client, message="参数缺失")
         return jsonify({"success": False, "code": "400", "message": "缺少资源链接"}), 400
-    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
     resp = _hdhive_open_api_check_resource(
         base_url,
@@ -11672,7 +11783,7 @@ def api_hdhive_open_api_relay_resources(media_type: str, tmdb_id: str):
     if err:
         _log_relay_bridge_call("openapi", "resources", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败", media_type=media_type, tmdb_id=tmdb_id)
         return err
-    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
     resp = _hdhive_open_api_resources(
         base_url,
@@ -11716,7 +11827,7 @@ def api_hdhive_open_api_relay_unlock():
     if not slug:
         _log_relay_bridge_call("openapi", "unlock", start_ts, 400, success=False, token_hash=token_hash, client=client, message="参数缺失")
         return jsonify({"success": False, "code": "400", "message": "缺少资源 slug"}), 400
-    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
     resp = _hdhive_open_api_unlock(
         base_url,
@@ -11750,7 +11861,7 @@ def api_hdhive_open_api_relay_revoke():
     if err:
         _log_relay_bridge_call("openapi", "revoke", start_ts, _relay_bridge_status_from_result(err), success=False, token_hash=token_hash, client=client, message="认证失败")
         return err
-    base_url = str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com"
+    base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
     refresh_token = str(client.get("refresh_token") or "").strip()
     revoke_resp = {}
@@ -11900,7 +12011,7 @@ def api_hdhive_symedia_bridge_relay_search_resources():
         title=str(body.get("title") or "").strip(),
         year=str(body.get("year") or "").strip(),
         max_results=body.get("max_results") or 20,
-        base_url=str(config.get("hdhive_base_url") or "https://hdhive.com").strip().rstrip("/") or "https://hdhive.com",
+        base_url=str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me",
     )
     resp = resp if isinstance(resp, dict) else {"success": False, "message": "Symedia 授权网关资源响应异常"}
     if resp.get("success") is True:
@@ -11951,7 +12062,10 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
     ).strip()
     slug = _normalize_hdhive_test_slug(str(body.get("slug") or "").strip())
     if not target_url and slug:
-        target_url = f"{str(config.get('hdhive_base_url') or 'https://hdhive.com').strip().rstrip('/')}/resource/115/{slug}"
+        target_url = _normalize_hdhive_url(
+            slug,
+            str(config.get('hdhive_base_url') or 'https://re0.me').strip().rstrip('/'),
+        )
     if not slug:
         slug = _normalize_hdhive_test_slug(target_url)
     direct_payload = _build_hdhive_symedia_bridge_direct_payload(config)
@@ -14143,7 +14257,7 @@ def _get_self_service_runtime(config: dict) -> dict:
         config.get("self_service_open_api_rate_limit_per_minute"),
         default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
     )
-    base_url = (config.get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+    base_url = (config.get("hdhive_base_url") or "https://re0.me").strip() or "https://re0.me"
     tmdb_key = ""
     try:
         tmdb_key = (config.get("drama_calendar", {}).get("tmdb_api_key") or "").strip()
@@ -14627,7 +14741,7 @@ def _submit_self_service_request(
         "targets": runtime.get("targets") or [],
         "notify_targets": runtime.get("effective_targets") or [],
         "max_results": runtime.get("max_results", 5),
-        "base_url": runtime.get("base_url") or "https://hdhive.com",
+        "base_url": runtime.get("base_url") or "https://re0.me",
         "type": request_type,
         "year": request_year,
         "note": request_note,
@@ -14974,8 +15088,9 @@ def _normalize_hdhive_url(url: str, base_url: str) -> str:
         return ""
     if url.startswith("http"):
         return url
-    base_url = (base_url or "https://hdhive.com").rstrip("/")
-    return f"{base_url}/resource/115/{url.strip('/')}"
+    base_url = (base_url or "https://re0.me").rstrip("/")
+    slug = url.strip('/')
+    return f"{base_url}/resource/115/{slug}"
 
 
 def _build_hdhive_site_resource_item(url: str, *, base_url: str, title: str = "", index: int = 1) -> dict:
@@ -15011,7 +15126,7 @@ def _hdhive_url_is_dolby(url: str, base_url: str, cache: Optional[dict] = None) 
         "User-Agent": "Mozilla/5.0",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Referer": f"{(base_url or 'https://hdhive.com').rstrip('/')}/",
+        "Referer": f"{(base_url or 'https://re0.me').rstrip('/')}/",
     }
     try:
         resp = _requests_get(url, timeout=12, headers=headers, proxy_scope="service")
@@ -15788,9 +15903,10 @@ def _collect_hdhive_urls_from_text(text: str, base_url: str, results: list, max_
     json_slug_pattern = re.compile(r'"(?:slug|resourceId|resource_id|id)"\s*:\s*"([0-9A-Za-z]{16,64})"', re.IGNORECASE)
 
     def _add_url(path: str):
-        full_url = f"{base_url}{path}"
+        full_url = path if str(path).lower().startswith(("http://", "https://")) else f"{base_url}{path}"
         if full_url not in results:
             results.append(full_url)
+
 
     for path in pattern_full.findall(text):
         _add_url(path)
@@ -15943,13 +16059,13 @@ def _fetch_hdhive_urls_from_url(
 def _search_hdhive_resource_urls(
     query: str,
     max_results: int = 5,
-    base_url: str = "https://hdhive.com",
+    base_url: str = "https://re0.me",
     request_timeout: int = 20,
 ):
     query = (query or "").strip()
     if not query:
         return [], [], [], []
-    base_url = (base_url or "https://hdhive.com").rstrip('/')
+    base_url = (base_url or "https://re0.me").rstrip('/')
     encoded = quote_plus(query)
     search_urls = [
         f"{base_url}/search?keyword={encoded}",
@@ -16166,7 +16282,7 @@ def _run_self_service_request(payload: dict) -> None:
     # Keep these caps tighter to reduce overall latency in API mode.
     search_fetch_limit = max(max_results, 8)
     open_api_pick_limit = max(max_results, 8)
-    base_url = payload.get("base_url", "") or "https://hdhive.com"
+    base_url = payload.get("base_url", "") or "https://re0.me"
     request_type = payload.get("type", "")
     request_year = payload.get("year", "")
     request_note = payload.get("note", "")
@@ -16850,9 +16966,9 @@ def _run_self_service_request(payload: dict) -> None:
             slug = _normalize_hdhive_test_slug(direct_url)
             bridge_url = direct_url if direct_url.startswith(("http://", "https://")) else ""
             if not bridge_url and slug:
-                bridge_url = f"{base_url.rstrip('/')}/resource/115/{slug}"
+                bridge_url = _normalize_hdhive_url(slug, base_url)
             if bridge_url and not _is_hdhive_resource_url(bridge_url) and slug:
-                bridge_url = f"{base_url.rstrip('/')}/resource/115/{slug}"
+                bridge_url = _normalize_hdhive_url(slug, base_url)
             if not bridge_url or not _is_hdhive_resource_url(bridge_url):
                 detail = _build_self_service_detail([
                     f"片名: {title}" if title else "",
@@ -17693,7 +17809,7 @@ def _run_self_service_request(payload: dict) -> None:
     if direct_url:
         normalized = direct_url
         if not normalized.startswith("http"):
-            normalized = f"{base_url.rstrip('/')}/resource/115/{normalized.strip('/')}"
+            normalized = _normalize_hdhive_url(normalized, base_url)
         if dolby_preference == "exclude":
             is_dolby = _hdhive_url_is_dolby(normalized, base_url, cache=dolby_url_cache)
             if is_dolby is True:
@@ -18040,6 +18156,8 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     cfg["poster_path_mappings"] = _normalize_emby_poster_path_mappings(
         cfg.get("poster_path_mappings")
     )
+    for mode in ('auto', 'manual'):
+        cfg[f"poster_{mode}_protection"] = normalize_poster_policy(cfg.get(f"poster_{mode}_protection"))
     cfg["poster_scheduler_enabled"] = bool(cfg.get("poster_scheduler_enabled", False))
     try:
         cfg["poster_scheduler_interval_minutes"] = max(1, int(cfg.get("poster_scheduler_interval_minutes") or 360))
@@ -18054,11 +18172,17 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         cfg["poster_scheduler_max_items"] = max(1, int(cfg.get("poster_scheduler_max_items") or 20))
     except (TypeError, ValueError):
         cfg["poster_scheduler_max_items"] = 20
+    for key, default, low, high in [('poster_scheduler_scan_limit', 0, 0, 50000),
+                                     ('poster_scheduler_review_hours', 168, 1, 8760)]:
+        try:
+            cfg[key] = max(low, min(high, int(cfg.get(key, default))))
+        except (TypeError, ValueError, OverflowError):
+            cfg[key] = default
     cfg["poster_scheduler_fast_mode"] = bool(cfg.get("poster_scheduler_fast_mode", True))
     try:
-        cfg["poster_scheduler_retry_count"] = max(0, min(5, int(cfg.get("poster_scheduler_retry_count") or 2)))
+        cfg["poster_scheduler_retry_count"] = max(0, min(5, int(cfg.get("poster_scheduler_retry_count", 0))))
     except (TypeError, ValueError):
-        cfg["poster_scheduler_retry_count"] = 2
+        cfg["poster_scheduler_retry_count"] = 0
 
     only_aired_raw = cfg.get("only_aired", True)
     if isinstance(only_aired_raw, str):
@@ -19305,7 +19429,17 @@ def _remove_emby_gap_item_from_scheduler_state(series_id: str, season: int) -> i
     return removed
 
 
-def _emby_request_json(
+def _emby_request_json(*args, **kwargs):
+    guard = ACTIVE_POSTER_GUARD.get()
+    if guard:
+        guard.pace('next_metadata_at', guard.policy['metadata_interval_seconds'])
+    result = _emby_request_json_impl(*args, **kwargs)
+    if guard:
+        guard.inspect(result[2])
+    return result
+
+
+def _emby_request_json_impl(
     base_url: str,
     api_key: str,
     path: str,
@@ -25740,7 +25874,9 @@ def _emby_item_has_image_type(item: Optional[dict], image_type: str) -> bool:
 
 
 def _normalize_emby_poster_image_mode(value) -> str:
-    normalized = str(value or "portrait").strip().lower()
+    normalized = str(value or "auto").strip().lower()
+    if normalized in ("auto", "default", "emby"):
+        return "auto"
     if normalized in ("both", "dual", "all", "portrait+landscape", "portrait_landscape"):
         return "portrait"
     if normalized in ("landscape", "horizontal", "thumb", "16:9", "16x9"):
@@ -25748,7 +25884,33 @@ def _normalize_emby_poster_image_mode(value) -> str:
     return "portrait"
 
 
-def _emby_poster_image_spec(image_mode: str = "portrait") -> dict:
+def _resolve_emby_poster_image_mode(image_mode, item: dict, source_item: Optional[dict] = None) -> str:
+    """Resolve automatic orientation from existing Emby metadata without extra I/O.
+
+    Primary image proportions take precedence over video proportions. Movies and
+    series use poster cards; unclassified videos use their native orientation.
+    This does not read or modify an Emby client's display preferences.
+    """
+    mode = _normalize_emby_poster_image_mode(image_mode)
+    if mode != "auto":
+        return mode
+    try:
+        ratio = float(item.get("PrimaryImageAspectRatio") or 0)
+    except (TypeError, ValueError):
+        ratio = 0
+    if 0 < ratio < float("inf"):
+        return "landscape" if ratio > 1 else "portrait"
+    source = source_item or item
+    item_type = str(item.get("Type") or "").lower()
+    effective_type = str(source.get("Type") or "").lower() if item_type == "folder" else item_type
+    if effective_type in ("movie", "series", "season", "boxset"):
+        return "portrait"
+    if effective_type in ("video", "episode", "folder"):
+        return _emby_video_orientation(source) or "landscape"
+    return "portrait"
+
+
+def _emby_poster_image_spec(image_mode: str = "auto") -> dict:
     mode = _normalize_emby_poster_image_mode(image_mode)
     if mode == "landscape":
         return {
@@ -25761,17 +25923,17 @@ def _emby_poster_image_spec(image_mode: str = "portrait") -> dict:
             "label": "横屏海报",
         }
     return {
-        "mode": "portrait",
+        "mode": mode,
         "image_type": "Primary",
         "filename": "poster.jpg",
         "alternate_filenames": ("poster.jpg", "poster.jpeg"),
         "width": EMBY_POSTER_WIDTH,
         "height": EMBY_POSTER_HEIGHT,
-        "label": "竖屏海报",
+        "label": "跟随 Emby" if mode == "auto" else "竖屏海报",
     }
 
 
-def _emby_poster_image_specs(image_mode: str = "portrait") -> list:
+def _emby_poster_image_specs(image_mode: str = "auto") -> list:
     return [_emby_poster_image_spec(image_mode)]
 
 
@@ -25854,7 +26016,10 @@ def _emby_poster_orientation(item: Optional[dict], emby_cfg: Optional[dict] = No
     if str(item.get("Type") or "").strip() == "Folder":
         media_path = _emby_poster_storage_path(item)
         has_accessible_directory = False
-        for candidate in _emby_poster_sidecar_candidates(media_path, emby_cfg):
+        candidates = _emby_poster_sidecar_candidates(media_path, emby_cfg)
+        if _emby_poster_auto_local_only():
+            candidates = _emby_poster_auto_local_candidates(candidates)
+        for candidate in candidates:
             directory = str(candidate.get("path") or "").strip()
             if os.path.isdir(directory):
                 has_accessible_directory = True
@@ -25898,7 +26063,10 @@ def _emby_folder_has_image_file(
         for filename in _emby_poster_image_spec(image_mode)["alternate_filenames"]
     }
     has_accessible_directory = False
-    for candidate in _emby_poster_sidecar_candidates(media_path, emby_cfg):
+    candidates = _emby_poster_sidecar_candidates(media_path, emby_cfg)
+    if _emby_poster_auto_local_only():
+        candidates = _emby_poster_auto_local_candidates(candidates)
+    for candidate in candidates:
         directory = str(candidate.get("path") or "").strip()
         if not directory or not os.path.isdir(directory):
             continue
@@ -25935,8 +26103,9 @@ def _emby_fetch_poster_candidates(
     result_limit: int = 60,
     scan_limit: int = 2000,
     emby_cfg: Optional[dict] = None,
-    image_mode: str = "portrait",
+    image_mode: str = "auto",
     poster_filter: str = "missing",
+    created_since: Optional[float] = None,
 ) -> Tuple[dict, str]:
     uid = str(user_id or "").strip()
     if not uid:
@@ -25962,9 +26131,12 @@ def _emby_fetch_poster_candidates(
     except Exception:
         wanted = 60
     try:
-        max_scanned = max(100, min(int(scan_limit or 2000), 5000))
+        requested_scan_limit = int(scan_limit or 0)
     except Exception:
-        max_scanned = 2000
+        requested_scan_limit = 0
+    # Zero means the complete library. Keep each request bounded by page_limit
+    # while allowing the loop to continue until Emby reports exhaustion.
+    max_scanned = max(1, min(requested_scan_limit, 50000)) if requested_scan_limit > 0 else 50000
 
     path = f"/Users/{quote(uid, safe='')}/Items"
     keyword = str(search_term or "").strip()[:120]
@@ -25980,11 +26152,11 @@ def _emby_fetch_poster_candidates(
         params = {
             "Recursive": "true",
             "IncludeItemTypes": include_types,
-            "Fields": "Path,ProductionYear,Overview,ImageTags,PrimaryImageAspectRatio,RunTimeTicks",
+            "Fields": "Path,ProductionYear,Overview,ImageTags,PrimaryImageAspectRatio,RunTimeTicks,DateCreated",
             "EnableImages": "true",
             "ImageTypeLimit": "1",
-            "SortBy": "SortName",
-            "SortOrder": "Ascending",
+            "SortBy": "DateCreated,SortName" if created_since is not None else "SortName",
+            "SortOrder": "Descending" if created_since is not None else "Ascending",
             "Limit": str(page_limit),
             "StartIndex": str(cursor),
         }
@@ -26014,6 +26186,17 @@ def _emby_fetch_poster_candidates(
             scanned_count += 1
             if not isinstance(raw_item, dict):
                 continue
+            if created_since is not None and raw_item.get('DateCreated'):
+                try:
+                    from datetime import datetime, timezone
+                    created = datetime.fromisoformat(str(raw_item['DateCreated']).replace('Z', '+00:00'))
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    if created.timestamp() < created_since:
+                        exhausted = True
+                        break
+                except (ValueError, TypeError, OverflowError):
+                    pass  # Missing/invalid dates must not hide later candidates.
             item_id = _normalize_emby_poster_item_id(raw_item.get("Id"))
             if not item_id:
                 continue
@@ -26054,7 +26237,7 @@ def _emby_fetch_poster_candidates(
                 stopped_on_result_limit = True
                 break
 
-        if stopped_on_result_limit:
+        if stopped_on_result_limit or exhausted:
             break
         cursor = page_start + len(page_items)
         if total_count > 0:
@@ -26495,6 +26678,24 @@ def _emby_poster_sidecar_candidates(media_path: str, emby_cfg: Optional[dict]) -
         if mapped_path:
             _remember(mapped_path, f"按路径来源“{label}”自动映射到 {local_root}")
     return candidates
+
+
+def _emby_poster_auto_local_only() -> bool:
+    guard = ACTIVE_POSTER_GUARD.get()
+    return guard is not None and getattr(guard, "mode", "auto") == "auto"
+
+
+def _emby_poster_auto_local_candidates(candidates: list) -> list:
+    local_root = os.path.abspath("/media")
+    local = []
+    for candidate in candidates or []:
+        path = os.path.abspath(str((candidate or {}).get("path") or ""))
+        try:
+            if os.path.commonpath((local_root, path)) == local_root:
+                local.append(candidate)
+        except (ValueError, OSError):
+            continue
+    return local
 
 
 def _resolve_emby_poster_sidecar_directory(
@@ -26963,7 +27164,17 @@ def _emby_poster_error_is_unplayable(error_text: str) -> bool:
     ))
 
 
-def _emby_extract_poster_frame(
+def _emby_extract_poster_frame(*args, **kwargs):
+    guard = ACTIVE_POSTER_GUARD.get()
+    if guard and not guard.before_frame():
+        return False, "单媒体截帧次数已达配置上限，稍后重试"
+    result = _emby_extract_poster_frame_impl(*args, **kwargs)
+    if guard:
+        guard.inspect(result[1])
+    return result
+
+
+def _emby_extract_poster_frame_impl(
     ffmpeg_path: str,
     media_input: str,
     output_path: str,
@@ -27126,7 +27337,7 @@ def _create_emby_poster_preview(
     user_id: str,
     target_item: dict,
     *,
-    image_mode: str = "portrait",
+    image_mode: str = "auto",
     fast_mode: bool = False,
     allow_existing: bool = False,
 ) -> Tuple[dict, str]:
@@ -27158,6 +27369,9 @@ def _create_emby_poster_preview(
         if not source_item:
             return {}, source_err or "该文件夹内没有可用于截帧的视频"
 
+    image_spec = _emby_poster_image_spec(
+        _resolve_emby_poster_image_mode(image_mode, target_item, source_item)
+    )
     source_id = _normalize_emby_poster_item_id(source_item.get("Id"))
     source_title = _emby_media_version_title(source_item)
     failure_context = {
@@ -27173,6 +27387,9 @@ def _create_emby_poster_preview(
     if not media_inputs:
         return {}, "无法访问媒体文件，也无法建立 Emby 视频流"
 
+    guard = ACTIVE_POSTER_GUARD.get()
+    if guard:
+        fast_mode = True
     duration_seconds = _emby_poster_runtime_seconds(source_item)
     candidate_positions = _emby_poster_candidate_positions(duration_seconds)
     fallback_position = 5.0
@@ -27201,7 +27418,9 @@ def _create_emby_poster_preview(
         "candidate_count": 0,
     }
     generated = False
-    preview_deadline = time.monotonic() + EMBY_POSTER_PREVIEW_MAX_SECONDS
+    active_guard = ACTIVE_POSTER_GUARD.get()
+    guarded_budget = (active_guard.policy['max_frames'] * (12 + active_guard.policy['frame_interval_seconds'])) if active_guard else 0
+    preview_deadline = time.monotonic() + max(EMBY_POSTER_PREVIEW_MAX_SECONDS, guarded_budget)
     media_read_timed_out = False
 
     def _remaining_extract_timeout() -> int:
@@ -27210,6 +27429,10 @@ def _create_emby_poster_preview(
             return 0
         return max(3, min(12, int(remaining) + 1))
 
+    guard = ACTIVE_POSTER_GUARD.get()
+    if guard:
+        fast_mode = True
+        candidate_positions = candidate_positions[:guard.policy['max_frames']]
     for input_index, media_input in enumerate(media_inputs[:4]):
         if _remaining_extract_timeout() <= 0:
             media_read_timed_out = True
@@ -27279,6 +27502,8 @@ def _create_emby_poster_preview(
         if generated:
             break
 
+        if guard and guard.frames >= guard.policy['max_frames']:
+            break
         if input_timed_out and not candidate_records:
             continue
 
@@ -27440,6 +27665,8 @@ def _emby_upload_primary_image(
             continue
         body = re.sub(r"\s+", " ", str(getattr(response, "text", "") or "")).strip()[:240]
         last_err = f"HTTP {status}: {body}" if body else f"HTTP {status}"
+        if status in (405, 429):
+            return False, last_err
     return False, last_err or "Emby 封面写入失败"
 
 
@@ -27633,6 +27860,7 @@ def _emby_fetch_media_items_for_dedupe(
     max_scan_seconds: int = 0,
     year_filter: Optional[dict] = None,
     cancel_cb=None,
+    include_item_types: str = "Movie,Episode",
 ) -> Tuple[list, str]:
     items_out = []
     seen_ids = set()
@@ -27662,8 +27890,8 @@ def _emby_fetch_media_items_for_dedupe(
                 break
             params = {
                 "Recursive": "true",
-                "IncludeItemTypes": "Movie,Episode",
-                "Fields": "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber",
+                "IncludeItemTypes": include_item_types,
+                "Fields": "Path,ProviderIds,ProductionYear,PremiereDate,DateCreated,MediaSources,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,CommunityRating,CriticRating,ImageTags",
                 "SortBy": "SeriesName,ParentIndexNumber,IndexNumber,SortName",
                 "SortOrder": "Ascending",
                 "Limit": str(min(page_size, per_parent_limit - len(parent_items))),
@@ -28327,6 +28555,8 @@ def _normalize_emby_organize_filter(raw: Optional[dict]) -> dict:
         "video_codec": str(raw.get("video_codec") or "").strip().lower(),
         "audio_codec": str(raw.get("audio_codec") or "").strip().lower(),
         "container": str(raw.get("container") or "").strip().lower().lstrip("."),
+        "max_rating": min(10.0, _to_float(raw.get("max_rating") or 6.0)),
+        "include_unrated": bool(raw.get("include_unrated")),
     }
 
 
@@ -28342,6 +28572,8 @@ def _emby_organize_filter_from_form() -> dict:
         "video_codec": request.form.get("organize_video_codec"),
         "audio_codec": request.form.get("organize_audio_codec"),
         "container": request.form.get("organize_container"),
+        "max_rating": request.form.get("max_rating"),
+        "include_unrated": request.form.get("include_unrated") == "on",
     })
 
 
@@ -28357,6 +28589,8 @@ def _emby_organize_filter_from_request_args() -> dict:
         "video_codec": request.args.get("organize_video_codec"),
         "audio_codec": request.args.get("organize_audio_codec"),
         "container": request.args.get("organize_container"),
+        "max_rating": request.args.get("max_rating"),
+        "include_unrated": request.args.get("include_unrated") in ("1", "true", "on"),
     })
 
 
@@ -28378,7 +28612,7 @@ def _emby_organize_filter_active(filt: Optional[dict]) -> bool:
 
 def _emby_duplicate_scan_query(active_tab: str, selected_library_ids: list, year_filter: Optional[dict] = None, organize_filter: Optional[dict] = None) -> list:
     active_tab = str(active_tab or "duplicates").strip()
-    if active_tab not in ("duplicates", "organize"):
+    if active_tab not in ("duplicates", "organize", "low_rating"):
         active_tab = "duplicates"
     query = [("tab", active_tab), ("scan", "duplicates")]
     query.extend(("library_id", library_id) for library_id in (selected_library_ids or []))
@@ -28414,12 +28648,17 @@ def _emby_duplicate_scan_query(active_tab: str, selected_library_ids: list, year
             value = org.get(key)
             if value:
                 query.append((query_key, str(value)))
+    elif active_tab == "low_rating":
+        rating_filter = _normalize_emby_organize_filter(organize_filter)
+        query.append(("max_rating", str(rating_filter.get("max_rating") or 6.0)))
+        if rating_filter.get("include_unrated"):
+            query.append(("include_unrated", "1"))
     return query
 
 
-def _emby_redirect_to_duplicate_scan(selected_library_ids: list, year_filter: Optional[dict] = None):
+def _emby_redirect_to_duplicate_scan(selected_library_ids: list, year_filter: Optional[dict] = None, organize_filter: Optional[dict] = None):
     active_tab = str(request.form.get("tab") or request.args.get("tab") or "duplicates").strip()
-    query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter)
+    query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter)
     return redirect(f"{url_for('emby_manage')}?{urlencode(query)}")
 
 
@@ -28435,7 +28674,7 @@ def _emby_duplicate_scan_key(active_tab: str, selected_library_ids: list, year_f
             "year_to": _normalize_emby_duplicate_year(filt.get("year_to")),
             "exclude_years": _parse_emby_duplicate_excluded_years(filt.get("exclude_years") or filt.get("exclude_years_text")),
         },
-        "organize_filter": _normalize_emby_organize_filter(organize_filter) if str(active_tab or "").strip() == "organize" else {},
+        "organize_filter": _normalize_emby_organize_filter(organize_filter) if str(active_tab or "").strip() in ("organize", "low_rating") else {},
     }
     return hashlib.sha1(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -28772,6 +29011,18 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
     emby_libraries, library_error = _emby_fetch_library_items(base_url, api_key, user_id)
     _raise_if_emby_duplicate_scan_cancelled(scan_key)
     scan_library_ids = selected_library_ids or []
+    if active_tab == "low_rating":
+        scan_ids = scan_library_ids or []
+        media_items, media_err = _emby_fetch_media_items_for_dedupe(
+            base_url, api_key, user_id, scan_ids, limit_total=scan_max_items,
+            max_scan_seconds=scan_max_seconds, year_filter=None,
+            cancel_cb=_cancel_requested, include_item_types="Movie,Series",
+        )
+        _raise_if_emby_duplicate_scan_cancelled(scan_key)
+        rating = _normalize_emby_organize_filter(organize_filter)
+        rows = _build_emby_low_rating_rows(media_items, rating.get("max_rating") or 6.0, rating.get("include_unrated"))
+        return {"groups": rows, "scanned_count": len(media_items), "error": media_err or ""}
+
     movie_library_ids = _emby_library_ids_by_type(emby_libraries, scan_library_ids, {"movies", "boxsets"})
     tv_library_ids = _emby_library_ids_by_type(emby_libraries, scan_library_ids, {"tvshows"})
     unknown_library_ids = []
@@ -29010,7 +29261,7 @@ def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selecte
             "active_tab": active_tab,
             "selected_library_ids": selected_library_ids or [],
             "year_filter": duplicate_year_filter if isinstance(duplicate_year_filter, dict) else {},
-            "organize_filter": _normalize_emby_organize_filter(organize_filter) if active_tab == "organize" else {},
+            "organize_filter": _normalize_emby_organize_filter(organize_filter) if active_tab in ("organize", "low_rating") else {},
             "groups": [],
             "scanned_count": 0,
             "error": "",
@@ -29375,6 +29626,50 @@ def _build_emby_organize_groups(items: list, max_groups: int = 0) -> list:
     return groups[:group_limit] if group_limit > 0 else groups
 
 
+def _build_emby_low_rating_rows(items: list, max_rating: float = 6.0, include_unrated: bool = False) -> list:
+    try:
+        threshold = min(10.0, max(0.0, float(max_rating)))
+    except Exception:
+        threshold = 6.0
+    rows = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("Id") or "").strip()
+        item_type = str(item.get("Type") or "").strip()
+        if not item_id or item_type not in ("Movie", "Series"):
+            continue
+        raw_rating = item.get("CommunityRating")
+        try:
+            rating = float(raw_rating) if raw_rating not in (None, "") else None
+        except Exception:
+            rating = None
+        if rating is None:
+            if not include_unrated:
+                continue
+        elif rating >= threshold:
+            continue
+        image_tags = item.get("ImageTags") if isinstance(item.get("ImageTags"), dict) else {}
+        rows.append({
+            "id": item_id,
+            "name": str(item.get("Name") or "未命名媒体").strip(),
+            "original_title": str(item.get("OriginalTitle") or "").strip(),
+            "type": item_type,
+            "type_label": "电影" if item_type == "Movie" else "电视剧",
+            "year": _emby_item_year_text(item),
+            "rating": rating,
+            "critic_rating": item.get("CriticRating"),
+            "path": _emby_media_display_path(item),
+            "image_tag": str(image_tags.get("Primary") or "").strip(),
+        })
+    rows.sort(key=lambda row: (
+        row.get("rating") is None,
+        row.get("rating") if row.get("rating") is not None else 99,
+        str(row.get("name") or ""),
+    ))
+    return rows
+
+
 def _emby_gap_cfg_from_form(base: dict) -> dict:
     emby_gap_fill = _normalize_emby_gap_fill_config(base)
     emby_gap_fill["base_url"] = (request.form.get("drama_emby_base_url") or "").strip().rstrip("/")
@@ -29388,6 +29683,14 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
     emby_gap_fill["poster_path_mappings"] = _normalize_emby_poster_path_mappings(
         request.form.get("drama_emby_poster_path_mappings") or ""
     )
+    for mode in ('auto', 'manual'):
+        key = f'poster_{mode}_protection'
+        policy = dict(emby_gap_fill.get(key) or {})
+        for field in POLICY_FIELDS:
+            name = f'drama_emby_{key}_{field}'
+            if name in request.form:
+                policy[field] = request.form[name]
+        emby_gap_fill[key] = normalize_poster_policy(policy)
     emby_gap_fill["poster_scheduler_enabled"] = request.form.get("drama_emby_poster_scheduler_enabled") == "on"
     try:
         emby_gap_fill["poster_scheduler_interval_minutes"] = max(1, int(request.form.get("drama_emby_poster_scheduler_interval_minutes") or 360))
@@ -29403,9 +29706,16 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
     except (TypeError, ValueError):
         emby_gap_fill["poster_scheduler_max_items"] = 20
     emby_gap_fill["poster_scheduler_image_mode"] = _normalize_emby_poster_image_mode(
-        request.form.get("drama_emby_poster_scheduler_image_mode") or emby_gap_fill.get("poster_scheduler_image_mode") or "portrait"
+        request.form.get("drama_emby_poster_scheduler_image_mode") or emby_gap_fill.get("poster_scheduler_image_mode") or "auto"
     )
     emby_gap_fill["poster_scheduler_replace_existing"] = request.form.get("drama_emby_poster_scheduler_replace_existing") == "on"
+    for key in ('poster_scheduler_scan_limit', 'poster_scheduler_review_hours'):
+        name = 'drama_emby_' + key
+        if name in request.form:
+            emby_gap_fill[key] = request.form[name]
+    normalized_scan = _normalize_emby_gap_fill_config(emby_gap_fill)
+    for key in ('poster_scheduler_scan_limit', 'poster_scheduler_review_hours'):
+        emby_gap_fill[key] = normalized_scan[key]
     for form_key, cfg_key, max_value in (
         ("drama_emby_duplicate_scan_max_items", "duplicate_scan_max_items", 300000),
         ("drama_emby_duplicate_scan_max_scan_seconds", "duplicate_scan_max_scan_seconds", 3600),
@@ -30135,8 +30445,8 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     selected_duplicate_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
     duplicate_year_filter = _emby_duplicate_year_filter_from_request_args()
     organize_filter = _emby_organize_filter_from_request_args()
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") else "dashboard"
-    if (not scan_duplicates) and active_tab in ("duplicates", "organize"):
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "low_rating", "poster", "settings", "gap_fill", "role_localization", "danmu") else "dashboard"
+    if (not scan_duplicates) and active_tab in ("duplicates", "organize", "low_rating"):
         with _EMBY_DUPLICATE_SCAN_LOCK:
             latest_duplicate_scan_state = _load_emby_duplicate_scan_state()
         latest_status = str(latest_duplicate_scan_state.get("status") or "")
@@ -30159,8 +30469,8 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
             if isinstance(latest_organize_filter, dict):
                 organize_filter = _normalize_emby_organize_filter(latest_organize_filter)
     role_tab_fast_mode = active_tab == "role_localization" and not bool(scan_duplicates)
-    needs_user = active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
-    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
+    needs_user = active_tab in ("dashboard", "playback", "duplicates", "organize", "low_rating", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
+    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "low_rating", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
     needs_dashboard = active_tab == "dashboard"
     needs_playback = active_tab in ("dashboard", "playback")
     needs_reporting = active_tab == "playback"
@@ -30287,6 +30597,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "selected_duplicate_year": duplicate_year_filter.get("year") or "",
         "duplicate_year_filter": duplicate_year_filter,
         "organize_filter": organize_filter,
+        "low_rating_filter": organize_filter,
         "duplicate_year_filter_label": _emby_duplicate_year_filter_label(duplicate_year_filter),
         "duplicate_year_options": _emby_duplicate_year_options(duplicate_year_filter.get("year") or "", duplicate_groups),
         "connection_error": connection_error,
@@ -31766,7 +32077,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "targets": runtime.get("targets") or [],
                     "notify_targets": runtime.get("effective_targets") or [],
                     "max_results": runtime.get("max_results", 5),
-                    "base_url": runtime.get("base_url") or "https://hdhive.com",
+                    "base_url": runtime.get("base_url") or "https://re0.me",
                     "type": "电视剧",
                     "year": year,
                     "note": f"Emby 自动补缺 {season_label}（{missing_note}）",
@@ -32148,7 +32459,7 @@ def _submit_emby_gap_item(
         "targets": runtime.get("targets") or [],
         "notify_targets": runtime.get("effective_targets") or [],
         "max_results": runtime.get("max_results", 5),
-        "base_url": runtime.get("base_url") or "https://hdhive.com",
+        "base_url": runtime.get("base_url") or "https://re0.me",
         "type": "电视剧",
         "year": show_year,
         "note": f"Emby 手动补缺 {season_label}（{missing_note}）",
@@ -33204,28 +33515,23 @@ def _run_avdb_in_child_process(config: dict, trigger: str) -> dict:
     result_queue = context.Queue()
     process = context.Process(target=_avdb_child_entry, args=(config, trigger, result_queue), name='avdb-runner')
     process.start()
-    process.join(180)
-    if process.is_alive():
-        process.terminate()
-        process.join(10)
-        return {
-            'ok': False,
-            'status': 'error',
-            'message': 'AVdb 自动下载异常：子进程执行超时（180 秒）',
-            'summary': {'checked': 0, 'matched': 0, 'submitted': 0, 'skipped': 0, 'failed': 1},
-            'items': [],
-        }
     try:
-        return result_queue.get(timeout=5)
+        # Drain IPC before joining: a full Queue pipe prevents the child's
+        # feeder thread from exiting even when all downloads have finished.
+        return result_queue.get(timeout=900)
     except Exception:
         return {
             'ok': False,
             'status': 'error',
-            'message': f'AVdb 自动下载异常：子进程退出码 {process.exitcode}',
+            'message': 'AVdb 自动下载异常：子进程超时或未返回结果，已提交记录已保存',
             'summary': {'checked': 0, 'matched': 0, 'submitted': 0, 'skipped': 0, 'failed': 1},
             'items': [],
         }
     finally:
+        process.join(2)
+        if process.is_alive():
+            process.terminate()
+            process.join(10)
         result_queue.close()
         result_queue.join_thread()
 
@@ -34070,6 +34376,11 @@ def _huangguo_download_lock_path(series_save_path: str) -> str:
     return os.path.join(os.path.abspath(series_save_path), ".huangguo-downloading.part")
 
 
+def _huangguo_video_missing_marker_path(series_save_path: str) -> str:
+    """Marker that keeps a poster-only failed item out of file synchronization."""
+    return os.path.join(os.path.abspath(series_save_path), ".huangguo-video-missing")
+
+
 HUANGGUO_STALE_MARKER_SECONDS = 30 * 60
 
 
@@ -34662,26 +34973,35 @@ def _run_huangguo_short_drama_once(
                 if migrated_path and migrated_path != recorded_path:
                     record["path"] = migrated_path
                     record["renamed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            # Emby is authoritative when its title was queried successfully.
-            # A local state record can therefore not hide a failed transfer or
-            # a file that disappeared from the library.  For an unavailable
-            # Emby title, retain the local-path fallback to avoid duplicates.
-            local_state_is_authoritative = emby_presence == "unknown"
-            if recorded_exists and (emby_presence != "missing" or local_state_is_authoritative):
+                    recorded_exists = os.path.exists(migrated_path)
+            # A completed local download remains a valid retry source for the
+            # file monitor. Emby can lag behind CloudFS/115 indexing; treating
+            # that lag as a download miss causes every scheduler round to
+            # fetch and upload the same episode again.
+            if recorded_exists:
+                try:
+                    missing_marker = _huangguo_video_missing_marker_path(series_save_path)
+                    if os.path.exists(missing_marker):
+                        os.remove(missing_marker)
+                except OSError:
+                    pass
                 successful_series_ids.add(series_id)
                 skipped += 1
                 _append_huangguo_short_drama_log(
                     "INFO", f"{task_label}条目已跳过", file_path=log_file,
                     title=getattr(episode, "title", ""),
-                    reason="已下载记录（Emby 未配置或查询失败）" if local_state_is_authoritative else "Emby 库已存在",
+                    reason=(
+                        "本地已有下载，Emby 尚未索引，等待文件同步"
+                        if emby_presence == "missing"
+                        else (
+                            "已下载记录（Emby 未配置或查询失败）"
+                            if emby_presence == "unknown"
+                            else "Emby 库已存在"
+                        )
+                    ),
                     path=record.get("path") or "",
                 )
                 continue
-            if recorded_exists and emby_presence == "missing":
-                # yt-dlp normally returns an existing output file without
-                # fetching it again.  Force the retry so a file left behind by
-                # a failed transfer is actually refreshed for the monitor.
-                force_redownload_urls.add(episode.url)
             if isinstance(record, dict) and record.get("path") and not recorded_exists:
                 record["path_missing"] = True
                 record["last_checked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -34913,6 +35233,15 @@ def _run_huangguo_short_drama_once(
             if attempt < int(cfg.get("retry_count") or 0):
                 time.sleep(min(5, attempt + 1))
         if result_path and os.path.exists(result_path):
+            # A previous failed attempt may have left a poster-only marker.
+            # Clear it only after the video is physically present so the file
+            # monitor can move the complete item on its next scan.
+            try:
+                missing_marker = _huangguo_video_missing_marker_path(series_save_path)
+                if os.path.exists(missing_marker):
+                    os.remove(missing_marker)
+            except OSError:
+                pass
             downloaded[episode.url] = {
                 "path": os.path.abspath(result_path),
                 "title": episode.title,
@@ -34946,6 +35275,16 @@ def _run_huangguo_short_drama_once(
             _append_huangguo_short_drama_log("INFO", f"{task_label}下载完成", file_path=log_file, title=episode.title, path=result_path)
             _save_huangguo_short_drama_state(state, state_file=target_state_file)
         else:
+            # Keep a failed AI/short-drama item together with its poster.  The
+            # file monitor skips this directory until a later scheduler retry
+            # successfully creates the video, preventing poster-only target
+            # folders from being published as completed media.
+            try:
+                missing_marker = _huangguo_video_missing_marker_path(series_save_path)
+                with open(missing_marker, "a", encoding="utf-8"):
+                    pass
+            except OSError:
+                pass
             failed_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
             failed += 1
             processed += 1
@@ -34961,9 +35300,10 @@ def _run_huangguo_short_drama_once(
             )
             _append_huangguo_short_drama_log("WARN", f"{task_label}下载失败", file_path=log_file, title=episode.title, url=episode.url, err=last_error)
     _save_huangguo_short_drama_state(state, state_file=target_state_file)
-    # The state index determines whether an item is complete/retryable.  Lock
-    # files only protect this active run and must never survive a normal task
-    # finish, including partial failure.
+    # The state index determines whether an item is complete/retryable.  Live
+    # download lock files only protect the active run and must not survive a
+    # normal task finish; a separate video-missing marker intentionally
+    # survives failures to keep poster-only folders from being synchronized.
     for lock_path in download_lock_paths:
         try:
             if os.path.exists(lock_path):
@@ -35328,128 +35668,192 @@ def _ensure_huangguo_ai_mogai_scheduler_started():
     _set_huangguo_ai_mogai_state(enabled=False, running=False, next_run_at="已并入黄果内容任务")
 
 def _run_emby_poster_scheduler_once(config: dict) -> dict:
-    drama_cfg = config.get('drama_calendar') if isinstance(config, dict) else {}
-    cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get('emby_gap_fill'))
+    guard = None
+    token = None
+    lock_handle = None
+    try:
+        import fcntl
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        lock_handle = open(os.path.join(CONFIG_DIR, 'emby_poster_guard.lock'), 'a')
+        try:
+            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PosterPaused('已有海报自动任务运行，本次已跳过')
+        guard = PosterGuard(os.path.join(CONFIG_DIR, 'emby_poster_guard.json'), _EMBY_POSTER_SCHEDULER_STOP_EVENT, policy=((config.get('drama_calendar') or {}).get('emby_gap_fill') or {}).get('poster_auto_protection'))
+        guard.ready()
+        token = ACTIVE_POSTER_GUARD.set(guard)
+        return _run_emby_poster_scheduler_protected(config, guard)
+    except PosterPaused as exc:
+        return {**(guard.summary if guard else {}), 'paused': True,
+                'message': str(exc), 'retry_at': (guard.state.get('blocked_until', 0) if guard else 0)}
+    finally:
+        if token is not None:
+            ACTIVE_POSTER_GUARD.reset(token)
+        if lock_handle is not None:
+            lock_handle.close()
+
+
+def _run_emby_poster_scheduler_protected(config: dict, guard) -> dict:
+    cfg = _normalize_emby_gap_fill_config((config.get('drama_calendar') or {}).get('emby_gap_fill'))
     runtime = _resolve_emby_poster_api_runtime(config)[0]
     if not runtime:
         return {'scanned': 0, 'candidates': 0, 'succeeded': 0, 'failed': 1, 'message': 'Emby 配置不完整'}
-    ids = _parse_emby_library_ids(cfg.get('poster_scheduler_library_ids'))
-    types = str(cfg.get('poster_scheduler_item_types') or 'Movie,Series,Folder').split(',')
-    # ``scanned`` is the number of Emby records inspected, while
-    # ``candidates`` is the number of missing-poster records selected for
-    # processing.  Keep those counters separate so the scheduler status and
-    # log do not report ``scanned=0`` after inspecting a full page with no
-    # missing posters.
-    scanned = candidates = succeeded = failed = 0
-    for library_id in ids or ['']:
-        cursor = 0
-        seen_cursors = set()
-        while candidates < int(cfg.get('poster_scheduler_max_items') or 20):
-            remaining = int(cfg.get('poster_scheduler_max_items') or 20) - candidates
-            if remaining <= 0:
+    libraries = sorted(_parse_emby_library_ids(cfg.get('poster_scheduler_library_ids')))
+    types = ','.join(sorted(set(str(cfg.get('poster_scheduler_item_types') or 'Movie,Series,Folder').split(','))))
+    identity = [_emby_poster_server_signature(runtime['base_url'], runtime['api_key']),
+                runtime['user_id'], libraries, types, cfg.get('poster_scheduler_image_mode'),
+                cfg.get('poster_path_mappings')]
+    scan = PosterScan(guard, identity, libraries, scan_limit=cfg['poster_scheduler_scan_limit'],
+                      review_hours=cfg['poster_scheduler_review_hours'])
+    mode = scan.entry['mode']
+    attempted = set()
+    limit = int(cfg.get('poster_scheduler_max_items') or 20)
+    allowed_types = {token.strip() for token in types.split(',') if token.strip()}
+    try:
+        while guard.summary['candidates'] < limit:
+            pending = [item for item in scan.ready_candidates()
+                       if str(item['id']) not in attempted
+                       and (not item.get('type') or item.get('type') in allowed_types)]
+            for candidate in pending:
+                if guard.summary['candidates'] >= limit:
+                    break
+                item_id = str(candidate['id'])
+                attempted.add(item_id)
+                if not guard.before_item(item_id):
+                    scan.acknowledge(item_id, False)
+                    continue
+                guard.summary['candidates'] += 1
+                success = _process_scheduled_poster_candidate(runtime, cfg, guard, candidate)
+                terminal_failure = bool(candidate.pop('_terminal_failure', False))
+                if success:
+                    guard.summary['succeeded'] += 1
+                elif terminal_failure:
+                    # The item is gone or cannot ever produce a frame. Drop it
+                    # from the durable queue so every scan does not retry it.
+                    guard.summary['skipped'] += 1
+                else:
+                    guard.summary['failed'] += 1
+                scan.acknowledge(item_id, success or terminal_failure)
+            if (guard.summary['candidates'] >= limit or scan.finished
+                    or (scan.scan_limit > 0 and scan.scanned >= scan.scan_limit)):
                 break
+            guard.pace('next_scan_at', guard.policy['metadata_interval_seconds'])
             result, err = _emby_fetch_poster_candidates(
                 runtime['base_url'], runtime['api_key'], runtime['user_id'],
-                library_id=library_id, item_type=','.join(types), start_index=cursor,
-                result_limit=remaining, scan_limit=5000,
+                library_id=scan.library, item_type=types, start_index=scan.entry['cursor'],
+                result_limit=max(1, limit - guard.summary['candidates']),
+                scan_limit=(scan.scan_limit - scan.scanned) if scan.scan_limit > 0 else 0,
                 emby_cfg=runtime.get('emby_cfg') or {}, image_mode=cfg.get('poster_scheduler_image_mode'),
-                # Scheduling is for gap filling; replacement only affects the write
-                # conflict policy and must not consume the batch with existing covers.
-                poster_filter='missing')
+                poster_filter='missing', created_since=scan.since)
             if err:
-                return {
-                    'scanned': scanned,
-                    'candidates': candidates,
-                    'succeeded': succeeded,
-                    'failed': failed,
-                    'message': err,
-                }
+                guard.inspect(err)
+                return {**guard.summary, 'message': err}
+            scan.save_page(result)
+            guard.summary['scanned'] = scan.scanned
+    finally:
+        # Pending IDs are saved before processing, so cancellation/405 does not lose a page.
+        scan.rotate()
+    summary = dict(guard.summary)
+    summary.update(scan_mode=mode, library_id=scan.library, next_cursor=scan.entry['cursor'],
+                   pending=len(scan.entry['pending']), cycle_finished=scan.finished)
+    summary['message'] = (f"{'新增入库扫描' if mode == 'recent' else '分批复查'}：检查 {scan.scanned}，"
+                          f"成功 {summary['succeeded']}，失败 {summary['failed']}，"
+                          f"待处理 {summary['pending']}，下次位置 {summary['next_cursor']}")
+    return summary
 
-            try:
-                scanned += max(0, int(result.get('scanned_count') or 0))
-            except (TypeError, ValueError, AttributeError):
-                pass
 
-            for candidate in result.get('items', []):
-                candidates += 1
-                item, detail_err = _emby_fetch_poster_item_detail(runtime['base_url'], runtime['api_key'], runtime['user_id'], candidate.get('id'))
-                if not item:
-                    failed += 1
-                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
-                    continue
-                preview = {}; preview_err = ''
-                for attempt in range(int(cfg.get('poster_scheduler_retry_count') or 0) + 1):
-                    preview, preview_err = _create_emby_poster_preview(runtime['base_url'], runtime['api_key'], runtime['user_id'], item,
-                        image_mode=cfg.get('poster_scheduler_image_mode'), fast_mode=cfg.get('poster_scheduler_fast_mode'),
-                        allow_existing=cfg.get('poster_scheduler_replace_existing'))
-                    if preview:
-                        break
-                if not preview:
-                    failed += 1
-                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报截帧失败', item_id=item.get('Id'), title=item.get('Name'), err=preview_err or '未知错误', attempts=attempt + 1)])
-                    continue
-                try:
-                    with open(_emby_poster_preview_paths(preview['token'])[0], 'rb') as handle:
-                        image_bytes = handle.read(12 * 1024 * 1024 + 1)
-                    spec = _emby_poster_image_spec(cfg.get('poster_scheduler_image_mode'))
-                    item = _emby_enrich_poster_storage_detail(
-                        runtime['base_url'], runtime['api_key'], item
-                    )
-                    # Emby folders do not accept a Primary upload like movies/series;
-                    # their cover is the poster.jpg sidecar in the folder directory.
-                    target_type = str(item.get('Type') or '').strip()
-                    emby_saved_sidecar = False
-                    if target_type != 'Folder':
-                        uploaded, upload_err = _emby_upload_primary_image(runtime['base_url'], runtime['api_key'], item['Id'], image_bytes, image_type=spec['image_type'])
-                        if not uploaded:
-                            _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体封面写回失败', item_id=item.get('Id'), title=item.get('Name'), err=upload_err or '未知错误')])
-                            failed += 1; continue
-                        primary_image_info, _ = _emby_fetch_primary_image_info(
-                            runtime['base_url'], runtime['api_key'], item['Id'],
-                            image_type=spec['image_type'],
-                        )
-                        emby_saved_sidecar = _emby_primary_image_is_media_sidecar(
-                            item, primary_image_info, image_mode=spec['mode']
-                        )
-                    sidecar_err = ''
-                    if not emby_saved_sidecar:
-                        _, sidecar_err = _save_emby_poster_sidecar(
-                            item, runtime.get('emby_cfg') or {}, image_bytes,
-                            image_mode=spec['mode'],
-                            replace_existing=cfg.get('poster_scheduler_replace_existing'),
-                        )
-                    if sidecar_err and '已经存在' not in sidecar_err:
-                        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体目录海报保存失败', item_id=item.get('Id'), title=item.get('Name'), err=sidecar_err)])
-                        failed += 1; continue
-                    succeeded += 1
-                except Exception as exc:
-                    failed += 1
-                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报处理异常', item_id=item.get('Id'), title=item.get('Name'), err=f'{type(exc).__name__}: {exc}')])
-                finally:
-                    _delete_emby_poster_preview(preview.get('token'))
+def _is_terminal_poster_candidate_error(error: str) -> bool:
+    text = str(error or '').strip()
+    if not text:
+        return False
+    return bool(re.search(
+        r'(?:HTTP\s*404|找不到文件|没有可用于截帧)',
+        text,
+        re.IGNORECASE,
+    ))
 
-            if not result.get('has_more'):
-                break
-            try:
-                next_cursor = int(result.get('next_start_index'))
-            except (TypeError, ValueError):
-                break
-            if next_cursor <= cursor or next_cursor in seen_cursors:
-                # Protect the daemon from a broken/non-advancing Emby cursor.
-                _append_emby_manage_log([_emby_manage_log_line(
-                    'WARN', 'poster_scheduler', '海报媒体扫描游标未继续前进',
-                    library_id=library_id, cursor=cursor, next_cursor=next_cursor,
-                )])
-                break
-            seen_cursors.add(cursor)
-            cursor = next_cursor
-    return {
-        'scanned': scanned,
-        'candidates': candidates,
-        'succeeded': succeeded,
-        'failed': failed,
-        'message': f'检查 {scanned}，发现候选 {candidates}，成功 {succeeded}，失败 {failed}',
-    }
+
+def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
+    item, detail_err = _emby_fetch_poster_item_detail(runtime['base_url'], runtime['api_key'], runtime['user_id'], candidate.get('id'))
+    if not item:
+        detail_err = detail_err or '详情查询失败'
+        terminal = _is_terminal_poster_candidate_error(detail_err)
+        guard.finish_item(candidate.get('id'), detail_err, terminal=terminal)
+        if terminal:
+            candidate['_terminal_failure'] = True
+        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
+        return False
+    spec = _emby_poster_image_spec(cfg.get('poster_scheduler_image_mode'))
+    # Pending candidates can acquire posters from Emby or a manual job between runs.
+    if _emby_item_has_image_type(item, spec['image_type']):
+        guard.finish_item(candidate.get('id'))
+        return True
+    preview = {}; preview_err = ''
+    for attempt in range(1):
+        preview, preview_err = _create_emby_poster_preview(runtime['base_url'], runtime['api_key'], runtime['user_id'], item,
+            image_mode=cfg.get('poster_scheduler_image_mode'), fast_mode=True,
+            allow_existing=cfg.get('poster_scheduler_replace_existing'))
+        if preview:
+            break
+    if not preview:
+        preview_err = preview_err or '截帧失败'
+        terminal = _is_terminal_poster_candidate_error(preview_err)
+        guard.finish_item(candidate.get('id'), preview_err, terminal=terminal)
+        if terminal:
+            candidate['_terminal_failure'] = True
+        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报截帧失败', item_id=item.get('Id'), title=item.get('Name'), err=preview_err or '未知错误', attempts=attempt + 1)])
+        return False
+    guard.finish_item(candidate.get('id'))
+    try:
+        with _emby_local_poster_write():
+            # A manual save may finish while this task is extracting a frame.
+            # Recheck under the write lock before uploading a stale preview.
+            item, detail_err = _emby_fetch_poster_item_detail(
+                runtime['base_url'], runtime['api_key'], runtime['user_id'], candidate.get('id')
+            )
+            if not item:
+                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '保存前媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
+                return False
+            if _emby_item_has_image_type(item, spec['image_type']):
+                return True
+            with open(_emby_poster_preview_paths(preview['token'])[0], 'rb') as handle:
+                image_bytes = handle.read(12 * 1024 * 1024 + 1)
+            spec = _emby_poster_image_spec(preview.get('image_mode') or
+                _resolve_emby_poster_image_mode(cfg.get('poster_scheduler_image_mode'), item))
+            item = _emby_enrich_poster_storage_detail(
+                runtime['base_url'], runtime['api_key'], item
+            )
+            # Emby folders do not accept a Primary upload like movies/series;
+            # their cover is the poster.jpg sidecar in the folder directory.
+            target_type = str(item.get('Type') or '').strip()
+            emby_saved_sidecar = False
+            if target_type != 'Folder':
+                uploaded, upload_err = _emby_upload_primary_image(runtime['base_url'], runtime['api_key'], item['Id'], image_bytes, image_type=spec['image_type'])
+                if not uploaded:
+                    _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体封面写回失败', item_id=item.get('Id'), title=item.get('Name'), err=upload_err or '未知错误')])
+                    return False
+                primary_image_info, image_info_err = _emby_fetch_primary_image_info(
+                    runtime['base_url'], runtime['api_key'], item['Id'],
+                    image_type=spec['image_type'],
+                )
+                emby_saved_sidecar = _emby_primary_image_is_media_sidecar(
+                    item, primary_image_info, image_mode=spec['mode']
+                )
+            sidecar_err = ''
+            if not emby_saved_sidecar:
+                _, sidecar_err = _save_emby_poster_sidecar(
+                    item, runtime.get('emby_cfg') or {}, image_bytes,
+                    image_mode=spec['mode'],
+                    replace_existing=cfg.get('poster_scheduler_replace_existing'),
+                )
+            if sidecar_err and '已经存在' not in sidecar_err:
+                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '媒体目录海报保存失败', item_id=item.get('Id'), title=item.get('Name'), err=sidecar_err)])
+                return False
+            return True
+    except Exception as exc:
+        _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '海报处理异常', item_id=item.get('Id'), title=item.get('Name'), err=f'{type(exc).__name__}: {exc}')])
+    finally:
+        _delete_emby_poster_preview(preview.get('token'))
 
 def _run_emby_poster_scheduler_now(config: dict) -> None:
     if not _EMBY_POSTER_RUN_LOCK.acquire(False):
@@ -35460,7 +35864,7 @@ def _run_emby_poster_scheduler_now(config: dict) -> None:
         result = _run_emby_poster_scheduler_once(config)
         _set_emby_poster_scheduler_state(
             last_run_at=_format_scheduler_ts(time.time()),
-            last_status='success' if not result.get('failed') else 'warning',
+            last_status='paused' if result.get('paused') else ('success' if not result.get('failed') else 'warning'),
             last_message=result.get('message', ''),
             last_summary=result,
         )
@@ -35487,7 +35891,8 @@ def _emby_poster_scheduler_loop():
                cfg.get('poster_scheduler_library_ids'), cfg.get('poster_scheduler_item_types'),
                cfg.get('poster_scheduler_image_mode'), cfg.get('poster_scheduler_replace_existing'),
                cfg.get('poster_scheduler_max_items'), cfg.get('poster_scheduler_fast_mode'),
-               cfg.get('poster_scheduler_retry_count'))
+               cfg.get('poster_scheduler_retry_count'), cfg.get('poster_scheduler_scan_limit'),
+               cfg.get('poster_scheduler_review_hours'))
         if sig != signature:
             signature = sig; next_run_ts = time.time() + 5 if enabled else 0
         if not enabled:
@@ -35517,7 +35922,8 @@ def _emby_poster_scheduler_loop():
             )
         ])
         next_run_ts = _next_run_by_cron(cron_expr, time.time()) if use_cron else time.time() + int(cfg.get('poster_scheduler_interval_minutes') or 360) * 60
-        _set_emby_poster_scheduler_state(enabled=True, running=False, last_run_at=_format_scheduler_ts(time.time()), last_status='success' if not result.get('failed') else 'warning', last_message=result.get('message'), last_summary=result, schedule_mode='cron' if use_cron else 'interval', next_run_at=_format_scheduler_ts(next_run_ts))
+        next_run_ts = max(next_run_ts, float(result.get('retry_at') or 0))
+        _set_emby_poster_scheduler_state(enabled=True, running=False, last_run_at=_format_scheduler_ts(time.time()), last_status='paused' if result.get('paused') else ('success' if not result.get('failed') else 'warning'), last_message=result.get('message'), last_summary=result, schedule_mode='cron' if use_cron else 'interval', next_run_at=_format_scheduler_ts(next_run_ts))
     _set_emby_poster_scheduler_state(running=False, next_run_at='已停止')
 
 def start_emby_poster_scheduler():
@@ -35907,7 +36313,7 @@ def _has_file_monitor_tasks(cfg: dict) -> bool:
     has_sync_tasks = False
     if isinstance(tasks, list):
         for task in tasks:
-            if isinstance(task, dict) and (task.get('source_dir') or task.get('destination_dir')):
+            if isinstance(task, dict) and task.get('enabled', True) is not False and (task.get('source_dir') or task.get('destination_dir')):
                 has_sync_tasks = True
                 break
 
@@ -35920,7 +36326,27 @@ def _has_file_monitor_tasks(cfg: dict) -> bool:
     cleanup_cid = str((cfg or {}).get("115_auto_cleanup_cid") or (cfg or {}).get("115_target_cid") or "").strip()
     return bool(cleanup_cid)
 
-def start_monitor_process(): return tg_monitor_mgr.start()
+def _has_telegram_monitor_tasks(cfg: dict) -> bool:
+    channels = (cfg or {}).get('restricted_channels', [])
+    restricted_active = any(
+        isinstance(entry, dict)
+        and entry.get('enabled', True) is not False
+        and entry.get('channel_id') is not None
+        for entry in channels
+    ) if isinstance(channels, list) else False
+    forwarding = (cfg or {}).get('channels_to_forward', [])
+    forwarding_active = any(
+        isinstance(entry, dict) and entry.get('enabled', True) is not False
+        for entry in forwarding
+    ) if isinstance(forwarding, list) else False
+    return restricted_active or forwarding_active
+
+def start_monitor_process():
+    if not _has_telegram_monitor_tasks(load_config()):
+        if tg_monitor_mgr.process and tg_monitor_mgr.process.poll() is None:
+            tg_monitor_mgr.stop()
+        return False
+    return tg_monitor_mgr.start()
 def stop_monitor_process():
     if tg_monitor_mgr.stop():
         flash("Telegram 监控程序已停止。", "info")
@@ -36877,6 +37303,7 @@ def manage_config():
             hdhive_include_keywords = [k.strip() for k in request.form.get('hdhive_include_keywords', '').split(',') if k.strip()]
             hdhive_exclude_keywords = [k.strip() for k in request.form.get('hdhive_exclude_keywords', '').split(',') if k.strip()]
             use_tvchannel_filters = request.form.get('use_tvchannel_filters') == 'on'
+            guangya_use_message_title_channel = request.form.get('guangya_use_message_title_channel') == 'on'
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
             forward_enabled = keep_video_message or force_forward_all
@@ -36930,8 +37357,12 @@ def manage_config():
                             entry['hdhive_include_keywords'] = hdhive_include_keywords
                             entry['hdhive_exclude_keywords'] = hdhive_exclude_keywords
                             entry['use_tvchannel_filters'] = use_tvchannel_filters
+                            entry['guangya_use_message_title'] = guangya_use_message_title_channel
                             entry['monitor_types'] = monitor_types
                             entry['forward_only'] = forward_only
+                            # Keep the task's explicit pause state when editing
+                            # its other settings.
+                            entry['enabled'] = entry.get('enabled', True) is not False
                             found = True
                             break
 
@@ -36966,8 +37397,10 @@ def manage_config():
                         "hdhive_include_keywords": hdhive_include_keywords,
                         "hdhive_exclude_keywords": hdhive_exclude_keywords,
                         "use_tvchannel_filters": use_tvchannel_filters,
+                        "guangya_use_message_title": guangya_use_message_title_channel,
                         "monitor_types": monitor_types,
-                        "forward_only": forward_only
+                        "forward_only": forward_only,
+                        "enabled": True,
                     })
                     # Update group_order if new group
                     if group_name not in config.get('group_order', []):
@@ -36977,6 +37410,30 @@ def manage_config():
                     return redirect(url_for('manage_config'))
             except ValueError as e:
                 flash(f"频道 ID 必须是整数。错误: {str(e)}", "error")
+
+        elif action == 'toggle_restricted':
+            should_restart_monitor = False
+            try:
+                channel_id_to_toggle = int(request.form['restricted_channel_id'])
+            except (TypeError, ValueError):
+                flash("频道 ID 无效。", "error")
+                return redirect(url_for('manage_config'))
+            found = False
+            for entry in config.get('restricted_channels', []):
+                if entry.get('channel_id') == channel_id_to_toggle:
+                    entry['enabled'] = not (entry.get('enabled', True) is not False)
+                    found = True
+                    state_label = "已启用" if entry['enabled'] else "已暂停"
+                    break
+            if found:
+                save_config(config)
+                flash(f"Telegram 频道任务{state_label}。", "success")
+                if entry['enabled']:
+                    start_monitor_process()
+                elif not _has_telegram_monitor_tasks(config):
+                    stop_monitor_process()
+            else:
+                flash("未找到要切换的频道任务。", "warning")
 
         elif action == 'delete_restricted':
             channel_id_to_delete = int(request.form['restricted_channel_id'])
@@ -37215,6 +37672,7 @@ def manage_config():
             config['guangya_refresh_token'] = (request.form.get('guangya_refresh_token') or '').strip()
             config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
             config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
+            config['guangya_use_message_title'] = request.form.get('guangya_use_message_title') == 'on'
             save_config(config)
             if get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()
@@ -37677,6 +38135,7 @@ def extension_config():
             config['guangya_refresh_token'] = (request.form.get('guangya_refresh_token') or '').strip()
             config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
             config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
+            config['guangya_use_message_title'] = request.form.get('guangya_use_message_title') == 'on'
             save_config(config)
             if get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()
@@ -37934,7 +38393,7 @@ def extension_config():
             hdhive_base_url = (
                 request.form.get('hdhive_base_url')
                 or config.get('hdhive_base_url')
-                or 'https://hdhive.com'
+                or 'https://re0.me'
             )
             hdhive_base_url = str(hdhive_base_url or '').strip().rstrip('/')
             existing_symedia_password = str(config.get('hdhive_symedia_bridge_password') or '')
@@ -39172,6 +39631,74 @@ def drama_calendar_settings():
     )
 
 
+@app.route('/api/drama_calendar/subscriptions')
+@login_required
+def drama_subscription_data():
+    drama_cfg = load_config().get('drama_calendar') or {}
+    runtime = _resolve_moviepilot_sync_runtime(drama_cfg)
+    signature = hashlib.sha256(json.dumps(runtime, sort_keys=True).encode()).hexdigest()
+    refresh = request.args.get('refresh') == '1'
+    source, message, items = 'local', '', None
+    if runtime.get('enabled'):
+        cached = None if refresh else _cache_get(
+            _DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, ('list', signature), 60)
+        if cached is None:
+            subscriptions, error = _watch_calendar_subscription_items(drama_cfg)
+            if not error:
+                cached = drama_subscriptions.subscription_cards(subscriptions)
+                _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
+                           ('list', signature), cached, max_items=1024)
+            else:
+                message = 'MoviePilot 订阅暂时无法读取，当前显示本机追剧白名单。'
+        if cached is not None:
+            items, source = cached, 'moviepilot'
+    if items is None:
+        titles, _, _ = _extract_tv_filters_titles(_load_tv_channel_filters())
+        items = [{'title': title, 'media_type': '', 'year': '', 'season': 0,
+                  'tmdb_id': 0, 'tmdb_url': '', 'poster': ''} for title in titles]
+    return jsonify(success=True, items=items, source=source,
+                   source_label='MoviePilot 订阅' if source == 'moviepilot' else '本机追剧白名单',
+                   message=message, tmdb_configured=bool(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY')))
+
+
+@app.route('/api/drama_calendar/library_status', methods=['POST'])
+@login_required
+def drama_subscription_library_status():
+    payload = request.get_json(silent=True) or {}
+    items = payload.get('items') if isinstance(payload, dict) else None
+    if not isinstance(items, list) or len(items) > 200 or any(not isinstance(item, dict) for item in items):
+        return jsonify(success=False, message='订阅列表格式错误'), 400
+    cleaned = [{'media_type': drama_subscriptions.media_type(item.get('media_type')),
+                'tmdb_id': drama_subscriptions.positive_int(item.get('tmdb_id')),
+                'season': drama_subscriptions.positive_int(item.get('season')),
+                'total_episode': min(10000, drama_subscriptions.positive_int(item.get('total_episode')))} for item in items]
+    states = _drama_emby_library_states(load_config(), cleaned, force_refresh=payload.get('refresh') is True)
+    return jsonify(success=True, states=states)
+
+
+@app.route('/api/drama_calendar/subscription_poster')
+@login_required
+def drama_subscription_poster():
+    drama_cfg = load_config().get('drama_calendar') or {}
+    api_key = str(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip()
+    language = str(drama_cfg.get('tmdb_language') or 'zh-CN')
+    title = str(request.args.get('title') or '').strip()[:200]
+    kind = drama_subscriptions.media_type(request.args.get('media_type'))
+    tmdb_id = drama_subscriptions.positive_int(request.args.get('tmdb_id'))
+    year = str(request.args.get('year') or '').strip()
+    year = year if re.fullmatch(r'\d{4}', year) else ''
+    if not title and not (kind and tmdb_id):
+        return jsonify(success=False, message='缺少订阅名称'), 400
+    key = ('poster', hashlib.sha256(api_key.encode()).hexdigest(), language, title, kind, tmdb_id, year)
+    cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600)
+    if cached is None:
+        cached = drama_subscriptions.resolve_poster(
+            _requests_get, api_key, language, title=title, kind=kind, tmdb_id=tmdb_id, year=year)
+        if not cached.get('message'):
+            _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, cached, max_items=1024)
+    return jsonify(success=True, **cached)
+
+
 @app.route('/watch_calendar')
 @login_required
 def watch_calendar():
@@ -39732,6 +40259,24 @@ def manage_file_config():
             except Exception as exc:
                 flash(f'一次性清理失败: {exc}', 'error')
             return redirect(url_for('manage_file_config'))
+        if action == 'toggle_task':
+            task_source_dir = request.form.get('source_dir') or ''
+            found = False
+            for task in config.get('file_monitoring_tasks', []):
+                if str(task.get('source_dir') or '') == task_source_dir:
+                    task['enabled'] = not (task.get('enabled', True) is not False)
+                    found = True
+                    state_label = "已启用" if task['enabled'] else "已暂停"
+                    break
+            if found:
+                save_config(config)
+                flash(f"文件同步任务{state_label}。", "success")
+                if task['enabled']:
+                    start_file_monitor_process()
+            else:
+                flash("未找到要切换的文件同步任务。", "warning")
+            _restart_file_monitor_after_config_change(config)
+            return redirect(url_for('manage_file_config'))
         if action == 'add':
             source_dir = os.path.abspath(request.form['source_dir'])
             destination_dir = os.path.abspath(request.form['destination_dir'])
@@ -39845,6 +40390,7 @@ def manage_file_config():
                                     ,"sync_delete_small_files": sync_delete_small_files
                                     ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
                                     ,"sync_extract_rar": sync_extract_rar
+                                    ,"enabled": task.get('enabled', True) is not False
                                 })
                                 updated = True
                                 break
@@ -39881,6 +40427,7 @@ def manage_file_config():
                                 ,"sync_delete_small_files": sync_delete_small_files
                                 ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
                                 ,"sync_extract_rar": sync_extract_rar
+                                ,"enabled": True
                             })
                             save_config(config)
                             flash("文件监控任务添加成功！", "success")
@@ -39915,6 +40462,7 @@ def manage_file_config():
                             ,"sync_delete_small_files": sync_delete_small_files
                             ,"sync_remove_empty_subdirs": sync_remove_empty_subdirs
                             ,"sync_extract_rar": sync_extract_rar
+                            ,"enabled": True
                         })
                         save_config(config)
                         flash("文件监控任务添加成功！", "success")
@@ -39968,6 +40516,7 @@ def manage_file_config():
             config['guangya_refresh_token'] = (request.form.get('guangya_refresh_token') or '').strip()
             config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
             config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
+            config['guangya_use_message_title'] = request.form.get('guangya_use_message_title') == 'on'
             save_config(config)
             flash("光鸭云盘配置已更新！", "success")
 
@@ -40485,7 +41034,7 @@ def emby_manage():
     config = load_config()
     scan_duplicates = request.args.get("scan") == "duplicates"
     active_tab = request.args.get("tab") or "dashboard"
-    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "poster", "settings", "gap_fill", "role_localization", "danmu") else "dashboard"
+    active_tab = active_tab if active_tab in ("dashboard", "playback", "duplicates", "organize", "low_rating", "poster", "settings", "gap_fill", "role_localization", "danmu") else "dashboard"
 
     if request.method == "POST":
         action = (
@@ -40744,7 +41293,7 @@ def emby_manage():
 @login_required
 def emby_scan_status():
     active_tab = request.args.get("tab") or "duplicates"
-    active_tab = active_tab if active_tab in ("duplicates", "organize") else "duplicates"
+    active_tab = active_tab if active_tab in ("duplicates", "organize", "low_rating") else "duplicates"
     selected_library_ids = _parse_emby_library_ids(request.args.getlist("library_id"))
     year_filter = _emby_duplicate_year_filter_from_request_args()
     organize_filter = _emby_organize_filter_from_request_args()
@@ -40811,8 +41360,94 @@ def _resolve_emby_poster_api_runtime(config: dict) -> Tuple[dict, str]:
     }, ""
 
 
+class PosterSaveBusy(Exception):
+    pass
+
+
+@contextmanager
+def _emby_local_poster_write():
+    """Serialize local/Emby writes independently of remote video read protection."""
+    import fcntl
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(os.path.join(CONFIG_DIR, 'emby_poster_save.lock'), 'a') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PosterSaveBusy('正在保存其他海报，请稍后重试')
+        token = ACTIVE_POSTER_GUARD.set(None)
+        try:
+            yield
+        finally:
+            ACTIVE_POSTER_GUARD.reset(token)
+
+
+def _local_poster_save(func):
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        try:
+            with _emby_local_poster_write():
+                return func(*args, **kwargs)
+        except PosterSaveBusy as exc:
+            return jsonify(success=False, code='poster_save_busy', message=str(exc)), 409
+    return wrapped
+
+
+def _manual_poster_protected(operation):
+    def decorate(func):
+        @wraps(func)
+        def wrapped(*args, **kwargs):
+            import fcntl
+            guard = None
+            token = None
+            handle = None
+            try:
+                os.makedirs(CONFIG_DIR, exist_ok=True)
+                handle = open(os.path.join(CONFIG_DIR, 'emby_poster_guard.lock'), 'a')
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise PosterPaused('已有海报任务运行，请稍后继续')
+                config = load_config()
+                policy = ((config.get('drama_calendar') or {}).get('emby_gap_fill') or {}).get('poster_manual_protection')
+                guard = PosterGuard(os.path.join(CONFIG_DIR, 'emby_poster_guard.json'), threading.Event(), policy=policy, mode='manual')
+                guard.ready()
+                body = request.get_json(silent=True) or {}
+                body = body if isinstance(body, dict) else {}
+                item_id = str(body.get('item_id') or '')
+                if operation == 'preview' and item_id:
+                    if not guard.before_item(item_id):
+                        raise PosterPaused('该媒体仍在失败冷却期，请稍后重试')
+                token = ACTIVE_POSTER_GUARD.set(guard)
+                response = app.make_response(func(*args, **kwargs))
+                payload = response.get_json(silent=True) or {}
+                message = payload.get('message') or ''
+                guard.inspect(message)
+                if operation == 'preview' and item_id:
+                    if response.status_code >= 500 or payload.get('partial'):
+                        guard.finish_item(item_id, message or '海报处理失败')
+                    elif payload.get('success'):
+                        guard.finish_item(item_id)
+                return response
+            except PosterPaused as exc:
+                retry_at = guard.retry_at or float(guard.state.get('blocked_until', 0)) if guard else 0
+                response = jsonify(success=False, paused=not isinstance(exc, PosterWait),
+                                   code='poster_wait' if isinstance(exc, PosterWait) else 'poster_paused',
+                                   message=str(exc), retry_at=retry_at)
+                response.status_code = 429
+                response.headers['Retry-After'] = str(max(1, int(retry_at - time.time() + 1)))
+                return response
+            finally:
+                if token is not None:
+                    ACTIVE_POSTER_GUARD.reset(token)
+                if handle is not None:
+                    handle.close()
+        return wrapped
+    return decorate
+
+
 @app.route('/api/emby/poster/items', methods=['GET'])
 @login_required
+@_manual_poster_protected('items')
 def api_emby_poster_items():
     runtime, runtime_err = _resolve_emby_poster_api_runtime(load_config())
     if runtime_err:
@@ -40845,7 +41480,7 @@ def api_emby_poster_items():
         result_limit=result_limit,
         scan_limit=scan_limit,
         emby_cfg=runtime.get("emby_cfg") or {},
-        image_mode=request.args.get("image_mode") or "portrait",
+        image_mode=request.args.get("image_mode") or "auto",
         poster_filter=request.args.get("poster_filter") or "missing",
     )
     if err:
@@ -40858,6 +41493,7 @@ def api_emby_poster_items():
 
 @app.route('/api/emby/poster/preview', methods=['POST'])
 @login_required
+@_manual_poster_protected('preview')
 def api_emby_poster_preview():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -40939,6 +41575,9 @@ def api_emby_poster_preview():
             "delete_item_name": delete_item_name if unplayable else "",
         }), 422
 
+    image_spec = _emby_poster_image_spec(
+        preview.get("image_mode") or _resolve_emby_poster_image_mode(image_mode, target_item)
+    )
     preview_url = url_for("emby_poster_preview_image", token=preview["token"])
     _append_emby_manage_log([
         _emby_manage_log_line(
@@ -40964,7 +41603,8 @@ def api_emby_poster_preview():
         "candidate_count": int(preview.get("candidate_count") or 0),
         "source_item_id": preview.get("source_item_id") or "",
         "source_title": preview.get("source_title") or "",
-        "image_mode": preview.get("image_mode") or image_mode,
+        "image_mode": image_spec["mode"],
+        "requested_image_mode": image_mode,
         "image_type": preview.get("image_type") or image_spec["image_type"],
         "sidecar_filename": preview.get("sidecar_filename") or image_spec["filename"],
         "width": int(preview.get("width") or image_spec["width"]),
@@ -41116,6 +41756,7 @@ def emby_poster_preview_image(token: str):
 
 @app.route('/api/emby/poster/apply', methods=['POST'])
 @login_required
+@_local_poster_save
 def api_emby_poster_apply():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -41151,7 +41792,7 @@ def api_emby_poster_apply():
         return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 502
     preview_already_uploaded = bool(metadata.get("emby_applied_at"))
     replace_existing = body.get("replace_existing") is True
-    image_mode = _normalize_emby_poster_image_mode(metadata.get("image_mode"))
+    image_mode = _normalize_emby_poster_image_mode(metadata.get("image_mode") or "portrait")
     image_spec = _emby_poster_image_spec(image_mode)
     target_type = str(target_item.get("Type") or "").strip()
     if not replace_existing and target_type == "Folder" and not preview_already_uploaded and _emby_folder_has_image_file(
@@ -41436,11 +42077,11 @@ def _handle_emby_media_post(config: dict, action: str):
         year_filter = _emby_duplicate_year_filter_from_form() if request.form else _emby_duplicate_year_filter_from_request_args()
         organize_filter = _emby_organize_filter_from_form() if request.form else _emby_organize_filter_from_request_args()
         active_tab = str(request.form.get("tab") or request.args.get("tab") or "duplicates").strip()
-        if active_tab not in ("duplicates", "organize"):
+        if active_tab not in ("duplicates", "organize", "low_rating"):
             active_tab = "duplicates"
-        scan_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter, organize_filter if active_tab == "organize" else {})
+        scan_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter, organize_filter if active_tab in ("organize", "low_rating") else {})
         stopped = _stop_emby_duplicate_scan(scan_key)
-        query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter if active_tab == "organize" else {})
+        query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter if active_tab in ("organize", "low_rating") else {})
         if _wants_json_response():
             return jsonify({
                 "success": True,
@@ -41456,9 +42097,9 @@ def _handle_emby_media_post(config: dict, action: str):
         year_filter = _emby_duplicate_year_filter_from_form()
         organize_filter = _emby_organize_filter_from_form()
         active_tab = str(request.form.get("tab") or request.args.get("tab") or "duplicates").strip()
-        if active_tab not in ("duplicates", "organize"):
+        if active_tab not in ("duplicates", "organize", "low_rating"):
             active_tab = "duplicates"
-        started = _start_emby_duplicate_scan_background(config, active_tab, selected_library_ids, year_filter, organize_filter if active_tab == "organize" else {})
+        started = _start_emby_duplicate_scan_background(config, active_tab, selected_library_ids, year_filter, organize_filter if active_tab in ("organize", "low_rating") else {})
         query = _emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter)
         redirect_url = f"{url_for('emby_manage')}?{urlencode(query)}"
         status_url = f"{url_for('emby_scan_status')}?{urlencode(query)}"
@@ -41515,13 +42156,14 @@ def _handle_emby_media_post(config: dict, action: str):
             ])
             flash(f"Emby 删除认证已保存：{emby_cfg['delete_user_name']}", "success")
         target_tab = str(request.form.get("tab") or "organize").strip()
-        if target_tab not in ("duplicates", "organize"):
+        if target_tab not in ("duplicates", "organize", "low_rating"):
             target_tab = "organize"
         return redirect(url_for("emby_manage", tab=target_tab))
 
     if action == "bulk_delete_emby_versions":
         selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
         year_filter = _emby_duplicate_year_filter_from_form()
+        rating_filter = _emby_organize_filter_from_form()
         version_payloads = request.form.getlist("selected_version")
         _append_emby_gap_fill_log([
             f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 批量删除表单收到 count={len(version_payloads)}"
@@ -41534,7 +42176,7 @@ def _handle_emby_media_post(config: dict, action: str):
                 _emby_manage_log_line("WARN", "bulk_delete", "未选择要删除的版本")
             ])
             flash("请先勾选要删除的版本。", "warning")
-            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter, rating_filter)
         try:
             success_count, errors = _emby_delete_selected_versions(config, version_payloads)
         except Exception as exc:
@@ -41545,7 +42187,7 @@ def _handle_emby_media_post(config: dict, action: str):
             )
             if error_response is not None:
                 return error_response
-            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter, rating_filter)
         _append_emby_manage_log([
             _emby_manage_log_line("INFO" if success_count and not errors else "WARN", "bulk_delete", "批量删除完成", success=success_count, errors="；".join(errors[:3]) if errors else "")
         ])
@@ -41560,13 +42202,14 @@ def _handle_emby_media_post(config: dict, action: str):
             flash(f"已提交 {success_count} 个 Emby 版本删除请求。如果重新扫描仍显示，请确认 Emby 用户具备媒体删除权限。", "success")
         if errors:
             flash("部分版本删除失败：" + "；".join(errors[:5]), "danger")
-        return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+        return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter, rating_filter)
 
     if action == "delete_emby_item":
         item_id = (request.form.get("item_id") or "").strip()
         item_name = (request.form.get("item_name") or "").strip()
         selected_library_ids = _parse_emby_library_ids(request.form.getlist("library_id"))
         year_filter = _emby_duplicate_year_filter_from_form()
+        rating_filter = _emby_organize_filter_from_form()
         _append_emby_gap_fill_log([
             f"[{_format_scheduler_ts(time.time())}] [INFO] Emby 单项删除表单收到 action=delete_emby_item item_id={item_id or '-'} name={item_name or '-'}"
         ])
@@ -41588,7 +42231,7 @@ def _handle_emby_media_post(config: dict, action: str):
             )
             if error_response is not None:
                 return error_response
-            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+            return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter, rating_filter)
         if ok:
             msg = f"已处理删除：{item_name or item_id}。"
             if err:
@@ -41606,7 +42249,7 @@ def _handle_emby_media_post(config: dict, action: str):
             if _wants_json_response():
                 return jsonify({"success": False, "message": err or "删除失败", "item_id": item_id}), 400
             flash(f"删除失败：{err}", "danger")
-        return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter)
+        return _emby_redirect_to_duplicate_scan(selected_library_ids, year_filter, rating_filter)
 
     if action == "delete_emby_alternate_sources":
         item_id = (request.form.get("item_id") or "").strip()
@@ -41773,7 +42416,7 @@ def self_service_transfer():
     open_api_direct_ready = bool(open_api_key and (open_api_access_token or open_api_refresh_token))
     symedia_bridge = _symedia_bridge_client_config(config)
     symedia_bridge_ready = bool(symedia_bridge.get("ready"))
-    base_url = (config.get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+    base_url = (config.get("hdhive_base_url") or "https://re0.me").strip() or "https://re0.me"
     local_open_api_rate_limit = _normalize_self_service_open_api_rate_limit_per_minute(
         config.get("self_service_open_api_rate_limit_per_minute"),
         default=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
@@ -41835,7 +42478,7 @@ def self_service_transfer():
             requested_full_url,
         ]
         if slug:
-            candidates.append(f"{base_url.rstrip('/')}/resource/115/{slug}")
+            candidates.append(_normalize_hdhive_url(slug, base_url))
         for candidate in candidates:
             text = str(candidate or "").strip()
             if text and _is_hdhive_resource_url(text):
@@ -41890,7 +42533,7 @@ def self_service_transfer():
 
     unlock_resp = None
     if (not transfer_ok) and should_attempt_unlock and symedia_bridge_ready and slug and not skip_symedia_candidate_retry:
-        bridge_url = hdhive_candidate_url if _is_hdhive_resource_url(hdhive_candidate_url) else f"{base_url.rstrip('/')}/resource/115/{slug}"
+        bridge_url = hdhive_candidate_url if _is_hdhive_resource_url(hdhive_candidate_url) else _normalize_hdhive_url(slug, base_url)
         bridge_storage = _symedia_bridge_storage_from_url(bridge_url) or "115"
         if _storage_guess_matches_mode(bridge_storage, storage_mode):
             full_url = bridge_url
@@ -41979,7 +42622,7 @@ def self_service_transfer():
                 bridge_unlock_url = (
                     hdhive_candidate_url
                     if _is_hdhive_resource_url(hdhive_candidate_url)
-                    else (existing_full_url if _is_hdhive_resource_url(existing_full_url) else f"{base_url.rstrip('/')}/resource/115/{slug}")
+                    else (existing_full_url if _is_hdhive_resource_url(existing_full_url) else _normalize_hdhive_url(slug, base_url))
                 )
                 unlock_resp = _symedia_bridge_resolve_115_share_response(
                     bridge_unlock_url,
@@ -42655,7 +43298,7 @@ def api_hdhive_test_connection():
     if not isinstance(payload, dict):
         payload = {}
     config = _merge_hdhive_test_payload_config(config, payload)
-    base_url = (config.get('hdhive_base_url') or 'https://hdhive.com').strip()
+    base_url = (config.get('hdhive_base_url') or 'https://re0.me').strip()
     api_key = (config.get('hdhive_open_api_key') or '').strip()
     relay_cfg = _hdhive_open_api_relay_client_config(config)
     symedia_bridge_cfg = _symedia_bridge_client_config(config)

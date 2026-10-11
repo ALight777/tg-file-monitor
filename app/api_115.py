@@ -5,12 +5,15 @@ import time
 import os
 import re
 import hashlib
+import logging
 import tempfile
 import threading
 import fcntl
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import Optional, Dict, Any, Iterable
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
+
+logger = logging.getLogger(__name__)
 
 # 导入p115client用于文件复制
 try:
@@ -34,6 +37,11 @@ _P115_SHARE_API_CALL_TIMEOUT_SECONDS = max(10, int(os.environ.get("P115_SHARE_AP
 _P115_SHARE_USE_OPERATION_LOCK = os.environ.get("P115_SHARE_USE_OPERATION_LOCK", "").lower() in ("1", "true", "yes", "on")
 _P115_UPLOAD_INIT_RESTRICTED = "UPLOAD_INIT_RESTRICTED"
 _P115_DEFAULT_APP_VERSION = "36.2.28"
+_P115_FOLDER_CONFIRM_ATTEMPTS = max(1, int(os.environ.get("P115_FOLDER_CONFIRM_ATTEMPTS", "5") or "5"))
+_P115_FOLDER_CONFIRM_DELAY_SECONDS = max(
+    0.0,
+    float(os.environ.get("P115_FOLDER_CONFIRM_DELAY_SECONDS", "0.5") or "0.5"),
+)
 
 
 class P115UploadInitRestricted(RuntimeError):
@@ -85,6 +93,51 @@ def _p115_looks_like_relogin_required(exc: Exception) -> bool:
         or "重新登陆" in text
         or ("login" in text and "expired" in text)
     )
+
+
+def _p115_response_failure(resp: Dict[str, Any]) -> tuple[bool, Any, str]:
+    """Return explicit upstream failure state without treating empty data as success."""
+    if not isinstance(resp, dict):
+        return True, None, "115 接口返回格式异常"
+
+    data = resp.get("data") if isinstance(resp.get("data"), dict) else None
+    states = [resp.get("state")]
+    if data is not None:
+        states.append(data.get("state"))
+    failed = False
+    for state in states:
+        if state is False:
+            failed = True
+        elif state is not None and isinstance(state, (str, int)) and not isinstance(state, bool):
+            failed = failed or str(state).strip().lower() in ("false", "0", "fail", "failed")
+
+    error_code = None
+    for candidate in (resp, data):
+        if not isinstance(candidate, dict):
+            continue
+        for key in ("errno", "errNo", "errcode", "err_code", "errorcode"):
+            value = candidate.get(key)
+            if value in (None, "", 0, "0"):
+                continue
+            failed = True
+            error_code = value
+            break
+        if error_code is not None:
+            break
+
+    message = ""
+    if failed:
+        for candidate in (resp, resp.get("data")):
+            if not isinstance(candidate, dict):
+                continue
+            for key in ("error", "error_msg", "message", "msg", "err_msg", "statusmsg"):
+                value = candidate.get(key)
+                if value:
+                    message = str(value)
+                    break
+            if message:
+                break
+    return failed, error_code, message
 
 
 class _P115SerializedOperation:
@@ -181,10 +234,11 @@ class Client115:
         if P115CLIENT_AVAILABLE and cookie:
             try:
                 self.p115_client = _create_p115_client(cookie)
-                print("[P115Client] 初始化成功，文件复制功能已启用")
             except Exception as e:
                 self.p115_client_init_error = str(e)
-                print(f"[P115Client] 初始化失败: {e}")
+                logger.warning("[P115Client] 初始化失败: %s", e, exc_info=True)
+            else:
+                logger.info("[P115Client] 初始化成功，文件复制功能已启用")
     
     def set_cookie(self, cookie: str):
         """设置Cookie"""
@@ -326,6 +380,27 @@ class Client115:
             return future.result(timeout=timeout_seconds)
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
+
+    def _call_p115_metadata(self, method, *args, **kwargs):
+        """Bound both socket waits and total time while metadata holds a lock."""
+        def invoke():
+            try:
+                return method(*args, timeout=_P115_API_CALL_TIMEOUT_SECONDS, **kwargs)
+            except TypeError as exc:
+                # Compatibility with clients that predate request kwargs.
+                if "unexpected keyword argument 'timeout'" not in str(exc):
+                    raise
+                return method(*args, **kwargs)
+
+        try:
+            return self._call_p115_with_timeout(
+                invoke, timeout_seconds=_P115_API_CALL_TIMEOUT_SECONDS,
+            )
+        except FuturesTimeoutError as exc:
+            raise TimeoutError(
+                f"115 {getattr(method, '__name__', 'metadata')} 请求超时"
+                f"（{_P115_API_CALL_TIMEOUT_SECONDS}秒）: {exc}"
+            ) from exc
 
     def _resolve_upload_credentials(self, *, verbose: bool = False) -> Dict[str, Any]:
         """
@@ -881,7 +956,7 @@ class Client115:
             
             # 使用p115client的fs_copy方法（不是fs_copy_app）
             with _P115SerializedOperation("fs_copy"):
-                result = self.p115_client.fs_copy(file_id, target_cid)
+                result = self._call_p115_metadata(self.p115_client.fs_copy, file_id, target_cid)
             
             print(f"[复制结果] {result}")
             
@@ -899,7 +974,7 @@ class Client115:
                         # fs_copy后，file_id仍然有效（指向目标文件夹中的新副本）
                         # 调用fs_rename重命名：payload参数需要是tuple (file_id, new_name)
                         with _P115SerializedOperation("fs_rename"):
-                            rename_result = self.p115_client.fs_rename((file_id, file_name))
+                            rename_result = self._call_p115_metadata(self.p115_client.fs_rename, (file_id, file_name))
                         print(f"[重命名结果] {rename_result}")
                         
                         if rename_result.get('state') == True:
@@ -1055,7 +1130,21 @@ class Client115:
 
         try:
             with _P115SerializedOperation("fs_files"):
-                resp = self.p115_client.fs_files(payload)
+                resp = self._call_p115_metadata(self.p115_client.fs_files, payload)
+            failed, error_code, failure_message = _p115_response_failure(resp)
+            if failed:
+                return {
+                    "success": False,
+                    "message": f"读取目录失败: {failure_message or '115 接口返回失败'}",
+                    "error": "FS_FILES_FAILED",
+                    "error_code": error_code,
+                    "errno": resp.get("errno") if isinstance(resp, dict) else None,
+                    "items": [],
+                    "response": resp,
+                    "cid": cid,
+                    "offset": safe_offset,
+                    "limit": safe_limit,
+                }
             items = self._extract_fs_items(resp if isinstance(resp, dict) else {})
             return {
                 "success": True,
@@ -1115,35 +1204,44 @@ class Client115:
                     continue
 
                 with _P115SerializedOperation("fs_mkdir"):
-                    response = self.p115_client.fs_mkdir(folder_name, pid=current_cid)
-                data = response.get("data") if isinstance(response, dict) else None
-                new_cid = ""
-                if isinstance(response, dict):
-                    new_cid = str(response.get("cid") or response.get("file_id") or response.get("id") or "")
-                if not new_cid and isinstance(data, dict):
-                    new_cid = str(data.get("cid") or data.get("file_id") or data.get("id") or "")
-                # Always resolve the directory again through fs_files. The
-                # fs_mkdir response CID can be a transient ID which upload
-                # initialization rejects with status 10014.
-                relisted = self.list_folder_items(current_cid, limit=1150)
-                created = next(
-                    (
-                        item for item in relisted.get("items") or []
-                        if item.get("is_dir") and str(item.get("name") or "") == folder_name
-                    ),
-                    None,
-                )
-                listed_cid = str((created or {}).get("id") or "")
-                if listed_cid:
-                    new_cid = listed_cid
-                if not new_cid:
+                    response = self._call_p115_metadata(self.p115_client.fs_mkdir, folder_name, pid=current_cid)
+                mkdir_failed, mkdir_error_code, mkdir_message = _p115_response_failure(response)
+
+                # fs_mkdir can return an ID before upload_init accepts it.
+                # Only a CID observed through a subsequent fs_files listing is
+                # considered usable; the unconfirmed mkdir response ID is kept
+                # for diagnostics but is never returned to callers.
+                created = None
+                last_list_result = None
+                for attempt in range(_P115_FOLDER_CONFIRM_ATTEMPTS):
+                    last_list_result = self.list_folder_items(current_cid, limit=1150)
+                    if last_list_result.get("success"):
+                        created = next(
+                            (
+                                item for item in last_list_result.get("items") or []
+                                if item.get("is_dir") and str(item.get("name") or "") == folder_name
+                            ),
+                            None,
+                        )
+                        if created and str(created.get("id") or ""):
+                            break
+                    if attempt < _P115_FOLDER_CONFIRM_ATTEMPTS - 1:
+                        time.sleep(_P115_FOLDER_CONFIRM_DELAY_SECONDS)
+
+                confirmed_cid = str((created or {}).get("id") or "")
+                if not confirmed_cid:
+                    error = "FS_MKDIR_FAILED" if mkdir_failed else "FS_MKDIR_CONFIRM_TIMEOUT"
+                    detail = mkdir_message if mkdir_failed else "创建后未能从115目录列表确认可用CID"
                     return {
                         "success": False,
-                        "message": f"115 目录创建失败: {folder_name}",
-                        "error": "FS_MKDIR_FAILED",
+                        "message": f"115 目录创建失败: {folder_name}（{detail}）",
+                        "error": error,
+                        "error_code": mkdir_error_code,
                         "response": response,
+                        "last_list_result": last_list_result,
+                        "cid": current_cid,
                     }
-                current_cid = new_cid
+                current_cid = confirmed_cid
             return {
                 "success": True,
                 "message": "目录已就绪",
@@ -1182,7 +1280,7 @@ class Client115:
 
         try:
             with _P115SerializedOperation("fs_delete"):
-                resp = self.p115_client.fs_delete(cleaned_ids)
+                resp = self._call_p115_metadata(self.p115_client.fs_delete, cleaned_ids)
             if isinstance(resp, dict):
                 state = resp.get("state")
                 errno = resp.get("errno")

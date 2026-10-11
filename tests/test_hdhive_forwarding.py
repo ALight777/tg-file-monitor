@@ -161,6 +161,65 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
             )
         )
 
+    def test_copy_text_button_is_appended_before_monitor_copy(self):
+        link = "https://www.guangyapan.com/s/1953361879728111616_agMSfNdDtEib4eC5"
+        msg = SimpleNamespace(
+            message="【资源更新】\n名称：雷霆令",
+            reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[
+                SimpleNamespace(text="光鸭", url=None,
+                                 button=SimpleNamespace(type=SimpleNamespace(copy_text=link)))
+            ])]),
+            buttons=None,
+        )
+        text, found = telegram_monitor._append_message_button_links(msg, msg.message)
+        self.assertTrue(found)
+        self.assertIn(f"光鸭：{link}", text)
+        self.assertTrue(
+            _should_send_copy_instead_of_forward("text", False, False, has_button_links=found)
+        )
+
+    def test_photo_copy_button_reaches_bot_in_caption(self):
+        link = "https://www.guangyapan.com/s/share_test"
+        button = SimpleNamespace(text="光鸭", type=SimpleNamespace(copy_text=link))
+        bold = SimpleNamespace(offset=0, length=6)
+        msg = SimpleNamespace(
+            id=34251, message="【资源更新】\n雷霆令", grouped_id=None,
+            photo=True, video=None, audio=None, voice=None, media=object(),
+            entities=[bold], reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[button])]),
+            buttons=[[SimpleNamespace(button=button)]],
+        )
+        event = SimpleNamespace(message=msg, chat_id=-100123,
+                                chat=SimpleNamespace(title="测试频道"))
+        fake_client = SimpleNamespace(get_entity=AsyncMock(return_value="bot"),
+                                      send_file=AsyncMock(), forward_messages=AsyncMock())
+        cfg = {"restricted_channels": [{"channel_id": -100123, "channel_name": "测试频道",
+               "monitor_types": ["all"], "forward_only": True, "target_user_ids": ["bot"]}]}
+        with patch.object(telegram_monitor, "current_config", cfg), \
+             patch.object(telegram_monitor, "client", fake_client), \
+             patch.object(telegram_monitor, "convert_message_hdhive_links",
+                          new=AsyncMock(return_value=(False, msg.message))), \
+             patch.object(telegram_monitor, "log_message"):
+            asyncio.run(telegram_monitor.new_message_handler(event))
+        fake_client.send_file.assert_awaited_once()
+        sent = fake_client.send_file.call_args.kwargs
+        self.assertEqual(sent["caption"].count(link), 1)
+        self.assertEqual(sent["formatting_entities"], [bold])
+        fake_client.forward_messages.assert_not_awaited()
+
+    def test_callback_button_data_is_not_treated_as_a_link(self):
+        msg = SimpleNamespace(reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[
+            SimpleNamespace(text="领取", data=b"https://example.com/not-a-link")
+        ])]))
+        self.assertEqual(telegram_monitor._append_message_button_links(msg, "原文"), ("原文", False))
+
+    def test_resolved_hdhive_button_does_not_reintroduce_original_link(self):
+        msg = SimpleNamespace(reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[
+            SimpleNamespace(text="影巢", url="https://re0.me/resource/ABCDEFGHIJKLMNOP")
+        ])]))
+        text, found = telegram_monitor._append_message_button_links(msg, "解析结果", resolved_hdhive=True)
+        self.assertEqual(text, "解析结果")
+        self.assertFalse(found)
+
     def test_plain_media_without_conversion_keeps_forward(self):
         self.assertFalse(
             _should_send_copy_instead_of_forward(

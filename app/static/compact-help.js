@@ -129,6 +129,11 @@
     }
 
     function findLabel(element) {
+        // Fields also use plain divs inside CSS grids, without Bootstrap col classes.
+        const parentLabel = element.parentElement?.querySelector(':scope > label, :scope > .form-label, :scope > .form-check > .form-check-label');
+        if (parentLabel) {
+            return parentLabel;
+        }
         let cursor = element.previousElementSibling;
         while (cursor) {
             if (cursor.matches('label, .form-label, .form-check-label')) {
@@ -148,6 +153,10 @@
     }
 
     function findTitle(element) {
+        const sourceCard = element.closest('.source-card');
+        if (sourceCard) {
+            return sourceCard.querySelector('.source-card-title');
+        }
         let cursor = element.previousElementSibling;
         while (cursor) {
             if (cursor.matches(TITLE_SELECTORS)) {
@@ -166,6 +175,22 @@
     function compactElement(element) {
         const text = normalizeText(element);
         if (shouldSkip(element, text)) {
+            return;
+        }
+
+        const targetSelector = element.getAttribute('data-help-target');
+        if (targetSelector) {
+            const target = document.querySelector(targetSelector);
+            if (!target) {
+                return;
+            }
+            const existing = target.querySelector('.compact-help-trigger');
+            if (existing) {
+                existing.setAttribute('data-bs-content', `${existing.getAttribute('data-bs-content')}\n${text}`);
+            } else {
+                target.appendChild(wrapInline(createButton(text)));
+            }
+            element.remove();
             return;
         }
 
@@ -191,7 +216,10 @@
             return;
         }
 
-        element.replaceWith(wrapSlot(button));
+        // Keep unanchored drama explanations readable instead of leaving a floating icon.
+        if (!element.closest('.drama-layout')) {
+            element.replaceWith(wrapSlot(button));
+        }
     }
 
     function initPopovers(root = document) {

@@ -1,6 +1,6 @@
 # HDHive OpenAPI 第三方开发者接入指南
 
-本文档面向第三方开发者，说明如何接入 HDHive OpenAPI。示例域名使用 `https://hdhive.com`，私有部署或测试环境请替换为实际域名。
+本文档面向第三方开发者，说明如何接入 HDHive OpenAPI。示例域名使用 `https://re0.me`，私有部署或测试环境请替换为实际域名。
 
 ## 0. 官方示例下载
 
@@ -34,9 +34,9 @@
 
 | 类型 | 地址 |
 |---|---|
-| 授权页 | `https://hdhive.com/openapi/authorize` |
-| OAuth 接口 | `https://hdhive.com/api/public/openapi/oauth` |
-| 业务接口 | `https://hdhive.com/api/open` |
+| 授权页 | `https://re0.me/openapi/authorize` |
+| OAuth 接口 | `https://re0.me/api/public/openapi/oauth` |
+| 业务接口 | `https://re0.me/api/open` |
 
 业务接口必须携带应用 Secret：
 
@@ -65,7 +65,7 @@ Content-Type: application/json
 审核通过后，可先调用健康检查接口验证应用 Secret：
 
 ```bash
-curl -H "X-API-Key: app-secret" https://hdhive.com/api/open/ping
+curl -H "X-API-Key: app-secret" https://re0.me/api/open/ping
 ```
 
 成功响应：
@@ -92,7 +92,7 @@ curl -H "X-API-Key: app-secret" https://hdhive.com/api/open/ping
 ### 授权页 URL
 
 ```text
-https://hdhive.com/openapi/authorize?client_id=app_xxx&redirect_uri=https%3A%2F%2Fclient.example.com%2Fcallback&scope=query%20unlock&state=opaque-state
+https://re0.me/openapi/authorize?client_id=app_xxx&redirect_uri=https%3A%2F%2Fclient.example.com%2Fcallback&scope=query%20unlock&state=opaque-state
 ```
 
 参数说明：
@@ -122,7 +122,7 @@ https://hdhive.com/openapi/authorize?client_id=app_xxx&redirect_uri=https%3A%2F%
 ### 授权码换 Token
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/token \
+curl -X POST https://re0.me/api/public/openapi/oauth/token \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{
@@ -156,7 +156,7 @@ curl -X POST https://hdhive.com/api/public/openapi/oauth/token \
 ### 刷新 Token
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/refresh \
+curl -X POST https://re0.me/api/public/openapi/oauth/refresh \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{
@@ -170,7 +170,7 @@ curl -X POST https://hdhive.com/api/public/openapi/oauth/refresh \
 ### 撤销 Refresh Token
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/revoke \
+curl -X POST https://re0.me/api/public/openapi/oauth/revoke \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{"refresh_token":"refresh-token"}'
@@ -183,13 +183,13 @@ curl -X POST https://hdhive.com/api/public/openapi/oauth/revoke \
 ```bash
 curl -H "X-API-Key: app-secret" \
   -H "Authorization: Bearer user-access-token" \
-  https://hdhive.com/api/open/resources/movie/550
+  https://re0.me/api/open/resources/movie/550
 ```
 
 ### 解锁资源
 
 ```bash
-curl -X POST https://hdhive.com/api/open/resources/unlock \
+curl -X POST https://re0.me/api/open/resources/unlock \
   -H "X-API-Key: app-secret" \
   -H "Authorization: Bearer user-access-token" \
   -H "Content-Type: application/json" \
@@ -217,7 +217,7 @@ curl -X POST https://hdhive.com/api/open/resources/unlock \
 ```bash
 curl -H "X-API-Key: app-secret" \
   -H "Authorization: Bearer user-access-token" \
-  https://hdhive.com/api/open/me
+  https://re0.me/api/open/me
 ```
 
 ## 7. 接口能力清单

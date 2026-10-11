@@ -1,0 +1,260 @@
+import asyncio
+from unittest.mock import patch
+
+import pytest
+
+from app import bot_monitor
+from app.api_guangya import ClientGuangya
+
+
+LINK = 'https://www.guangyapan.com/s/share_abc'
+CARD = f'📺 律界战争（2026）4K DV&HDR S01E01-E02 杜比全景声 内封简繁\n\n🔗\n{LINK}'
+
+
+@pytest.mark.parametrize(('text', 'expected'), [
+    (CARD, '律界战争 (2026)'),
+    ('🎬 **片名：律界战争 (2026)**\n画质：4K', '律界战争 (2026)'),
+    ('资源分享\n剧名：律界战争（2026）\n简介：剧情介绍', '律界战争 (2026)'),
+    ('每日推荐\n剧名：律界战争（2026）\n简介：剧情介绍', '律界战争 (2026)'),
+    ('片名：The Heart 2023 S02 1080p', 'The Heart (2023)'),
+    ('律界战争 4K DV&HDR S01E01-E02', '律界战争'),
+    ('标题：无年份剧名\n大小：12GB', '无年份剧名'),
+    ('1917 (2019) 1080p', '1917 (2019)'),
+    ('名称 ：【剧集】美人余 (2026)', '美人余 (2026)'),
+    ('**名称** ： **【剧集】美人余 (2026)**', '美人余 (2026)'),
+    ('📺 **名称 ：【剧集】美人余 (2026)** 4K', '美人余 (2026)'),
+    ('名\u200b称\ufe0f ：【剧集】美人余（2026）', '美人余 (2026)'),
+    ('【剧集】 名称：【电视剧】美人余 (2026)', '美人余 (2026)'),
+    ('[电影] 片名：《测试电影》（2026）', '测试电影 (2026)'),
+    ('名称：【动漫】【动画】测试番剧', '测试番剧'),
+    ('名称：【综艺】测试节目 (2026)', '测试节目 (2026)'),
+    ('【剧集】美人余 (2026)', '美人余 (2026)'),
+    ('名称：【剧集】', ''),
+    ('名称：【高码资源】蒸蒸日上 (2026)', '蒸蒸日上 (2026)'),
+    ('**名称** ： **【高码资源】蒸蒸日上（2026）**', '蒸蒸日上 (2026)'),
+    ('【资源更新】\n名称：【高码资源】蒸蒸日上 (2026)\n文件说明：更至04集', '蒸蒸日上 (2026)'),
+    ('[剧集·光鸭] 美人余 (2026)\nS01E01-E06 4K WEB-DL', '美人余 (2026)'),
+    ('📺 【剧集·光鸭】 美人余 (2026)\n' + LINK, '美人余 (2026)'),
+    ('【我们的故事】 (2026)', '我们的故事 (2026)'),
+    ('剧集人生 (2026)', '剧集人生 (2026)'),
+    ('名称：电影人生 (2026)', '电影人生 (2026)'),
+    (LINK + ' cid=123456', ''),
+    ('🔗\n' + LINK + '\n提取码：abcd\ngypath=影视/2026', ''),
+    ('光鸭云盘分享链接\n' + LINK, ''),
+    ('简介：故事发生在 2026 年\n' + LINK, ''),
+])
+def test_extract_title(text, expected):
+    assert bot_monitor._extract_guangya_folder_name(text) == expected
+
+
+def test_guangya_title_switch_is_resolved_per_forwarded_channel():
+    class Peer:
+        channel_id = 2679791396
+
+    class Header:
+        from_id = Peer()
+
+    class Message:
+        fwd_from = Header()
+
+    config = {
+        'guangya_use_message_title': True,
+        'restricted_channels': [{
+            'channel_id': -1002679791396,
+            'guangya_use_message_title': False,
+        }],
+    }
+    assert not bot_monitor._guangya_title_naming_enabled(config, Message())
+
+
+def test_guangya_title_switch_falls_back_to_global_for_unconfigured_channel():
+    class Peer:
+        channel_id = 123456
+
+    class Header:
+        from_id = Peer()
+
+    class Message:
+        fwd_from = Header()
+
+    assert bot_monitor._guangya_title_naming_enabled(
+        {'guangya_use_message_title': False, 'restricted_channels': []}, Message()
+    ) is False
+
+
+def item(file_id, name, is_dir=False):
+    return {'id': file_id, 'name': name, 'is_dir': is_dir}
+
+
+def test_card_transfer_replaces_obfuscated_wrapper_and_reuses_title_directory():
+    client = ClientGuangya(access_token='token')
+    root = [item('source', '律·界·战·争 (2026)', True)]
+    children = [item('ep1', 'episode.mkv'), item('season2', 'Season 02', True)]
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', side_effect=[(root, ''), (children, '')]) as listing, \
+         patch.object(client, 'fs_files', return_value={'data': {'list': [
+             {'fileId': 'existing', 'fileName': '律界战争 (2026)', 'resType': 2},
+         ]}}), \
+         patch.object(client, '_post', return_value={'code': 0}) as post, \
+         patch.object(bot_monitor, '_sync_guangya_tokens_to_config'):
+        result = asyncio.run(bot_monitor._receive_guangya_share_link_auto_all(
+            client, {}, LINK, target_cid='target',
+            folder_name=bot_monitor._extract_guangya_folder_name(CARD),
+        ))
+    assert result['success']
+    assert result['folder_name'] == '律界战争 (2026)'
+    assert result['target_cid'] == 'existing'
+    listing.assert_any_call('access', parent_id='source')
+    post.assert_called_once_with('/userres/v1/restore_share', {
+        'accessToken': 'access', 'fileIds': ['ep1', 'season2'], 'parentId': 'existing',
+    })
+
+
+@pytest.mark.parametrize('root', [
+    [item('e1', 'E01.mkv'), item('e2', 'E02.mkv')],
+    [item('s1', 'Season 01', True), item('s2', 'Season 02', True)],
+    [item('s1', 'Season 01', True)],
+])
+def test_multiple_items_and_season_folders_preserve_structure(root):
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', return_value=(root, '')) as listing, \
+         patch.object(client, 'ensure_folder_path', return_value=('named', '')), \
+         patch.object(client, '_post', return_value={'code': 0}) as post:
+        result = client.receive_share_link(LINK, target_cid='target', accept_all=True, folder_name='剧名')
+    assert result['success']
+    listing.assert_called_once_with('access')
+    assert post.call_args.args[1]['fileIds'] == [x['id'] for x in root]
+    assert post.call_args.args[1]['parentId'] == 'named'
+
+
+def test_link_without_title_keeps_original_folder():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', return_value=([item('source', '原名', True)], '')) as listing, \
+         patch.object(client, 'ensure_folder_path') as ensure, \
+         patch.object(client, '_post', return_value={'code': 0}) as post:
+        result = client.receive_share_link(LINK, target_cid='target', accept_all=True)
+    assert result['success']
+    ensure.assert_not_called()
+    listing.assert_called_once_with('access')
+    assert post.call_args.args[1]['fileIds'] == ['source']
+
+
+@pytest.mark.parametrize('selected', [False, True])
+def test_title_switch_off_keeps_shared_directory(selected):
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', return_value=([item('source', '原名', True)], '')), \
+         patch.object(client, 'ensure_folder_path') as ensure, \
+         patch.object(client, '_post', return_value={'code': 0}) as post, \
+         patch.object(bot_monitor, '_sync_guangya_tokens_to_config'):
+        result = asyncio.run(bot_monitor._receive_guangya_share_link_with_timeout(
+            client, {'guangya_use_message_title': False}, LINK,
+            target_cid='target', folder_name='美人余 (2026)',
+            file_ids=['source'] if selected else None,
+        ))
+    assert result['success']
+    ensure.assert_not_called()
+    assert result['folder_name'] == ''
+    post.assert_called_once_with('/userres/v1/restore_share', {
+        'accessToken': 'access', 'fileIds': ['source'], 'parentId': 'target',
+    })
+
+
+@pytest.mark.parametrize('children,error', [([], ''), ([], '读取失败')])
+def test_empty_or_unreadable_wrapper_never_transfers(children, error):
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', side_effect=[
+             ([item('source', '原名', True)], ''), (children, error),
+         ]), patch.object(client, 'ensure_folder_path') as ensure, \
+         patch.object(client, '_post') as post:
+        result = client.receive_share_link(LINK, target_cid='target', folder_name='标题')
+    assert not result['success']
+    ensure.assert_not_called()
+    post.assert_not_called()
+
+
+def test_create_directory_failure_does_not_fall_back_to_original_name():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', return_value=([item('e1', 'E01.mkv')], '')), \
+         patch.object(client, 'ensure_folder_path', return_value=('', '创建失败')), \
+         patch.object(client, '_post') as post:
+        result = client.receive_share_link(LINK, target_cid='target', folder_name='标题')
+    assert result == {'success': False, 'message': '创建失败'}
+    post.assert_not_called()
+
+
+def test_manual_selection_only_reads_selected_wrapper():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', side_effect=[
+             ([item('a', '原名', True), item('b', '别的剧', True)], ''),
+             ([item('e1', 'E01.mkv')], ''),
+         ]) as listing, patch.object(client, 'ensure_folder_path', return_value=('named', '')), \
+         patch.object(client, '_post', return_value={'code': 0}) as post:
+        result = client.receive_share_link(LINK, target_cid='target', file_ids=['a'], folder_name='标题')
+    assert result['success']
+    listing.assert_any_call('access', parent_id='a')
+    assert post.call_args.args[1]['fileIds'] == ['e1']
+
+
+def test_share_listing_reads_all_pages():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_public_post', side_effect=[
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)]}},
+        {'code': 0, 'data': {'list': [{'fileId': '100'}]}},
+    ]) as post:
+        items, error = client._share_files_list('access', parent_id='source')
+    assert not error
+    assert len(items) == 101
+    assert [call.args[1]['page'] for call in post.call_args_list] == [1, 2]
+    assert all(call.args[1]['parentId'] == 'source' for call in post.call_args_list)
+
+
+def test_page_error_does_not_return_partial_files():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_public_post', side_effect=[
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)]}},
+        {'code': 1, 'msg': '分页失败'},
+    ]):
+        items, error = client._share_files_list('access')
+    assert items == []
+    assert error == '分页失败'
+
+
+def test_title_cannot_create_extra_path_components():
+    name = ClientGuangya._safe_folder_name('../剧名/续集\\测试:特别篇?')
+    assert name == '剧名 续集 测试 特别篇'
+    assert len(ClientGuangya._safe_folder_name('剧' * 200).encode('utf-8')) <= 240
+
+
+def test_new_title_folder_is_created_before_transfer():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', return_value=([item('e1', 'E01.mkv')], '')), \
+         patch.object(client, 'fs_files', return_value={'code': 0, 'data': {'list': []}}), \
+         patch.object(client, '_post', side_effect=[
+             {'code': 0, 'data': {'fileId': 'new'}}, {'code': 0},
+         ]) as post:
+        result = client.receive_share_link(LINK, target_cid='target', folder_name='律界战争 (2026)')
+    assert result['success']
+    assert post.call_args_list[0].args == ('/userres/v1/file/create_dir', {
+        'parentId': 'target', 'dirName': '律界战争 (2026)', 'failIfNameExist': True,
+    })
+    assert post.call_args_list[1].args == ('/userres/v1/restore_share', {
+        'accessToken': 'access', 'fileIds': ['e1'], 'parentId': 'new',
+    })
+
+
+def test_repeated_full_page_fails_instead_of_looping_or_silently_truncating():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_public_post', return_value={
+        'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)]},
+    }) as post:
+        items, error = client._share_files_list('access')
+    assert not items
+    assert '分页重复' in error
+    assert post.call_count == 2

@@ -7,7 +7,7 @@ Python 3.11+ with standard library only.
 ## OAuth Helpers
 
 ```python
-oauth = HDHiveOAuthClient("https://hdhive.com", "app_client", "app_secret")
+oauth = HDHiveOAuthClient("https://re0.me", "app_client", "app_secret")
 authorize_url = oauth.build_authorize_url(
     redirect_uri="https://client.example.com/callback",
     state="state-123",
@@ -19,7 +19,7 @@ authorize_url = oauth.build_authorize_url(
 ## Business Client
 
 ```python
-client = HDHiveClient("https://hdhive.com", "app_secret").with_access_token("user-access-token")
+client = HDHiveClient("https://re0.me", "app_secret").with_access_token("user-access-token")
 quota = client.get_quota()
 ```
 

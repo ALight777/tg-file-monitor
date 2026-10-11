@@ -324,6 +324,12 @@ def _sync_moviepilot_subscriptions(
     tmdb_timeout: int = 8,
     tmdb_year_tolerance: int = 2,
     tmdb_min_score: int = TMDB_MIN_CONFIDENCE_SCORE,
+    all_seasons: bool = False,
+    emby_base_url: str = "",
+    emby_api_key: str = "",
+    emby_user_id: str = "",
+    emby_library_ids: str = "",
+    dry_run: bool = False,
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "enabled": bool(enabled),
@@ -359,6 +365,17 @@ def _sync_moviepilot_subscriptions(
         result["message"] = "moviepilot-token 为空"
         return result
 
+    if all_seasons:
+        return _sync_moviepilot_all_seasons(
+            normalized_titles, base_url=normalized_base_url, api_token=token,
+            timeout=timeout, tmdb_api_key=tmdb_api_key,
+            tmdb_language=tmdb_language, tmdb_region=tmdb_region,
+            tmdb_timeout=tmdb_timeout, tmdb_year_tolerance=tmdb_year_tolerance,
+            tmdb_min_score=tmdb_min_score, emby_base_url=emby_base_url,
+            emby_api_key=emby_api_key, emby_user_id=emby_user_id,
+            emby_library_ids=emby_library_ids, dry_run=dry_run,
+        )
+
     try:
         timeout_seconds = max(3, int(timeout or 15))
     except Exception:
@@ -385,6 +402,10 @@ def _sync_moviepilot_subscriptions(
         )
         if isinstance(tmdb_payload, dict) and tmdb_payload.get("tmdbid"):
             payload["tmdbid"] = int(tmdb_payload.get("tmdbid"))
+            # MoviePilot v2 resolves the media again when only the legacy
+            # tmdbid field is sent. Send its canonical identity fields too.
+            payload["media_source"] = "themoviedb"
+            payload["media_id"] = str(int(tmdb_payload.get("tmdbid")))
             resolved_name = str(tmdb_payload.get("name") or "").strip()
             if resolved_name:
                 payload["name"] = resolved_name
@@ -414,6 +435,8 @@ def _sync_moviepilot_subscriptions(
             if isinstance(movie_payload, dict) and movie_payload.get("tmdbid"):
                 payload["type"] = "电影"
                 payload["tmdbid"] = int(movie_payload.get("tmdbid"))
+                payload["media_source"] = "themoviedb"
+                payload["media_id"] = str(int(movie_payload.get("tmdbid")))
                 resolved_name = str(movie_payload.get("name") or "").strip()
                 if resolved_name:
                     payload["name"] = resolved_name
@@ -489,6 +512,342 @@ def _sync_moviepilot_subscriptions(
         else:
             result["added"] += 1
 
+    return result
+
+
+def _sync_json_get(url: str, *, params: dict, timeout: int, tmdb: bool = False):
+    """Read service data without including credential-bearing URLs in errors."""
+    try:
+        response = (_tmdb_request_get if tmdb else requests.get)(url, params=params, timeout=timeout)
+        if response.status_code >= 400:
+            raise ValueError(f"HTTP {response.status_code}")
+        return response.json()
+    except requests.RequestException as exc:
+        raise ValueError(f"请求失败: {type(exc).__name__}") from None
+
+
+def _sync_emby_items(base: str, key: str, path: str, params: dict) -> list:
+    """Read every page; an incomplete library must never look like an empty one."""
+    items, seen, start = [], set(), 0
+    for _ in range(300):
+        data = _sync_json_get(base + path, params={
+            **params, "api_key": key, "StartIndex": start, "Limit": 500,
+        }, timeout=20)
+        page = data.get("Items") if isinstance(data, dict) else None
+        if not isinstance(page, list):
+            raise ValueError("Emby 列表格式异常")
+        total = data.get("TotalRecordCount")
+        if not page:
+            if isinstance(total, int) and start < total:
+                raise ValueError("Emby 分页提前结束")
+            return items
+        if any(not isinstance(item, dict) or not item.get("Id") for item in page):
+            raise ValueError("Emby 条目缺少 ID")
+        new_ids = {str(item["Id"]) for item in page} - seen
+        if not new_ids:
+            raise ValueError("Emby 分页重复")
+        items.extend(item for item in page if str(item["Id"]) not in seen)
+        seen.update(new_ids)
+        start += len(page)
+        if isinstance(total, int) and start >= total:
+            return items
+        if not isinstance(total, int) and len(page) < 500:
+            return items
+    raise ValueError("Emby 分页超过限制")
+
+
+def _sync_emby_inventory(base: str, key: str, user: str, library_ids: str):
+    if not base or not key:
+        raise ValueError("Emby 未配置，已阻止自动新增订阅")
+    if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", user):
+        users = _sync_emby_items(base, key, "/Users/Query", {})
+        matches = [item for item in users if str(item.get("Name") or "").casefold() == user.casefold()]
+        if not user and len(users) == 1:
+            matches = users
+        if len(matches) != 1:
+            raise ValueError("无法唯一解析 Emby 用户")
+        user = str(matches[0]["Id"])
+    series, seen = [], set()
+    parents = list(dict.fromkeys(value for value in re.split(r"[,;\s]+", library_ids.strip()) if value))
+    for parent in parents or [""]:
+        params = {"Recursive": "true", "IncludeItemTypes": "Series,Movie", "Fields": "ProviderIds,ProductionYear"}
+        if parent:
+            params["ParentId"] = parent
+        for item in _sync_emby_items(base, key, f"/Users/{user}/Items", params):
+            if str(item["Id"]) not in seen:
+                seen.add(str(item["Id"]))
+                series.append(item)
+    return user, series
+
+
+def _sync_emby_season_numbers(episodes: list) -> Dict[int, Set[int]]:
+    numbers: Dict[int, Set[int]] = {}
+    for item in episodes:
+        if item.get("IsMissing") is True or str(item.get("LocationType") or "").lower() in ("missing", "virtual"):
+            continue
+        try:
+            season = int(item.get("ParentIndexNumber"))
+            first = int(item.get("IndexNumber"))
+            last = int(item.get("IndexNumberEnd") or first)
+        except (TypeError, ValueError):
+            raise ValueError("Emby 集号不完整，无法可靠比对") from None
+        if season == 0:
+            continue
+        # Emby may expose a numbered special such as S08E00 alongside the
+        # regular season. It cannot satisfy an expected 1..N range, so ignore
+        # it without invalidating the rest of the season inventory.
+        if season < 0 or first < 1 or last < first or last - first > 1000:
+            continue
+        numbers.setdefault(season, set()).update(range(first, last + 1))
+    return numbers
+
+
+def _sync_moviepilot_all_seasons(
+    titles: Sequence[str], *, base_url: str, api_token: str, timeout: int,
+    tmdb_api_key: str, tmdb_language: str, tmdb_region: str, tmdb_timeout: int,
+    tmdb_year_tolerance: int, tmdb_min_score: int, emby_base_url: str,
+    emby_api_key: str, emby_user_id: str, emby_library_ids: str, dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Expand a whitelist into explicit seasons, comparing the same season in Emby."""
+    result = dict(enabled=True, skipped=False, message="", attempted=0, added=0, existing=0,
+                  failed=0, tmdb_enriched=0, tmdb_miss=0, library_complete=0, history_complete=0, deferred=0,
+                  failures=[], decisions=[], planned=0, dry_run=dry_run)
+    params = {"token": api_token}
+    base = emby_base_url.strip().rstrip("/")
+    try:
+        if not tmdb_api_key:
+            raise ValueError("TMDB 未配置，无法确定全部季；已阻止默认 S01")
+        payload = _sync_json_get(base_url + "/api/v1/subscribe/list", params=params, timeout=timeout)
+        subscriptions = payload if isinstance(payload, list) else payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(subscriptions, list):
+            raise ValueError("MoviePilot 订阅列表格式异常")
+        completed_history = []
+        try:
+            history_payload = _sync_json_get(
+                base_url + "/api/v1/subscribe/history/电视剧",
+                params={**params, "page": 1, "count": 10000}, timeout=timeout,
+            )
+            if isinstance(history_payload, list):
+                completed_history = history_payload
+            elif isinstance(history_payload, dict) and isinstance(history_payload.get("data"), list):
+                completed_history = history_payload["data"]
+        except (ValueError, TypeError, requests.RequestException):
+            # History is an additional guard. A temporary API failure must not
+            # make the Emby reconciliation unsafe or invent a completed title.
+            completed_history = []
+        user, inventory = _sync_emby_inventory(base, emby_api_key, str(emby_user_id or "").strip(), emby_library_ids)
+    except (ValueError, TypeError, requests.RequestException) as exc:
+        result.update(skipped=True, message=str(exc), failed=len(titles))
+        return result
+
+    def moviepilot_media_id(item: dict) -> str:
+        """Return the canonical TMDB identity used by MP v2 and v3 APIs."""
+        raw_tmdbid = item.get("tmdbid")
+        if raw_tmdbid not in (None, "", 0, "0"):
+            return str(raw_tmdbid).strip()
+        source = str(item.get("media_source") or "").strip().lower()
+        if source and source not in {"themoviedb", "tmdb"}:
+            return ""
+        raw_media_id = item.get("media_id")
+        if raw_media_id in (None, "", 0, "0"):
+            return ""
+        return str(raw_media_id).strip()
+
+    existing_by_key = {}
+    for item in subscriptions:
+        if not isinstance(item, dict):
+            continue
+        try:
+            media_id = moviepilot_media_id(item)
+            if not media_id:
+                continue
+            key = (str(item.get("type")), media_id, int(item.get("season") or 0))
+        except (TypeError, ValueError):
+            continue
+        existing_by_key[key] = item
+    history_keys = set()
+    for item in completed_history:
+        if not isinstance(item, dict):
+            continue
+        try:
+            media_id = moviepilot_media_id(item)
+            if not media_id:
+                continue
+            history_keys.add((str(item.get("type")), media_id, int(item.get("season") or 0)))
+        except (TypeError, ValueError):
+            continue
+
+    def plan_title(title):
+        options = dict(api_key=tmdb_api_key, language=tmdb_language, region=tmdb_region,
+                       timeout=tmdb_timeout, year_tolerance=tmdb_year_tolerance,
+                       min_confidence_score=tmdb_min_score)
+        # Reuse a unique exact-title provider identity already in the user's
+        # library/subscriptions. Regional TMDB ranking must not reject a known
+        # US/UK series simply because the configured preferred region is CN.
+        known = {}
+        title_norm = _normalize_title_for_match(title)
+        for item in inventory:
+            provider = item.get("ProviderIds") or {}
+            provider_id = provider.get("Tmdb") or provider.get("TMDB")
+            if provider_id and item.get("Type") in ("Series", "Movie") and _normalize_title_for_match(item.get("Name") or "") == title_norm:
+                mtype = "电视剧" if item["Type"] == "Series" else "电影"
+                known[(mtype, str(provider_id))] = {"tmdbid": int(provider_id), "name": item["Name"], "year": str(item.get("ProductionYear") or "")}
+        for item in subscriptions:
+            media_id = moviepilot_media_id(item)
+            if media_id and item.get("type") in ("电视剧", "电影") and _normalize_title_for_match(item.get("name") or "") == title_norm:
+                known[(item["type"], media_id)] = {"tmdbid": int(media_id), "name": item["name"], "year": str(item.get("year") or "")}
+        if len(known) == 1:
+            (media_type, _), identity = next(iter(known.items()))
+        else:
+            identity, note = _resolve_tmdb_tv_identity_for_sync(title, **options)
+            media_type = "电视剧"
+            if not identity and note == "tmdb_no_match":
+                identity, note = _resolve_tmdb_movie_identity_for_sync(title, **options)
+                media_type = "电影"
+        if not identity:
+            # A transient metadata failure must never silently create S01.
+            raise ValueError("TMDB 未能可靠识别媒体，稍后重试")
+        tmdbid = int(identity["tmdbid"])
+        if media_type == "电视剧":
+            detail = _sync_json_get(f"https://api.themoviedb.org/3/tv/{tmdbid}",
+                                   params={"api_key": tmdb_api_key, "language": tmdb_language},
+                                   timeout=tmdb_timeout, tmdb=True)
+            if not isinstance(detail, dict) or not isinstance(detail.get("seasons"), list):
+                raise ValueError("TMDB 季列表异常")
+            if detail.get("id") != tmdbid:
+                raise ValueError("TMDB 返回的身份与请求不一致")
+            targets = {}
+            for season in detail["seasons"]:
+                number, count = int(season["season_number"]), int(season.get("episode_count") or 0)
+                if number > 0:
+                    targets[number] = count
+            if not targets:
+                raise ValueError("TMDB 尚无正式季信息")
+        else:
+            targets = {0: 1}
+
+        matches = []
+        title_norms = {_normalize_title_for_match(title), _normalize_title_for_match(identity.get("name") or "")}
+        for item in inventory:
+            expected_type = "Series" if media_type == "电视剧" else "Movie"
+            if item.get("Type") != expected_type:
+                continue
+            provider = item.get("ProviderIds") or {}
+            item_id = str(provider.get("Tmdb") or provider.get("TMDB") or "")
+            if item_id == str(tmdbid):
+                matches.append(item)
+            elif not item_id and _normalize_title_for_match(item.get("Name") or "") in title_norms:
+                # Same-title remakes are not interchangeable; without an ID the
+                # year must be present and agree before the library can qualify.
+                if str(item.get("ProductionYear") or "") == str(identity.get("year") or "") and identity.get("year"):
+                    matches.append(item)
+                else:
+                    raise ValueError("Emby 同名条目缺少可靠身份，暂缓自动订阅")
+        present = {}
+        if media_type == "电视剧":
+            for item in matches:
+                episodes = _sync_emby_items(base, emby_api_key, f"/Shows/{item['Id']}/Episodes", {
+                    "UserId": user, "Fields": "ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing",
+                })
+                for season, numbers in _sync_emby_season_numbers(episodes).items():
+                    present.setdefault(season, set()).update(numbers)
+        actions = []
+        for season, count in sorted(targets.items()):
+            key = (media_type, str(tmdbid), season)
+            numbers = present.get(season, set()) & set(range(1, count + 1))
+            decision = dict(title=title, name=identity.get("name") or title, tmdbid=tmdbid,
+                            type=media_type, season=season, total=count, in_library=len(numbers))
+            if key in existing_by_key:
+                subscription = existing_by_key[key]
+                wash_enabled = subscription.get("best_version") in (True, 1, "1", "true", "True", "on")
+                if len(numbers) == count and not wash_enabled:
+                    decision["action"] = "delete_complete"
+                    decision["subscription_id"] = subscription.get("id")
+                else:
+                    decision["action"] = "existing"
+            elif key in history_keys:
+                # MoviePilot removes a completed subscription from the active
+                # list and stores it in history. Treat that season as complete
+                # so a whitelist reconciliation cannot recreate the download.
+                decision["action"] = "history_complete"
+            elif count <= 0:
+                decision["action"] = "deferred"
+            elif (media_type == "电影" and matches) or (media_type == "电视剧" and len(numbers) == count):
+                decision["action"] = "library_complete"
+            else:
+                decision["action"] = "add"
+                body = {"name": identity.get("name") or title, "type": media_type, "tmdbid": tmdbid}
+                if identity.get("year"):
+                    body["year"] = identity["year"]
+                if media_type == "电视剧":
+                    body["season"] = season
+                conflicts = identity.get("exclude_titles") or []
+                if conflicts:
+                    body["exclude"] = "|".join(re.escape(str(value)) for value in conflicts)
+                decision["payload"] = body
+            actions.append(decision)
+        return actions
+
+    # All reads finish before any write. Title failures are isolated and retry
+    # on the next whitelist reconciliation; existing subscriptions are untouched.
+    with ThreadPoolExecutor(max_workers=min(4, len(titles))) as executor:
+        futures = [(title, executor.submit(plan_title, title)) for title in titles]
+        for title, future in futures:
+            try:
+                result["decisions"].extend(future.result())
+                result["tmdb_enriched"] += 1
+            except Exception as exc:
+                result["failed"] += 1
+                reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                result["failures"].append(f"{title}: {reason}")
+    submitted = set()
+    for decision in result["decisions"]:
+        action = decision["action"]
+        if action == "delete_complete":
+            result["planned"] += 1
+            if dry_run:
+                continue
+            subscription_id = decision.get("subscription_id")
+            try:
+                subscription_id = int(subscription_id)
+                response = requests.delete(base_url + f"/api/v1/subscribe/{subscription_id}",
+                                            params=params, timeout=timeout)
+                data = response.json()
+                if response.status_code >= 400 or (isinstance(data, dict) and data.get("success") is False):
+                    raise ValueError(f"删除失败 HTTP {response.status_code}")
+                result.setdefault("deleted", 0)
+                result["deleted"] += 1
+            except Exception as exc:
+                result["failed"] += 1
+                result["failures"].append(f"{decision['title']} S{decision['season']:02d}: {type(exc).__name__}")
+            continue
+        if action != "add":
+            result[action] += 1
+            continue
+        key = (decision["type"], decision["tmdbid"], decision["season"])
+        if key in submitted:
+            decision["action"] = "existing"
+            result["existing"] += 1
+            continue
+        submitted.add(key)
+        result["planned"] += 1
+        if dry_run:
+            continue
+        result["attempted"] += 1
+        label = f"{decision['title']} S{decision['season']:02d}"
+        try:
+            response = requests.post(base_url + "/api/v1/subscribe/", params=params,
+                                     json=decision["payload"], timeout=timeout)
+            data = response.json()
+            if response.status_code >= 400 or not isinstance(data, dict) or not data.get("success"):
+                raise ValueError(f"新增失败 HTTP {response.status_code}")
+            if "已存在" in str(data.get("message") or ""):
+                result["existing"] += 1
+            else:
+                result["added"] += 1
+        except Exception as exc:
+            result["failed"] += 1
+            result["failures"].append(f"{label}: {type(exc).__name__}")
     return result
 
 
@@ -709,6 +1068,7 @@ def _guard_moviepilot_tv_subscription_states(
         "skipped": False,
         "message": "",
         "attempted": 0,
+        "deleted": 0,
         "set_pending": 0,
         "set_running": 0,
         "failed": 0,
@@ -819,11 +1179,49 @@ def _guard_moviepilot_tv_subscription_states(
                 total_episode = int(item.get("total_episode") or 0)
             except Exception:
                 total_episode = 0
+            try:
+                lack_episode = int(item.get("lack_episode"))
+            except (TypeError, ValueError):
+                lack_episode = None
+            wash_enabled = item.get("best_version") in (True, 1, "1", "true", "True", "on")
+
+            if lack_episode == 0 and not wash_enabled:
+                delete_url = f"{normalized_base_url}/api/v1/subscribe/{sid}"
+                try:
+                    delete_resp = requests.delete(delete_url, params=params, timeout=timeout_seconds)
+                except Exception as e:
+                    result["failed"] += 1
+                    result["failures"].append(f"{title}: 删除已完结订阅 id={sid} 失败 {e}")
+                    continue
+                delete_payload = None
+                try:
+                    delete_payload = delete_resp.json()
+                except Exception:
+                    delete_payload = None
+                if delete_resp.status_code >= 400 or (
+                    isinstance(delete_payload, dict)
+                    and "success" in delete_payload
+                    and not bool(delete_payload.get("success"))
+                ):
+                    detail = ""
+                    if isinstance(delete_payload, dict):
+                        detail = str(delete_payload.get("message") or delete_payload.get("detail") or "").strip()
+                    if not detail:
+                        detail = (delete_resp.text or "").strip()[:200]
+                    result["failed"] += 1
+                    result["failures"].append(f"{title}: 删除已完结订阅 id={sid} 失败 HTTP {delete_resp.status_code} {detail}")
+                    continue
+                result["deleted"] += 1
+                continue
 
             target_state = ""
-            if total_episode <= pending_threshold and state != "P":
+            if wash_enabled:
+                if state == "R":
+                    continue
+                target_state = "R"
+            elif total_episode <= pending_threshold and state != "P":
                 target_state = "P"
-            elif total_episode > resume_threshold and state == "P":
+            elif total_episode > resume_threshold and state == "P" and lack_episode is not None and lack_episode > 0:
                 target_state = "R"
             if not target_state:
                 continue
@@ -971,7 +1369,7 @@ def _clean_extracted_title(title: str) -> str:
     s = re.sub(r"[`~!@#$%^&*=|\\\\/;\"'<>,.?•…\-—_]", "", s)
     s = re.sub(r"[！＠＃￥％……＆＊［\[\]］【】｛{}｝「」『』《》〈〉〔〕〖〗“”‘’、，。；？～｜×✕]", "", s)
     s = re.sub(r"\s+", " ", s).strip()
-    return s
+    return s if any(char.isalnum() for char in s) else ""
 
 
 def _strip_trailing_series_season_suffix(title: str) -> str:
@@ -1589,8 +1987,30 @@ def fetch_text(url: str, timeout: int = 20, retries: int = 3, retry_backoff_seco
         try:
             resp = requests.get(url, headers=headers, timeout=timeout)
             resp.raise_for_status()
-            resp.encoding = resp.apparent_encoding or resp.encoding or "utf-8"
-            return resp.text
+            # 自动探测曾把合法 UTF-8 猜成其他编码，产生不可恢复的乱码标题。
+            # 先严格验证 UTF-8；旧站点再按显式 charset 和探测结果回退。
+            try:
+                return resp.content.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                pass
+            content_type = resp.headers.get("Content-Type", "")
+            declared = re.search(r"charset\s*=\s*[\"']?([\w-]+)", content_type, re.IGNORECASE)
+            if not declared:
+                declared = re.search(
+                    r"<meta\b[^>]*charset\s*=\s*[\"']?([\w-]+)",
+                    resp.content[:8192].decode("ascii", errors="ignore"),
+                    re.IGNORECASE,
+                )
+            encodings = [declared.group(1)] if declared else []
+            encodings.extend([resp.apparent_encoding, resp.encoding])
+            for encoding in encodings:
+                if not encoding:
+                    continue
+                try:
+                    return resp.content.decode(encoding)
+                except (LookupError, UnicodeDecodeError):
+                    continue
+            raise ValueError(f"无法正确解码页面，已中止抓取: {url}")
         except requests.RequestException as e:
             last_error = e
             if attempt >= attempts or (not _is_retryable_request_error(e)):
@@ -1609,35 +2029,141 @@ def fetch_text(url: str, timeout: int = 20, retries: int = 3, retry_backoff_seco
     raise RuntimeError(f"请求失败: {url}")
 
 
-def find_latest_calendar_post_url(home_html: str, home_url: str = HOME_URL) -> str:
-    # 优先匹配标题中带“追剧日历”的文章链接。
+def find_calendar_post_urls(home_html: str, home_url: str = HOME_URL) -> List[str]:
+    # 收集首页中标题带“追剧日历”的文章链接，保持页面顺序并去重。
     pattern = re.compile(
         r'<a[^>]+href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<title>.*?)</a>',
         re.IGNORECASE | re.DOTALL,
     )
 
     seen: Set[str] = set()
+    urls: List[str] = []
     for m in pattern.finditer(home_html):
         raw_title = strip_html(m.group("title"))
         if "追剧日历" not in raw_title:
             continue
 
-        href = (m.group("href") or "").strip()
+        href = html.unescape(m.group("href") or "").strip()
         if not href:
             continue
         if href.lower().startswith("javascript:"):
             continue
 
         full_url = urljoin(home_url, href)
+        parsed = urlparse(full_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            continue
+        full_url = parsed._replace(fragment="").geturl()
         parsed_path = re.sub(r"https?://[^/]+", "", full_url)
         if not re.search(r"/\d{4}-\d{2}-\d{2}-", parsed_path):
             continue
         if full_url in seen:
             continue
         seen.add(full_url)
-        return full_url
+        urls.append(full_url)
 
-    raise RuntimeError("未在首页找到包含“追剧日历”的文章链接")
+    if not urls:
+        raise RuntimeError("未在首页找到包含“追剧日历”的文章链接")
+    return urls
+
+
+def find_latest_calendar_post_url(home_html: str, home_url: str = HOME_URL) -> str:
+    return find_calendar_post_urls(home_html, home_url)[0]
+
+
+def parse_calendar_post_urls(raw: str) -> List[str]:
+    urls: List[str] = []
+    seen: Set[str] = set()
+    for line in (raw or "").splitlines():
+        url = line.strip()
+        if not url:
+            continue
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or re.search(r"\s", url):
+            raise ValueError("指定文章 URL 无效：请每行填写一个完整的 http:// 或 https:// 地址")
+        url = parsed._replace(fragment="").geturl()
+        if url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
+def fetch_calendar_posts(
+    post_urls: Sequence[str],
+    include_keywords: Sequence[str],
+    finish_keywords: Sequence[str],
+    finish_exclude_keywords: Sequence[str],
+) -> Tuple[List[str], List[str], Dict[str, Dict[str, object]], List[str]]:
+    titles: List[str] = []
+    target_lines: List[str] = []
+    short_drama_titles: List[str] = []
+    states_by_norm: Dict[str, Dict[str, object]] = {}
+    state_dates: Dict[str, datetime.date] = {}
+    for index, post_url in enumerate(post_urls, 1):
+        print(f"[INFO] 抓取追剧日历文章 ({index}/{len(post_urls)}): {post_url}")
+        # 任一页面失败时中止本次写入，避免用不完整的结果替换白名单。
+        try:
+            post_html = fetch_text(post_url)
+        except Exception as exc:
+            raise RuntimeError(f"追剧日历文章抓取失败: {post_url}: {exc}") from exc
+        post_date = parse_date_from_post_url(post_url)
+        page_titles, page_lines, page_states, page_short_titles = _extract_calendar_title_states_with_short_drama_skips(
+            calendar_html_to_text(post_html), include_keywords, post_date, finish_keywords, finish_exclude_keywords,
+        )
+        titles.extend(page_titles)
+        target_lines.extend(page_lines)
+        short_drama_titles.extend(page_short_titles)
+        for title, state in page_states.items():
+            norm = _normalize_title_for_match(title)
+            date = post_date or datetime.date.min
+            # 无日期或日期相同时保留先出现的文章状态。
+            if norm not in states_by_norm or date > state_dates[norm]:
+                states_by_norm[norm] = state
+                state_dates[norm] = date
+    titles = dedupe_titles_normalized(titles)
+    title_states = {title: states_by_norm[_normalize_title_for_match(title)] for title in titles}
+    return titles, list(dict.fromkeys(target_lines)), title_states, dedupe_titles_normalized(short_drama_titles)
+
+
+def calendar_html_to_text(raw_html: str) -> str:
+    """将按开播日期分组的加粗剧名列表转成现有日历解析器可识别的文本。"""
+    premiere_date = ""
+
+    def normalize_block(match: re.Match) -> str:
+        nonlocal premiere_date
+        tag = match.group("tag").lower()
+        body = match.group("body")
+        if tag != "li":
+            heading = strip_html(body).strip()
+            date_match = re.fullmatch(
+                r"(?P<date>(?:20\d{2}年)?\d{1,2}月(?:\d{1,2}日)?)"
+                r"(?:[，,\s]*(?:具体日期未定|日期待定|待定))?",
+                heading,
+            )
+            premiere_date = date_match.group("date") if date_match else ""
+            return match.group(0)
+        if not premiere_date:
+            return match.group(0)
+        # 仅识别日期分组下以加粗剧名和冒号开头的条目，避免抓入普通列表。
+        title_match = re.match(
+            r"\s*<(?:strong|b)\b[^>]*>(?P<title>.*?)</(?:strong|b)>\s*[：:]",
+            body,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if not title_match:
+            return match.group(0)
+        title = strip_html(title_match.group("title")).strip().strip("《》")
+        if not title:
+            return match.group(0)
+        return f"<li>《{html.escape(title)}》{premiere_date}开播：{body[title_match.end():]}</li>"
+
+    normalized = re.sub(
+        r"<(?P<tag>h[1-6]|li)\b[^>]*>(?P<body>.*?)</(?P=tag)\s*>",
+        normalize_block,
+        raw_html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return strip_html(normalized)
 
 
 def strip_html(raw_html: str) -> str:
@@ -3525,6 +4051,22 @@ def write_env_file(
     print(f"[OK] 已写入 {os.path.abspath(env_path)}: {key}")
 
 
+def _sync_moviepilot_whitelist_from_args(titles: Sequence[str], args) -> dict:
+    return _sync_moviepilot_subscriptions(
+        titles, enabled=True, base_url=(args.moviepilot_url or "").strip(),
+        api_token=(args.moviepilot_token or "").strip(),
+        timeout=int(args.moviepilot_timeout or 15),
+        tmdb_api_key=(args.tmdb_api_key or "").strip(),
+        tmdb_language=(args.tmdb_language or "zh-CN").strip() or "zh-CN",
+        tmdb_region=(args.tmdb_region or "CN").strip() or "CN",
+        tmdb_timeout=8, tmdb_year_tolerance=int(args.tmdb_year_tolerance or 2),
+        tmdb_min_score=int(args.tmdb_min_score or TMDB_MIN_CONFIDENCE_SCORE),
+        all_seasons=True, emby_base_url=args.emby_url or "",
+        emby_api_key=args.emby_api_key or "", emby_user_id=args.emby_user_id or "",
+        emby_library_ids=args.emby_library_ids or "",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="抓取追剧日历/票房影片并更新一个或多个 .env 的正则变量")
     parser.add_argument(
@@ -3534,7 +4076,7 @@ def main() -> int:
         help="数据源：支持重复传参或逗号分隔，如 --source calendar --source maoyan 或 --source calendar,maoyan；all 表示全部合并",
     )
     parser.add_argument("--home-url", default=HOME_URL, help="博客首页 URL")
-    parser.add_argument("--post-url", default="", help="指定文章 URL（不传则自动取最新追剧日历）")
+    parser.add_argument("--post-url", default="", help="指定文章 URL，每行一个（不传则抓取首页所有追剧日历文章）")
     parser.add_argument("--calendar-whitelist-keywords", default="", help="追剧日历白名单关键词，逗号或换行分隔")
     parser.add_argument("--calendar-blacklist-keywords", default="", help="追剧日历黑名单关键词，逗号或换行分隔")
     parser.add_argument("--maoyan-url", default=MAOYAN_BOX_OFFICE_URL, help="猫眼票房 URL")
@@ -3628,6 +4170,10 @@ def main() -> int:
     parser.add_argument("--moviepilot-url", default="", help="MoviePilot 地址（如 http://127.0.0.1:3000）")
     parser.add_argument("--moviepilot-token", default="", help="MoviePilot API Token（等同 MP 的 API_TOKEN）")
     parser.add_argument("--moviepilot-timeout", type=int, default=15, help="MoviePilot 请求超时秒数")
+    parser.add_argument("--emby-url", default="", help="Emby 地址，用于白名单同步前置去重")
+    parser.add_argument("--emby-api-key", default="", help="Emby API Key，用于白名单同步前置去重")
+    parser.add_argument("--emby-user-id", default="", help="Emby 用户 ID，用于白名单同步前置去重")
+    parser.add_argument("--emby-library-ids", default="", help="Emby 媒体库 ID，用于白名单同步前置去重")
     parser.add_argument("--no-short-drama-online-verify", action="store_true", help="关闭短剧剔除前的豆瓣线上复核")
     parser.add_argument("--dump-source-titles", default="", help="输出按来源拆分的剧名 JSON（用于回填分类）")
     args = parser.parse_args()
@@ -3718,18 +4264,13 @@ def main() -> int:
         include_all_sources = "all" in selected_sources
 
         if "calendar" in selected_sources or include_all_sources:
-            post_url = (args.post_url or "").strip()
-            if not post_url:
+            post_urls = parse_calendar_post_urls(args.post_url)
+            if not post_urls:
                 home_html = fetch_text(args.home_url)
-                post_url = find_latest_calendar_post_url(home_html, args.home_url)
-            post_html = fetch_text(post_url)
-
-            text = strip_html(post_html)
-            post_date = parse_date_from_post_url(post_url)
-            titles, target_lines, title_states, calendar_short_drama_titles = _extract_calendar_title_states_with_short_drama_skips(
-                text,
+                post_urls = find_calendar_post_urls(home_html, args.home_url)
+            titles, target_lines, title_states, calendar_short_drama_titles = fetch_calendar_posts(
+                post_urls,
                 include_keywords,
-                post_date,
                 finish_keywords,
                 finish_exclude_keywords,
             )
@@ -3815,7 +4356,7 @@ def main() -> int:
                 calendar_titles, alias_count = _apply_title_aliases(calendar_titles, title_alias_map)
                 if alias_count:
                     print(f"[INFO] 识别词替换(追剧日历): {alias_count}")
-            calendar_source_url = post_url
+            calendar_source_url = " | ".join(post_urls)
 
         if tmdb_cache_dirty:
             try:
@@ -4517,6 +5058,17 @@ def main() -> int:
                         print(f"[INFO] 本次无新增剧名可写入，已规范化 {normalized_count} 个 .env")
                     else:
                         print("[INFO] 本次无新增剧名可写入，已跳过 .env 更新")
+                if tv_filters_file and args.moviepilot_sync and not args.dry_run:
+                    current_titles = _collect_existing_tv_filter_titles_list(tv_filters_file)
+                    sync_result = _sync_moviepilot_whitelist_from_args(current_titles, args)
+                    print(f"[INFO] MoviePilot 全季复核: added={sync_result.get('added', 0)} "
+                          f"existing={sync_result.get('existing', 0)} "
+                          f"library_complete={sync_result.get('library_complete', 0)} "
+                          f"failed={sync_result.get('failed', 0)}")
+                    if sync_result.get("skipped"):
+                        print(f"[WARN] MoviePilot 全季复核暂缓: {sync_result.get('message', '')}")
+                    for failure in sync_result.get("failures", [])[:20]:
+                        print(f"[WARN] MoviePilot 同步失败: {failure}")
                 return 0
             if tv_filters_file:
                 print("[WARN] 未提取到任何剧名，不更新 tvchannel_filters.json", file=sys.stderr)
@@ -4588,20 +5140,10 @@ def main() -> int:
                 if tv_filters_file:
                     print(f"[DRY-RUN] 将同步 MoviePilot 删除订阅: {preview_remove_count}")
             else:
-                add_targets = added_titles_for_mp if tv_filters_file else list(titles)
-                moviepilot_result = _sync_moviepilot_subscriptions(
-                    add_targets,
-                    enabled=True,
-                    base_url=(args.moviepilot_url or "").strip(),
-                    api_token=(args.moviepilot_token or "").strip(),
-                    timeout=int(args.moviepilot_timeout or 15),
-                    tmdb_api_key=(args.tmdb_api_key or "").strip(),
-                    tmdb_language=(args.tmdb_language or "zh-CN").strip() or "zh-CN",
-                    tmdb_region=(args.tmdb_region or "CN").strip() or "CN",
-                    tmdb_timeout=8,
-                    tmdb_year_tolerance=int(args.tmdb_year_tolerance or 2),
-                    tmdb_min_score=int(args.tmdb_min_score or TMDB_MIN_CONFIDENCE_SCORE),
-                )
+                # Reconcile retained whitelist titles too: a new season or a
+                # previous metadata outage does not necessarily change a title.
+                add_targets = guard_titles_for_mp if tv_filters_file else list(titles)
+                moviepilot_result = _sync_moviepilot_whitelist_from_args(add_targets, args)
                 if moviepilot_result.get("skipped"):
                     print(f"[WARN] MoviePilot 同步已跳过: {moviepilot_result.get('message')}")
                 else:
@@ -4610,6 +5152,8 @@ def main() -> int:
                         f"added={int(moviepilot_result.get('added') or 0)} "
                         f"existing={int(moviepilot_result.get('existing') or 0)} "
                         f"tmdb_enriched={int(moviepilot_result.get('tmdb_enriched') or 0)} "
+                        f"library_complete={int(moviepilot_result.get('library_complete') or 0)} "
+                        f"deferred={int(moviepilot_result.get('deferred') or 0)} "
                         f"failed={int(moviepilot_result.get('failed') or 0)}"
                     )
                     failures = moviepilot_result.get("failures") or []
@@ -4650,6 +5194,7 @@ def main() -> int:
                 else:
                     print(
                         f"[INFO] MoviePilot 状态保护完成: attempted={int(moviepilot_guard_result.get('attempted') or 0)} "
+                        f"deleted={int(moviepilot_guard_result.get('deleted') or 0)} "
                         f"set_pending={int(moviepilot_guard_result.get('set_pending') or 0)} "
                         f"set_running={int(moviepilot_guard_result.get('set_running') or 0)} "
                         f"failed={int(moviepilot_guard_result.get('failed') or 0)}"

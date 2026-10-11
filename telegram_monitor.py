@@ -270,7 +270,7 @@ def load_config() -> dict:
         },
         "debug_mode": False,
         "trace_media_detection": False,
-        "hdhive_base_url": "https://hdhive.com",
+        "hdhive_base_url": "https://re0.me",
         "hdhive_open_api_key": "",
         "hdhive_open_api_access_token": "",
         "hdhive_open_api_refresh_token": "",
@@ -372,7 +372,7 @@ def load_config() -> dict:
         if 'debug_mode' not in config:
             config['debug_mode'] = False
         if 'hdhive_base_url' not in config:
-            config['hdhive_base_url'] = 'https://hdhive.com'
+            config['hdhive_base_url'] = 'https://re0.me'
         if 'hdhive_open_api_key' not in config:
             config['hdhive_open_api_key'] = ''
         if 'hdhive_open_api_access_token' not in config:
@@ -555,9 +555,14 @@ def load_channel_filters():
 REAL_URL_RE = re.compile(r"https?://[^\s\"<>']+", re.IGNORECASE)
 ED2K_URL_RE = re.compile(r'ed2k://\|file\|[^\s"<>]+\|/', re.IGNORECASE)
 MAGNET_URL_RE = re.compile(r"magnet:\?[^\s\"<>']+", re.IGNORECASE)
+# HDHive was rebranded and is now served from re0.me. Keep accepting the
+# legacy hostname so links already present in Telegram history still resolve.
+HDHIVE_CANONICAL_DOMAIN = "re0.me"
+HDHIVE_LEGACY_DOMAIN = "hdhive.com"
 HDHIVE_115_URL_RE = re.compile(
-    # Support both legacy /resource/115/<slug> and current /resource/<slug> links.
-    r"(?:https?://)?(?:www\.)?[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64}",
+    # Support both legacy /resource/115/<slug> and current /resource/<slug>
+    # links on the re0.me domain (plus historical HDHive domains).
+    r"(?:(?:https?://)|(?<![A-Za-z0-9.-]))(?:www\.)?(?:re0\.me/resource/(?:115/)?[0-9A-Za-z]{16,64}|[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64})",
     re.IGNORECASE,
 )
 
@@ -1309,9 +1314,9 @@ def _get_hdhive_base_url() -> str:
         base_url = (current_config or {}).get('hdhive_base_url', '')  # type: ignore[name-defined]
     except Exception:
         base_url = ''
-    base_url = (base_url or 'https://hdhive.com').strip()
+    base_url = (base_url or 'https://re0.me').strip()
     if not base_url:
-        base_url = 'https://hdhive.com'
+        base_url = 'https://re0.me'
     return base_url.rstrip('/')
 
 
@@ -2329,7 +2334,21 @@ def _hdhive_is_hdhive_resource_url(url: str) -> bool:
         return False
     host = (parsed.netloc or "").lower()
     path = (parsed.path or "").strip("/")
-    return "hdhive." in host and path.startswith("resource/")
+    return _is_hdhive_host(host) and path.startswith("resource/")
+
+
+def _is_hdhive_host(host: str) -> bool:
+    """Return whether *host* belongs to HDHive/RE0."""
+    normalized = str(host or "").lower().rstrip(".")
+    if ":" in normalized and not normalized.startswith("["):
+        normalized = normalized.split(":", 1)[0]
+    return bool(
+        normalized == HDHIVE_CANONICAL_DOMAIN
+        or normalized.endswith(f".{HDHIVE_CANONICAL_DOMAIN}")
+        or normalized == HDHIVE_LEGACY_DOMAIN
+        or normalized.endswith(f".{HDHIVE_LEGACY_DOMAIN}")
+        or re.search(r"(?:^|\.)hdhive\.[a-z]{2,}$", normalized)
+    )
 
 
 def _hdhive_symedia_bridge_storage_from_url(url: str) -> str:
@@ -2347,7 +2366,7 @@ def _hdhive_symedia_bridge_storage_from_url(url: str) -> str:
     return ""
 
 
-def _hdhive_resource_url_for_slug(slug: str, base_url: str = "https://hdhive.com", pan_type: str = "115") -> str:
+def _hdhive_resource_url_for_slug(slug: str, base_url: str = "https://re0.me", pan_type: str = "115") -> str:
     clean_slug = _extract_hdhive_slug(str(slug or "")) or str(slug or "").strip()
     if not clean_slug:
         return ""
@@ -2358,7 +2377,8 @@ def _hdhive_resource_url_for_slug(slug: str, base_url: str = "https://hdhive.com
         clean_pan_type = "123"
     elif clean_pan_type not in ("115", "123"):
         clean_pan_type = "115"
-    return f"{str(base_url or 'https://hdhive.com').strip().rstrip('/')}/resource/{clean_pan_type}/{clean_slug}"
+    normalized_base = str(base_url or 'https://re0.me').strip().rstrip('/')
+    return f"{normalized_base}/resource/{clean_pan_type}/{clean_slug}"
 
 
 def _hdhive_symedia_bridge_normalize_api_path(raw_path: str) -> str:
@@ -2467,7 +2487,7 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
     bridge = _get_hdhive_symedia_bridge_config(cfg)
     if not bridge.get("auth_ready"):
         return {"success": False, "code": "SYMEDIA_BRIDGE_NOT_CONFIGURED", "message": "Symedia 桥接未配置或未授权"}
-    base_url = str((cfg or {}).get("hdhive_base_url") or "https://hdhive.com").strip() or "https://hdhive.com"
+    base_url = str((cfg or {}).get("hdhive_base_url") or "https://re0.me").strip() or "https://re0.me"
     target_url = str(hdhive_url_or_slug or "").strip()
     slug = _extract_hdhive_slug(target_url) or target_url
     if not _hdhive_is_hdhive_resource_url(target_url):
@@ -2835,7 +2855,13 @@ def _pick_real_url_from_response(resp: requests.Response) -> Optional[str]:
     try:
         if resp.url and ('/login' in resp.url.lower() or 'redirect=' in resp.url.lower()):
             return None
-        if resp.url and not HDHIVE_115_URL_RE.search(resp.url) and 'hdhive.com' not in resp.url.lower():
+        if resp.url and not HDHIVE_115_URL_RE.search(resp.url):
+            try:
+                response_host = urlparse(resp.url).netloc
+            except Exception:
+                response_host = ""
+            if _is_hdhive_host(response_host):
+                return None
             if '115.com' in resp.url or '115cdn' in resp.url:
                 return _normalize_115_url(resp.url)
             return resp.url
@@ -2912,7 +2938,7 @@ def _extract_hdhive_page_title(html_text: str) -> str:
     title = re.sub(r"\s+", " ", title).strip()
     if not title:
         return ""
-    title = re.sub(r"\s*[-|_]\s*HDHive\s*$", "", title, flags=re.I).strip()
+    title = re.sub(r"\s*[-|_]\s*(?:HDHive|RE0)\s*$", "", title, flags=re.I).strip()
     if _is_generic_hdhive_title(title):
         return ""
     return title[:220]
@@ -2928,6 +2954,9 @@ def _is_generic_hdhive_title(value: str) -> bool:
         "hd hive",
         "hdhive.com",
         "www.hdhive.com",
+        "re0",
+        "re0.me",
+        "www.re0.me",
         "影巢",
     }:
         return True
@@ -3074,6 +3103,23 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
     slug = _extract_hdhive_slug(hdhive_url) or hdhive_url.rstrip('/').split('/')[-1]
     open_api_key = _get_hdhive_open_api_key()
     base_url = _get_hdhive_base_url()
+    # Preserve the origin of legacy links when no custom endpoint was
+    # configured. This keeps historical ``hdhive.com`` resources functional
+    # after the canonical default moved to ``re0.me``.
+    try:
+        parsed_input = urlparse(str(hdhive_url or ""))
+        input_host = (parsed_input.netloc or "").lower().rstrip(".")
+        configured_base = str((current_config or {}).get("hdhive_base_url") or "").strip()  # type: ignore[name-defined]
+        configured_host = urlparse(configured_base).netloc.lower().rstrip(".") if configured_base else ""
+        if (
+            input_host
+            and input_host != HDHIVE_CANONICAL_DOMAIN
+            and _is_hdhive_host(input_host)
+            and (not configured_host or configured_host == HDHIVE_CANONICAL_DOMAIN)
+        ):
+            base_url = f"{parsed_input.scheme or 'https'}://{parsed_input.netloc}"
+    except Exception:
+        pass
     open_api_note = ""
     episode_title = ""
     episode_marker = ""
@@ -3224,7 +3270,11 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
 
         if symedia_ready:
             resp = _hdhive_symedia_bridge_resolve_115_share_url(
-                _hdhive_resource_url_for_slug(slug, base_url=base_url, pan_type=symedia_cfg.get("storage") or "115"),
+                _hdhive_resource_url_for_slug(
+                    slug,
+                    base_url=base_url,
+                    pan_type=symedia_cfg.get("storage") or "115",
+                ),
                 title=episode_title or episode_hint_text,
             )
             real, note = _result_from_unlock_response(resp, "Symedia 桥接")
@@ -3352,7 +3402,7 @@ async def convert_message_hdhive_links(msg) -> Tuple[bool, str]:
         except Exception:
             pass
         hint_text = " | ".join(hint_sources)
-        if 'hdhive' in hint_text.lower() or '/resource/' in hint_text.lower():
+        if 'hdhive' in hint_text.lower() or 're0.me' in hint_text.lower() or '/resource/' in hint_text.lower():
             log_message(f"[HDHive] 未匹配到链接，text='{original_text[:200]}'")
         return False, original_text
 
@@ -3449,10 +3499,78 @@ def _split_text_for_telegram_messages(
     return [item for item in chunks if item]
 
 
+def _message_contains_guangya_link(msg, text: str = "") -> bool:
+    """Detect Guangya links in text, entities, buttons, or a web preview."""
+    candidates = [str(text or "")]
+    for ent in getattr(msg, 'entities', None) or []:
+        candidates.append(str(getattr(ent, 'url', None) or ''))
+    markup = getattr(msg, 'reply_markup', None)
+    buttons = []
+    for row in getattr(markup, 'rows', None) or []:
+        buttons.extend(getattr(row, 'buttons', None) or [])
+    for row in getattr(msg, 'buttons', None) or []:
+        buttons.extend(row if isinstance(row, (list, tuple)) else [row])
+    for button in buttons:
+        raw = getattr(button, 'button', None) or button
+        button_type = getattr(raw, 'type', None)
+        candidates.extend((
+            str(getattr(button, 'url', None) or ''),
+            str(getattr(raw, 'url', None) or ''),
+            str(getattr(button_type, 'url', None) or ''),
+            str(getattr(raw, 'copy_text', None) or ''),
+            str(getattr(button_type, 'copy_text', None) or ''),
+        ))
+    webpage = getattr(getattr(msg, 'media', None), 'webpage', None)
+    candidates.extend((str(getattr(webpage, 'url', None) or ''), str(getattr(webpage, 'display_url', None) or '')))
+    return any('guangyapan.com' in candidate.lower() for candidate in candidates)
+
+
+def _append_message_button_links(msg, text: str, *, resolved_hdhive: bool = False) -> Tuple[str, bool]:
+    """将 URL/复制按钮的链接补到正文，兼容新版 Telegram 按钮结构。"""
+    buttons = []
+    markup = getattr(msg, 'reply_markup', None)
+    for row in getattr(markup, 'rows', None) or []:
+        buttons.extend(getattr(row, 'buttons', None) or [])
+    for row in getattr(msg, 'buttons', None) or []:
+        buttons.extend(row if isinstance(row, (list, tuple)) else [row])
+
+    seen = set()
+    links = []
+    for button in buttons:
+        raw = getattr(button, 'button', None) or button
+        button_type = getattr(raw, 'type', None)
+        url = str(
+            getattr(button, 'url', None)
+            or getattr(raw, 'url', None)
+            or getattr(button_type, 'url', None)
+            or getattr(raw, 'copy_text', None)
+            or getattr(button_type, 'copy_text', None)
+            or ''
+        ).strip()
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            continue
+        if parsed.scheme.lower() not in ('http', 'https') or not parsed.netloc:
+            continue
+        if resolved_hdhive and HDHIVE_115_URL_RE.search(url):
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        if url in text:
+            continue
+        label = str(getattr(button, 'text', None) or getattr(raw, 'text', None) or '').strip()
+        links.append(f"{label}：{url}" if label and label != url else url)
+    return (text + '\n\n' + '\n'.join(links) if links else text), bool(seen)
+
+
 def _formatting_entities_for_unchanged_text_copy(msg, copied_text: str, chunk_count: int):
     """Reuse Telegram entities only while their original offsets remain valid."""
     original_text = getattr(msg, 'message', None) or ""
-    if chunk_count != 1 or copied_text != original_text:
+    if chunk_count != 1 or not original_text or (
+        copied_text != original_text and not copied_text.startswith(original_text + '\n')
+    ):
         return None
     entities = getattr(msg, 'entities', None) or []
     return list(entities) if entities else None
@@ -3504,14 +3622,15 @@ def _should_send_copy_instead_of_forward(
     media_type_detected: str,
     convert_hdhive_enabled: bool,
     has_hdhive: bool,
+    has_button_links: bool = False,
 ) -> bool:
     """Decide whether to resend a rewritten copy instead of forwarding the original message.
 
-    When HDHive conversion is enabled but the message does not actually contain an HDHive
-    link, we should preserve the original forward behavior so non-HDHive links/buttons
-    are not stripped by send_message/send_file.
+    URL buttons are flattened into the copied text because Telegram can strip
+    inline keyboards when a user forwards a resource card to a bot. Messages
+    without converted links or URL buttons retain their original forwarding policy.
     """
-    if has_hdhive:
+    if has_hdhive or has_button_links:
         return True
     if convert_hdhive_enabled:
         return False
@@ -4779,6 +4898,8 @@ async def _startup_scan_tv_whitelist(limit: int = STARTUP_TV_WHITELIST_SCAN_LIMI
     channel_filters_cfg = load_channel_filters()
 
     for restricted_entry in restricted_channels:
+        if restricted_entry.get('enabled', True) is False:
+            continue
         if not restricted_entry.get('use_tvchannel_filters'):
             continue
         restricted_channel_id = restricted_entry.get('channel_id')
@@ -4851,6 +4972,10 @@ async def new_message_handler(event, *, backfill: bool = False):
 
         if event.chat_id == restricted_channel_id:
             debug_log(f" 命中关注频道: {chat_title} ({restricted_channel_id})")
+
+            if restricted_entry.get('enabled', True) is False:
+                debug_log(f"频道 {restricted_channel_id} 任务已暂停，跳过消息 {getattr(msg, 'id', '-')}")
+                return
 
             # --- Auto-update Channel Name if Empty ---
             if not restricted_entry.get('channel_name') and chat_title != "Unknown":
@@ -5120,12 +5245,26 @@ async def new_message_handler(event, *, backfill: bool = False):
                     has_hdhive, converted_text = await convert_message_hdhive_links(msg)
                     if has_hdhive:
                         final_msg_text = converted_text
+                    final_msg_text, has_button_links = _append_message_button_links(
+                        msg, final_msg_text, resolved_hdhive=has_hdhive,
+                    )
                     convert_hdhive_enabled = bool(restricted_entry.get('convert_hdhive', False))
                     should_send_copy = _should_send_copy_instead_of_forward(
                         media_type_detected,
                         convert_hdhive_enabled,
                         has_hdhive,
+                        has_button_links=has_button_links,
                     )
+                    # The Bot resolves the per-channel Guangya title switch
+                    # from Telegram's forwarded source metadata. Preserve the
+                    # original forward for channels that explicitly keep
+                    # Guangya's directory names; copied text loses that ID.
+                    if (
+                        should_send_copy
+                        and restricted_entry.get('guangya_use_message_title') is False
+                        and _message_contains_guangya_link(msg, final_msg_text)
+                    ):
+                        should_send_copy = False
                     
                     for user_id in target_user_ids:
                         try:
@@ -5171,6 +5310,11 @@ async def new_message_handler(event, *, backfill: bool = False):
                                     media_kwargs = {}
                                     if safe_caption:
                                         media_kwargs["caption"] = safe_caption
+                                    formatting_entities = _formatting_entities_for_unchanged_text_copy(
+                                        msg, safe_caption, 1 + len(overflow_chunks),
+                                    )
+                                    if formatting_entities:
+                                        media_kwargs["formatting_entities"] = formatting_entities
                                     # Media message with potentially modified caption
                                     await reliable_action(
                                         f"发送媒体消息到 {user_id}",

@@ -164,6 +164,9 @@ class UISmokeTestCase(unittest.TestCase):
             ':root[data-theme="dark"] .extension-workbench .extension-form-card .form-label',
             theme_css,
         )
+        self.assertIn('--mp-font-family:', theme_css)
+        self.assertIn('font-size: 16px', theme_css)
+        self.assertIn('Noto+Sans+SC', private_body)
 
     def test_public_page_has_emby_login_fields(self):
         response = self.client.get("/self_service_public", follow_redirects=False)

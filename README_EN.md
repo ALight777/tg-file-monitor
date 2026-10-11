@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.8.24-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.10.80-orange.svg)](.)
 
 </div>
 
@@ -89,7 +89,7 @@ docker compose up -d
 任务还会从每部短剧详情页抓取封面并保存为该目录下的 `poster.jpg`，可直接作为 Emby 文件夹海报。
 The state file is only used for acceleration and bookkeeping. When Emby reconciliation is enabled, Huangguo checks only the dedicated Emby library IDs configured in its own panel; it never falls back to the general gap-fill libraries. Only media confirmed missing from those dedicated libraries is queued again.
 
-Current image: `y1nf0x/tg-file-monitor:0.10.01`
+Current image: `y1nf0x/tg-file-monitor:0.10.80`
 
 升级示例：
 
@@ -145,6 +145,9 @@ https://www.guangyapan.com/s/xxxx gypath=影视/电视剧/国产剧
 
 说明：
 - 交互逻辑与 115 转存一致：多项目分享会自动全部转存
+- 光鸭配置中的 **按消息标题创建文件夹** 开关默认开启；关闭并保存后保留分享原目录名。此开关不影响秒传 JSON 导入。
+- Forward the complete resource message, including its title/caption and share link or button. The Bot creates or reuses a folder named after the title and year, e.g. `律界战争 (2026)`, excluding quality and episode details.
+- A single shared wrapper folder is replaced by the title folder; season folders and file names are preserved. Multiple top-level items go inside the title folder. Link-only messages retain the original names. For a title without a year, use `片名：剧名`.
 - `cid=目录ID` 与 `gy=目录ID` 都可临时覆盖默认目标目录
 - 找不到目录 ID 时可用 `gypath=目录/子目录`，Bot 会逐级解析到真实目录 ID
 - 仅私聊生效（群里不处理）
@@ -242,6 +245,12 @@ docker compose up -d --build
 - 稳定时间: 10 (秒，等待文件写入完成)
 ```
 
+Each file synchronization task can be paused or resumed independently. The paused state is saved in the configuration, so a container restart keeps the task paused until you enable it again. When monitoring starts, files that already existed and have passed the stability interval are scheduled immediately; files written shortly before startup wait only for the remaining stability time. When a Huangguo episode already has a local download record, delayed Emby indexing no longer triggers a second download; synchronization retries the original file.
+
+### Configure Telegram channel tasks
+
+Use the pause/play button beside a channel in the Telegram configuration center to control that channel independently. The state is persisted, so restarting the container does not resume a paused channel automatically.
+
 ### 机器人平台链接下载并回传 TG
 
 ```
@@ -288,7 +297,7 @@ tg-file-monitor/
 新增脚本：`scripts/update_drama_calendar_env.py`
 
 功能：
-- 自动抓取 `https://blog.922928.de/` 最新“追剧日历”文章
+- 自动抓取 `https://blog.922928.de/` 当前首页所有“追剧日历”文章（不翻页），合并剧名并去重；也可在“指定文章 URL”中每行填写一个地址，仅抓取指定文章，兼容原有单地址配置
 - 仅处理包含“上线”或“开播”的行
 - 提取 `《剧名》` 中的剧名并生成正则
 - 写入一个或多个 Docker 使用的 `.env` 文件变量（默认变量名：`DRAMA_CALENDAR_REGEX`）
@@ -467,7 +476,122 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.10.01 (2026-09-03) - Current
+### v0.10.80 (2026-10-10) - Current version
+
+- Fixed sidebar emoji visibility in the dark theme and inconsistent icons between the overview and other categories
+
+### v0.10.69 (2026-10-10)
+
+- 追剧配置中心精简顶部布局与快速导航，新增电影和电视剧订阅海报墙、类型筛选及名称搜索
+- 订阅海报使用 TMDB 图片，联动 Emby 实际入库集数，右上角显示亮绿色进度角标，零集显示未入库
+- 修复新版 MoviePilot 媒体标识导致追剧日历空白，日历按 Emby 具体集号判断入库状态
+- 修复配置说明问号错位，电影和电视剧采用不同颜色标签
+
+### v0.10.68 (2026-10-09)
+
+- 重新发布光鸭标题命名开关版本，功能与 0.10.66 一致：可在光鸭配置中关闭标题命名，保留分享原目录
+
+### v0.10.66 (2026-10-09)
+
+- 光鸭云盘配置新增“按消息标题创建文件夹”开关，关闭后保留分享原目录和文件名
+- 开关兼容普通转存、手动选择及重试，默认延续标题命名行为，不影响秒传 JSON 导入
+
+### v0.10.65 (2026-10-09)
+
+- 修复光鸭转存标题残留“名称：”“【剧集】”等模板前缀，兼容加粗标记、不可见字符和连续分类标签
+- 标题文件夹仅保留片名及年份，不误删片名中的电影、剧集等文字
+
+### v0.10.63 (2026-10-09)
+
+- 光鸭分享转存支持按消息模板中的片名和年份创建或复用文件夹，去除画质、集数等发布说明
+- 替换分享中的乱码外层目录，保留分季目录和文件名；无标题消息沿用原命名
+- 光鸭分享列表支持完整分页读取，防止超过 100 个文件时漏转存
+
+### v0.10.60 (2026-10-08)
+
+- AVDB automation now pages through server-filtered results and checkpoints accepted downloads while preserving deduplication state
+- Fix blocked child-process result delivery for large AVDB batches and preserve submitted downloads across timeouts
+- AVDB automation requires the companion /api/v1/automation/torrents endpoint; see docs/patches/avdb_paging/README.md for deployment
+
+### v0.10.59 (2026-10-07)
+
+- Stage local files outside organizer watch directories during CloudDrive uploads and publish only after 115 confirms file size and SHA1.
+- Persist upload staging state, reuse pending files on retry and retain sources until uploads complete to prevent premature Symedia processing.
+- Exclude qBittorrent .!qB incomplete downloads from verification and synchronization.
+
+### v0.10.58 (2026-10-07)
+
+- Allow local poster saves and Emby image writes during 115 cooldowns without waiting for video extraction intervals.
+- Serialize manual and automatic saves with a separate write lock, preserve overwrite confirmation and recheck for manually saved posters.
+- Keep local save and Emby upload failures out of 115 cooldown state while retaining protection for video reads.
+
+### v0.10.56 (2026-10-07)
+
+- Add Follow Emby (default) poster orientation to manual, batch and automatic completion.
+- Prefer Emby poster proportions, falling back to media type and video orientation without extra 115 requests.
+- Use the resolved orientation for previews and saved posters while preserving explicit choices and overwrite confirmation.
+
+### v0.10.55 (2026-10-07)
+
+- Configure separate request pacing, frame limits and failure backoff for manual and automatic posters; persist shared 405/429 cooldowns.
+- Process manual poster batches sequentially, wait for configured intervals and pause on access restrictions without losing previews.
+- Persist bounded automatic scans, check recent additions after the initial pass, and periodically revisit existing media and failed candidates.
+
+### v0.10.53 (2026-10-07)
+
+- 文件同步按文件持久记录成功进度，避免目录部分失败、新增文件及容器重启后重复上传
+- 115 登录或目录接口失败时保留源文件并退避重试，恢复目录内中途秒传检测
+- 秒传与本地复制保持相同目录层级，校验后重新定位目录，防止下游整理导致目录 ID 失效
+
+### v0.10.36 (2026-10-03)
+
+- Avoid re-downloading Huangguo episodes when the local download record exists while Emby indexing is delayed.
+- Prevent repeated uploads when the CloudFS destination already contains the series or backend persistence is delayed.
+
+
+### v0.10.35 (2026-10-03)
+
+- Fix startup backlog handling for file synchronization by restoring stability age from actual mtimes and immediately scheduling files that were already stable before monitoring started.
+- Add regression coverage for startup backlogs so restarts and short monitor runs do not leave files waiting indefinitely.
+
+### v0.10.33 (2026-10-03)
+
+- Add per task pause/resume controls for Telegram monitoring and file synchronization, persist paused state, and keep paused tasks stopped after container restarts.
+
+### v0.10.32 (2026-10-03)
+
+- Add per task pause/resume controls for Telegram monitoring and file synchronization, persist paused state, and keep paused tasks stopped after container restarts.
+
+### v0.10.31 (2026-10-01)
+
+- Consult MoviePilot completed subscription history so scheduled whitelist reconciliation cannot recreate a completed subscription.
+
+### v0.10.30 (2026-10-01)
+
+- Remove completed non-upgrade subscriptions after exact Emby reconciliation while preserving upgrade subscriptions.
+- Include the variety library and ignore Emby SxxE00 specials when comparing regular seasons.
+
+### v0.10.26 (2026-09-30)
+
+- Expand whitelist subscriptions into every regular TMDB season; compare exact Emby episode numbers before adding missing seasons.
+- Share the same checks between manual and scheduled sync while preserving upgrade subscriptions.
+
+### v0.10.13 (2026-09-19)
+- Shorten oversized sync names by UTF-8 byte length, including inherited directory titles and recursive sync, while preserving extensions and adding a stable hash
+- Keep temporary files and duplicate suffixes within filesystem limits; preserve keyword routing and verification after renaming
+- Published Docker image `y1nf0x/tg-file-monitor:0.10.13` and updated `latest`
+
+### v0.10.12 (2026-09-18)
+- Bound 115 metadata requests and lock hold time so stalled TLS handshakes cannot block the operation queue indefinitely
+- Schedule individual instant-transfer files in the transfer pool so CloudDrive staging waits cannot starve upload detection
+- Published Docker image `y1nf0x/tg-file-monitor:0.10.12` and updated `latest`
+
+### v0.10.11 (2026-09-17)
+- Retry client initialization once after a connection interruption and show a clear message if it still fails
+- Use logging during initialization so a broken stdout pipe does not turn successful client creation into a failure
+- Published Docker image `y1nf0x/tg-file-monitor:0.10.11` and updated `latest`
+
+### v0.10.01 (2026-09-03)
 - Huangguo now matches the save-time `Title - Episode` filename format, including movie-type Emby items, by title and episode number
 - Filename/path-only Emby metadata is normalized so existing media is not falsely treated as missing
 - Published Docker image `y1nf0x/tg-file-monitor:0.10.01` and updated `latest`
@@ -492,7 +616,7 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 - Clearing records resets only the selected category's incremental state, keeps downloaded videos, and allows them to be fetched again
 - Published Docker image `y1nf0x/tg-file-monitor:0.9.88` and updated `latest`
 
-### v0.9.81 (2026-09-01) - Current
+### v0.9.81 (2026-09-01)
 - Fixed parsing of AES-encrypted Huangguo detail-page covers and save the decrypted image as poster.jpg
 - Backfill posters for existing downloaded episodes and recursively sync covers with each series directory
 - Published Docker image `y1nf0x/tg-file-monitor:0.9.81` and updated `latest`

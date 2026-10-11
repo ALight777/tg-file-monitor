@@ -286,6 +286,36 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
             self.assertEqual(result["skipped"], 1)
             download_mock.assert_not_called()
 
+    def test_scheduler_keeps_local_file_when_emby_indexing_lags(self):
+        episode = type("Episode", (), {
+            "series_id": "13", "series_title": "同步中的剧", "episode_number": 1,
+            "url": "https://example.test/video/13/", "title": "同步中的剧 第1集",
+        })()
+        config = {"huangguo_short_drama": {"enabled": True, "max_episodes": 20, "retry_count": 0}}
+        inventory_missing = {
+            "enabled": True,
+            "available": True,
+            "titles": {app_module._normalize_title_for_match("同步中的剧"): {
+                "status": "missing", "episodes": set(),
+            }},
+        }
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
+             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
+             patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory_missing), \
+             patch.object(app_module.downloader, "download_video") as download_mock:
+            existing = Path(tmpdir) / "同步中的剧 第01集.mp4"
+            existing.write_bytes(b"already downloaded")
+            Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
+                episode.url: {"path": str(existing)}
+            }}), encoding="utf-8")
+            result = app_module._run_huangguo_short_drama_once(config)
+
+        self.assertEqual(result["downloaded"], 0)
+        self.assertEqual(result["skipped"], 1)
+        download_mock.assert_not_called()
+
     def test_category_parser_uses_latest_card_order_and_deduplicates(self):
         body = '''
         <div class="hg-drama-card" data-track-id="3555" data-track-title="第一部"><a href="/detail/3555/">A</a></div>
@@ -698,6 +728,9 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
              patch.object(app_module.downloader, "download_video", return_value=str(Path(tmpdir) / "episode.mp4")) as download_mock:
             Path(tmpdir, "episode.mp4").write_bytes(b"ok")
+            stale_marker = Path(tmpdir) / "神瞳觉醒" / ".huangguo-video-missing"
+            stale_marker.parent.mkdir(parents=True, exist_ok=True)
+            stale_marker.touch()
             result = app_module._run_huangguo_short_drama_once(config)
             self.assertEqual(result["downloaded"], 1)
             self.assertEqual(result["failed"], 0)
@@ -706,6 +739,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertIn("神瞳觉醒 - 第01集", download_mock.call_args.kwargs["outtmpl_override"])
             self.assertTrue(download_mock.call_args.args[1].endswith("神瞳觉醒"))
             self.assertFalse((Path(tmpdir) / "神瞳觉醒" / ".huangguo-downloading.part").exists())
+            self.assertFalse(stale_marker.exists())
             saved = json.loads(Path(tmpdir, "state.json").read_text(encoding="utf-8"))
             self.assertIn(episode.url, saved["downloaded"])
 
@@ -794,8 +828,11 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertTrue(poster.is_file())
             self.assertTrue((poster.parent / "tvshow.nfo").is_file())
             # A failed attempt is retryable through the state/index, but the
-            # active-run marker must not remain after the task has finished.
+            # active-run marker must not remain after the task has finished;
+            # the persistent video-missing marker keeps this poster out of
+            # file synchronization until a retry produces the video.
             self.assertFalse((poster.parent / ".huangguo-downloading.part").exists())
+            self.assertTrue((poster.parent / ".huangguo-video-missing").exists())
             with Image.open(poster) as image:
                 self.assertEqual(image.size, (190, 285))
 

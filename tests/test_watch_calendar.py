@@ -13,6 +13,7 @@ class WatchCalendarTestCase(unittest.TestCase):
             "drama_calendar": {
                 "tmdb_api_key": "tmdb-key",
                 "tmdb_language": "zh-CN",
+                "emby_gap_fill": {"base_url": "http://emby", "api_key": "emby-key"},
                 "moviepilot_sync": {
                     "enabled": True,
                     "base_url": "http://moviepilot:3000",
@@ -59,6 +60,7 @@ class WatchCalendarTestCase(unittest.TestCase):
         }
 
         with patch.object(app_module, "_watch_calendar_subscription_items", return_value=(subscriptions, "")), \
+             patch.object(app_module, "_drama_emby_library_states", return_value={"tv:12345:1": {"state": "partial", "episodes": [1, 2, 3, 4]}}), \
              patch.object(app_module, "_tmdb_fetch_tv_season_detail", return_value=season_detail):
             payload = app_module._build_watch_calendar_view(self.config, "2026-07", force_refresh=True)
 
@@ -72,6 +74,25 @@ class WatchCalendarTestCase(unittest.TestCase):
         self.assertEqual(days["2026-07-10"]["events"][0]["state"], "partial")
         self.assertEqual(days["2026-07-17"]["events"][0]["state"], "none")
         self.assertNotIn("2026-08-03", days)
+
+    def test_calendar_accepts_new_moviepilot_tmdb_identity_fields(self):
+        subscriptions = [
+            {'id': 1, 'name': '新版剧集', 'type': '电视剧', 'media_source': 'themoviedb', 'media_id': '123', 'season': 1},
+            {'id': 2, 'name': '兼容别名', 'type': '电视剧', 'media_source': 'tmdb', 'media_id': '456', 'season': 2},
+            {'id': 3, 'name': '豆瓣不能当 TMDB', 'type': '电视剧', 'media_source': 'douban', 'media_id': '789', 'season': 1},
+            {'id': 4, 'name': '无来源不能猜测', 'type': '电视剧', 'media_id': '999', 'season': 1},
+        ]
+        season_detail = {'episodes': [{'air_date': '2026-07-10', 'episode_number': 1, 'name': '第一集'}]}
+        with patch.object(app_module, '_watch_calendar_subscription_items', return_value=(subscriptions, '')), \
+             patch.object(app_module, '_watch_calendar_local_titles', return_value=[]), \
+             patch.object(app_module, '_drama_emby_library_states', return_value={}), \
+             patch.object(app_module, '_tmdb_fetch_tv_season_detail', return_value=season_detail) as fetch:
+            payload = app_module._build_watch_calendar_view(self.config, '2026-07', force_refresh=True)
+        self.assertEqual(payload['summary']['subscriptions'], 2)
+        self.assertEqual(payload['summary']['events'], 2)
+        self.assertEqual({(call.args[1], call.args[2]) for call in fetch.call_args_list}, {('123', 1), ('456', 2)})
+        day = next(day for day in payload['days'] if day['date'] == '2026-07-10')
+        self.assertEqual({event['title'] for event in day['events']}, {'新版剧集', '兼容别名'})
 
     def test_calendar_reports_missing_configuration(self):
         with patch.object(app_module, "_watch_calendar_local_titles", return_value=[]):
@@ -106,7 +127,7 @@ class WatchCalendarTestCase(unittest.TestCase):
 
         with patch.object(app_module, "_watch_calendar_local_titles", return_value=["本机追剧"]), \
              patch.object(app_module, "_watch_calendar_local_subscription_items", return_value=(local_subscriptions, "")), \
-             patch.object(app_module, "_watch_calendar_emby_episode_map", return_value={("tmdb", 123, 1): [1]}), \
+             patch.object(app_module, "_drama_emby_library_states", return_value={"tv:123:1": {"state": "complete", "episodes": [1]}}), \
              patch.object(app_module, "_tmdb_fetch_tv_season_detail", return_value=season_detail):
             payload = app_module._build_watch_calendar_view(config, "2026-07", force_refresh=True)
 

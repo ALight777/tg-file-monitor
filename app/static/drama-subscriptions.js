@@ -1,0 +1,191 @@
+(() => {
+    const root = document.getElementById('dramaSubscriptions');
+    if (!root) return;
+    const grid = document.getElementById('dramaSubscriptionsGrid');
+    const message = document.getElementById('dramaSubscriptionsMessage');
+    const search = document.getElementById('dramaSubscriptionsSearch');
+    const refresh = document.getElementById('dramaSubscriptionsRefresh');
+    const filters = [...root.querySelectorAll('[data-subscription-filter]')];
+    let items = [], filter = 'all', generation = 0, controller;
+    let tmdbConfigured = false, posterWorkers = 0, posterQueue = [];
+    let libraryRequest = 0;
+
+    async function loadLibrary(force = false) {
+        if (!items.length || document.hidden) return;
+        const current = generation;
+        const requestId = ++libraryRequest;
+        const batch = items.slice();
+        try {
+            for (let start = 0; start < batch.length; start += 200) {
+                const chunk = batch.slice(start, start + 200);
+                const response = await fetch(root.dataset.libraryUrl, {
+                    method: 'POST', signal: controller.signal,
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({items: chunk.map(({media_type, tmdb_id, season, total_episode}) => ({media_type, tmdb_id, season, total_episode})), refresh: force})
+                });
+                if (!response.ok) throw new Error('Emby unavailable');
+                const data = await response.json();
+                if (current !== generation || requestId !== libraryRequest) return;
+                chunk.forEach(item => {
+                    item.library = data.states?.[`${item.media_type}:${item.tmdb_id || 0}:${item.season || 0}`] || {state: 'unknown', label: 'Emby 状态未知'};
+                });
+            }
+        } catch (error) {
+            if (current !== generation || requestId !== libraryRequest) return;
+            items.forEach(item => { item.library = {state: 'unknown', label: 'Emby 暂时无法连接'}; });
+        }
+        if (current === generation) render();
+    }
+
+    function queuePoster(item) {
+        if (!tmdbConfigured || item.lookupStarted) return;
+        item.lookupStarted = true;
+        posterQueue.push({item, current: generation, signal: controller.signal});
+        pumpPosters();
+    }
+
+    function pumpPosters() {
+        while (posterWorkers < 4 && posterQueue.length) {
+            const {item, current, signal} = posterQueue.shift();
+            posterWorkers++;
+            const params = new URLSearchParams({title: item.title, media_type: item.media_type, tmdb_id: item.tmdb_id, year: item.year});
+            readJson(`${root.dataset.posterUrl}?${params}`, signal).then(poster => {
+                if (current !== generation) return;
+                if (poster.poster && poster.poster !== item.poster) {
+                    item.poster = poster.poster;
+                    item.posterFailed = false;
+                }
+                if (poster.media_type) item.media_type = poster.media_type;
+                if (poster.tmdb_url) item.tmdb_url = poster.tmdb_url;
+                if (poster.tmdb_id) item.tmdb_id = poster.tmdb_id;
+                if (poster.year) item.year = poster.year;
+                render();
+                loadLibrary();
+            }).catch(() => {}).finally(() => {
+                posterWorkers--;
+                pumpPosters();
+            });
+        }
+    }
+
+    function element(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+    }
+
+    function showMessage(text) {
+        message.textContent = text;
+        message.hidden = !text;
+    }
+
+    function render() {
+        const query = search.value.trim().toLocaleLowerCase();
+        filters.forEach(button => {
+            const kind = button.dataset.subscriptionFilter;
+            button.querySelector('span').textContent = items.filter(item => kind === 'all' || item.media_type === kind).length;
+            button.classList.toggle('active', kind === filter);
+            button.setAttribute('aria-pressed', String(kind === filter));
+        });
+        const visible = items.filter(item => (filter === 'all' || item.media_type === filter) && item.title.toLocaleLowerCase().includes(query));
+        grid.replaceChildren();
+        if (!visible.length) {
+            grid.append(element('p', 'drama-subscriptions-empty', items.length ? '没有符合条件的订阅' : '暂无订阅，可在 MoviePilot 添加订阅或在白名单中添加剧名。'));
+            return;
+        }
+        visible.forEach(item => {
+            const card = element('article', 'drama-subscription');
+            const art = element(item.tmdb_url ? 'a' : 'div', 'drama-subscription-art');
+            if (item.tmdb_url) {
+                art.href = item.tmdb_url;
+                art.target = '_blank';
+                art.rel = 'noopener noreferrer';
+                art.setAttribute('aria-label', `在 TMDB 查看 ${item.title}`);
+            }
+            const fallback = element('div', 'drama-subscription-fallback');
+            fallback.append(element('i', 'bi bi-film'), element('span', '', '暂无海报'));
+            art.append(fallback);
+            if (item.poster && !item.posterFailed) {
+                const img = element('img');
+                img.alt = `${item.title} 海报`;
+                img.loading = 'lazy';
+                img.decoding = 'async';
+                img.referrerPolicy = 'no-referrer';
+                img.addEventListener('error', () => {
+                    img.hidden = true;
+                    item.posterFailed = true;
+                    if (items.includes(item)) queuePoster(item);
+                }, {once: true});
+                img.src = item.poster;
+                art.append(img);
+            }
+            const type = item.media_type === 'movie' ? '电影' : item.media_type === 'tv' ? '电视剧' : '待匹配';
+            const typeClass = item.media_type === 'movie' ? 'is-movie' : item.media_type === 'tv' ? 'is-tv' : 'is-unknown';
+            art.append(element('span', `drama-subscription-badge ${typeClass}`, type));
+            const library = item.library || {state: 'unknown', label: 'Emby 查询中…'};
+            const total = item.media_type === 'movie' ? 1 : (library.total || item.total_episode || '—');
+            const count = library.state === 'unknown' ? '—' : (library.count || 0);
+            const badgeText = count === 0 ? '未入库' : `${count}/${total}`;
+            const libraryBadge = element('span', `drama-subscription-library is-${library.state}`, badgeText);
+            libraryBadge.setAttribute('aria-label', library.label);
+            libraryBadge.title = library.episodes?.length
+                ? `${library.label}；已入库集号：${library.episodes.join('、')}`
+                : library.label;
+            art.append(libraryBadge);
+            const title = element('h3', '', item.title);
+            title.title = item.title;
+            card.append(art, title, element('div', 'drama-subscription-meta', [item.year, item.season ? `第 ${item.season} 季` : ''].filter(Boolean).join(' · ') || type));
+            grid.append(card);
+        });
+    }
+
+    async function readJson(url, signal) {
+        const response = await fetch(url, {signal, headers: {'Accept': 'application/json'}});
+        if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('读取失败');
+        const data = await response.json();
+        if (!data.success) throw new Error(data.message || '读取失败');
+        return data;
+    }
+
+    async function load(force = false) {
+        const current = ++generation;
+        controller?.abort();
+        controller = new AbortController();
+        posterQueue = [];
+        const signal = controller.signal;
+        refresh.disabled = true;
+        grid.setAttribute('aria-busy', 'true');
+        showMessage('');
+        try {
+            const data = await readJson(root.dataset.listUrl + (force ? '?refresh=1' : ''), signal);
+            if (current !== generation) return;
+            items = data.items;
+            tmdbConfigured = data.tmdb_configured;
+            document.getElementById('dramaSubscriptionsSource').textContent = data.source_label;
+            showMessage(data.message || '');
+            render();
+            loadLibrary(force);
+            grid.setAttribute('aria-busy', 'false');
+            if (data.tmdb_configured) {
+                items.filter(item => !item.poster).forEach(queuePoster);
+            } else if (items.some(item => !item.poster)) {
+                showMessage([data.message, '配置 TMDB API Key 后可补充缺失海报。'].filter(Boolean).join(' '));
+            }
+        } catch (error) {
+            if (signal.aborted) return;
+            showMessage('订阅读取失败，请检查登录状态后重试。');
+            if (!items.length) grid.replaceChildren(element('p', 'drama-subscriptions-empty', '暂时无法读取订阅，点击刷新重试。'));
+        } finally {
+            if (current === generation) {
+                refresh.disabled = false;
+                grid.setAttribute('aria-busy', 'false');
+            }
+        }
+    }
+    filters.forEach(button => button.addEventListener('click', () => {filter = button.dataset.subscriptionFilter; render();}));
+    search.addEventListener('input', render);
+    refresh.addEventListener('click', () => load(true));
+    load();
+    window.setInterval(() => loadLibrary(), 60000);
+})();

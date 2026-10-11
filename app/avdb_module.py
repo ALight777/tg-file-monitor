@@ -482,6 +482,42 @@ class AvdbClient:
         query = str(keyword or "").strip()
         return self._request("GET", "/api/v1/articles/torrents", params={"keyword": query})
 
+    def iter_torrent_pages(self, keyword: str, *, sections=None, start_date=""):
+        """Fetch bounded pages; never fall back to the unbounded legacy API."""
+        params = {
+            "keyword": str(keyword or "").strip(),
+            "sections": json.dumps(parse_section_whitelist(sections), ensure_ascii=False),
+            "start_date": normalize_date_text(start_date),
+            "page_size": 100,
+        }
+        cursor = None
+        snapshot = None
+        while True:
+            payload = self._request("GET", "/api/v1/automation/torrents", params=dict(params))
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+                raise AvdbApiError("AVdb 分页接口不可用，请安装分页查询扩展；已阻止全库查询")
+            if len(data["items"]) > 100:
+                raise AvdbApiError("AVdb 分页响应超过请求上限")
+            page_snapshot = data.get("snapshot")
+            if not isinstance(page_snapshot, int) or page_snapshot < 0:
+                raise AvdbApiError("AVdb 分页快照无效")
+            if snapshot is not None and snapshot != page_snapshot:
+                raise AvdbApiError("AVdb 分页快照发生变化")
+            snapshot = page_snapshot
+            next_cursor = data.get("next_cursor")
+            if next_cursor is not None and (
+                not isinstance(next_cursor, int) or next_cursor <= 0
+                or next_cursor > snapshot or (cursor is not None and next_cursor >= cursor)
+                or not data["items"]
+            ):
+                raise AvdbApiError("AVdb 分页游标无效，已停止扫描")
+            yield data["items"]
+            if next_cursor is None:
+                break
+            cursor = next_cursor
+            params.update(cursor=cursor, snapshot=snapshot)
+
     def manual_download(self, tid: int, downloader: str, save_path: str, rename_rules=None, traditional_to_simplified=True) -> Any:
         parsed_tid = _positive_int(tid)
         if parsed_tid is None:
@@ -666,16 +702,13 @@ def _run_avdb_task(
     if cfg.get("scan_mode") == "since_date" and not cfg.get("start_date"):
         result["message"] = "“指定日期起增量”模式必须配置开始日期"
         return result
-    # An empty whitelist means all resources. The API accepts an explicit
-    # empty keyword; section/date filters are applied locally afterward.
+    # Empty keywords are safe only with server-side filtering and bounded pages.
     search_keywords = keywords or [""]
 
     client = AvdbClient(
         cfg["base_url"],
         cfg["api_key"],
-        # Empty-keyword board scans return the complete board result set and
-        # need more time than the normal keyword request timeout.
-        timeout=max(cfg["timeout_seconds"], 120) if not keywords else cfg["timeout_seconds"],
+        timeout=cfg["timeout_seconds"],
         proxies=proxies,
         session=session,
     )
@@ -721,146 +754,112 @@ def _run_avdb_task(
             state["keyword_baselines"] = keyword_baselines
         history = state.setdefault("history", [])
 
-        seen_candidates_this_run = set()
+        def checkpoint():
+            state["submitted_tids"] = sorted(submitted_tids)
+            state["submitted_magnets"] = sorted(submitted_magnets)
+            state["seen_tids"] = sorted(seen_tids)
+            state["seen_magnets"] = sorted(seen_magnets)
+            state["keyword_baselines"] = keyword_baselines
+            state["history"] = history[-500:]
+            save_avdb_state(state_file, persisted_state)
+
         for keyword in search_keywords:
             summary["checked"] += 1
+            baseline_key = keyword.casefold()
+            initializing = cfg["scan_mode"] == "incremental" and baseline_key not in keyword_baselines
+            submitted_for_keyword = 0
+            candidate_count = 0
+            baseline_count = 0
+            successful = []
+            matched_keyword = False
+            raw_count = section_count = allowed_count = 0
             try:
-                payload = client.search_torrents(keyword)
-                raw_candidates = extract_torrent_candidates(payload)
-                section_candidates = [
-                    candidate
-                    for candidate in raw_candidates
-                    if candidate_matches_sections(candidate, sections)
-                ]
-                all_candidates = [
-                    candidate for candidate in section_candidates
-                    if not candidate_matches_blacklist(candidate, blacklist)
-                ]
-                if raw_candidates and not all_candidates:
-                    configured_sections = "、".join(sections)
-                    if section_candidates and blacklist:
-                        message = f"查询到 {len(section_candidates)} 条板块资源，但均命中黑名单：{'、'.join(blacklist)}"
-                    else:
-                        message = f"查询到 {len(raw_candidates)} 条资源，但均不属于板块白名单：{configured_sections}"
-                    item = {
-                        "keyword": keyword,
-                        "status": "filtered",
-                        "message": message,
-                    }
-                    result["items"].append(item)
-                    _append_history(history, item, trigger)
-                    continue
-                baseline_key = keyword.casefold()
-                if cfg.get("scan_mode") == "incremental" and baseline_key not in keyword_baselines:
-                    for candidate in all_candidates:
+                pages = client.iter_torrent_pages(
+                    keyword, sections=sections,
+                    start_date=cfg["start_date"] if cfg["scan_mode"] == "since_date" else "",
+                )
+                for page in pages:
+                    raw_candidates = extract_torrent_candidates(page)
+                    raw_count += len(raw_candidates)
+                    for candidate in raw_candidates:
+                        # Defense in depth for servers with imperfect filters.
+                        if not candidate_matches_sections(candidate, sections):
+                            continue
+                        section_count += 1
+                        if candidate_matches_blacklist(candidate, blacklist):
+                            continue
+                        allowed_count += 1
+                        if cfg["scan_mode"] == "since_date" and not candidate_in_date_range(candidate, cfg["start_date"], ""):
+                            continue
+                        candidate_count += 1
                         tid = candidate.get("tid")
                         magnet = str(candidate.get("magnet") or "").strip().casefold()
+                        if initializing:
+                            if tid is not None:
+                                seen_tids.add(str(tid))
+                            elif magnet:
+                                seen_magnets.add(magnet)
+                            baseline_count += 1
+                            summary["skipped"] += 1
+                            continue
+                        if not matched_keyword:
+                            summary["matched"] += 1
+                            matched_keyword = True
+                        if cfg["scan_mode"] == "incremental" and (
+                            (tid is not None and str(tid) in seen_tids)
+                            or (tid is None and magnet in seen_magnets)
+                        ):
+                            summary["skipped"] += 1
+                            continue
+                        if (tid is not None and str(tid) in submitted_tids) or (tid is None and magnet in submitted_magnets):
+                            summary["skipped"] += 1
+                            continue
                         if tid is not None:
+                            response = client.manual_download(tid, cfg["downloader"], cfg["save_path"], cfg.get("rename_rules"), cfg.get("traditional_to_simplified", True))
+                            submitted_tids.add(str(tid))
                             seen_tids.add(str(tid))
-                        elif magnet:
+                        else:
+                            response = client.raw_manual_download(candidate["magnet"], cfg["downloader"], cfg["save_path"], cfg.get("rename_rules"), cfg.get("traditional_to_simplified", True))
+                            submitted_magnets.add(magnet)
                             seen_magnets.add(magnet)
-                    keyword_baselines[baseline_key] = {
-                        "keyword": keyword,
-                        "initialized_at": _timestamp(),
-                        "resource_count": len(all_candidates),
-                    }
-                    summary["skipped"] += len(all_candidates)
-                    item = {
-                        "keyword": keyword,
-                        "status": "baseline",
-                        "message": f"增量基线已建立，记录当前 {len(all_candidates)} 条资源；本次不下载历史",
-                    }
-                    result["items"].append(item)
-                    _append_history(history, item, trigger)
-                    continue
-
-                if cfg.get("scan_mode") == "since_date":
-                    candidates = [
-                        candidate
-                        for candidate in all_candidates
-                        if candidate_in_date_range(candidate, cfg.get("start_date"), "")
-                    ]
-                else:
-                    candidates = all_candidates
-                if not all_candidates:
-                    item = {"keyword": keyword, "status": "pending", "message": "暂未查询到可下载资源"}
-                    result["items"].append(item)
-                    _append_history(history, item, trigger)
-                    continue
-                if not candidates:
-                    missing_date_count = sum(1 for candidate in all_candidates if not candidate.get("date"))
-                    detail = f"没有 {cfg.get('start_date')} 当日及之后的资源"
-                    if missing_date_count:
-                        detail += f"；其中 {missing_date_count} 个结果缺少日期，已安全跳过"
-                    item = {"keyword": keyword, "status": "filtered", "message": detail}
-                    result["items"].append(item)
-                    _append_history(history, item, trigger)
-                    continue
-
-                summary["matched"] += 1
-                successful = []
-                submitted_for_keyword = 0
-                for candidate in candidates:
-                    if keywords and len(successful) >= cfg["max_downloads_per_keyword"]:
+                        submitted_for_keyword += 1
+                        summary["submitted"] += 1
+                        # Keep IPC/UI results bounded, and persist accepted downloads
+                        # before requesting the next page or risking process timeout.
+                        if len(successful) < 10:
+                            successful.append({**candidate, "response": _compact_payload(response)})
+                        checkpoint()
+                        if keywords and submitted_for_keyword >= cfg["max_downloads_per_keyword"]:
+                            break
+                    if keywords and submitted_for_keyword >= cfg["max_downloads_per_keyword"]:
                         break
-                    tid = candidate.get("tid")
-                    magnet = str(candidate.get("magnet") or "").strip()
-                    candidate_key = f"tid:{tid}" if tid is not None else f"magnet:{magnet.casefold()}"
-                    if candidate_key in seen_candidates_this_run:
-                        summary["skipped"] += 1
-                        continue
-                    seen_candidates_this_run.add(candidate_key)
-                    if cfg.get("scan_mode") == "incremental":
-                        if tid is not None and str(tid) in seen_tids:
-                            summary["skipped"] += 1
-                            continue
-                        if tid is None and magnet.casefold() in seen_magnets:
-                            summary["skipped"] += 1
-                            continue
-                    if tid is not None and str(tid) in submitted_tids:
-                        seen_tids.add(str(tid))
-                        summary["skipped"] += 1
-                        continue
-                    if tid is None and magnet.casefold() in submitted_magnets:
-                        seen_magnets.add(magnet.casefold())
-                        summary["skipped"] += 1
-                        continue
-
-                    if tid is not None:
-                        response = client.manual_download(tid, cfg["downloader"], cfg["save_path"], cfg.get("rename_rules"), cfg.get("traditional_to_simplified", True))
-                        submitted_tids.add(str(tid))
-                        seen_tids.add(str(tid))
-                    else:
-                        response = client.raw_manual_download(magnet, cfg["downloader"], cfg["save_path"], cfg.get("rename_rules"), cfg.get("traditional_to_simplified", True))
-                        submitted_magnets.add(magnet.casefold())
-                        seen_magnets.add(magnet.casefold())
-                    successful.append({**candidate, "response": _compact_payload(response)})
-                    summary["submitted"] += 1
-                    submitted_for_keyword += 1
-
-                if successful:
-                    record = {
-                        "keyword": keyword,
-                        "status": "success",
-                        "message": "已提交下载" if submitted_for_keyword else "资源此前已提交",
-                        "candidates": successful,
+                if initializing and allowed_count:
+                    keyword_baselines[baseline_key] = {
+                        "keyword": keyword, "initialized_at": _timestamp(),
+                        "resource_count": baseline_count,
                     }
-                    result["items"].append(record)
-                    _append_history(history, record, trigger)
+                    item = {"keyword": keyword, "status": "baseline", "message": f"增量基线已建立，记录当前 {baseline_count} 条资源；本次不下载历史"}
+                elif submitted_for_keyword:
+                    item = {"keyword": keyword, "status": "success", "message": f"已提交下载 {submitted_for_keyword} 个", "candidates": successful}
+                elif raw_count and not allowed_count:
+                    message = (f"查询到 {section_count} 条板块资源，但均命中黑名单：{'、'.join(blacklist)}" if section_count and blacklist else f"查询到 {raw_count} 条资源，但均不属于板块白名单：{'、'.join(sections)}")
+                    item = {"keyword": keyword, "status": "filtered", "message": message}
+                elif allowed_count and not candidate_count:
+                    item = {"keyword": keyword, "status": "filtered", "message": f"没有 {cfg['start_date']} 当日及之后的资源"}
+                elif not candidate_count:
+                    item = {"keyword": keyword, "status": "pending", "message": "暂未查询到可下载资源"}
                 else:
-                    mode_message = {
-                        "full": "匹配资源均已提交过",
-                        "incremental": "未发现基线之后的新资源",
-                        "since_date": "指定日期起的匹配资源均已提交过",
-                    }.get(cfg.get("scan_mode"), "没有需要提交的新资源")
-                    item = {"keyword": keyword, "status": "skipped", "message": mode_message}
-                    result["items"].append(item)
-                    _append_history(history, item, trigger)
+                    message = {"full": "匹配资源均已提交过", "incremental": "未发现基线之后的新资源", "since_date": "指定日期起的匹配资源均已提交过"}[cfg["scan_mode"]]
+                    item = {"keyword": keyword, "status": "skipped", "message": message}
+                result["items"].append(item)
+                _append_history(history, item, trigger)
+                checkpoint()
             except Exception as exc:
                 summary["failed"] += 1
                 item = {"keyword": keyword, "status": "error", "message": str(exc)}
                 result["items"].append(item)
                 _append_history(history, item, trigger)
+                checkpoint()
 
         state["submitted_tids"] = sorted(
             submitted_tids,

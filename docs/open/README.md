@@ -21,11 +21,11 @@ HDHive OpenAPI 面向第三方应用、自动化工具和可信服务端集成�
 
 | 用途 | Base URL |
 |---|---|
-| 用户授权页 | `https://hdhive.com/openapi/authorize` |
-| OAuth 授权接口 | `https://hdhive.com/api/public/openapi/oauth` |
-| OpenAPI 业务接口 | `https://hdhive.com/api/open` |
+| 用户授权页 | `https://re0.me/openapi/authorize` |
+| OAuth 授权接口 | `https://re0.me/api/public/openapi/oauth` |
+| OpenAPI 业务接口 | `https://re0.me/api/open` |
 
-本地或私有部署环境根据实际域名替换 `https://hdhive.com`。
+本地或私有部署环境根据实际域名替换 `https://re0.me`。
 
 ## 能力范围
 

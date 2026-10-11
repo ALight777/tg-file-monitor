@@ -65,6 +65,16 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         item = {"Type": "Movie", "PrimaryImageAspectRatio": 1.778}
         self.assertEqual(app_module._emby_poster_orientation(item), "landscape")
     def setUp(self):
+        import threading
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        for name, value in [("CONFIG_DIR", temp.name), ("_EMBY_POSTER_SCHEDULER_STOP_EVENT", threading.Event())]:
+            mocked = patch.object(app_module, name, value)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+        pace = patch.object(app_module.PosterGuard, "pace")
+        pace.start()
+        self.addCleanup(pace.stop)
         self.client = app_module.app.test_client()
         with self.client.session_transaction() as session:
             session["logged_in"] = True
@@ -162,7 +172,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertEqual(request_mock.call_args.kwargs["params"]["IncludeItemTypes"], "Folder")
         self.assertIn("Path", request_mock.call_args.kwargs["params"]["Fields"])
 
-    def test_poster_scheduler_pages_through_entire_library_before_giving_up(self):
+    def test_poster_scheduler_resumes_bounded_scan_across_runs(self):
         config = {
             "drama_calendar": {
                 "emby_gap_fill": {
@@ -170,6 +180,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
                     "poster_scheduler_library_ids": "library-1",
                     "poster_scheduler_item_types": "Movie,Series,Folder",
                     "poster_scheduler_max_items": 20,
+                    "poster_scheduler_scan_limit": 5000,
                     "poster_scheduler_image_mode": "portrait",
                     "poster_scheduler_retry_count": 0,
                 }
@@ -200,9 +211,13 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         with patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=(runtime, "")), \
              patch.object(app_module, "_emby_fetch_poster_candidates", side_effect=page_results) as fetch_mock, \
              patch.object(app_module, "_emby_fetch_poster_item_detail", return_value=({}, "详情失败")):
+            first = app_module._run_emby_poster_scheduler_once(config)
+            self.assertEqual(first["scanned"], 5000)
+            self.assertEqual(first["next_cursor"], 5000)
+            self.assertEqual(fetch_mock.call_count, 1)
             result = app_module._run_emby_poster_scheduler_once(config)
 
-        self.assertEqual(result["scanned"], 6869)
+        self.assertEqual(result["scanned"], 1869)
         self.assertEqual(result["candidates"], 1)
         self.assertEqual(result["failed"], 1)
         self.assertEqual(fetch_mock.call_count, 2)
@@ -1419,11 +1434,14 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertIn("继续生成预览", body)
         self.assertIn("activeBatchPreviewController.abort()", body)
         self.assertIn("批量预览已暂停", body)
+        self.assertIn("payload.code !== 'poster_paused'", body)
+        self.assertIn("海报保护暂时暂停，等待冷却后继续", body)
+        self.assertIn("预计 ${new Date(pauseRetryAt * 1000).toLocaleString()} 后可重试", body)
         self.assertIn("signal: previewController?.signal || null", body)
         self.assertIn("fastMode: true", body)
         self.assertIn("fast_mode: Boolean(fastMode)", body)
-        self.assertIn("const batchPreviewConcurrency = 3", body)
-        self.assertIn("3 路并发生成预览", body)
+        self.assertIn("const batchPreviewConcurrency = 1", body)
+        self.assertIn("按配置间隔生成预览", body)
         self.assertIn("await Promise.all(Array.from({ length: workerCount }", body)
         self.assertIn("window.sessionStorage.setItem(posterStateStorageKey", body)
         self.assertIn("restorePosterState()", body)

@@ -51,7 +51,7 @@
     "window_seconds": 300,
     "max_requests": 3
   },
-  "hdhive_base_url": "https://hdhive.com",
+  "hdhive_base_url": "https://re0.me",
   "hdhive_open_api_key": "",
   "hdhive_open_api_client_id": "",
   "hdhive_open_api_access_token": "",
@@ -94,6 +94,7 @@
   "guangya_refresh_token": "",
   "guangya_target_cid": "",
   "guangya_target_path": "",
+  "guangya_use_message_title": true,
   "avdb": {
     "enabled": false,
     "base_url": "https://avdb.922928.de",
@@ -157,7 +158,9 @@
   "bot": {
     "token": ""
   },
-  "group_order": ["默认分组"],
+  "group_order": [
+    "默认分组"
+  ],
   "filename_blacklist": [],
   "debug_mode": false,
   "trace_media_detection": false,
@@ -223,7 +226,34 @@
           "label": "光鸭",
           "path": "/CloudNAS/guangya/"
         }
-      ]
+      ],
+      "poster_auto_protection": {
+        "item_interval_seconds": 30,
+        "frame_interval_seconds": 30,
+        "metadata_interval_seconds": 2,
+        "max_frames": 1,
+        "cooldown_minutes": 60,
+        "max_cooldown_minutes": 1440,
+        "backoff_multiplier": 2,
+        "item_failure_minutes": 360,
+        "failure_threshold": 3,
+        "failure_pause_minutes": 15
+      },
+      "poster_manual_protection": {
+        "item_interval_seconds": 30,
+        "frame_interval_seconds": 30,
+        "metadata_interval_seconds": 2,
+        "max_frames": 1,
+        "cooldown_minutes": 60,
+        "max_cooldown_minutes": 1440,
+        "backoff_multiplier": 2,
+        "item_failure_minutes": 360,
+        "failure_threshold": 3,
+        "failure_pause_minutes": 15
+      },
+      "poster_scheduler_image_mode": "auto",
+      "poster_scheduler_scan_limit": 0,
+      "poster_scheduler_review_hours": 168
     },
     "emby_library_notify": {
       "enabled": false,

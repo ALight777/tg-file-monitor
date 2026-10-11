@@ -546,7 +546,7 @@
     const eventMatches = event => !state.query || String(event.title || '').toLowerCase().includes(state.query);
 
     function libraryText(event) {
-        if (event.state === 'unknown') return '未联动媒体库';
+        if (event.state === 'unknown') return 'Emby 状态未知';
         if (!event.total_episode) {
             return event.state === 'complete' ? '已入库' : event.state === 'partial' ? '部分入库' : '未入库';
         }
@@ -633,7 +633,7 @@
         state.payload = payload;
         state.month = payload.month || state.month;
         monthLabel.textContent = payload.month_label || state.month;
-        subtitle.textContent = `${payload.source_label || '自动选择订阅源'} · TMDB 播出日期 · ${payload.source === 'local' && !String(payload.source_label || '').includes('Emby') ? '入库状态需联动 Emby' : '实时入库进度'}`;
+        subtitle.textContent = `${payload.source_label || '自动选择订阅源'} · TMDB 播出日期 · ${!String(payload.source_label || '').includes('Emby') ? '入库状态需联动 Emby' : '实时入库进度'}`;
         renderSummary(payload);
         loading.classList.add('d-none');
         errorState.classList.add('d-none');

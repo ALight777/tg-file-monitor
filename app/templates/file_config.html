@@ -945,9 +945,10 @@
                                 <div class="list-group-item file-task-item">
                                     <div class="file-task-head">
                                         <div class="flex-grow-1">
-                                            <div class="file-task-title">
+                                        <div class="file-task-title">
                                                 {% set action_label = '复制' if task.action == 'copy' else '移动' if task.action == 'move' else '复制并删除源' if task.action == 'copy_and_delete' else task.action %}
                                                 <span class="badge bg-primary">{{ action_label }}</span>
+                                                {% if task.get('enabled', true) %}<span class="badge bg-success">运行中</span>{% else %}<span class="badge bg-secondary">已暂停</span>{% endif %}
                                                 <span class="file-task-destination"><i class="bi bi-arrow-right-short"></i>{{ task.destination_dir }}</span>
                                             </div>
 
@@ -994,6 +995,13 @@
                                         </div>
 
                                         <div class="file-task-actions">
+                                            <form action="{{ url_for('manage_file_config') }}" method="post">
+                                                <input type="hidden" name="action" value="toggle_task">
+                                                <input type="hidden" name="source_dir" value="{{ task.source_dir }}">
+                                                <button type="submit" class="btn btn-sm {% if task.get('enabled', true) %}btn-outline-warning{% else %}btn-outline-success{% endif %} px-2 py-0" title="{% if task.get('enabled', true) %}暂停任务{% else %}重新开启任务{% endif %}">
+                                                    <i class="bi {% if task.get('enabled', true) %}bi-pause-fill{% else %}bi-play-fill{% endif %}"></i>
+                                                </button>
+                                            </form>
                                             {% if task.get('source_cid') %}
                                             <form action="{{ url_for('manage_file_config') }}" method="post">
                                                 <input type="hidden" name="action" value="cleanup_task_empty_dirs">
@@ -1128,7 +1136,7 @@
                                                 <div class="file-subcard">
                                                     <div class="small fw-bold mb-2 text-dark"><i class="bi bi-magic me-1"></i>同步前文件整理</div>
                                                     <div class="row g-2">
-                                                        <div class="col-12"><label for="sync_rename_rules" class="form-label small">文件重命名规则</label><textarea id="sync_rename_rules" name="sync_rename_rules" rows="3" class="form-control form-control-sm" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：^(.+?)\.mp4$ => \1-整理.mp4&#10;例如：^♦️黑丝御姐.*\.mp4$ => {n}.mp4"></textarea><div class="form-text small">按顺序执行，匹配对象是文件名（含扩展名）；支持正则分组、反向引用和目录内顺序编号占位符 <code>{n}</code>（从 1 开始）。</div></div>
+                                                        <div class="col-12"><label for="sync_rename_rules" class="form-label small">文件重命名规则</label><textarea id="sync_rename_rules" name="sync_rename_rules" rows="3" class="form-control form-control-sm" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：^(.+?)\.mp4$ => \1-整理.mp4&#10;例如：^♦️黑丝御姐.*\.mp4$ => {n}.mp4"></textarea><div class="form-text small">按顺序执行，匹配对象是文件名（含扩展名）；支持正则分组、反向引用和目录内顺序编号占位符 <code>{n}</code>（从 1 开始）。</div><div class="form-text small">同步时自动缩短过长名称：名称主体最多 220 个 UTF-8 字节，保留常用扩展名，附加固定摘要以区分相同开头的名称；继承目录名后同样生效。无需额外填写规则，已同步文件不会自动改名。</div></div>
                                                         <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="sync_inherit_parent_name_for_alnum_single_file" name="sync_inherit_parent_name_for_alnum_single_file"><label class="form-check-label small" for="sync_inherit_parent_name_for_alnum_single_file"><i class="bi bi-folder2-open me-1"></i>单文件目录中纯字母数字文件名继承目录名</label></div><div class="form-text small">例如目录 <code>影片标题</code> 中只有 <code>G2403.mp4</code> 时，目标文件名改为 <code>影片标题.mp4</code>；含中文、符号或多个媒体文件时不改。</div></div>
                                                         <div class="col-12"><label for="sync_keyword_routes" class="form-label small">关键词目录路由</label><textarea id="sync_keyword_routes" name="sync_keyword_routes" rows="3" class="form-control form-control-sm" placeholder="每行一条：关键词 => 目标文件夹&#10;例如：台北娜娜|4K => /影片/台北娜娜&#10;例如：4K => 4K"></textarea><div class="form-text small">不区分大小写；用 | 分隔多个关键词，第一条命中生效；相对路径以任务目标目录为基准。</div></div>
                                                         <div class="col-md-6"><label for="sync_min_file_size_mb" class="form-label small">文件大小下限(MB)</label><input type="number" min="0" id="sync_min_file_size_mb" name="sync_min_file_size_mb" class="form-control form-control-sm" value="0"><div class="form-text small">0 表示不限制。</div></div>

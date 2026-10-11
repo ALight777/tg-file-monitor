@@ -209,6 +209,30 @@ class FileMonitorExtensionWhitelistTestCase(unittest.TestCase):
             self.assertTrue(source.exists())
             self.assertFalse((destination / source.name).exists())
 
+    def test_directory_sync_moves_completed_episode_and_keeps_active_qb_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            source_root = root / "downloads"
+            source = source_root / "死有对证"
+            destination = root / "destination"
+            source.mkdir(parents=True)
+            destination.mkdir()
+            complete = source / "死有对证.S01E25.mp4"
+            active = source / "死有对证.S01E23.mp4.!qB"
+            complete.write_bytes(b"complete episode")
+            active.write_bytes(b"partial episode")
+
+            result = file_monitor.process_stable_item(
+                str(source), source.name, str(destination), "move", "rename",
+                {"source_dir": str(source_root)}, False, True,
+                file_monitor.get_directory_state(str(source)), None, 0,
+            )
+
+            self.assertTrue(result["success"])
+            self.assertTrue((destination / source.name / complete.name).exists())
+            self.assertTrue(active.exists())
+            self.assertTrue(source.exists())
+
     def test_directory_copy_and_delete_only_removes_whitelisted_files(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             base = Path(tmpdir)
@@ -632,6 +656,515 @@ class FileMonitorExtensionWhitelistTestCase(unittest.TestCase):
 
             self.assertEqual(len(items), 1)
             self.assertEqual(items[0][1], os.path.join("主播A", "episode.mp4"))
+
+    def test_recursive_scan_batch_is_bounded_and_returns_stat_state(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for index in range(3):
+                (root / f"episode-{index}.mp4").write_bytes(b"video")
+
+            iterator = iter(file_monitor._iter_recursive_sync_files(str(root), ["mp4"]))
+            items, done = file_monitor._recursive_scan_batch(iterator, 2)
+
+            self.assertFalse(done)
+            self.assertEqual(len(items), 2)
+            self.assertEqual(set(items[0][2]), {"size", "mtime"})
+            remaining, done = file_monitor._recursive_scan_batch(iterator, 2)
+            self.assertTrue(done)
+            self.assertEqual(len(remaining), 1)
+
+    def test_cloudnas_destination_requires_live_fuse_mount(self):
+        mountinfo = [
+            ("/", "ext4"),
+            ("/CloudNAS", "ext4"),
+            ("/CloudNAS/115open", "fuse.CloudDrive2"),
+        ]
+        with patch.object(file_monitor, "_read_mountinfo", return_value=mountinfo):
+            ready, mount_root = file_monitor._cloudfs_destination_status(
+                "/CloudNAS/115open/我的接收/待归档"
+            )
+
+        self.assertTrue(ready)
+        self.assertEqual(mount_root, "/CloudNAS/115open")
+
+    def test_cloudnas_ext4_fallback_is_rejected_before_any_write(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "episode.mp4"
+            source.write_bytes(b"video")
+            with patch.object(
+                file_monitor,
+                "_read_mountinfo",
+                return_value=[("/", "ext4"), ("/CloudNAS", "ext4")],
+            ), patch.object(file_monitor.os, "makedirs") as makedirs_mock:
+                ok = file_monitor.perform_local_action(
+                    str(source),
+                    source.name,
+                    "/CloudNAS/115open/我的接收/待归档",
+                    "move",
+                    "overwrite",
+                )
+
+            self.assertFalse(ok)
+            self.assertTrue(source.exists())
+            makedirs_mock.assert_not_called()
+
+    def test_unmounted_cloudnas_process_result_keeps_source_and_backs_off(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "episode.mp4"
+            source.write_bytes(b"video")
+            task = {"source_dir": tmpdir, "enable_second_transfer": False}
+            before = file_monitor.time.monotonic()
+            with patch.object(
+                file_monitor,
+                "_read_mountinfo",
+                return_value=[("/", "ext4"), ("/CloudNAS", "ext4")],
+            ), patch.object(file_monitor, "perform_local_action") as action_mock:
+                result = file_monitor.process_stable_item(
+                    str(source),
+                    source.name,
+                    "/CloudNAS/115open/我的接收/待归档",
+                    "move",
+                    "overwrite",
+                    task,
+                    True,
+                    False,
+                    {"size": source.stat().st_size},
+                    None,
+                    0,
+                )
+
+            self.assertFalse(result["success"])
+            self.assertTrue(result["mount_unavailable"])
+            self.assertGreaterEqual(result["retry_after"], before + 59)
+            self.assertTrue(source.exists())
+            action_mock.assert_not_called()
+
+    def test_huangguo_recursive_scan_emits_one_complete_series_directory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "黄果短剧"
+            complete = root / "完整剧"
+            incomplete = root / "下载中"
+            poster_only = root / "只有海报"
+            for path in (complete, incomplete, poster_only):
+                path.mkdir(parents=True)
+            (complete / "poster.jpg").write_bytes(b"poster")
+            (complete / "tvshow.nfo").write_text("metadata", encoding="utf-8")
+            (complete / "完整剧 - 第01集.mp4").write_bytes(b"episode-1")
+            (complete / "完整剧 - 第02集.mp4").write_bytes(b"episode-2")
+            (incomplete / "poster.jpg").write_bytes(b"poster")
+            (incomplete / "下载中.mp4").write_bytes(b"partial")
+            (incomplete / ".huangguo-downloading.part").touch()
+            (poster_only / "poster.jpg").write_bytes(b"poster")
+
+            task = {
+                "source_dir": str(root),
+                "destination_dir": "/CloudNAS/115open/待归档/黄果短剧",
+                "recursive_file_sync": True,
+            }
+            self.assertTrue(file_monitor._uses_atomic_recursive_directory_publish(task))
+            iterator, state_loader = file_monitor._recursive_scan_components(
+                str(root), [], "whitelist", False, True
+            )
+            items, done = file_monitor._recursive_scan_batch(iterator, 64, state_loader)
+
+            self.assertTrue(done)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0][0], str(complete))
+            self.assertEqual(items[0][1], "完整剧")
+            self.assertTrue(items[0][2]["is_dir"])
+            self.assertEqual(items[0][2]["file_count"], 4)
+
+    def test_all_huangguo_category_tasks_use_atomic_directory_publish(self):
+        for source_dir in (
+            "/app/downloads/黄果短剧",
+            "/app/downloads/ai换脸",
+            "/app/downloads/ai魔改",
+        ):
+            with self.subTest(source_dir=source_dir):
+                self.assertTrue(file_monitor._uses_atomic_recursive_directory_publish({
+                    "source_dir": source_dir,
+                    "destination_dir": "/CloudNAS/115open/我的接收/av待归档",
+                    "recursive_file_sync": True,
+                }))
+
+    def test_atomic_series_publish_uses_hidden_staging_then_removes_source(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            source = base / "downloads" / "完整剧"
+            destination = base / "destination"
+            source.mkdir(parents=True)
+            destination.mkdir()
+            (source / "poster.jpg").write_bytes(b"poster")
+            (source / "tvshow.nfo").write_text("metadata", encoding="utf-8")
+            (source / "完整剧 - 第01集.mp4").write_bytes(b"episode")
+            final_path = destination / "完整剧"
+            final_visibility_during_copy = []
+            original_copy = file_monitor._copy_file_for_sync
+
+            def recording_copy(src, dst, overwrite=False):
+                final_visibility_during_copy.append(final_path.exists())
+                return original_copy(src, dst, overwrite=overwrite)
+
+            with patch.object(
+                file_monitor,
+                "_copy_file_for_sync",
+                side_effect=recording_copy,
+            ):
+                result = file_monitor._atomic_publish_directory(
+                    str(source),
+                    "完整剧",
+                    str(destination),
+                    "overwrite",
+                    extension_whitelist=["mp4", "jpg", "nfo"],
+                    remove_source=True,
+                )
+
+            self.assertFalse(any(final_visibility_during_copy))
+            self.assertEqual(Path(result["target_path"]), final_path)
+            self.assertFalse(source.exists())
+            self.assertEqual((final_path / "poster.jpg").read_bytes(), b"poster")
+            self.assertEqual((final_path / "完整剧 - 第01集.mp4").read_bytes(), b"episode")
+            self.assertFalse((destination / ".tg-file-monitor-staging").exists())
+
+    def test_atomic_series_verification_failure_preserves_source_and_hides_final(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            source = base / "downloads" / "失败剧"
+            destination = base / "destination"
+            source.mkdir(parents=True)
+            destination.mkdir()
+            (source / "poster.jpg").write_bytes(b"poster")
+            (source / "失败剧.mp4").write_bytes(b"episode")
+
+            with patch.object(
+                file_monitor,
+                "verify_file_integrity_with_metadata",
+                return_value=(False, "simulated failure", {}),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "暂存校验失败"):
+                    file_monitor._atomic_publish_directory(
+                        str(source),
+                        "失败剧",
+                        str(destination),
+                        "overwrite",
+                        remove_source=True,
+                    )
+
+            self.assertTrue(source.exists())
+            self.assertTrue((source / "失败剧.mp4").exists())
+            self.assertFalse((destination / "失败剧").exists())
+            self.assertFalse((destination / ".tg-file-monitor-staging").exists())
+
+    def test_atomic_publish_retries_when_cloudfs_reports_stale_existing_target(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            source = base / "downloads" / "冲突剧"
+            destination = base / "destination"
+            source.mkdir(parents=True)
+            destination.mkdir()
+            (source / "冲突剧.mp4").write_bytes(b"new episode")
+            final_path = destination / "冲突剧"
+            final_path.mkdir()
+            (final_path / "冲突剧.mp4").write_bytes(b"already published")
+            original_rename = file_monitor.os.rename
+            calls = []
+
+            def stale_exists_rename(src, dst):
+                calls.append((src, dst))
+                if dst == str(final_path) and len([item for item in calls if item[1] == str(final_path)]) == 1:
+                    raise OSError(errno.EEXIST, "File exists")
+                return original_rename(src, dst)
+
+            import errno
+            with patch.object(file_monitor.os, "rename", side_effect=stale_exists_rename):
+                result = file_monitor._atomic_publish_directory(
+                    str(source),
+                    "冲突剧",
+                    str(destination),
+                    "overwrite",
+                    remove_source=True,
+                )
+
+            self.assertEqual(Path(result["target_path"]), final_path)
+            self.assertTrue((final_path / "冲突剧.mp4").exists())
+            self.assertFalse(source.exists())
+
+    def test_atomic_cloudfs_publish_keeps_source_when_backend_persistence_is_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            cloud_mount = base / "cloud"
+            source = base / "downloads" / "待确认剧"
+            destination = cloud_mount / "待归档"
+            source.mkdir(parents=True)
+            destination.mkdir(parents=True)
+            (source / "待确认剧.mp4").write_bytes(b"episode")
+
+            class Backend:
+                def confirm_remote_persistence(self, _path, _expected):
+                    return False, "remote queue still pending"
+
+            with patch.object(
+                file_monitor,
+                "_ensure_cloudfs_destination_ready",
+                return_value=str(cloud_mount),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "后端确认"):
+                    file_monitor._atomic_publish_directory(
+                        str(source),
+                        "待确认剧",
+                        str(destination),
+                        "overwrite",
+                        client_115=Backend(),
+                        remove_source=True,
+                        persistence_timeout_seconds=0,
+                        persistence_poll_seconds=0,
+                    )
+
+            self.assertTrue(source.exists())
+            self.assertTrue((source / "待确认剧.mp4").exists())
+            self.assertFalse((destination / "待确认剧").exists())
+            staging_root = cloud_mount / ".tg-file-monitor-staging"
+            self.assertEqual(len(list(staging_root.glob("series-*"))), 1)
+
+            # A retry must reuse the same staged object instead of creating a
+            # second CloudFS upload batch.
+            with patch.object(
+                file_monitor,
+                "_ensure_cloudfs_destination_ready",
+                return_value=str(cloud_mount),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "后端确认"):
+                    file_monitor._atomic_publish_directory(
+                        str(source),
+                        "待确认剧",
+                        str(destination),
+                        "overwrite",
+                        client_115=Backend(),
+                        remove_source=True,
+                        persistence_timeout_seconds=0,
+                        persistence_poll_seconds=0,
+                    )
+            self.assertEqual(len(list(staging_root.glob("series-*"))), 1)
+
+    def test_atomic_cloudfs_publish_deletes_source_only_after_backend_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            cloud_mount = base / "cloud"
+            source = base / "downloads" / "已确认剧"
+            destination = cloud_mount / "待归档"
+            source.mkdir(parents=True)
+            destination.mkdir(parents=True)
+            (source / "已确认剧.mp4").write_bytes(b"episode")
+
+            class Backend:
+                def __init__(self):
+                    self.calls = []
+
+                def confirm_remote_persistence(self, remote_path, expected):
+                    self.calls.append((remote_path, dict(expected)))
+                    return True, "persisted"
+
+            backend = Backend()
+            with patch.object(
+                file_monitor,
+                "_ensure_cloudfs_destination_ready",
+                return_value=str(cloud_mount),
+            ):
+                result = file_monitor._atomic_publish_directory(
+                    str(source),
+                    "已确认剧",
+                    str(destination),
+                    "overwrite",
+                    client_115=backend,
+                    remove_source=True,
+                )
+
+            self.assertFalse(source.exists())
+            self.assertTrue((destination / "已确认剧" / "已确认剧.mp4").exists())
+            self.assertEqual(len(backend.calls), 1)
+            self.assertTrue(backend.calls[0][0].startswith("/.tg-file-monitor-staging/series-"))
+            self.assertIn("已确认剧.mp4", backend.calls[0][1])
+
+    def test_cloudfs_persistence_checker_uses_fs_dir_getid_and_fs_files(self):
+        class Raw115:
+            def fs_dir_getid(self, payload):
+                self.payload = dict(payload)
+                return {"state": True, "data": {"id": "staging-cid"}}
+
+        class Client:
+            def __init__(self):
+                self.p115_client = Raw115()
+
+            def list_folder_items(self, cid, offset=0, limit=1150):
+                self.list_args = (cid, offset, limit)
+                return {
+                    "success": True,
+                    "items": [{"name": "episode.mp4", "is_dir": False, "size": 7}],
+                }
+
+        client = Client()
+        confirmed, detail = file_monitor._confirm_cloudfs_staging_persistence(
+            client,
+            "/CloudNAS/115open",
+            "/CloudNAS/115open/.tg-file-monitor-staging/series-1",
+            {"episode.mp4": 7},
+        )
+
+        self.assertTrue(confirmed, detail)
+        self.assertEqual(client.p115_client.payload, {
+            "path": "/.tg-file-monitor-staging/series-1",
+        })
+        self.assertEqual(client.list_args[0], "staging-cid")
+
+    def test_cloudfs_persistence_wait_polls_until_backend_reports_complete(self):
+        class Backend:
+            def __init__(self):
+                self.calls = 0
+
+            def confirm_remote_persistence(self, _path, _expected):
+                self.calls += 1
+                return (self.calls >= 2), "pending" if self.calls < 2 else "persisted"
+
+        backend = Backend()
+        confirmed, detail = file_monitor._wait_for_cloudfs_staging_persistence(
+            backend,
+            "/CloudNAS/115open",
+            "/CloudNAS/115open/.tg-file-monitor-staging/series-1",
+            {"episode.mp4": {"size": 7, "sha1": "ABC"}},
+            timeout_seconds=1,
+            poll_seconds=0,
+        )
+
+        self.assertTrue(confirmed, detail)
+        self.assertEqual(backend.calls, 2)
+
+    def test_cloudfs_persistence_checker_rejects_same_size_wrong_sha1(self):
+        class Raw115:
+            def fs_dir_getid(self, _payload):
+                return {"state": True, "data": {"id": "staging-cid"}}
+
+        class Client:
+            p115_client = Raw115()
+
+            def __init__(self, sha1):
+                self.sha1 = sha1
+
+            def list_folder_items(self, _cid, offset=0, limit=1150):
+                return {
+                    "success": True,
+                    "items": [{
+                        "name": "episode.mp4",
+                        "is_dir": False,
+                        "size": 7,
+                        "sha1": self.sha1,
+                    }],
+                }
+
+        expected = {"episode.mp4": {"size": 7, "sha1": "ABCDEF"}}
+        wrong, wrong_detail = file_monitor._confirm_cloudfs_staging_persistence(
+            Client("000000"),
+            "/CloudNAS/115open",
+            "/CloudNAS/115open/.tg-file-monitor-staging/series-1",
+            expected,
+        )
+        correct, correct_detail = file_monitor._confirm_cloudfs_staging_persistence(
+            Client("abcdef"),
+            "/CloudNAS/115open",
+            "/CloudNAS/115open/.tg-file-monitor-staging/series-1",
+            expected,
+        )
+
+        self.assertFalse(wrong, wrong_detail)
+        self.assertTrue(correct, correct_detail)
+
+    def test_process_stable_huangguo_directory_publishes_whole_series(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            source_root = base / "黄果短剧"
+            source = source_root / "事务剧"
+            destination = base / "destination"
+            source.mkdir(parents=True)
+            destination.mkdir()
+            (source / "poster.jpg").write_bytes(b"poster")
+            (source / "tvshow.nfo").write_text("metadata", encoding="utf-8")
+            (source / "事务剧 - 第01集.mp4").write_bytes(b"episode")
+            task = {
+                "source_dir": str(source_root),
+                "destination_dir": str(destination),
+                "recursive_file_sync": True,
+                "enable_second_transfer": False,
+                "extension_whitelist": ["mp4", "jpg", "nfo"],
+            }
+
+            result = file_monitor.process_stable_item(
+                str(source),
+                "事务剧",
+                str(destination),
+                "move",
+                "overwrite",
+                task,
+                False,
+                True,
+                file_monitor._atomic_directory_state(
+                    str(source), task["extension_whitelist"]
+                ),
+                None,
+                0,
+            )
+
+            self.assertTrue(result["success"])
+            self.assertFalse(source.exists())
+            self.assertTrue((destination / "事务剧" / "poster.jpg").exists())
+            self.assertTrue((destination / "事务剧" / "事务剧 - 第01集.mp4").exists())
+
+    def test_recursive_sync_skips_files_under_huangguo_download_marker(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            active = root / "AI换脸 活跃条目"
+            nested = active / "nested"
+            nested.mkdir(parents=True)
+            (active / ".huangguo-downloading.part").touch()
+            (active / "poster.jpg").write_bytes(b"poster")
+            (active / "video.mp4").write_bytes(b"video")
+            (nested / "extra.mp4").write_bytes(b"nested video")
+
+            self.assertEqual(
+                list(file_monitor._iter_recursive_sync_files(str(root), ["mp4", "jpg"])),
+                [],
+            )
+
+    def test_recursive_sync_requires_video_before_publishing_ai_poster(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            item = root / "AI换脸 失败条目"
+            item.mkdir()
+            (item / "poster.jpg").write_bytes(b"poster")
+            self.assertEqual(
+                list(
+                    file_monitor._iter_recursive_sync_files(
+                        str(root), ["mp4", "jpg"], require_video_for_poster=True
+                    )
+                ),
+                [],
+            )
+            (item / "video.mp4").write_bytes(b"video")
+            names = [path for path, _ in file_monitor._iter_recursive_sync_files(
+                str(root), ["mp4", "jpg"], require_video_for_poster=True
+            )]
+            self.assertEqual(len(names), 2)
+
+    def test_recursive_sync_skips_poster_when_video_missing_marker_exists(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            item = root / "AI魔改 失败条目"
+            item.mkdir()
+            (item / ".huangguo-video-missing").touch()
+            (item / "poster.jpg").write_bytes(b"poster")
+
+            self.assertEqual(
+                list(file_monitor._iter_recursive_sync_files(str(root), ["mp4", "jpg"])),
+                [],
+            )
 
     def test_recursive_sync_preserves_relative_path_when_copying_file(self):
         with tempfile.TemporaryDirectory() as tmpdir:

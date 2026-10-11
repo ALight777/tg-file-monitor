@@ -33,6 +33,9 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         )
         self.assertEqual(added, ["剧C", "剧D"])
 
+
+
+
     def test_sync_skips_when_disabled(self):
         result = _sync_moviepilot_subscriptions(
             ["示例剧"],
@@ -129,6 +132,8 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         first_call = mock_post.call_args_list[0]
         payload = first_call.kwargs.get("json") or {}
         self.assertEqual(payload.get("tmdbid"), 95299)
+        self.assertEqual(payload.get("media_source"), "themoviedb")
+        self.assertEqual(payload.get("media_id"), "95299")
         self.assertEqual(payload.get("name"), "白莲花度假村")
         self.assertEqual(payload.get("year"), "2021")
 
@@ -328,7 +333,7 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
             {
                 "data": [
                     {"id": 101, "name": "剧A", "type": "电视剧", "state": "R", "total_episode": 1},
-                    {"id": 102, "name": "剧B", "type": "电视剧", "state": "P", "total_episode": 2},
+                    {"id": 102, "name": "剧B", "type": "电视剧", "state": "P", "total_episode": 2, "lack_episode": 1},
                     {"id": 103, "name": "电影C", "type": "电影", "state": "R", "total_episode": 1},
                 ]
             },
@@ -359,6 +364,63 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
         second_put = mock_put.call_args_list[1]
         self.assertEqual(first_put.kwargs.get("params"), {"token": "abc123", "state": "P"})
         self.assertEqual(second_put.kwargs.get("params"), {"token": "abc123", "state": "R"})
+
+    @patch("scripts.update_drama_calendar_env.requests.put")
+    @patch("scripts.update_drama_calendar_env.requests.get")
+    def test_guard_keeps_completed_wash_subscriptions_running(self, mock_get, mock_put):
+        mock_get.return_value = _mock_json_response(
+            200,
+            {
+                "data": [
+                    {"id": 201, "name": "已齐集运行洗版剧", "type": "电视剧", "state": "R", "total_episode": 12, "lack_episode": 0, "best_version": 1},
+                    {"id": 202, "name": "已齐集暂停洗版剧", "type": "电视剧", "state": "P", "total_episode": 12, "lack_episode": 0, "best_version": 1},
+                    {"id": 203, "name": "仍有缺集剧", "type": "电视剧", "state": "P", "total_episode": 12, "lack_episode": 2},
+                ]
+            },
+        )
+        mock_put.return_value = _mock_json_response(200, {"success": True, "message": "ok"})
+
+        result = _guard_moviepilot_tv_subscription_states(
+            ["已齐集运行洗版剧", "已齐集暂停洗版剧", "仍有缺集剧"],
+            enabled=True,
+            base_url="127.0.0.1:3000",
+            api_token="abc123",
+            timeout=12,
+        )
+
+        self.assertEqual(result.get("set_pending"), 0)
+        self.assertEqual(result.get("set_running"), 2)
+        self.assertEqual(mock_put.call_count, 2)
+        self.assertEqual(mock_put.call_args_list[0].kwargs.get("params"), {"token": "abc123", "state": "R"})
+        self.assertEqual(mock_put.call_args_list[1].kwargs.get("params"), {"token": "abc123", "state": "R"})
+
+    @patch("scripts.update_drama_calendar_env.requests.delete")
+    @patch("scripts.update_drama_calendar_env.requests.get")
+    def test_guard_deletes_completed_non_wash_subscriptions(self, mock_get, mock_delete):
+        mock_get.return_value = _mock_json_response(
+            200,
+            {"data": [
+                {"id": 301, "name": "已完结普通剧", "type": "电视剧", "state": "R", "total_episode": 8, "lack_episode": 0, "best_version": 0},
+                {"id": 302, "name": "已完结洗版剧", "type": "电视剧", "state": "P", "total_episode": 8, "lack_episode": 0, "best_version": 1},
+            ]},
+        )
+        mock_delete.return_value = _mock_json_response(200, {"success": True, "message": "ok"})
+
+        result = _guard_moviepilot_tv_subscription_states(
+            ["已完结普通剧", "已完结洗版剧"],
+            enabled=True,
+            base_url="127.0.0.1:3000",
+            api_token="abc123",
+            timeout=12,
+        )
+
+        self.assertEqual(result.get("deleted"), 1)
+        self.assertEqual(result.get("set_pending"), 0)
+        self.assertEqual(mock_delete.call_count, 1)
+        self.assertEqual(
+            mock_delete.call_args.kwargs.get("params"),
+            {"token": "abc123"},
+        )
 
     @patch("scripts.update_drama_calendar_env.requests.delete")
     @patch("scripts.update_drama_calendar_env.requests.get")

@@ -923,8 +923,8 @@
                                 <div class="col-md-6">
                                     <label for="hdhive_base_url" class="form-label">HDHive 地址</label>
                                     <input type="text" class="form-control form-control-sm" id="hdhive_base_url"
-                                        name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://hdhive.com') }}"
-                                        placeholder="https://hdhive.com">
+                                        name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://re0.me') }}"
+                                        placeholder="https://re0.me">
                                 </div>
                                 <div class="col-md-6">
                                     <label for="hdhive_open_api_relay_status_interval_minutes" class="form-label">中转探活间隔（分钟）</label>
@@ -1788,6 +1788,13 @@
                                 placeholder="例如：影视/电视剧/国产剧">
                         </div>
                     </div>
+                    <div class="form-check form-switch mt-3">
+                        <input class="form-check-input" type="checkbox" role="switch"
+                            id="guangya_use_message_title" name="guangya_use_message_title"
+                            {% if config.get('guangya_use_message_title', true) %}checked{% endif %}>
+                        <label class="form-check-label" for="guangya_use_message_title">光鸭转存默认按消息标题创建文件夹</label>
+                    </div>
+                    <div class="form-text">作为未单独配置监控频道的默认值。每个 TG 监控频道可单独关闭标题命名，关闭后保留分享原目录和文件名。</div>
                     <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
                 </form>
             </div>

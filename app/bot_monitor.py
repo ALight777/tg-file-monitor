@@ -407,7 +407,8 @@ _GUANGYA_CID_RE = re.compile(r'(?:gycid|光鸭目录|光鸭目标|gydir|gy)\s*[:
 _GUANGYA_PATH_RE = re.compile(r'(?:gypath|光鸭路径|光鸭目录路径|目录路径)\s*[:=]\s*([^\r\n]+)', re.IGNORECASE)
 _GUANGYA_SHARE_URL_RE = re.compile(r'https?://(?:www\.)?guangyapan\.com/\S+', re.IGNORECASE)
 _HDHIVE_RESOURCE_RE = re.compile(
-    r'(?:https?://)?(?:www\.)?[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64}',
+    # RE0 is the current HDHive domain; retain legacy HDHive resource links.
+    r'(?:(?:https?://)|(?<![A-Za-z0-9.-]))(?:www\.)?(?:re0\.me/resource/(?:115/)?[0-9A-Za-z]{16,64}|[^/\s]*hdhive\.[a-z]{2,}/resource/(?:115/)?[0-9A-Za-z]{16,64})',
     re.IGNORECASE,
 )
 _ED2K_URL_RE = re.compile(r'ed2k://\|file\|[^\r\n\"<>\\]+?\|/', re.IGNORECASE)
@@ -632,6 +633,121 @@ def _extract_115_target_cid(text: str, config: dict) -> str:
         if m:
             return m.group(2) or ''
     return (config.get('115_target_cid') or '').strip()
+
+
+def _extract_guangya_folder_name(text: str) -> str:
+    """Read a resource-card title, excluding release details and link metadata."""
+    fallback = ""
+    for index, raw_line in enumerate(str(text or "").strip().splitlines()):
+        line = re.sub(r"<[^>]+>", "", raw_line).strip()
+        line = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufe0e\ufe0f]", "", line)
+        line = re.sub(r"\*\*|__|~~|`", "", line)
+        explicit_title = False
+        # Peel template fields and known category tags before trimming title
+        # brackets. Formatting may surround the field name separately.
+        while line:
+            previous = line
+            line = re.sub(r"^[^\w\u3400-\u9fff【\[《（(]+", "", line).strip("_")
+            line, count = re.subn(
+                r"^(?:片名|影片|剧名|名称|标题|资源名|资源名称|电影|电视剧)\s*[:：]\s*",
+                "", line,
+            )
+            explicit_title = explicit_title or bool(count)
+            line = re.sub(
+                r"^(?:【\s*(?:剧集(?:\s*[·•丨|｜]\s*光鸭)?|电视剧|电影|动漫|动画|综艺|纪录片|短剧|高码资源|低码资源|超清资源|蓝光资源)\s*】|"
+                r"\[\s*(?:剧集(?:\s*[·•丨|｜]\s*光鸭)?|电视剧|电影|动漫|动画|综艺|纪录片|短剧|高码资源|低码资源|超清资源|蓝光资源)\s*\])\s*",
+                "", line,
+            ).strip()
+            if line == previous:
+                break
+        if not line:
+            continue
+        if re.match(
+            r"^(?:https?://|www\.|(?:cid|gycid|gydir|gy|gypath)\s*[:=]|"
+            r"(?:链接|分享链接|下载链接|提取码|访问码|密码|类型|画质|大小|简介|剧情|评分|"
+            r"豆瓣|年份|年代|更新|集数|标签|频道|光鸭|资源链接|资源分享|点击|TMDB|IMDB))",
+            line, re.IGNORECASE,
+        ) and not explicit_title:
+            continue
+        line = re.split(r"https?://|\b(?:cid|gycid|gydir|gy|gypath)\s*[:=]", line, maxsplit=1, flags=re.IGNORECASE)[0]
+        # A year following the title is the most reliable end of a card's
+        # identity; episode ranges and release specifications change weekly.
+        year = re.search(r"[（(\s]+((?:19|20)\d{2})(?:[)）]|(?=\s|$))", line)
+        if year:
+            title = line[:year.start()].strip(" _*`【】[]《》-—|｜")
+            if title:
+                return f"{title} ({year.group(1)})"
+        line = re.split(
+            r"(?:\s+|[|｜])(?:[248]K\b|\d{3,4}p\b|S\d{1,2}(?:E\d+)?\b|"
+            r"(?:DV|HDR\d*|WEB[- .]?DL|BluRay)\b|杜比|全景声|内封|内嵌|中字|"
+            r"更新至|更至|全\d+集)",
+            line, maxsplit=1, flags=re.IGNORECASE,
+        )[0].strip(" _*`【】[]《》-—|｜")
+        # Unlabelled prose without a year is ambiguous. Only use a short
+        # first-line title, not a description buried below other metadata.
+        if line and (explicit_title or index == 0):
+            if len(line) <= 100 and not re.search(r"[:：=]|分享|转存|提取|下载", line):
+                if explicit_title:
+                    return line
+                fallback = line
+    return fallback
+
+
+def _telegram_channel_id_aliases(channel_id) -> set:
+    """Return config and Telethon forms of a Telegram channel ID."""
+    try:
+        value = int(channel_id)
+    except (TypeError, ValueError):
+        return set()
+    aliases = {value}
+    if value < 0 and str(value).startswith("-100"):
+        try:
+            aliases.add(abs(value) - 1000000000000)
+        except Exception:
+            pass
+    elif value > 0:
+        aliases.add(-1000000000000 - value)
+    return aliases
+
+
+def _forwarded_source_channel_id(message) -> Optional[int]:
+    """Read the original channel ID from a Telegram forwarded message."""
+    header = getattr(message, "fwd_from", None) or getattr(message, "forward", None)
+    if not header:
+        return None
+    peers = (
+        getattr(header, "from_id", None),
+        getattr(header, "peer", None),
+        getattr(header, "saved_from_peer", None),
+    )
+    for peer in peers:
+        raw_id = getattr(peer, "channel_id", None)
+        if raw_id is None and isinstance(peer, dict):
+            raw_id = peer.get("channel_id") or peer.get("id")
+        if raw_id is None:
+            continue
+        try:
+            return int(raw_id)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _guangya_title_naming_enabled(config: dict, message=None) -> bool:
+    """Resolve the per-monitor-channel title naming switch."""
+    global_value = config.get("guangya_use_message_title", True)
+    source_id = _forwarded_source_channel_id(message)
+    if source_id is not None:
+        source_aliases = _telegram_channel_id_aliases(source_id)
+        for entry in config.get("restricted_channels", []) or []:
+            if not isinstance(entry, dict):
+                continue
+            entry_id = entry.get("channel_id")
+            if source_aliases.intersection(_telegram_channel_id_aliases(entry_id)):
+                if "guangya_use_message_title" in entry:
+                    return bool(entry.get("guangya_use_message_title"))
+                break
+    return str(global_value).lower() in ("true", "1", "on", "yes")
 
 
 def _extract_guangya_target_cid(text: str, config: dict) -> str:
@@ -865,22 +981,31 @@ def _extract_115_share_link_from_message(msg) -> str:
 
 
 def _iter_message_button_urls(msg):
+    """兼容 URL 按钮及 Telegram 新旧复制文本按钮中的资源链接。"""
+    def button_url(button):
+        raw = getattr(button, 'button', None) or button
+        kind = getattr(raw, 'type', None)
+        return str(
+            getattr(button, 'url', None)
+            or getattr(raw, 'url', None)
+            or getattr(kind, 'url', None)
+            or getattr(raw, 'copy_text', None)
+            or getattr(kind, 'copy_text', None)
+            or ''
+        ).strip()
+
     reply_markup = getattr(msg, 'reply_markup', None)
     rows = getattr(reply_markup, 'rows', None) if reply_markup else None
     for row in rows or []:
         for btn in getattr(row, 'buttons', None) or []:
-            btn_url = str(getattr(btn, 'url', None) or '').strip()
+            btn_url = button_url(btn)
             if btn_url:
                 yield btn_url
 
     for row in getattr(msg, 'buttons', None) or []:
         button_row = row if isinstance(row, (list, tuple)) else [row]
         for btn in button_row:
-            btn_url = str(
-                getattr(btn, 'url', None)
-                or getattr(getattr(btn, 'button', None), 'url', None)
-                or ''
-            ).strip()
+            btn_url = button_url(btn)
             if btn_url:
                 yield btn_url
 
@@ -1508,6 +1633,20 @@ def _extract_hdhive_link_from_message(msg) -> str:
     return ''
 
 
+def _is_hdhive_profile_url(url: str) -> bool:
+    """Return whether *url* is an RE0/HDHive user profile, not a resource."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except Exception:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    path = (parsed.path or "").strip("/")
+    return (
+        host in {"re0.me", "www.re0.me", "hdhive.com", "www.hdhive.com"}
+        and bool(re.fullmatch(r"user/[0-9A-Za-z_-]{1,64}", path, re.IGNORECASE))
+    )
+
+
 async def _resolve_hdhive_115_link(hdhive_url: str, config: dict) -> Tuple[Optional[str], str]:
     if not hdhive_url:
         return None, "空链接"
@@ -2045,11 +2184,24 @@ def get_115_client(config: dict):
     if not cookie:
         return None, "未配置 115 Cookie，请先在网页配置中保存"
     if CLIENT_115 is None or CLIENT_115_COOKIE != cookie:
-        try:
-            CLIENT_115 = Client115(cookie=cookie)
+        for attempt in range(2):
+            try:
+                client = Client115(cookie=cookie)
+            except Exception as e:
+                if not _115_transfer_exception_is_retriable_connection(e):
+                    logger.exception("115 client initialization failed")
+                    return None, f"初始化 115 客户端失败: {e}"
+                logger.warning(
+                    "115 client initialization connection failure (attempt %s/2)",
+                    attempt + 1,
+                    exc_info=True,
+                )
+                if attempt == 0:
+                    continue
+                return None, "初始化 115 客户端时连接中断，自动重试仍失败，请稍后重试。"
+            CLIENT_115 = client
             CLIENT_115_COOKIE = cookie
-        except Exception as e:
-            return None, f"初始化 115 客户端失败: {e}"
+            break
     return CLIENT_115, ""
 
 
@@ -2110,6 +2262,67 @@ def _115_transfer_result_is_retriable_405(result: dict) -> bool:
         or "webapi.115.com/share/" in message
         or "method not allowed" in message
     )
+
+
+def _115_transfer_result_is_retriable_connection(result: dict) -> bool:
+    """Identify a stale/broken transport that is safe to retry with a new client.
+
+    p115client can return transport exceptions as a normal failure dictionary
+    (rather than raising them), so checking only the outer async exception is
+    not enough.  A fresh client gets a new requests/p115 session and avoids
+    reusing the socket that produced ``BrokenPipeError``.
+    """
+    if not isinstance(result, dict) or result.get("success"):
+        return False
+    error = str(result.get("error") or "").upper()
+    message = str(result.get("message") or "").lower()
+    if error not in {
+        "SHARE_SNAP_FAILED",
+        "SHARE_RECEIVE_FAILED",
+        "SHARE_RECEIVE_EXCEPTION",
+        "TRANSFER_EXCEPTION",
+    } and not message:
+        return False
+    return any(
+        marker in message
+        for marker in (
+            "broken pipe",
+            "connection reset",
+            "connection aborted",
+            "remote end closed",
+            "unexpected eof",
+            "unexpected_eof",
+            "eof occurred",
+            "connection closed",
+        )
+    )
+
+
+def _115_transfer_exception_is_retriable_connection(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return any(
+        marker in text
+        for marker in (
+            "broken pipe",
+            "connection reset",
+            "connection aborted",
+            "remote end closed",
+            "unexpected eof",
+            "unexpected_eof",
+            "eof occurred",
+            "connection closed",
+        )
+    )
+
+
+def _sanitize_115_transfer_connection_error(result: dict) -> dict:
+    """Keep low-level socket details out of Telegram-facing error messages."""
+    if not _115_transfer_result_is_retriable_connection(result):
+        return result
+    sanitized = dict(result)
+    sanitized["message"] = "115 网络连接暂时中断，自动重试仍失败，请稍后重试或手动转存。"
+    sanitized.setdefault("error", "TRANSFER_CONNECTION_FAILED")
+    return sanitized
 
 
 def _should_process_isolate_115_share(client_115, config: dict) -> bool:
@@ -2382,7 +2595,25 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
                     _reset_115_client_cache(retry_client)
             elif retry_error:
                 logger.warning("115 share receive retry skipped: %s", retry_error)
-        return result
+        elif _115_transfer_result_is_retriable_connection(result):
+            _reset_115_client_cache(client_115)
+            logger.warning(
+                "115 share receive returned a broken connection; resetting cached client and retrying once error=%s link=%s",
+                result.get("error") if isinstance(result, dict) else "",
+                link,
+            )
+            retry_client, retry_error = get_115_client(config)
+            if retry_client is not None:
+                result = await _receive_once(retry_client)
+                if (
+                    _115_transfer_result_is_timeout(result)
+                    or _115_transfer_result_is_retriable_405(result)
+                    or _115_transfer_result_is_retriable_connection(result)
+                ):
+                    _reset_115_client_cache(retry_client)
+            elif retry_error:
+                logger.warning("115 share receive connection retry skipped: %s", retry_error)
+        return _sanitize_115_transfer_connection_error(result)
     except asyncio.TimeoutError:
         _reset_115_client_cache(client_115)
         logger.warning("115 share receive timed out after %ss link=%s", timeout_seconds, link)
@@ -2391,7 +2622,29 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
             "message": f"115 转存超时（{timeout_seconds}秒），链接已解析，请稍后重试或手动转存。",
             "error": "TRANSFER_TIMEOUT",
         }
-    except Exception:
+    except Exception as exc:
+        if _115_transfer_exception_is_retriable_connection(exc):
+            _reset_115_client_cache(client_115)
+            logger.warning(
+                "115 share receive raised a broken connection; resetting cached client and retrying once link=%s",
+                link,
+            )
+            retry_client, retry_error = get_115_client(config)
+            if retry_client is not None:
+                try:
+                    retry_result = await _receive_once(retry_client)
+                    if isinstance(retry_result, dict):
+                        if (
+                            _115_transfer_result_is_timeout(retry_result)
+                            or _115_transfer_result_is_retriable_405(retry_result)
+                            or _115_transfer_result_is_retriable_connection(retry_result)
+                        ):
+                            _reset_115_client_cache(retry_client)
+                        return _sanitize_115_transfer_connection_error(retry_result)
+                except Exception as retry_exc:
+                    logger.warning("115 share receive connection retry failed link=%s: %s", link, retry_exc)
+            elif retry_error:
+                logger.warning("115 share receive connection retry skipped: %s", retry_error)
         _reset_115_client_cache(client_115)
         logger.exception("115 share receive failed link=%s", link)
         return {
@@ -2403,6 +2656,9 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
 
 async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict, link: str, **kwargs) -> dict:
     global CLIENT_GUANGYA, CLIENT_GUANGYA_TOKEN, CLIENT_GUANGYA_REFRESH_TOKEN
+    # Apply at the shared entry point, including pending selections and retries.
+    if str(config.get('guangya_use_message_title', True)).lower() not in ('true', '1', 'on', 'yes'):
+        kwargs.pop('folder_name', None)
     timeout_seconds = _get_guangya_transfer_timeout(config)
     method = getattr(client_guangya, 'receive_share_link', None)
     if method is None:
@@ -3689,18 +3945,22 @@ async def main():
                     return
 
                 await event.reply("收到选择，开始转存到光鸭...")
+                transfer_config = dict(config)
+                if 'guangya_use_message_title' in pending:
+                    transfer_config['guangya_use_message_title'] = pending['guangya_use_message_title']
                 result = await _receive_guangya_share_link_with_timeout(
                     client_guangya,
-                    config,
+                    transfer_config,
                     link,
                     target_cid=target_cid,
                     file_ids=selected_ids,
                     accept_all=False,
+                    folder_name=pending.get('folder_name') or '',
                 )
                 _log_bot_share_transfer_result(
                     result,
                     link,
-                    target_cid=target_cid,
+                    target_cid=result.get('target_cid') or target_cid,
                     items=items,
                     selected_ids=selected_ids,
                     fallback_content="光鸭分享选择转存",
@@ -3711,7 +3971,8 @@ async def main():
                     movie_title=pending.get("movie_title") or "",
                 )
                 if result.get('success'):
-                    await event.reply("✅ 光鸭转存完成")
+                    folder = result.get('folder_name')
+                    await event.reply("✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else ""), parse_mode=None)
                 else:
                     await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
                 PENDING_GUANGYA_SHARE.pop(sender_id, None)
@@ -3720,6 +3981,10 @@ async def main():
         guangya_share_link = _extract_guangya_share_link_from_message(event.message)
         if guangya_share_link:
             message_title = _transfer_log_title_from_message_text(text, guangya_share_link)
+            title_naming_enabled = _guangya_title_naming_enabled(config, event.message)
+            folder_name = _extract_guangya_folder_name(text)
+            if not title_naming_enabled:
+                folder_name = ''
             client_guangya, err_msg = get_guangya_client(config)
             if not client_guangya:
                 await event.reply(f"❌ 光鸭转存失败: {err_msg}")
@@ -3736,9 +4001,10 @@ async def main():
             await event.reply("收到光鸭分享链接，正在转存...")
             result = await _receive_guangya_share_link_auto_all(
                 client_guangya,
-                config,
+                {**config, 'guangya_use_message_title': title_naming_enabled},
                 guangya_share_link,
                 target_cid=target_cid,
+                folder_name=folder_name,
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -3748,6 +4014,8 @@ async def main():
                         'items': items,
                         'target_cid': target_cid,
                         'movie_title': message_title,
+                        'folder_name': folder_name,
+                        'guangya_use_message_title': title_naming_enabled,
                     }
                     await event.reply(
                         "光鸭分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
@@ -3760,7 +4028,7 @@ async def main():
             _log_bot_share_transfer_result(
                 result,
                 guangya_share_link,
-                target_cid=target_cid,
+                target_cid=result.get('target_cid') or target_cid,
                 fallback_content="光鸭分享转存",
                 source="telegram_bot_guangya",
                 source_label="Telegram Bot 光鸭转存",
@@ -3768,7 +4036,8 @@ async def main():
                 movie_title=message_title,
             )
             if result.get('success'):
-                await event.reply("✅ 光鸭转存完成")
+                folder = result.get('folder_name')
+                await event.reply("✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else ""), parse_mode=None)
             else:
                 await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
             return
@@ -4122,6 +4391,12 @@ async def main():
                 return
             if _is_telegram_url(url):
                 await event.reply("⚠️ Telegram 链接不支持下载，已忽略。")
+                return
+            if _is_hdhive_profile_url(url):
+                await event.reply(
+                    "⚠️ 这是影巢用户主页链接，不是可下载资源链接。\n"
+                    "请发送影巢资源页（`/resource/...`）或页面中的 115/ed2k/magnet 直链。"
+                )
                 return
             if "threads.com" in url or "threads.net" in url:
                 normalized_threads_url = _normalize_threads_url(url)

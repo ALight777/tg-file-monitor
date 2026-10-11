@@ -38,6 +38,11 @@ class _Session:
 
     def request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
+        if url.endswith("/api/v1/automation/torrents"):
+            return _Response({"code": 0, "data": {
+                "items": self.search_payload.get("data", self.search_payload),
+                "next_cursor": None, "snapshot": 10000,
+            }})
         if url.endswith("/api/v1/articles/torrents"):
             return _Response(self.search_payload)
         if url.endswith("/api/v1/articles/download/manul"):
@@ -119,7 +124,10 @@ class AvdbAutomationTestCase(unittest.TestCase):
             self.assertEqual(result["summary"]["checked"], 1)
             self.assertEqual(result["summary"]["matched"], 1)
             self.assertEqual(result["summary"]["submitted"], 4)
-            self.assertEqual(session.calls[0][2]["params"], {"keyword": ""})
+            self.assertEqual(session.calls[0][2]["params"], {
+                "keyword": "", "sections": '["国内成人"]',
+                "start_date": "2026-08-16", "page_size": 100,
+            })
     def test_client_uses_api_key_and_real_manul_path(self):
         session = _Session()
         client = AvdbClient("https://avdb.example/", "secret", session=session)

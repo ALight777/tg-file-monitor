@@ -1,0 +1,6 @@
+[Unit]
+Description=Keep domestic adult STRM names safe for Emby sidecars
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/emby-domestic-strm-name-guard

@@ -50,7 +50,7 @@ Content-Type: application/json
 第三方应用应使用前端授权页发起用户授权：
 
 ```text
-https://hdhive.com/openapi/authorize?client_id=app_xxx&redirect_uri=https%3A%2F%2Fclient.example.com%2Fcallback&scope=query%20unlock&state=opaque-state
+https://re0.me/openapi/authorize?client_id=app_xxx&redirect_uri=https%3A%2F%2Fclient.example.com%2Fcallback&scope=query%20unlock&state=opaque-state
 ```
 
 完整流程：
@@ -93,7 +93,7 @@ OpenAPI 应用创建时固定一种回调模式。
 ### 授权码换 Token
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/token \
+curl -X POST https://re0.me/api/public/openapi/oauth/token \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{
@@ -108,7 +108,7 @@ curl -X POST https://hdhive.com/api/public/openapi/oauth/token \
 ### 刷新 Token
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/refresh \
+curl -X POST https://re0.me/api/public/openapi/oauth/refresh \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{
@@ -119,7 +119,7 @@ curl -X POST https://hdhive.com/api/public/openapi/oauth/refresh \
 ### 撤销 Refresh Token
 
 ```bash
-curl -X POST https://hdhive.com/api/public/openapi/oauth/revoke \
+curl -X POST https://re0.me/api/public/openapi/oauth/revoke \
   -H "X-API-Key: app-secret" \
   -H "Content-Type: application/json" \
   -d '{"refresh_token": "refresh-token"}'

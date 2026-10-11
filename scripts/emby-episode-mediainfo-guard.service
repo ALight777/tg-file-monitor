@@ -1,0 +1,13 @@
+[Unit]
+Description=Verify and recover Emby STRM episode media streams
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/emby-episode-mediainfo-guard
+ExecStart=/usr/local/sbin/emby-episode-mediainfo-guard --user-id ${EMBY_USER_ID}
+StateDirectory=emby-episode-mediainfo-guard
+UMask=0077
+Nice=10
+TimeoutStartSec=30min

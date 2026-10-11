@@ -10,7 +10,10 @@ import traceback
 import sys
 import hashlib
 import re
+import glob
 import unicodedata
+import uuid
+import sqlite3
 
 def _remote_name_key(value):
     text = unicodedata.normalize("NFKC", str(value or ""))
@@ -85,6 +88,10 @@ _CONFIG_CHECK_INTERVAL = 2.0
 _RECORDING_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}[_:-]\d{2}[_:-]\d{2}")
 _POST_COPY_VERIFY_ATTEMPTS = 4
 _POST_COPY_VERIFY_RETRY_DELAY_SECONDS = 0.25
+_CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS = 30 * 60
+_CLOUDFS_PERSISTENCE_CONFIRM_POLL_SECONDS = 10
+_SYNC_STEM_MAX_BYTES = 220
+_SYNC_NAME_MAX_BYTES = 240
 
 
 def _load_config_from_disk():
@@ -169,7 +176,7 @@ def debug_log(message):
 
 class _LockedClientProxy:
     _CONCURRENT_METHODS = frozenset({
-        "check_file_exists", "list_folder_items", "ensure_folder_path",
+        "check_file_exists", "list_folder_items", "ensure_folder_path", "_call_p115_metadata",
     })
 
     def __init__(self, client, lock):
@@ -234,6 +241,32 @@ def _is_recursive_file_sync_task(task):
     )
 
 
+def _uses_atomic_recursive_directory_publish(task):
+    """Publish Huangguo recursive tasks one complete series at a time."""
+    task = task or {}
+    if "atomic_recursive_directory_publish" in task:
+        return bool(task.get("atomic_recursive_directory_publish"))
+    if not _is_recursive_file_sync_task(task):
+        return False
+    paths = " ".join(
+        str(task.get(key) or "")
+        for key in ("source_dir", "destination_dir")
+    ).casefold()
+    return any(
+        marker in paths
+        for marker in ("黄果", "huangguo", "ai换脸", "ai魔改", "ai_huanlian", "ai_mogai")
+    )
+
+
+def _requires_video_for_poster(task):
+    """AI clip tasks must not publish a poster without its video."""
+    task = task or {}
+    if "require_video_for_poster" in task:
+        return bool(task.get("require_video_for_poster"))
+    paths = " ".join(str(task.get(key) or "") for key in ("source_dir", "destination_dir"))
+    return "ai换脸" in paths or "ai魔改" in paths
+
+
 def compute_sha1(file_path, chunk_size=8 * 1024 * 1024):
     """按块计算文件的 SHA1 哈希值，默认 8MB 块大小。"""
     h = hashlib.sha1()
@@ -248,31 +281,40 @@ def compute_sha1(file_path, chunk_size=8 * 1024 * 1024):
     except Exception:
         return None
 
-def _verify_file_integrity_once(source_path, target_path):
+def _verify_file_integrity_with_metadata_once(source_path, target_path):
     if not os.path.exists(target_path):
-        return False, f"目标文件不存在: {target_path}"
+        return False, f"目标文件不存在: {target_path}", {}
 
     if not os.path.isfile(source_path) or not os.path.isfile(target_path):
-        return False, "仅支持文件完整性校验（目录跳过）"
+        return False, "仅支持文件完整性校验（目录跳过）", {}
 
     try:
         source_size = os.path.getsize(source_path)
         target_size = os.path.getsize(target_path)
     except Exception as e:
-        return False, f"读取文件大小失败: {e}"
+        return False, f"读取文件大小失败: {e}", {}
 
     if source_size != target_size:
-        return False, f"文件大小不一致，源: {source_size}，目标: {target_size}"
+        return False, f"文件大小不一致，源: {source_size}，目标: {target_size}", {}
 
     source_sha1 = compute_sha1(source_path)
     target_sha1 = compute_sha1(target_path)
     if not source_sha1 or not target_sha1:
-        return False, "SHA1 计算失败"
+        return False, "SHA1 计算失败", {}
 
     if source_sha1 != target_sha1:
-        return False, f"SHA1 不一致，源: {source_sha1}，目标: {target_sha1}"
+        return False, f"SHA1 不一致，源: {source_sha1}，目标: {target_sha1}", {}
 
-    return True, f"校验通过，大小: {source_size}，SHA1: {source_sha1}"
+    metadata = {"size": source_size, "sha1": source_sha1.upper()}
+    return True, f"校验通过，大小: {source_size}，SHA1: {source_sha1}", metadata
+
+
+def _verify_file_integrity_once(source_path, target_path):
+    verified, detail, _metadata = _verify_file_integrity_with_metadata_once(
+        source_path,
+        target_path,
+    )
+    return verified, detail
 
 
 def verify_file_integrity(source_path, target_path, attempts=1, retry_delay=0.25):
@@ -295,6 +337,27 @@ def verify_file_integrity(source_path, target_path, attempts=1, retry_delay=0.25
             time.sleep(retry_delay)
     return last_result
 
+
+def verify_file_integrity_with_metadata(source_path, target_path, attempts=1, retry_delay=0.25):
+    """Integrity verification that also returns the trusted local size/SHA1."""
+    try:
+        attempts = max(1, int(attempts or 1))
+    except Exception:
+        attempts = 1
+    try:
+        retry_delay = max(0.0, float(retry_delay or 0.0))
+    except Exception:
+        retry_delay = 0.0
+
+    last_result = (False, "校验未执行", {})
+    for index in range(attempts):
+        last_result = _verify_file_integrity_with_metadata_once(source_path, target_path)
+        if last_result[0]:
+            return last_result
+        if index < attempts - 1:
+            time.sleep(retry_delay)
+    return last_result
+
 def _recording_folder_name_from_filename(filename):
     stem = os.path.splitext(str(filename or ""))[0]
     match = _RECORDING_TIMESTAMP_RE.search(stem)
@@ -308,26 +371,62 @@ def _recording_folder_name_from_filename(filename):
     return folder_name
 
 
+def _shorten_sync_name(name):
+    """Bound UTF-8 components, leaving room for Emby sidecars and duplicates.
+
+    Hash the uncut stem so equal prefixes do not silently become one target;
+    media and same-stem NFO files retain matching names. The result is stable
+    across retries and repeated calls. Only conventional extensions are kept.
+    """
+    stem, ext = os.path.splitext(name)
+    if len(ext.encode("utf-8")) > _SYNC_NAME_MAX_BYTES - _SYNC_STEM_MAX_BYTES:
+        stem, ext = name, ""
+    encoded = stem.encode("utf-8")
+    if len(encoded) <= _SYNC_STEM_MAX_BYTES:
+        return name
+    digest = hashlib.sha256(encoded).hexdigest()[:12]
+    prefix = encoded[:_SYNC_STEM_MAX_BYTES - len(digest) - 1].decode("utf-8", errors="ignore")
+    return f"{prefix}_{digest}{ext}"
+
+
 def _normalize_destination_relative_path(filename):
     rel_path = os.path.normpath(str(filename or "").replace("\\", os.sep))
     if rel_path in ("", ".") or os.path.isabs(rel_path):
-        return os.path.basename(rel_path)
+        return _shorten_sync_name(os.path.basename(rel_path))
     if rel_path == ".." or rel_path.startswith(f"..{os.sep}"):
-        return os.path.basename(rel_path)
-    return rel_path
+        return _shorten_sync_name(os.path.basename(rel_path))
+    return os.path.join(*(_shorten_sync_name(part) for part in rel_path.split(os.sep)))
 
 
 def _ensure_parent_dir(path):
     parent = os.path.dirname(path)
     if parent:
+        # Never let a dead CloudDrive mount degrade into an ordinary host
+        # directory.  This gate runs immediately before every low-level write
+        # helper (copy, overwrite-copy, and FUSE rename).
+        _ensure_cloudfs_destination_ready(parent)
         os.makedirs(parent, exist_ok=True)
 
 
 def _temporary_target_path(target_path):
     target_dir = os.path.dirname(target_path) or "."
-    base_name = os.path.basename(target_path) or "file"
-    stamp = f"{os.getpid()}-{threading.get_ident()}-{int(time.time() * 1000)}"
-    return os.path.join(target_dir, f".{base_name}.part-{stamp}")
+    # A legal final name plus the old .part suffix could exceed NAME_MAX.
+    return os.path.join(target_dir, f".tg-sync.part-{uuid.uuid4().hex}")
+
+
+def _atomic_staging_directory(staging_root, source_dir, destination_dir, filename):
+    """Return one stable staging directory for a source publication.
+
+    A random directory made every retry look like a new upload to CloudFS.
+    Stable identity makes retries and process restarts resume the same remote
+    objects instead of creating another batch of uploads.
+    """
+    identity = "\0".join(
+        os.path.normpath(os.path.abspath(str(value or "")))
+        for value in (source_dir, destination_dir, filename)
+    )
+    digest = hashlib.sha256(identity.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+    return os.path.join(staging_root, f"series-{digest}")
 
 
 def _copy_file_for_sync(source_path, target_path, overwrite=False):
@@ -354,6 +453,567 @@ def _cloudfs_mount_key(path):
     if len(parts) < 2 or parts[0].casefold() != "cloudnas":
         return ""
     return f"/cloudnas/{parts[1].casefold()}"
+
+
+class CloudFSMountUnavailable(OSError):
+    """Raised when a configured CloudNAS destination is not mounted by FUSE."""
+
+
+_MOUNTINFO_PATH = "/proc/self/mountinfo"
+
+
+def _decode_mountinfo_field(value):
+    """Decode the octal escaping used for paths in ``/proc/*/mountinfo``."""
+    raw = str(value or "")
+    output = bytearray()
+    index = 0
+    while index < len(raw):
+        if (
+            raw[index] == "\\"
+            and index + 3 < len(raw)
+            and re.fullmatch(r"[0-7]{3}", raw[index + 1:index + 4])
+        ):
+            output.append(int(raw[index + 1:index + 4], 8))
+            index += 4
+            continue
+        output.extend(raw[index].encode("utf-8", "surrogateescape"))
+        index += 1
+    return output.decode("utf-8", "surrogateescape")
+
+
+def _read_mountinfo(path=_MOUNTINFO_PATH):
+    """Return ``(mountpoint, fstype)`` entries from Linux mountinfo.
+
+    Keeping this parser separate makes the safety gate deterministic in unit
+    tests and, more importantly, avoids treating an ordinary ext4 bind mount
+    at ``/CloudNAS`` as a live CloudDrive mount after the FUSE process died.
+    """
+    entries = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape") as handle:
+            lines = handle
+            for line in lines:
+                left_right = line.rstrip("\n").split(" - ", 1)
+                if len(left_right) != 2:
+                    continue
+                left, right = left_right
+                left_fields = left.split()
+                right_fields = right.split()
+                if len(left_fields) < 5 or not right_fields:
+                    continue
+                mountpoint = _decode_mountinfo_field(left_fields[4])
+                fstype = _decode_mountinfo_field(right_fields[0])
+                entries.append((os.path.normpath(mountpoint), fstype))
+    except (OSError, UnicodeError):
+        return []
+    return entries
+
+
+def _is_fuse_filesystem(fstype):
+    value = str(fstype or "").strip().casefold()
+    return value.startswith("fuse")
+
+
+def _cloudfs_mount_root(path):
+    """Return the deepest FUSE mount containing *path*, or ``""``.
+
+    A path outside ``/CloudNAS/<mount>`` is a normal local destination and is
+    intentionally left unrestricted.  For CloudNAS paths, callers must use
+    the returned mount root for staging/rename operations so a directory
+    publish stays on one CloudDrive filesystem.
+    """
+    if not _cloudfs_mount_key(path):
+        return ""
+    candidate = os.path.normpath(os.path.abspath(str(path)))
+    matches = []
+    for mountpoint, fstype in _read_mountinfo():
+        if not _is_fuse_filesystem(fstype):
+            continue
+        if candidate == mountpoint or candidate.startswith(mountpoint.rstrip("/") + os.sep):
+            matches.append(mountpoint)
+    if not matches:
+        return ""
+    return max(matches, key=len)
+
+
+def _cloudfs_destination_status(path):
+    """Validate a destination before any mkdir/copy/rename can touch it."""
+    if not _cloudfs_mount_key(path):
+        return True, ""
+    candidate = os.path.normpath(os.path.abspath(str(path)))
+    mount_root = _cloudfs_mount_root(candidate)
+    if mount_root:
+        return True, mount_root
+    return False, (
+        f"CloudNAS 目标未检测到 FUSE/CloudFS 挂载: {candidate}；"
+        "为避免写入未挂载时的本地 ext4，已保留源文件并等待挂载恢复"
+    )
+
+
+def _ensure_cloudfs_destination_ready(path):
+    ready, detail = _cloudfs_destination_status(path)
+    if not ready:
+        raise CloudFSMountUnavailable(detail, str(path))
+    return detail
+
+
+def _flush_file_to_mount(path):
+    """Flush a staged file before the directory-level publish rename."""
+    try:
+        with open(path, "rb") as handle:
+            os.fsync(handle.fileno())
+    except (OSError, ValueError):
+        # Some FUSE implementations do not expose fsync.  The closed copy is
+        # still valid; the later rename remains the transaction boundary.
+        return
+
+
+def _extract_remote_directory_id(response):
+    """Extract a directory CID from the varying ``fs_dir_getid`` responses."""
+    if not isinstance(response, dict):
+        return ""
+    candidates = []
+    for key in ("cid", "id", "file_id", "folder_id"):
+        value = response.get(key)
+        if value not in (None, "", 0, "0"):
+            candidates.append(value)
+    data = response.get("data")
+    if isinstance(data, dict):
+        for key in ("cid", "id", "file_id", "folder_id"):
+            value = data.get(key)
+            if value not in (None, "", 0, "0"):
+                candidates.append(value)
+        for key in ("data", "result", "info"):
+            nested = data.get(key)
+            if isinstance(nested, dict):
+                nested_id = _extract_remote_directory_id(nested)
+                if nested_id:
+                    candidates.append(nested_id)
+    for value in candidates:
+        text = str(value or "").strip()
+        if text and text not in ("0", "None"):
+            return text
+    return ""
+
+
+def _remote_persistence_path(mount_root, local_path):
+    try:
+        relative = os.path.relpath(os.path.abspath(local_path), os.path.abspath(mount_root))
+    except (OSError, ValueError):
+        return ""
+    if relative in (".", "") or relative == ".." or relative.startswith(".." + os.sep):
+        return ""
+    return "/" + relative.replace(os.sep, "/")
+
+
+def _confirm_cloudfs_staging_persistence(client_115, mount_root, staging_path, expected_files):
+    """Confirm staged files through 115 metadata before deleting local source."""
+    if not mount_root:
+        # Local destinations have no remote backend to query.
+        return True, "local destination"
+    if client_115 is None:
+        return False, "未配置 115 客户端，无法确认 CloudDrive 后端持久化"
+    remote_path = _remote_persistence_path(mount_root, staging_path)
+    if not remote_path:
+        return False, "无法把 CloudFS 暂存路径转换为 115 目录路径"
+
+    # Tests/integrations may provide a stronger backend-specific checker.  It
+    # receives the exact relative paths and sizes expected under staging.
+    custom_checker = getattr(client_115, "confirm_remote_persistence", None)
+    if callable(custom_checker):
+        try:
+            result = custom_checker(remote_path, dict(expected_files))
+            if isinstance(result, tuple):
+                return bool(result[0]), str(result[1] or "")
+            return bool(result), "自定义后端确认"
+        except Exception as exc:
+            return False, f"后端确认异常: {exc}"
+
+    raw_client = getattr(client_115, "p115_client", None)
+    getid = getattr(raw_client, "fs_dir_getid", None)
+    if not callable(getid):
+        return False, "115 客户端不支持 fs_dir_getid，无法确认后端持久化"
+    metadata_call = getattr(client_115, "_call_p115_metadata", None)
+    def resolve_path(path):
+        if callable(metadata_call):
+            return metadata_call(getid, {"path": path})
+        return getid({"path": path})
+
+    try:
+        response = resolve_path(remote_path)
+        cid = _extract_remote_directory_id(response)
+        if not cid:
+            # Some deployments accept a path without a leading slash.
+            response = resolve_path(remote_path.lstrip("/"))
+            cid = _extract_remote_directory_id(response)
+        if not cid:
+            return False, f"115 尚未返回暂存目录 CID: {remote_path}"
+
+        pending = {}
+        for path, expected in (expected_files or {}).items():
+            if isinstance(expected, dict):
+                try:
+                    expected_size = int(expected.get("size") or 0)
+                except (TypeError, ValueError):
+                    expected_size = 0
+                expected_sha1 = str(expected.get("sha1") or "").strip().upper()
+            else:
+                try:
+                    expected_size = int(expected or 0)
+                except (TypeError, ValueError):
+                    expected_size = 0
+                expected_sha1 = ""
+            pending[str(path).replace(os.sep, "/")] = {
+                "size": expected_size,
+                "sha1": expected_sha1,
+            }
+        stack = [(cid, "")]
+        visited = set()
+        while stack and pending:
+            current_cid, prefix = stack.pop()
+            if current_cid in visited:
+                continue
+            visited.add(current_cid)
+            offset = 0
+            while True:
+                listed = client_115.list_folder_items(current_cid, offset=offset, limit=1150)
+                if not listed.get("success"):
+                    return False, listed.get("message") or "115 暂存目录列表失败"
+                items = listed.get("items") or []
+                for item in items:
+                    name = str(item.get("name") or "")
+                    relative = f"{prefix}/{name}".strip("/")
+                    if item.get("is_dir"):
+                        stack.append((str(item.get("id") or ""), relative))
+                        continue
+                    if relative not in pending:
+                        continue
+                    expected = pending[relative]
+                    expected_size = int(expected.get("size") or 0)
+                    expected_sha1 = str(expected.get("sha1") or "").upper()
+                    try:
+                        actual_size = int(item.get("size") or 0)
+                    except (TypeError, ValueError):
+                        actual_size = 0
+                    actual_sha1 = str(item.get("sha1") or "").strip().upper()
+                    size_matches = expected_size <= 0 or actual_size == expected_size
+                    sha1_matches = not expected_sha1 or actual_sha1 == expected_sha1
+                    if size_matches and sha1_matches:
+                        pending.pop(relative, None)
+                if len(items) < 1150:
+                    break
+                offset += len(items)
+        if pending:
+            return False, f"115 暂存目录仍缺少 {len(pending)} 个文件"
+        return True, f"115 已确认暂存目录持久化: {remote_path}"
+    except Exception as exc:
+        return False, f"115 持久化确认异常: {exc}"
+
+
+def _wait_for_cloudfs_staging_persistence(
+    client_115,
+    mount_root,
+    staging_path,
+    expected_files,
+    *,
+    timeout_seconds=_CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS,
+    poll_seconds=_CLOUDFS_PERSISTENCE_CONFIRM_POLL_SECONDS,
+):
+    """Poll 115 until every staged file, size, and SHA1 is visible."""
+    try:
+        timeout = min(
+            _CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS,
+            max(0.0, float(timeout_seconds)),
+        )
+    except (TypeError, ValueError):
+        timeout = float(_CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS)
+    try:
+        poll = min(60.0, max(0.0, float(poll_seconds)))
+    except (TypeError, ValueError):
+        poll = float(_CLOUDFS_PERSISTENCE_CONFIRM_POLL_SECONDS)
+
+    deadline = time.monotonic() + timeout
+    attempt = 0
+    last_detail = "后端确认尚未执行"
+    while True:
+        attempt += 1
+        confirmed, last_detail = _confirm_cloudfs_staging_persistence(
+            client_115,
+            mount_root,
+            staging_path,
+            expected_files,
+        )
+        if confirmed:
+            return True, f"{last_detail}（第 {attempt} 次确认）"
+        # These cannot recover merely by waiting for an asynchronous upload.
+        if client_115 is None or "不支持 fs_dir_getid" in last_detail:
+            return False, last_detail
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, f"等待 115 后端持久化超时（{attempt} 次）: {last_detail}"
+        if attempt == 1 or attempt % 6 == 0:
+            log_message(
+                f"⏳ 等待 CloudDrive 后端完成整剧暂存（第 {attempt} 次）: {last_detail}"
+            )
+        time.sleep(min(poll, remaining))
+
+
+def _atomic_publish_directory(
+    source_dir,
+    filename,
+    destination_dir,
+    handle_duplicate,
+    *,
+    extension_whitelist=None,
+    extension_filter_mode="whitelist",
+    sync_min_file_size_bytes=0,
+    remove_source=False,
+    client_115=None,
+    persistence_confirmed=False,
+    persistence_timeout_seconds=_CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS,
+    persistence_poll_seconds=_CLOUDFS_PERSISTENCE_CONFIRM_POLL_SECONDS,
+):
+    """Copy a complete series into hidden staging, then publish it by rename.
+
+    The staging root is outside the organizer's watched destination whenever
+    the target is CloudNAS.  No final-name directory exists until every
+    eligible file has been copied and verified, so a poster/NFO cannot trigger
+    the downstream organizer while episode files are still queued.
+    """
+    mount_root = _ensure_cloudfs_destination_ready(destination_dir)
+    final_path = resolve_destination_path(destination_dir, filename, handle_duplicate)
+    if os.path.exists(final_path) and handle_duplicate == "skip":
+        log_message(f"⏭️  目标目录已存在，按重复策略跳过整部剧: {filename} -> {final_path}")
+        return {
+            "target_path": final_path,
+            "copied_items": [],
+            "skipped": True,
+            "source_removed": False,
+        }
+
+    staging_base = mount_root or destination_dir
+    staging_root = os.path.join(staging_base, ".tg-file-monitor-staging")
+    _ensure_parent_dir(os.path.join(staging_root, ".keep"))
+    os.makedirs(staging_root, exist_ok=True)
+    stage_path = _atomic_staging_directory(
+        staging_root,
+        source_dir,
+        destination_dir,
+        filename,
+    )
+    # Migrate stages created by older versions, which used a random UUID. If
+    # one has exactly the current source manifest, reuse it instead of adding
+    # yet another upload batch after an upgrade or restart.
+    if not os.path.isdir(stage_path):
+        source_manifest = _atomic_media_manifest(
+            source_dir,
+            extension_whitelist,
+            extension_filter_mode,
+        )
+        if source_manifest:
+            try:
+                candidates = sorted(
+                    path
+                    for path in glob.glob(os.path.join(staging_root, "series-*"))
+                    if os.path.isdir(path)
+                )
+            except OSError:
+                candidates = []
+            for candidate in candidates:
+                if _atomic_stage_manifest(candidate) == source_manifest:
+                    stage_path = candidate
+                    log_message(
+                        f"♻️ 复用旧版黄果暂存目录，避免重复上传: {os.path.basename(candidate)}"
+                    )
+                    break
+    copied_items = []
+    expected_files = {}
+    backup_path = ""
+    stage_ready = False
+    try:
+        # Reuse a stage left by a previous process or a timed-out persistence
+        # check.  Recreating it with a new UUID would enqueue the same files a
+        # second time in CloudFS.
+        os.makedirs(stage_path, exist_ok=True)
+        normalized = _normalize_extension_whitelist(extension_whitelist)
+        has_video = False
+        expected_relative_paths = set()
+        for root, dirs, files in os.walk(source_dir):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            if any(
+                name in {".huangguo-downloading.part", ".huangguo-video-missing"}
+                or _is_incomplete_download_name(name)
+                for name in files
+            ):
+                raise RuntimeError("剧目录仍有下载锁/临时文件，已取消整目录发布")
+            for name in sorted(files):
+                if name.startswith(".") or _is_incomplete_download_name(name):
+                    continue
+                if not _recursive_filter_allows(name, normalized, extension_filter_mode):
+                    continue
+                source_path = os.path.join(root, name)
+                if not os.path.isfile(source_path):
+                    continue
+                if not _file_meets_sync_size(
+                    source_path,
+                    {"sync_min_file_size_bytes": sync_min_file_size_bytes},
+                ):
+                    continue
+                rel_path = _normalize_destination_relative_path(os.path.relpath(source_path, source_dir))
+                target_path = os.path.join(stage_path, rel_path)
+                expected_relative_paths.add(rel_path)
+                verified = False
+                detail = ""
+                verified_metadata = {}
+                if os.path.isfile(target_path):
+                    verified, detail, verified_metadata = _verify_file_integrity_with_metadata_once(
+                        source_path,
+                        target_path,
+                    )
+                if not verified:
+                    _copy_file_for_sync(source_path, target_path, overwrite=True)
+                    _flush_file_to_mount(target_path)
+                    verified, detail, verified_metadata = verify_file_integrity_with_metadata(
+                        source_path,
+                        target_path,
+                        attempts=_POST_COPY_VERIFY_ATTEMPTS,
+                        retry_delay=_POST_COPY_VERIFY_RETRY_DELAY_SECONDS,
+                    )
+                if not verified:
+                    raise RuntimeError(f"整剧暂存校验失败: {rel_path}: {detail}")
+                copied_items.append(source_path)
+                expected_files[rel_path.replace(os.sep, "/")] = verified_metadata
+                if os.path.splitext(name)[1].lower() in _ATOMIC_PUBLISH_VIDEO_EXTENSIONS:
+                    has_video = True
+        # A source directory can change while a previous attempt is waiting
+        # for CloudFS. Remove stage entries no longer present in the source so
+        # a retry cannot publish deleted episodes or sidecars.
+        for root, dirs, files in os.walk(stage_path, topdown=False):
+            for name in files:
+                staged = os.path.join(root, name)
+                relative = os.path.relpath(staged, stage_path)
+                if relative not in expected_relative_paths:
+                    try:
+                        os.remove(staged)
+                    except OSError:
+                        pass
+            for name in dirs:
+                directory = os.path.join(root, name)
+                try:
+                    if not os.listdir(directory):
+                        os.rmdir(directory)
+                except OSError:
+                    pass
+        if not copied_items or not has_video:
+            raise RuntimeError("剧目录没有可发布的视频文件，已保留源目录")
+        # From this point onward the stage is a complete, verified publication
+        # candidate. Keep it when persistence or rename fails so a retry can
+        # resume the same CloudFS objects.
+        stage_ready = True
+
+        if not persistence_confirmed:
+            persisted, persistence_detail = _wait_for_cloudfs_staging_persistence(
+                client_115,
+                mount_root,
+                stage_path,
+                expected_files,
+                timeout_seconds=persistence_timeout_seconds,
+                poll_seconds=persistence_poll_seconds,
+            )
+            if not persisted:
+                raise RuntimeError(f"整剧暂存未获 115 后端确认，已保留源目录: {persistence_detail}")
+
+        final_parent = os.path.dirname(final_path)
+        _ensure_cloudfs_destination_ready(final_parent)
+        os.makedirs(final_parent, exist_ok=True)
+        if os.path.exists(final_path):
+            if handle_duplicate != "overwrite":
+                # ``resolve_destination_path`` normally handles rename; this
+                # protects against a concurrent organizer creating the name.
+                raise RuntimeError(f"目标目录已存在: {final_path}")
+            backup_path = os.path.join(
+                staging_root,
+                f"backup-{uuid.uuid4().hex}",
+            )
+            os.rename(final_path, backup_path)
+        try:
+            os.rename(stage_path, final_path)
+        except OSError as exc:
+            # CloudFS can return a stale negative exists() result and then
+            # reject the publish with EEXIST. The destination is authoritative
+            # in this case; replace that directory and publish the already
+            # verified stage instead of copying/uploading the source again.
+            if exc.errno != errno.EEXIST or handle_duplicate != "overwrite":
+                raise
+            # CloudFS may keep reporting EEXIST after a local delete because
+            # the remote directory already exists. Treat that as an idempotent
+            # completion: discard this verified staging copy and remove the
+            # local source, avoiding another upload attempt on every scan.
+            try:
+                if os.path.isdir(stage_path):
+                    shutil.rmtree(stage_path)
+            except OSError:
+                pass
+            if backup_path and not os.path.exists(final_path) and os.path.exists(backup_path):
+                try:
+                    os.rename(backup_path, final_path)
+                except OSError:
+                    pass
+            if remove_source:
+                for source_path in copied_items:
+                    if os.path.exists(source_path):
+                        os.remove(source_path)
+                _remove_empty_directory_tree(source_dir)
+            source_removed = not os.path.exists(source_dir)
+            log_message(f"⏭️  目标目录已存在，按幂等策略收敛: {filename} -> {final_path}")
+            return {
+                "target_path": final_path,
+                "copied_items": copied_items,
+                "skipped": True,
+                "source_removed": source_removed,
+            }
+        if backup_path:
+            if os.path.isdir(backup_path):
+                shutil.rmtree(backup_path)
+            elif os.path.exists(backup_path):
+                os.remove(backup_path)
+        source_removed = False
+        if remove_source:
+            # Remove only files that were copied and verified.  Filtered
+            # sidecars or a newly-created downloader marker stay in the source
+            # directory instead of being lost as a side effect of publishing.
+            for source_path in copied_items:
+                if os.path.exists(source_path):
+                    os.remove(source_path)
+            _remove_empty_directory_tree(source_dir)
+            source_removed = not os.path.exists(source_dir)
+        log_message(f"✅ 已按整剧事务发布: {filename} -> {final_path}")
+        return {
+            "target_path": final_path,
+            "copied_items": copied_items,
+            "skipped": False,
+            "source_removed": source_removed,
+        }
+    except Exception:
+        # A failed copy/verification never removes the source. Restore an
+        # overwritten destination if the final rename did not complete.
+        if backup_path and not os.path.exists(final_path) and os.path.exists(backup_path):
+            try:
+                os.rename(backup_path, final_path)
+            except OSError:
+                pass
+        try:
+            if os.path.isdir(stage_path) and not stage_ready:
+                shutil.rmtree(stage_path)
+        except OSError:
+            pass
+        raise
+    finally:
+        try:
+            if os.path.isdir(staging_root) and not os.listdir(staging_root):
+                os.rmdir(staging_root)
+        except OSError:
+            pass
 
 
 def _move_file_for_sync(source_path, target_path, overwrite=False, display_name=""):
@@ -437,7 +1097,7 @@ def _has_hidden_path_part(rel_path):
 
 def _is_incomplete_download_name(filename):
     lower_name = str(filename or "").lower()
-    return bool(re.search(r"(?:\.part(?:-|$)|\.tmp$|\.download$|\.crdownload$|\.ytdl$|\.aria2$)", lower_name))
+    return bool(re.search(r"(?:\.part(?:-|$)|\.tmp$|\.download$|\.crdownload$|\.ytdl$|\.aria2$|\.!qb$)", lower_name))
 
 
 def _directory_has_incomplete_download(directory_path):
@@ -464,11 +1124,31 @@ def _directory_has_incomplete_download(directory_path):
     return False
 
 
+def _directory_has_complete_media_file(directory_path):
+    """Return whether a directory has a finished video beside temp files."""
+    media_extensions = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts"}
+    try:
+        for root, _dirs, files in os.walk(directory_path):
+            for name in files:
+                if (
+                    not name.startswith(".")
+                    and not _is_incomplete_download_name(name)
+                    and os.path.splitext(name)[1].lower() in media_extensions
+                    and os.path.isfile(os.path.join(root, name))
+                    and os.path.getsize(os.path.join(root, name)) > 0
+                ):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
 def resolve_destination_path(destination_dir, filename, handle_duplicate="rename", group_recordings_by_prefix=False):
     target_dir = destination_dir
     if group_recordings_by_prefix:
         recording_folder = _recording_folder_name_from_filename(filename)
         if recording_folder:
+            recording_folder = _shorten_sync_name(recording_folder)
             target_dir = os.path.join(destination_dir, recording_folder)
             os.makedirs(target_dir, exist_ok=True)
 
@@ -481,7 +1161,7 @@ def resolve_destination_path(destination_dir, filename, handle_duplicate="rename
         return candidate
     index = 1
     while True:
-        new_name = f"{base} ({index}){ext}"
+        new_name = _normalize_destination_relative_path(f"{base} ({index}){ext}")
         candidate = os.path.join(target_dir, new_name)
         if not os.path.exists(candidate):
             return candidate
@@ -529,12 +1209,39 @@ def _normalize_extension_whitelist(raw):
     return [] if allow_all else normalized
 
 
-def _iter_recursive_sync_files(source_dir, extension_whitelist, filter_mode="whitelist"):
+def _iter_recursive_sync_files(
+    source_dir,
+    extension_whitelist,
+    filter_mode="whitelist",
+    require_video_for_poster=False,
+):
     normalized = _normalize_extension_whitelist(extension_whitelist)
     for root, dirs, files in os.walk(source_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        # Huangguo creates this marker in the item directory before writing
+        # its poster and keeps it until the video attempt finishes.  Recursive
+        # sync processes individual files (rather than the directory), so the
+        # directory-level incomplete-download guard in ``process_stable_item``
+        # is otherwise bypassed and the poster can be moved on its own.
+        # Once a marker is present at this root, do not expose any file below
+        # it during this scan.  Clearing ``dirs`` also protects nested files
+        # without repeatedly walking the same subtree.
+        if ".huangguo-downloading.part" in files or ".huangguo-video-missing" in files:
+            dirs[:] = []
+            continue
+        has_video = any(
+            not _is_incomplete_download_name(name)
+            and os.path.splitext(name)[1].lower() in {".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts"}
+            for name in files
+        )
         for file in sorted(files):
             if file.startswith(".") or _is_incomplete_download_name(file):
+                continue
+            if (
+                require_video_for_poster
+                and os.path.splitext(file)[1].lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                and not has_video
+            ):
                 continue
             if normalized and (_filename_matches_extension_whitelist(file, normalized) == (str(filter_mode).lower() == "blacklist")):
                 continue
@@ -545,6 +1252,218 @@ def _iter_recursive_sync_files(source_dir, extension_whitelist, filter_mode="whi
             if _has_hidden_path_part(rel_path):
                 continue
             yield file_path, rel_path
+
+
+_ATOMIC_PUBLISH_VIDEO_EXTENSIONS = frozenset({
+    ".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts",
+})
+
+
+def _recursive_filter_allows(filename, extension_whitelist, filter_mode="whitelist"):
+    normalized = _normalize_extension_whitelist(extension_whitelist)
+    if not normalized:
+        return True
+    matched = _filename_matches_extension_whitelist(filename, normalized)
+    return not matched if str(filter_mode).lower() == "blacklist" else matched
+
+
+def _iter_recursive_sync_directories(source_dir, extension_whitelist, filter_mode="whitelist"):
+    """Yield complete media directories for one-shot recursive publication.
+
+    Huangguo stores one series per directory.  A directory is eligible only
+    after its downloader marker is gone and at least one allowed video exists;
+    poster/NFO files therefore can never become an independent transfer job.
+    """
+    source_root = os.path.normpath(os.path.abspath(str(source_dir)))
+    for root, dirs, files in os.walk(source_root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        if any(
+            name in {".huangguo-downloading.part", ".huangguo-video-missing"}
+            or _is_incomplete_download_name(name)
+            for name in files
+        ):
+            dirs[:] = []
+            continue
+        if os.path.normpath(root) == source_root:
+            continue
+        allowed_files = [
+            name for name in sorted(files)
+            if not name.startswith(".")
+            and not _is_incomplete_download_name(name)
+            and _recursive_filter_allows(name, extension_whitelist, filter_mode)
+            and os.path.isfile(os.path.join(root, name))
+        ]
+        if not any(os.path.splitext(name)[1].lower() in _ATOMIC_PUBLISH_VIDEO_EXTENSIONS for name in allowed_files):
+            continue
+        rel_path = os.path.relpath(root, source_root)
+        if _has_hidden_path_part(rel_path):
+            dirs[:] = []
+            continue
+        # This directory is the series boundary.  Do not also schedule a
+        # nested child as a second transaction.
+        dirs[:] = []
+        yield root, rel_path
+
+
+def _atomic_directory_state(directory_path, extension_whitelist, filter_mode="whitelist"):
+    """Build a stable-state snapshot in the background scanner worker."""
+    try:
+        latest_mtime = os.path.getmtime(directory_path)
+    except OSError:
+        return None
+    file_count = 0
+    total_size = 0
+    incomplete = False
+    try:
+        for root, dirs, files in os.walk(directory_path):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in files:
+                if name.startswith(".") or _is_incomplete_download_name(name):
+                    if name in {".huangguo-downloading.part", ".huangguo-video-missing"} or _is_incomplete_download_name(name):
+                        incomplete = True
+                    continue
+                if not _recursive_filter_allows(name, extension_whitelist, filter_mode):
+                    continue
+                file_path = os.path.join(root, name)
+                try:
+                    stat_result = os.stat(file_path)
+                except OSError:
+                    return None
+                latest_mtime = max(latest_mtime, stat_result.st_mtime)
+                total_size += stat_result.st_size
+                file_count += 1
+    except OSError:
+        return None
+    return {
+        "mtime": latest_mtime,
+        "file_count": file_count,
+        "total_size": total_size,
+        "incomplete": incomplete,
+        "is_dir": True,
+    }
+
+
+def _atomic_media_manifest(directory_path, extension_whitelist=None, filter_mode="whitelist"):
+    """Return the eligible relative files and sizes for stage recovery."""
+    normalized = _normalize_extension_whitelist(extension_whitelist)
+    manifest = {}
+    try:
+        for root, dirs, files in os.walk(directory_path):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            if any(
+                name in {".huangguo-downloading.part", ".huangguo-video-missing"}
+                or _is_incomplete_download_name(name)
+                for name in files
+            ):
+                return None
+            for name in sorted(files):
+                if (
+                    name.startswith(".")
+                    or _is_incomplete_download_name(name)
+                    or not _recursive_filter_allows(name, normalized, filter_mode)
+                ):
+                    continue
+                path = os.path.join(root, name)
+                if not os.path.isfile(path):
+                    continue
+                relative = _normalize_destination_relative_path(os.path.relpath(path, directory_path))
+                manifest[relative] = os.path.getsize(path)
+    except OSError:
+        return None
+    return manifest
+
+
+def _atomic_stage_manifest(directory_path):
+    """Return a stage manifest without following hidden paths."""
+    manifest = {}
+    try:
+        for root, dirs, files in os.walk(directory_path):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(files):
+                if name.startswith("."):
+                    continue
+                path = os.path.join(root, name)
+                if os.path.isfile(path):
+                    relative = os.path.relpath(path, directory_path)
+                    manifest[relative] = os.path.getsize(path)
+    except OSError:
+        return None
+    return manifest
+
+
+def _recursive_scan_components(
+    source_dir,
+    extension_whitelist,
+    filter_mode,
+    require_video_for_poster,
+    atomic_directory_publish,
+):
+    if atomic_directory_publish:
+        iterator = iter(
+            _iter_recursive_sync_directories(
+                source_dir,
+                extension_whitelist,
+                filter_mode,
+            )
+        )
+
+        def state_loader(path):
+            return _atomic_directory_state(path, extension_whitelist, filter_mode)
+
+        return iterator, state_loader
+    return (
+        iter(
+            _iter_recursive_sync_files(
+                source_dir,
+                extension_whitelist,
+                filter_mode,
+                require_video_for_poster,
+            )
+        ),
+        None,
+    )
+
+
+def _recursive_scan_batch(iterator, max_items=64, state_loader=None):
+    """Advance a recursive scanner off the monitor thread.
+
+    CloudFS/FUSE directory reads can block in the kernel for a long time.  The
+    file monitor must therefore never call ``next(os.walk(...))`` on its main
+    scheduling thread.  This helper performs the potentially blocking stat in
+    the scanner worker as well and returns a bounded batch for the scheduler
+    to process without touching the mount.
+    """
+    items = []
+    try:
+        limit = max(1, int(max_items or 1))
+    except (TypeError, ValueError):
+        limit = 64
+    while len(items) < limit:
+        try:
+            filepath, filename = next(iterator)
+        except StopIteration:
+            return items, True
+        if state_loader is not None:
+            try:
+                current_state = state_loader(filepath)
+            except OSError:
+                continue
+            if current_state is None:
+                continue
+        else:
+            try:
+                stat = os.stat(filepath)
+            except OSError:
+                continue
+            current_state = {"size": stat.st_size, "mtime": stat.st_mtime}
+        items.append(
+            (
+                filepath,
+                filename,
+                current_state,
+            )
+        )
+    return items, False
 
 
 def _format_extension_whitelist(extension_whitelist):
@@ -569,14 +1488,11 @@ def _filename_passes_extension_filter(filename, extensions, mode="whitelist"):
 
 def _iter_allowed_directory_files(directory_path, extension_whitelist):
     normalized = _normalize_extension_whitelist(extension_whitelist)
-    if not normalized:
-        return
-
     for root, _dirs, files in os.walk(directory_path):
         for file in files:
             if _is_incomplete_download_name(file):
                 continue
-            if not _filename_matches_extension_whitelist(file, normalized):
+            if normalized and not _filename_matches_extension_whitelist(file, normalized):
                 continue
             file_path = os.path.join(root, file)
             rel_path = os.path.relpath(file_path, directory_path)
@@ -591,7 +1507,7 @@ def _copy_directory_with_extension_whitelist(source_dir, target_dir, extension_w
     os.makedirs(target_dir, exist_ok=False)
     try:
         for source_file, rel_path in _iter_allowed_directory_files(source_dir, extension_whitelist):
-            target_file = os.path.join(target_dir, rel_path)
+            target_file = os.path.join(target_dir, _normalize_destination_relative_path(rel_path))
             os.makedirs(os.path.dirname(target_file), exist_ok=True)
             shutil.copy2(source_file, target_file)
             copied_items.append((source_file, target_file, rel_path))
@@ -622,7 +1538,7 @@ def _move_directory_with_extension_whitelist(source_dir, target_dir, extension_w
                 except OSError as exc:
                     log_message(f"⚠️ 删除低于整理阈值文件失败: {source_file}: {exc}", level="ERROR")
             continue
-        target_file = os.path.join(target_dir, rel_path)
+        target_file = os.path.join(target_dir, _normalize_destination_relative_path(rel_path))
         _move_file_for_sync(source_file, target_file, overwrite=overwrite, display_name=rel_path)
         moved_items.append((source_file, target_file, rel_path))
     if not moved_items:
@@ -672,6 +1588,25 @@ def _should_disable_mid_second_transfer_check(check):
         "COOKIE_RELOGIN_REQUIRED",
         "UPLOAD_INIT_RESTRICTED",
     }
+
+
+def _sync_copy_receipt(source, destination, task, target_cid, *, save=False, expected=None):
+    """Persist successful copies so a directory retry only handles pending files."""
+    stat = os.stat(source)
+    fingerprint = f"{stat.st_size}:{stat.st_mtime_ns}"
+    if expected is not None and fingerprint != expected:
+        return False
+    identity = json.dumps([os.path.abspath(source), os.path.abspath(destination),
+                           str(target_cid), task.get("target_115_account", "primary")])
+    key = hashlib.sha256(identity.encode()).hexdigest()
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with sqlite3.connect(os.path.join(CONFIG_DIR, "file_sync_receipts.sqlite3"), timeout=10) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL)")
+        if save:
+            db.execute("INSERT OR REPLACE INTO receipts VALUES (?, ?)", (key, fingerprint))
+            return True
+        row = db.execute("SELECT fingerprint FROM receipts WHERE key=?", (key,)).fetchone()
+        return bool(row and row[0] == fingerprint)
 
 
 def _format_second_transfer_failure(check):
@@ -726,7 +1661,7 @@ def _remove_empty_directory_tree(directory_path):
         except OSError:
             pass
 
-def _organized_filename(filename, task, sequence_number=None):
+def _organized_filename(filename, task, sequence_number=None, *, shorten=True):
     """Convert Traditional Chinese, then apply ordered regex rename rules."""
     name = os.path.basename(str(filename or ""))
     if _TRAD_TO_SIMP is not None:
@@ -763,21 +1698,22 @@ def _organized_filename(filename, task, sequence_number=None):
     # Legacy prefix/suffix fields remain supported for old saved tasks.
     prefix = str((task or {}).get("sync_name_prefix") or "")
     suffix = str((task or {}).get("sync_name_suffix") or "")
-    if not prefix and not suffix:
-        return name
-    stem, ext = os.path.splitext(name)
-    return f"{prefix}{stem}{suffix}{ext}"
+    if prefix or suffix:
+        stem, ext = os.path.splitext(name)
+        name = f"{prefix}{stem}{suffix}{ext}"
+    return _shorten_sync_name(name) if shorten else name
 
 
-def _organized_relative_path(filename, task, sequence_number=None):
+def _organized_relative_path(filename, task, sequence_number=None, *, shorten=True):
     """Organize only the basename while preserving recursive path parents."""
     raw = str(filename or "").replace("\\", os.sep)
     normalized = os.path.normpath(raw)
     if normalized in ("", ".") or os.path.isabs(normalized):
-        return _organized_filename(os.path.basename(normalized), task, sequence_number)
+        return _organized_filename(os.path.basename(normalized), task, sequence_number, shorten=shorten)
     directory, basename = os.path.split(normalized)
-    organized = _organized_filename(basename, task, sequence_number)
-    return os.path.join(directory, organized) if directory else organized
+    organized = _organized_filename(basename, task, sequence_number, shorten=shorten)
+    relative = os.path.join(directory, organized) if directory else organized
+    return _normalize_destination_relative_path(relative) if shorten else relative
 
 
 def _single_file_flatten_name(directory_path, media_path, task):
@@ -802,7 +1738,7 @@ def _directory_name_from_eligible_file(filepath, eligible_files, task):
         return ""
     stems = []
     for media_path in sorted(eligible_files or []):
-        name = _organized_filename(os.path.basename(media_path), task)
+        name = _organized_filename(os.path.basename(media_path), task, shorten=False)
         stem, _ext = os.path.splitext(name)
         stem = re.sub(r"\s+", " ", stem).strip(" .")
         if stem:
@@ -817,15 +1753,18 @@ def _directory_name_from_eligible_file(filepath, eligible_files, task):
     return common or stems[0]
 
 
-def _organize_directory_filenames(directory_path, sync_rename_rules, handle_duplicate):
+def _organize_directory_filenames(directory_path, sync_rename_rules, handle_duplicate, original_names=None):
     """Apply sync rename rules to files inside a transferred directory."""
-    if not sync_rename_rules or not os.path.isdir(directory_path):
-        return
+    renamed = {}
+    if not os.path.isdir(directory_path):
+        return renamed
     task = {"sync_rename_rules": sync_rename_rules}
     for root, _dirs, files in os.walk(directory_path):
         ordered_files = sorted(files, key=lambda value: value.casefold())
         sequence = 0
-        for original_name in ordered_files:
+        for current_name in ordered_files:
+            source_path = os.path.join(root, current_name)
+            original_name = (original_names or {}).get(source_path, current_name)
             uses_sequence = any(
                 "{n}" in (str(rule.get("replacement", "")) if isinstance(rule, dict) else str(rule))
                 for rule in (sync_rename_rules or [])
@@ -845,9 +1784,8 @@ def _organize_directory_filenames(directory_path, sync_rename_rules, handle_dupl
             organized_name = _organized_filename(
                 original_name, task, sequence_number=sequence if sequence else None
             )
-            if organized_name == original_name:
+            if organized_name == current_name:
                 continue
-            source_path = os.path.join(root, original_name)
             target_path = resolve_destination_path(root, organized_name, handle_duplicate)
             if target_path == source_path:
                 continue
@@ -858,7 +1796,17 @@ def _organize_directory_filenames(directory_path, sync_rename_rules, handle_dupl
                 if handle_duplicate == "overwrite":
                     os.remove(target_path)
             os.replace(source_path, target_path)
+            renamed[source_path] = target_path
             log_message(f"✏️ 目录内文件名整理: {original_name} -> {os.path.basename(target_path)}")
+    return renamed
+
+
+def _directory_has_long_names(directory_path):
+    return any(
+        _shorten_sync_name(name) != name
+        for _root, dirs, files in os.walk(directory_path)
+        for name in dirs + files
+    )
 
 def _file_meets_sync_size(filepath, task):
     try:
@@ -902,13 +1850,13 @@ def _process_directory_with_second_transfer(
         _cleanup_completed_source_subdir(filepath, task, True)
         log_message(f"✅ 目录无可同步文件，按过滤策略完成: {filename}")
         return {"success": True, "filtered": True, "failed": 0}
-    if len(files) == 1:
+    if len(files) == 1 and not (action_type == "copy" and not task.get("delete_source_after_transfer", False)):
         only_file, _rel_path = files[0]
         flat_name = _single_file_flatten_name(filepath, only_file, task)
         log_message(f"📁 单文件目录扁平化: {os.path.basename(only_file)} -> {flat_name}")
         if source_client_115 and source_cid:
             source_root = source_client_115.list_folder_items(source_cid, limit=1150)
-            source_folder = next((item for item in source_root.get("items") or [] if item.get("is_dir") and _remote_name_key(item.get("name")) == _remote_name_key(filename)), None)
+            source_folder = next((item for item in source_root.get("items") or [] if item.get("is_dir") and _remote_name_key(item.get("name")) == _remote_name_key(os.path.basename(filepath))), None)
             if not source_folder and _remote_missing_result(source_root):
                 log_message(f"ℹ️ 源账号已不存在该目录，停止监控本地残留: {filename}")
                 return {"success": True, "stale_remote": True, "failed": 0}
@@ -1021,6 +1969,9 @@ def _process_directory_with_second_transfer(
             if os.path.isdir(filepath):
                 _remove_empty_directory_tree(filepath)
             return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
+        if not check.get("need_upload"):
+            log_message(f"⚠️ 115 秒传失败，保留源文件: {flat_name}; {_format_second_transfer_failure(check)}", level="ERROR")
+            return {"success": False, "failed": 1, "retry_after": time.monotonic() + 60}
         log_message(f"⚠️ 单文件目录秒传未命中，回退本地 {action_type}: {flat_name}")
         flattened = perform_local_action(
             only_file, flat_name, destination_dir, action_type, handle_duplicate,
@@ -1029,41 +1980,23 @@ def _process_directory_with_second_transfer(
             sync_rename_rules=task.get("sync_rename_rules"),
         )
         if flattened and os.path.isdir(filepath):
-            shutil.rmtree(filepath)
+            _remove_empty_directory_tree(filepath)
         return {"success": bool(flattened), "local_synced": 1 if flattened else 0, "failed": 0 if flattened else 1}
 
     ensure_folder = getattr(client_115, "ensure_folder_path", None)
     if not callable(ensure_folder):
-        log_message(f"⚠️ 当前115客户端不支持目录层级秒传，回退本地 {action_type}: {filename}")
-        success = perform_local_action(
-            filepath,
-            filename,
-            destination_dir,
-            action_type,
-            handle_duplicate,
-            extension_whitelist=extension_whitelist,
-        )
-        return {"success": success}
+        log_message(f"⚠️ 115 客户端不支持目录秒传，保留源文件: {filename}", level="ERROR")
+        return {"success": False, "failed": len(files), "retry_after": time.monotonic() + 60}
 
-    # Upload directly into the configured, verified root. Some 115 accounts
-    # return transient child CIDs from fs_mkdir that upload rejects as 10014.
-    root_result = {"success": True, "cid": str(target_cid)}
+    root_result = ensure_folder(str(target_cid), [filename])
     if not root_result.get("success") or not root_result.get("cid"):
         log_message(
-            f"⚠️ 115目标目录创建失败，回退本地 {action_type}: {filename}\n"
-            f"原因: {root_result.get('message') or '未知错误'}"
+            f"⚠️ 115 目标目录不可用，保留源文件并等待重试: {filename}; "
+            f"{root_result.get('message') or root_result.get('error') or '未返回目录 CID'}",
+            level="ERROR",
         )
-        success = perform_local_action(
-            filepath,
-            filename,
-            destination_dir,
-            action_type,
-            handle_duplicate,
-            extension_whitelist=extension_whitelist,
-        )
-        return {"success": success}
+        return {"success": False, "failed": len(files), "retry_after": time.monotonic() + 60}
 
-    remote_dir_cache = {"": str(root_result["cid"])}
     source_meta_by_path = {}
     cross_account = bool(source_client_115 and source_cid) and (
         task.get("source_115_account", "primary") != task.get("target_115_account", "primary")
@@ -1074,7 +2007,7 @@ def _process_directory_with_second_transfer(
             (
                 item for item in source_root.get("items") or []
                 if item.get("is_dir")
-                and _remote_name_key(item.get("name")) == _remote_name_key(filename)
+                and _remote_name_key(item.get("name")) == _remote_name_key(os.path.basename(filepath))
             ),
             None,
         )
@@ -1120,21 +2053,45 @@ def _process_directory_with_second_transfer(
     local_root = os.path.join(destination_dir, filename)
     transferred = 0
     local_synced = 0
+    skipped = 0
     failed = 0
     delete_source = action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False)
 
     for source_file, rel_path in files:
-        rel_dir = os.path.dirname(rel_path)
-        remote_cid = remote_dir_cache.get(rel_dir)
-        if not remote_cid:
-            parent_parts = [part for part in re.split(r"[\\/]+", rel_dir) if part]
-            folder_result = ensure_folder(root_result["cid"], parent_parts)
-            if folder_result.get("success") and folder_result.get("cid"):
-                remote_cid = str(folder_result["cid"])
-                remote_dir_cache[rel_dir] = remote_cid
-
+        rel_dir = os.path.dirname(_normalize_destination_relative_path(rel_path))
         source_basename = os.path.basename(source_file)
         basename = _organized_filename(source_basename, task)
+        local_dir = os.path.join(local_root, rel_dir) if rel_dir else local_root
+        receipt_enabled = action_type == "copy" and not delete_source and not cross_account
+        if receipt_enabled and _sync_copy_receipt(source_file, os.path.join(local_dir, basename), task, target_cid):
+            skipped += 1
+            log_message(f"⏭️ 文件未变化且已同步，跳过重复上传: {rel_path}")
+            continue
+        if _cloudfs_mount_key(local_dir) and not _cloudfs_mount_key(source_file):
+            _, stage_state = _cloudfs_file_stage_state(source_file, os.path.join(local_dir, basename))
+            if stage_state:
+                synced = perform_local_action(
+                    source_file, basename, local_dir, action_type, handle_duplicate,
+                    client_115=client_115, delete_source_after_transfer=delete_source,
+                )
+                if synced:
+                    local_synced += 1
+                    if receipt_enabled:
+                        _sync_copy_receipt(source_file, os.path.join(local_dir, basename), task, target_cid, save=True)
+                else:
+                    failed += 1
+                continue
+        source_stat = os.stat(source_file)
+        source_fingerprint = f"{source_stat.st_size}:{source_stat.st_mtime_ns}"
+        parent_parts = [filename] + [part for part in re.split(r"[\\/]+", rel_dir) if part]
+        folder_result = ensure_folder(str(target_cid), parent_parts)
+        if not folder_result.get("success") or not folder_result.get("cid"):
+            failed += 1
+            log_message(f"⚠️ 115 子目录不可用，保留源文件并等待重试: {rel_path}; "
+                        f"{folder_result.get('message') or folder_result.get('error')}", level="ERROR")
+            continue
+        remote_cid = str(folder_result["cid"])
+
         if extension_whitelist and not _filename_passes_extension_filter(
             source_basename, extension_whitelist, task.get("extension_filter_mode", "whitelist")
         ):
@@ -1143,6 +2100,7 @@ def _process_directory_with_second_transfer(
         if basename != source_basename:
             log_message(f"✏️ 115 目录同步重命名: {source_basename} -> {basename}")
         check = {}
+        file_sha1 = None
         if remote_cid:
             try:
                 source_meta = (source_meta_by_path.get(os.path.normpath(rel_path)) or
@@ -1173,8 +2131,25 @@ def _process_directory_with_second_transfer(
                         target=f"U_1_{remote_cid}", file_path=source_file,
                     )
                 else:
+                    log_message(f"🔍 秒传前校验文件 SHA1（读取源文件，不上传内容）: {rel_path}")
+                    file_sha1 = source_meta["sha1"] if cross_account else compute_sha1(source_file)
+                    if not cross_account:
+                        after_hash = os.stat(source_file)
+                        if f"{after_hash.st_size}:{after_hash.st_mtime_ns}" != source_fingerprint:
+                            failed += 1
+                            log_message(f"⏳ 校验期间源文件发生变化，等待稳定后重试: {rel_path}")
+                            continue
+                    # Hashing a NAS file can take minutes. A downstream organizer
+                    # may remove empty target directories during that time.
+                    folder_result = ensure_folder(str(target_cid), parent_parts)
+                    if not folder_result.get("success") or not folder_result.get("cid"):
+                        failed += 1
+                        log_message(f"⚠️ 校验后无法重新定位 115 目录: {rel_path}; "
+                                    f"{folder_result.get('message') or folder_result.get('error')}", level="ERROR")
+                        continue
+                    remote_cid = str(folder_result["cid"])
                     check = client_115.check_file_exists(
-                        source_meta["sha1"] if cross_account else compute_sha1(source_file),
+                        file_sha1,
                         int(source_meta["size"]) if cross_account else os.path.getsize(source_file),
                         basename, target=f"U_1_{remote_cid}", file_path=source_file,
                         range_reader=None,
@@ -1182,33 +2157,15 @@ def _process_directory_with_second_transfer(
             except Exception as e:
                 check = {"success": False, "message": str(e)}
 
-            # A stale target CID (115 status 10014) can be returned after a
-            # directory was recreated. Drop the cached child and retry once.
             check_text = str(check.get("message") or check.get("error") or "")
             if "10014" in check_text or "目录不存在" in check_text:
-                if rel_dir in remote_dir_cache and rel_dir:
-                    remote_dir_cache.pop(rel_dir, None)
-                    parent_parts = [part for part in re.split(r"[\\/]+", rel_dir) if part]
-                    folder_result = ensure_folder(root_result["cid"], parent_parts)
-                    if folder_result.get("success") and folder_result.get("cid"):
-                        remote_cid = str(folder_result["cid"])
-                        remote_dir_cache[rel_dir] = remote_cid
-                        check = client_115.check_file_exists(
-                            compute_sha1(source_file), os.path.getsize(source_file), basename,
-                            target=f"U_1_{remote_cid}", file_path=source_file,
-                        )
-                elif not rel_dir:
-                    # Root-level child creation can race 115 directory
-                    # indexing. Recreate the child once after a short delay.
-                    time.sleep(1.0)
-                    folder_result = ensure_folder(root_result["cid"], [filename])
-                    if folder_result.get("success") and folder_result.get("cid"):
-                        remote_cid = str(folder_result["cid"])
-                        remote_dir_cache[""] = remote_cid
-                        check = client_115.check_file_exists(
-                            compute_sha1(source_file), os.path.getsize(source_file), basename,
-                            target=f"U_1_{remote_cid}", file_path=source_file,
-                        )
+                folder_result = ensure_folder(str(target_cid), parent_parts)
+                if folder_result.get("success") and folder_result.get("cid"):
+                    remote_cid = str(folder_result["cid"])
+                    check = client_115.check_file_exists(
+                        file_sha1 or compute_sha1(source_file), os.path.getsize(source_file), basename,
+                        target=f"U_1_{remote_cid}", file_path=source_file,
+                    )
 
         if remote_cid and _complete_second_transfer_hit(
             check,
@@ -1233,6 +2190,9 @@ def _process_directory_with_second_transfer(
                     except OSError:
                         pass
             transferred += 1
+            if receipt_enabled:
+                _sync_copy_receipt(source_file, os.path.join(local_dir, basename), task, target_cid,
+                                   save=True, expected=source_fingerprint)
             continue
 
         check_message = str(check.get("message") or check.get("error") or "")
@@ -1253,7 +2213,7 @@ def _process_directory_with_second_transfer(
             )
             continue
 
-        if api_transfer_failure and action_type in ("move", "copy_and_delete"):
+        if api_transfer_failure or not check.get("need_upload"):
             failed += 1
             log_message(
                 f"⚠️ 115 秒传链路失败，跳过 CloudFS 跨挂载回退并保留源文件: {source_basename}"
@@ -1273,15 +2233,24 @@ def _process_directory_with_second_transfer(
             local_dir,
             action_type,
             handle_duplicate,
-            enable_mid_copy_check=False,
+            enable_mid_copy_check=bool(task.get("enable_mid_copy_check")),
+            client_115=client_115,
+            file_sha1=file_sha1,
+            file_size=source_stat.st_size,
+            target=f"U_1_{remote_cid}",
+            check_interval=task.get("mid_copy_check_interval", 30),
+            chunk_size=task.get("mid_copy_chunk_size", 8 * 1024 * 1024),
             extension_whitelist=extension_whitelist,
             delete_source_after_transfer=task.get("delete_source_after_transfer", False),
         ):
             local_synced += 1
+            if receipt_enabled:
+                _sync_copy_receipt(source_file, os.path.join(local_dir, basename), task, target_cid,
+                                   save=True, expected=source_fingerprint)
         else:
             failed += 1
 
-    processed = transferred + local_synced
+    processed = transferred + local_synced + skipped
     all_files_processed = bool(files) and processed == len(files) and failed == 0
     if (
         all_files_processed
@@ -1295,7 +2264,7 @@ def _process_directory_with_second_transfer(
                 (
                     item for item in source_root.get("items") or []
                     if item.get("is_dir")
-                    and _remote_name_key(item.get("name")) == _remote_name_key(filename)
+                    and _remote_name_key(item.get("name")) == _remote_name_key(os.path.basename(filepath))
                 ),
                 None,
             )
@@ -1321,18 +2290,9 @@ def _process_directory_with_second_transfer(
                         log_message(f"🗑️ 跨账号目录整理完成，已删除源账号目录: {filename}")
         except Exception as exc:
             log_message(f"⚠️ 删除源账号目录失败，保留目录: {filename}: {exc}", level="ERROR")
-    # A task-level sync may create the remote root before a later file fails.
-    # Remove that directory only when it is confirmed empty, so existing
-    # remote content is never touched.
-    if task.get("sync_remove_empty_subdirs", False) and root_result.get("cid"):
-        try:
-            listed = client_115.list_folder_items(str(root_result["cid"]), limit=20)
-            if listed.get("success") and not (listed.get("items") or []):
-                deleted = client_115.delete_items([str(root_result["cid"])])
-                if deleted.get("success"):
-                    log_message(f"🗑️ 115 目标同步目录为空，已删除: {filename}")
-        except Exception as exc:
-            log_message(f"⚠️ 清理115空目标目录失败: {filename}: {exc}", level="ERROR")
+    # root_result currently refers to the task's configured target_cid. It is
+    # never owned by this transfer and must never be deleted as empty: a FUSE
+    # write may still be queued and therefore absent from the remote listing.
     if all_files_processed and task.get("sync_remove_empty_subdirs", False) and os.path.isdir(filepath):
         # Source cleanup is best-effort after every eligible file has already
         # been confirmed on the target. A transient FUSE/115 delete error
@@ -1346,15 +2306,112 @@ def _process_directory_with_second_transfer(
             level="ERROR",
         )
     log_message(
-        f"✅ 目录处理完成: {filename} | 秒传 {transferred} 个，本地同步 {local_synced} 个，失败 {failed} 个"
+        f"✅ 目录处理完成: {filename} | 秒传 {transferred} 个，本地同步 {local_synced} 个，已同步跳过 {skipped} 个，失败 {failed} 个"
     )
     return {
         "success": all_files_processed,
         "second_transferred": transferred,
         "local_synced": local_synced,
+        "skipped": skipped,
         "failed": failed,
         "retry_after": (time.monotonic() + 60) if not all_files_processed else 0,
     }
+
+
+def _cloudfs_file_stage_state(source, destination, update=None):
+    stat = os.stat(source)
+    identity = [os.path.abspath(source), os.path.abspath(destination), stat.st_size, stat.st_mtime_ns]
+    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with sqlite3.connect(os.path.join(CONFIG_DIR, 'file_sync_receipts.sqlite3'), timeout=10) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS cloudfs_stages (key TEXT PRIMARY KEY, state TEXT NOT NULL)')
+        if update is not None:
+            db.execute('INSERT OR REPLACE INTO cloudfs_stages VALUES (?, ?)', (key, json.dumps(update)))
+            return key, update
+        row = db.execute('SELECT state FROM cloudfs_stages WHERE key=?', (key,)).fetchone()
+    return key, json.loads(row[0]) if row else {}
+
+
+def _cloudfs_account_root(path):
+    if not _cloudfs_mount_key(path):
+        raise ValueError('非 CloudNAS 目标')
+    return os.sep + os.path.join(*os.path.abspath(path).split(os.sep)[1:3])
+
+
+def _publish_cloudfs_file(source, filename, destination_dir, handle_duplicate, client_115, *, remove_source=False):
+    """Expose a local upload to organizers only after 115 confirms size and SHA1.
+
+    Stable staging and a local journal survive restarts and downstream moves.
+    An unconfirmed upload stays outside the watched destination and is never
+    recopied merely because cloud metadata has not caught up.
+    """
+    if client_115 is None:
+        raise RuntimeError('未配置 115 客户端，无法确认上传完成，已保留源文件')
+    _ensure_cloudfs_destination_ready(destination_dir)
+    # CloudDrive may mount all accounts together or mount each account alone.
+    # Stage inside the destination account, outside its watched inbox.
+    account_root = _cloudfs_account_root(destination_dir)
+    destination = os.path.join(destination_dir, filename)
+    key, state = _cloudfs_file_stage_state(source, destination)
+    if state.get('published'):
+        if remove_source:
+            os.remove(source)
+        return True
+    before = os.stat(source)
+    fingerprint = (before.st_size, before.st_mtime_ns)
+    stage_dir = os.path.join(account_root, '.tg-file-monitor-staging', 'file-' + key)
+    stage_file = os.path.join(stage_dir, os.path.basename(filename))
+    if os.path.commonpath([stage_dir, os.path.abspath(destination_dir)]) == os.path.abspath(destination_dir):
+        raise RuntimeError('上传暂存区位于整理目标内，请使用独立的待归档子目录')
+    if not state:
+        final_path = resolve_destination_path(destination_dir, filename, handle_duplicate)
+        if os.path.exists(final_path) and handle_duplicate == 'skip':
+            return True
+        _ensure_parent_dir(stage_file)
+        # Reuse a complete staged copy left by a crash before the journal commit.
+        verified, _, metadata = verify_file_integrity_with_metadata(source, stage_file) if os.path.isfile(stage_file) else (False, '', {})
+        if not verified:
+            log_message(f'📤 秒传未命中，写入监控范围外的上传暂存区: {filename}')
+            digest = hashlib.sha1()
+            with open(source, 'rb') as src, open(stage_file, 'wb') as dst:
+                while True:
+                    data = src.read(8 * 1024 * 1024)
+                    if not data:
+                        break
+                    digest.update(data)
+                    dst.write(data)
+                dst.flush()
+                os.fsync(dst.fileno())
+            metadata = {'size': before.st_size, 'sha1': digest.hexdigest().upper()}
+        after = os.stat(source)
+        if (after.st_size, after.st_mtime_ns) != fingerprint:
+            raise RuntimeError('暂存期间源文件变化，保留源文件，禁止发布到待归档')
+        state = {'metadata': metadata, 'final_path': final_path}
+        _cloudfs_file_stage_state(source, destination, state)
+    confirmed, detail = _confirm_cloudfs_staging_persistence(
+        client_115, account_root, stage_dir, {os.path.basename(stage_file): state['metadata']}
+    )
+    if not confirmed:
+        log_message(f'⏳ 等待云端上传完成，暂不交给整理程序，下轮复用暂存文件: {filename}; {detail}')
+        return False
+    after = os.stat(source)
+    if (after.st_size, after.st_mtime_ns) != fingerprint:
+        raise RuntimeError('确认上传期间源文件变化，禁止发布旧文件')
+    final_path = state['final_path']
+    _ensure_parent_dir(final_path)
+    if os.path.exists(final_path) and handle_duplicate != 'overwrite':
+        raise RuntimeError(f'发布前目标已存在，保留已上传暂存文件: {final_path}')
+    # Rename only; never fall back to another download/copy across mounts.
+    os.rename(stage_file, final_path)
+    _cloudfs_file_stage_state(source, destination, {**state, 'published': True})
+    if remove_source:
+        os.remove(source)
+    try:
+        os.rmdir(stage_dir)
+    except OSError:
+        pass
+    log_message(f'✅ 115 已确认大小和 SHA1，已移入待整理目录: {filename} -> {final_path}')
+    return True
 
 
 def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, client_115, file_sha1, file_size, target, check_interval, chunk_size, group_recordings_by_prefix=False):
@@ -1421,9 +2478,16 @@ def copy_with_mid_check(filepath, filename, destination_dir, handle_duplicate, c
             pass
         raise e
 
-def perform_local_action(filepath, filename, destination_dir, action_type, handle_duplicate, enable_mid_copy_check=False, client_115=None, file_sha1=None, file_size=None, target=None, check_interval=30, chunk_size=8 * 1024 * 1024, delete_source_after_transfer=False, extension_whitelist=None, group_recordings_by_prefix=False, sync_rename_rules=None, sync_min_file_size_bytes=0, sync_delete_small_files=False, sync_inherit_parent_name_for_alnum_single_file=False):
+def perform_local_action(filepath, filename, destination_dir, action_type, handle_duplicate, enable_mid_copy_check=False, client_115=None, file_sha1=None, file_size=None, target=None, check_interval=30, chunk_size=8 * 1024 * 1024, delete_source_after_transfer=False, extension_whitelist=None, group_recordings_by_prefix=False, sync_rename_rules=None, sync_min_file_size_bytes=0, sync_delete_small_files=False, sync_inherit_parent_name_for_alnum_single_file=False, atomic_directory_publish=False, extension_filter_mode="whitelist", persistence_timeout_seconds=_CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS, persistence_poll_seconds=_CLOUDFS_PERSISTENCE_CONFIRM_POLL_SECONDS):
     if not destination_dir:
         log_message(f"⚠️  未配置本地目标目录，跳过 {action_type} 操作: {filename}")
+        return False
+    mount_ready, mount_detail = _cloudfs_destination_status(destination_dir)
+    if not mount_ready:
+        log_message(
+            f"⏸️ {mount_detail}",
+            level="ERROR",
+        )
         return False
     # Keyword routes may point at a directory that has not been created yet.
     # Create it before resolving the final file path; a failed mkdir still
@@ -1448,9 +2512,12 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
             return False
     try:
         extension_whitelist = _normalize_extension_whitelist(extension_whitelist)
+        incomplete_directory = bool(os.path.isdir(filepath) and _directory_has_incomplete_download(filepath))
         # A single-file source directory is flattened into the destination; retain
-        # the directory level when there are multiple eligible files.
-        if os.path.isdir(filepath):
+        # the directory level when there are multiple eligible files. Atomic
+        # Huangguo publication deliberately bypasses this legacy flattening so
+        # one-episode series still arrive as a complete directory transaction.
+        if os.path.isdir(filepath) and not atomic_directory_publish:
             eligible_files = []
             for p, _rel in _iter_recursive_sync_files(filepath, extension_whitelist):
                 if _file_meets_sync_size(p, {"sync_min_file_size_bytes": sync_min_file_size_bytes}):
@@ -1461,7 +2528,9 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                         log_message(f"🗑️ 已删除低于整理阈值的文件: {os.path.basename(p)}")
                     except OSError as exc:
                         log_message(f"⚠️ 删除低于整理阈值文件失败: {p}: {exc}", level="ERROR")
-            if len(eligible_files) == 1:
+            # Do not flatten a mixed qBittorrent directory: flattening removes
+            # the whole source directory and would delete its active temp file.
+            if len(eligible_files) == 1 and not incomplete_directory:
                 only_file = eligible_files[0]
                 organized_name = _single_file_flatten_name(filepath, only_file, {
                     "sync_rename_rules": sync_rename_rules,
@@ -1493,10 +2562,22 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                 filename = hash_directory_name
                 log_message(f"📁 哈希目录改名为目录内媒体名: {os.path.basename(filepath)} -> {filename}")
         copied_directory_items = []
+        original_directory_names = {}
+        atomic_source_removed = False
         group_this_file = bool(group_recordings_by_prefix and os.path.isfile(filepath))
         if os.path.isfile(filepath) and extension_whitelist and not _filename_matches_extension_whitelist(filename, extension_whitelist):
             debug_log(f"跳过非白名单后缀文件: {filename} (白名单: {_format_extension_whitelist(extension_whitelist)})")
             return False
+        if os.path.isfile(filepath) and _cloudfs_mount_key(destination_dir) and not _cloudfs_mount_key(filepath):
+            publish_dir = destination_dir
+            if group_this_file:
+                group_name = _recording_folder_name_from_filename(filename)
+                if group_name:
+                    publish_dir = os.path.join(publish_dir, _shorten_sync_name(group_name))
+            return _publish_cloudfs_file(
+                filepath, filename, publish_dir, handle_duplicate, client_115,
+                remove_source=action_type in ('move', 'copy_and_delete') or delete_source_after_transfer,
+            )
         use_mid_check = (
             enable_mid_copy_check
             and client_115
@@ -1506,7 +2587,45 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
             and action_type in ("copy", "copy_and_delete")
         )
 
-        if use_mid_check:
+        if atomic_directory_publish and os.path.isdir(filepath):
+            atomic_result = _atomic_publish_directory(
+                filepath,
+                filename,
+                destination_dir,
+                handle_duplicate,
+                extension_whitelist=extension_whitelist,
+                extension_filter_mode=extension_filter_mode,
+                sync_min_file_size_bytes=sync_min_file_size_bytes,
+                remove_source=(
+                    action_type == "move"
+                    or action_type == "copy_and_delete"
+                    or (action_type == "copy" and delete_source_after_transfer)
+                ),
+                client_115=client_115,
+                persistence_timeout_seconds=persistence_timeout_seconds,
+                persistence_poll_seconds=persistence_poll_seconds,
+            )
+            target_path = atomic_result.get("target_path")
+            copied_directory_items = atomic_result.get("copied_items") or []
+            original_directory_names = {
+                os.path.join(target_path, _normalize_destination_relative_path(os.path.relpath(source, filepath))): os.path.basename(source)
+                for source in copied_directory_items
+            }
+            atomic_source_removed = bool(
+                atomic_result.get("source_removed")
+                or (
+                    atomic_result.get("copied_items")
+                    and not os.path.exists(filepath)
+                    and (
+                        action_type == "move"
+                        or action_type == "copy_and_delete"
+                        or (action_type == "copy" and delete_source_after_transfer)
+                    )
+                )
+            )
+            if atomic_result.get("skipped"):
+                return True
+        elif use_mid_check:
             result = copy_with_mid_check(
                 filepath,
                 filename,
@@ -1568,8 +2687,12 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                 if os.path.isdir(filepath):
                     if os.path.exists(target_path) and handle_duplicate == "overwrite":
                         shutil.rmtree(target_path) if os.path.isdir(target_path) else os.remove(target_path)
-                    if extension_whitelist:
-                        _move_directory_with_extension_whitelist(
+                    if (
+                        extension_whitelist
+                        or _directory_has_long_names(filepath)
+                        or _directory_has_incomplete_download(filepath)
+                    ):
+                        moved_items = _move_directory_with_extension_whitelist(
                             filepath,
                             target_path,
                             extension_whitelist,
@@ -1577,6 +2700,7 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                             sync_min_file_size_bytes=sync_min_file_size_bytes,
                             sync_delete_small_files=sync_delete_small_files,
                         )
+                        original_directory_names = {target: os.path.basename(source) for source, target, _relative in moved_items}
                     else:
                         shutil.move(filepath, target_path)
                         if not os.path.exists(target_path):
@@ -1594,12 +2718,17 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                 if os.path.isdir(filepath):
                     if os.path.exists(target_path) and handle_duplicate == "overwrite":
                         shutil.rmtree(target_path) if os.path.isdir(target_path) else os.remove(target_path)
-                    if extension_whitelist:
+                    if (
+                        extension_whitelist
+                        or _directory_has_long_names(filepath)
+                        or _directory_has_incomplete_download(filepath)
+                    ):
                         copied_directory_items = _copy_directory_with_extension_whitelist(
                             filepath,
                             target_path,
                             extension_whitelist,
                         )
+                        original_directory_names = {target: os.path.basename(source) for source, target, _relative in copied_directory_items}
                     else:
                         shutil.copytree(filepath, target_path)
                 else:
@@ -1609,12 +2738,22 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                     raise Exception(f"复制完成但目标文件不存在: {target_path}")
 
         if os.path.isdir(target_path):
-            _organize_directory_filenames(target_path, sync_rename_rules, handle_duplicate)
+            renamed = _organize_directory_filenames(target_path, sync_rename_rules, handle_duplicate, original_directory_names)
+            if copied_directory_items and not atomic_directory_publish:
+                copied_directory_items = [
+                    (source, renamed.get(target, target), relative)
+                    for source, target, relative in copied_directory_items
+                ]
 
         # 核心逻辑：如果是 'copy_and_delete' 或者是 'copy' 且配置了“删除源文件”，则执行删除
         should_delete = (action_type == "copy_and_delete") or (action_type == "copy" and delete_source_after_transfer)
-        if should_delete and os.path.exists(filepath):
-            if os.path.isdir(filepath) and extension_whitelist and copied_directory_items:
+        if (
+            should_delete
+            and os.path.exists(filepath)
+            and not atomic_source_removed
+            and not (atomic_directory_publish and copied_directory_items)
+        ):
+            if os.path.isdir(filepath) and copied_directory_items:
                 _delete_copied_directory_sources(filepath, copied_directory_items)
                 log_message(f"🗑️  已根据后缀白名单删除源目录中 {len(copied_directory_items)} 个文件: {filename}")
             elif os.path.isfile(filepath):
@@ -1812,6 +2951,11 @@ def _extract_rar_in_place_locked(filepath):
     """Run one extraction while the process-wide RAR slot is held."""
     parent = os.path.dirname(filepath)
     archive_name = os.path.basename(filepath)
+    try:
+        _ensure_cloudfs_destination_ready(parent)
+    except CloudFSMountUnavailable as exc:
+        log_message(f"⏸️ RAR 输出目标挂载不可用，已保留压缩包: {archive_name}\n原因: {exc}", level="ERROR")
+        return False
     # Keep growing extraction outputs off the CloudFS mount. CloudDrive2
     # observes hidden directories too and otherwise starts uploading partial
     # media before 7z has finished writing it.
@@ -1878,7 +3022,7 @@ def _sync_keyword_destination_for_item(filepath, filename, destination_dir, task
             if not allowed or not _file_meets_sync_size(os.path.join(root, name), task):
                 continue
             routed, keyword = _sync_keyword_destination(
-                _organized_filename(name, task), destination_dir, task.get("sync_keyword_routes")
+                _organized_filename(name, task, shorten=False), destination_dir, task.get("sync_keyword_routes")
             )
             if keyword:
                 return routed, keyword
@@ -1886,7 +3030,11 @@ def _sync_keyword_destination_for_item(filepath, filename, destination_dir, task
 
 
 def process_stable_item(filepath, filename, destination_dir, action_type, handle_duplicate, task, is_file, is_dir, current_state, client_115, last_check):
-    if is_dir and _directory_has_incomplete_download(filepath):
+    incomplete_directory = bool(is_dir and _directory_has_incomplete_download(filepath))
+    if incomplete_directory and (
+        _uses_atomic_recursive_directory_publish(task)
+        or not _directory_has_complete_media_file(filepath)
+    ):
         log_message(f"⏳ 目录仍有下载未完成或占用标记，暂不整理: {filename}")
         return {"success": False, "incomplete_download": True, "retry_after": time.monotonic() + 60}
     if is_file and task.get("sync_extract_rar", False) and filename.lower().endswith(".rar"):
@@ -1929,27 +3077,62 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             log_message(f"⏭️ 跳过低于整理阈值的文件: {filename}")
         return {"success": True, "filtered": True}
     recursive_file_sync = _is_recursive_file_sync_task(task)
+    atomic_directory_publish = bool(
+        recursive_file_sync
+        and is_dir
+        and _uses_atomic_recursive_directory_publish(task)
+    )
     # Normalize the name before routing so routes can match generated names.
     # Recursive scans pass a relative path; retain its parent directories.
     filename = (
-        _organized_relative_path(filename, task)
+        _organized_relative_path(filename, task, shorten=False)
         if recursive_file_sync
-        else _organized_filename(filename, task)
+        else _organized_filename(filename, task, shorten=False)
     )
     destination_dir, matched_keyword = _sync_keyword_destination_for_item(
         filepath, filename, destination_dir, task
     )
     if matched_keyword:
         log_message(f"📂 文件命中关键词「{matched_keyword}」，路由到: {destination_dir}")
+    unshortened_filename = filename
+    filename = _normalize_destination_relative_path(filename)
+    mount_ready, mount_detail = _cloudfs_destination_status(destination_dir)
+    if not mount_ready:
+        log_message(f"⏸️ {mount_detail}", level="ERROR")
+        return {
+            "success": False,
+            "mount_unavailable": True,
+            "retry_after": time.monotonic() + 60,
+        }
     enable_mid_copy_check = task.get("enable_mid_copy_check", False)
     mid_copy_check_interval = task.get("mid_copy_check_interval", 30)
     mid_copy_chunk_size = task.get("mid_copy_chunk_size", 8 * 1024 * 1024)
+    persistence_timeout_seconds = task.get(
+        "cloudfs_persistence_confirm_timeout_seconds",
+        task.get(
+            "cloudfs_persistence_timeout_seconds",
+            _CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS,
+        ),
+    )
+    persistence_poll_seconds = task.get(
+        "cloudfs_persistence_confirm_poll_seconds",
+        task.get(
+            "cloudfs_persistence_poll_seconds",
+            _CLOUDFS_PERSISTENCE_CONFIRM_POLL_SECONDS,
+        ),
+    )
     extension_whitelist = _normalize_extension_whitelist(
         task.get("extension_whitelist", task.get("allowed_extensions", []))
     )
     group_recordings_by_prefix = bool(task.get("group_recordings_by_prefix", False))
     if recursive_file_sync:
         group_recordings_by_prefix = False
+    elif is_file and group_recordings_by_prefix:
+        # Extract the recording timestamp before shortening can remove it.
+        recording_folder = _recording_folder_name_from_filename(unshortened_filename)
+        if recording_folder:
+            destination_dir = os.path.join(destination_dir, _shorten_sync_name(recording_folder))
+            group_recordings_by_prefix = False
 
     enable_second_transfer = task.get('enable_second_transfer', True)
     if recursive_file_sync:
@@ -1970,6 +3153,7 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             action_type,
             handle_duplicate,
             enable_mid_copy_check=False,
+            client_115=client_115,
             extension_whitelist=extension_whitelist,
             group_recordings_by_prefix=group_recordings_by_prefix,
             sync_rename_rules=task.get("sync_rename_rules"),
@@ -1978,10 +3162,17 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             sync_inherit_parent_name_for_alnum_single_file=task.get(
                 "sync_inherit_parent_name_for_alnum_single_file", False
             ),
+            atomic_directory_publish=atomic_directory_publish,
+            extension_filter_mode=task.get("extension_filter_mode", "whitelist"),
+            persistence_timeout_seconds=persistence_timeout_seconds,
+            persistence_poll_seconds=persistence_poll_seconds,
         )
         if success:
             _cleanup_completed_source_subdir(filepath, task, is_dir)
-        return {"success": success, "filesystem_move": success}
+        result = {"success": success, "filesystem_move": success}
+        if not success and _cloudfs_mount_key(destination_dir):
+            result["retry_after"] = time.monotonic() + 60
+        return result
 
     if is_dir and client_115 and enable_second_transfer:
         target_cid = target_cid or "0"
@@ -2025,10 +3216,17 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             sync_inherit_parent_name_for_alnum_single_file=task.get(
                 "sync_inherit_parent_name_for_alnum_single_file", False
             ),
+            atomic_directory_publish=atomic_directory_publish,
+            extension_filter_mode=task.get("extension_filter_mode", "whitelist"),
+            persistence_timeout_seconds=persistence_timeout_seconds,
+            persistence_poll_seconds=persistence_poll_seconds,
         )
         if success:
             _cleanup_completed_source_subdir(filepath, task, is_dir)
-        return {"success": success}
+        result = {"success": success}
+        if not success and _cloudfs_mount_key(destination_dir):
+            result["retry_after"] = time.monotonic() + 60
+        return result
 
     try:
         cooldown = task.get('second_transfer_cooldown', 300)
@@ -2095,7 +3293,7 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             marker in str(check_error or "").lower()
             for marker in ("目录不存在", "upload_init", "初始化上传", "源账号 api", "metadata", "sign_check", "二次校验")
         )
-        if api_transfer_failure and action_type in ("move", "copy_and_delete"):
+        if api_transfer_failure or not check.get("need_upload"):
             log_message(
                 f"⚠️ 115 秒传链路失败，跳过 CloudFS 跨挂载回退并保留源文件: {filename}; "
                 f"{check_error or '等待下次重试'}",
@@ -2168,6 +3366,28 @@ def get_directory_state(directory_path, extension_whitelist=None):
             "total_size": 0
         }
 
+
+def _initial_monitor_time(current_state, now_mono, stable_seconds):
+    """Preserve the real age of items found when monitoring starts.
+
+    The monitor's in-memory state is recreated whenever the process starts.
+    Using the process start time for an already-existing file makes the
+    backlog wait a full stability interval and, in practice, can leave files
+    behind when the monitor is restarted or stopped again.  Use the file or
+    directory mtime to carry its age into the monotonic stability timer while
+    still waiting for items written shortly before startup.
+    """
+    try:
+        threshold = max(0.0, float(stable_seconds or 0))
+    except (TypeError, ValueError):
+        threshold = 0.0
+    try:
+        mtime = float((current_state or {}).get("mtime") or 0.0)
+        age = max(0.0, time.time() - mtime)
+    except (TypeError, ValueError, OverflowError):
+        age = 0.0
+    return float(now_mono) - min(age, threshold)
+
 def monitor_files():
     global _RAR_EXTRACT_SEMAPHORE
     log_message("文件监控程序已启动。")
@@ -2189,6 +3409,12 @@ def monitor_files():
     rar_extract_workers = 0
     pending_transfers = {}
     active_transfer_paths = set()
+    # Recursive CloudFS scans run independently from the scheduler.  A single
+    # FUSE readdir may block for minutes; keeping one scanner per recursive
+    # task prevents it from starving the other tasks and the transfer workers.
+    recursive_scan_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="file-scan")
+    recursive_scan_states = {}
+    recursive_monitored_paths = set()
 
     while True:
         config = load_config()
@@ -2255,13 +3481,137 @@ def monitor_files():
             config.get("file_monitoring_tasks", []),
             key=_file_monitor_task_priority,
         )
-        scan_seen = set()
         scan_interval = _DEFAULT_CONFIG.get("file_monitor_scan_interval", 5)
         try:
             scan_interval = int(config.get("file_monitor_scan_interval", scan_interval) or scan_interval)
         except Exception:
             scan_interval = _DEFAULT_CONFIG.get("file_monitor_scan_interval", 5)
         scan_interval = max(1, scan_interval)
+        # Collect completed recursive scan batches and start the next bounded
+        # batch for each task.  The worker owns all potentially blocking FUSE
+        # iteration/stat calls; the monitor loop only handles in-memory data.
+        now_scan = time.monotonic()
+        active_recursive_keys = set()
+        for task_index, task in enumerate(tasks):
+            if isinstance(task, dict) and task.get("enabled", True) is False:
+                continue
+            if not _is_recursive_file_sync_task(task):
+                continue
+            source_dir = task.get("source_dir")
+            destination_dir = task.get("destination_dir")
+            action_type = task.get("action")
+            extension_whitelist = _normalize_extension_whitelist(
+                task.get("extension_whitelist", task.get("allowed_extensions", []))
+            )
+            filter_mode = task.get("extension_filter_mode", "whitelist")
+            require_video_for_poster = _requires_video_for_poster(task)
+            atomic_directory_publish = _uses_atomic_recursive_directory_publish(task)
+            task_key = (task_index, source_dir, destination_dir, action_type)
+            active_recursive_keys.add(task_key)
+            signature = (
+                source_dir,
+                destination_dir,
+                action_type,
+                tuple(extension_whitelist),
+                str(filter_mode),
+                require_video_for_poster,
+                atomic_directory_publish,
+            )
+            state = recursive_scan_states.get(task_key)
+            if state is None or state.get("signature") != signature:
+                # Do not discard an in-flight worker on a config reload.  It
+                # will be collected below, after which a fresh iterator uses
+                # the new task definition.
+                if state is not None and state.get("future") is not None and not state["future"].done():
+                    continue
+                iterator, state_loader = _recursive_scan_components(
+                    source_dir,
+                    extension_whitelist,
+                    filter_mode,
+                    require_video_for_poster,
+                    atomic_directory_publish,
+                )
+                state = {
+                    "signature": signature,
+                    "iterator": iterator,
+                    "state_loader": state_loader,
+                    "future": None,
+                    "items": [],
+                    "known_paths": set(),
+                    "generation_paths": set(),
+                    "next_submit": 0.0,
+                }
+                recursive_scan_states[task_key] = state
+
+            future = state.get("future")
+            if future is not None and future.done():
+                state["future"] = None
+                try:
+                    items, scan_done = future.result()
+                except Exception as exc:
+                    log_message(
+                        f"❌ 递归扫描异常: {source_dir}\n原因: {exc}",
+                        level="ERROR",
+                    )
+                    iterator, state_loader = _recursive_scan_components(
+                        source_dir,
+                        extension_whitelist,
+                        filter_mode,
+                        require_video_for_poster,
+                        atomic_directory_publish,
+                    )
+                    state["iterator"] = iterator
+                    state["state_loader"] = state_loader
+                    state["generation_paths"] = set()
+                    state["next_submit"] = now_scan + max(5, scan_interval)
+                else:
+                    state["items"].extend(items)
+                    state["generation_paths"].update(item[0] for item in items)
+                    if scan_done:
+                        current_paths = state.get("generation_paths", set())
+                        previous_paths = state.get("known_paths", set())
+                        for stale_path in previous_paths - current_paths:
+                            recursive_monitored_paths.discard(stale_path)
+                            if stale_path not in active_transfer_paths:
+                                monitored_file_states.pop(stale_path, None)
+                        state["known_paths"] = set(current_paths)
+                        state["generation_paths"] = set()
+                        iterator, state_loader = _recursive_scan_components(
+                            source_dir,
+                            extension_whitelist,
+                            filter_mode,
+                            require_video_for_poster,
+                            atomic_directory_publish,
+                        )
+                        state["iterator"] = iterator
+                        state["state_loader"] = state_loader
+                        state["next_submit"] = now_scan + max(1, scan_interval)
+
+            if (
+                state.get("future") is None
+                and now_scan >= float(state.get("next_submit") or 0.0)
+            ):
+                state["future"] = recursive_scan_executor.submit(
+                    _recursive_scan_batch,
+                    state["iterator"],
+                    64,
+                    state.get("state_loader"),
+                )
+                # Do not submit another batch until this one is collected.
+                state["next_submit"] = now_scan + max(1, scan_interval)
+
+        for stale_key in list(recursive_scan_states):
+            if stale_key in active_recursive_keys:
+                continue
+            state = recursive_scan_states.pop(stale_key)
+            future = state.get("future")
+            if future is not None:
+                future.cancel()
+            for stale_path in state.get("known_paths", set()):
+                recursive_monitored_paths.discard(stale_path)
+                if stale_path not in active_transfer_paths:
+                    monitored_file_states.pop(stale_path, None)
+        scan_seen = set()
         global_dir_state_interval = _DEFAULT_CONFIG.get("file_monitor_dir_state_check_interval", 0)
         try:
             global_dir_state_interval = float(
@@ -2361,7 +3711,9 @@ def monitor_files():
             time.sleep(max(3, scan_interval))
             continue
 
-        for task in tasks:
+        for task_index, task in enumerate(tasks):
+            if isinstance(task, dict) and task.get("enabled", True) is False:
+                continue
             task_submitted_this_scan = 0
             source_dir = task.get("source_dir")
             destination_dir = task.get("destination_dir")
@@ -2385,33 +3737,44 @@ def monitor_files():
             if dir_state_check_interval <= 0:
                 dir_state_check_interval = global_dir_state_interval
             
-            if not source_dir or not os.path.isdir(source_dir):
+            if not source_dir or (not recursive_file_sync and not os.path.isdir(source_dir)):
                 continue
 
             if recursive_file_sync:
+                task_key = (task_index, source_dir, destination_dir, action_type)
+                scan_state = recursive_scan_states.get(task_key)
+                if not scan_state:
+                    continue
                 try:
-                    for filepath, filename in _iter_recursive_sync_files(source_dir, extension_whitelist, task.get("extension_filter_mode", "whitelist")):
+                    # Batches are produced by a scanner worker.  Never walk
+                    # the CloudFS mount from this scheduling thread.
+                    batch = scan_state.get("items") or []
+                    scan_state["items"] = []
+                    for filepath, filename, current_state in batch:
                         now_mono = time.monotonic()
                         prev = monitored_file_states.get(filepath)
-                        try:
-                            stat = os.stat(filepath)
-                        except FileNotFoundError:
-                            continue
-
-                        current_state = {"size": stat.st_size, "mtime": stat.st_mtime}
+                        item_is_dir = bool(current_state.get("is_dir"))
+                        item_label = "剧目录" if item_is_dir else "文件"
                         scan_seen.add(filepath)
+                        recursive_monitored_paths.add(filepath)
 
                         if prev is None:
+                            file_stable_time = task.get('stable_time', 10)
+                            effective_stable_time = (
+                                task.get('dir_stable_time', max(file_stable_time, 30))
+                                if item_is_dir
+                                else file_stable_time
+                            )
                             monitored_file_states[filepath] = {
                                 "state": current_state,
-                                "time": now_mono,
-                                "is_dir": False,
+                                "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
+                                "is_dir": item_is_dir,
                                 "last_check": 0.0,
                                 "last_success": 0.0,
                                 "dir_state_last_check": 0.0,
                             }
-                            debug_log(f"新递归文件进入监控: {filename} (state: {current_state})")
-                            continue
+                            debug_log(f"新递归{item_label}进入监控: {filename} (state: {current_state})")
+                            prev = monitored_file_states[filepath]
 
                         state_unchanged = current_state == prev.get("state")
                         if prev.get("completed"):
@@ -2420,22 +3783,27 @@ def monitor_files():
                             monitored_file_states[filepath] = {
                                 "state": current_state,
                                 "time": now_mono,
-                                "is_dir": False,
+                                "is_dir": item_is_dir,
                                 "last_check": prev.get("last_check", 0.0),
                                 "last_success": prev.get("last_success", 0.0),
                                 "dir_state_last_check": 0.0,
                             }
-                            debug_log(f"已完成文件发生变化，重新进入稳定监控: {filename}")
+                            debug_log(f"已完成{item_label}发生变化，重新进入稳定监控: {filename}")
                             continue
 
                         file_stable_time = task.get('stable_time', 10)
-                        time_stable = (now_mono - prev['time']) >= file_stable_time
+                        effective_stable_time = (
+                            task.get('dir_stable_time', max(file_stable_time, 30))
+                            if item_is_dir
+                            else file_stable_time
+                        )
+                        time_stable = (now_mono - prev['time']) >= effective_stable_time
 
                         if state_unchanged and time_stable:
-                            debug_log(f"检测到稳定递归文件: {filename}")
+                            debug_log(f"检测到稳定递归{item_label}: {filename}")
                             debug_log(
                                 f"信息: state={current_state}, stable_time={now_mono - prev['time']:.1f}s"
-                                f" / 阈值={file_stable_time}s"
+                                f" / 阈值={effective_stable_time}s"
                             )
 
                             state = monitored_file_states.get(filepath, {})
@@ -2471,7 +3839,10 @@ def monitor_files():
                                     source_client = Client115(cookie=source_cookie)
                                     task_clients_by_cookie[source_cookie] = source_client
                                 runtime_task['source_client_115'] = _LockedClientProxy(source_client, client_115_lock)
-                            executor_kind = "fast" if (task.get("enable_second_transfer") and is_dir) else "local"
+                            # Recursive jobs intentionally use the local/FUSE
+                            # path. Atomic series directories must never enter
+                            # the API directory-transfer executor.
+                            executor_kind = "local"
                             limit = max_workers if executor_kind == "fast" else local_workers
                             if _file_monitor_pending_kind_count(pending_transfers, executor_kind) >= limit:
                                 state["in_progress"] = False
@@ -2485,8 +3856,8 @@ def monitor_files():
                                 action_type,
                                 handle_duplicate,
                                 runtime_task,
-                                True,
-                                False,
+                                not item_is_dir,
+                                item_is_dir,
                                 dict(current_state),
                                 client_for_task,
                                 state.get('last_check', 0.0),
@@ -2495,17 +3866,17 @@ def monitor_files():
                                 "filepath": filepath,
                                 "filename": filename,
                                 "current_state": dict(current_state),
-                                "is_dir": False,
+                                "is_dir": item_is_dir,
                                 "executor_kind": executor_kind,
                             }
                             active_transfer_paths.add(filepath)
                             task_submitted_this_scan += 1
-                            debug_log(f"已提交递归文件同步任务: {filename}")
+                            debug_log(f"已提交递归{item_label}同步任务: {filename}")
                         else:
                             monitored_file_states[filepath] = {
                                 "state": current_state,
                                 "time": prev['time'] if state_unchanged else now_mono,
-                                "is_dir": False,
+                                "is_dir": item_is_dir,
                                 "last_check": prev.get('last_check', 0.0),
                                 "last_success": prev.get('last_success', 0.0),
                                 "dir_state_last_check": 0.0,
@@ -2548,7 +3919,7 @@ def monitor_files():
                         # matching worker slot is available. The old ordering
                         # scanned the entire backlog before collecting finished
                         # futures, causing long idle gaps between transfer waves.
-                        executor_kind_hint = "fast" if (task.get("enable_second_transfer") and is_dir) else "local"
+                        executor_kind_hint = "fast" if task.get("enable_second_transfer") else "local"
                         worker_limit_hint = max_workers if executor_kind_hint == "fast" else local_workers
                         if _file_monitor_pending_kind_count(pending_transfers, executor_kind_hint) >= worker_limit_hint:
                             continue
@@ -2592,16 +3963,19 @@ def monitor_files():
                             prev['dir_state_last_check'] = now_mono
 
                         if prev is None:
+                            file_stable_time = task.get('stable_time', 10)
+                            dir_stable_time = task.get('dir_stable_time', max(file_stable_time, 30))
+                            effective_stable_time = dir_stable_time if is_dir else file_stable_time
                             monitored_file_states[filepath] = {
                                 "state": current_state,
-                                "time": now_mono,
+                                "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
                                 "is_dir": is_dir,
                                 "last_check": 0.0,
                                 "last_success": 0.0,
                                 "dir_state_last_check": now_mono if is_dir else 0.0,
                             }
                             debug_log(f"新{'目录' if is_dir else '文件'}进入监控: {filename} (state: {current_state})")
-                            continue
+                            prev = monitored_file_states[filepath]
                         state_unchanged = current_state == prev['state']
                         # 已完成的对象如果又发生变化，重新进入稳定检测。
                         if monitored_file_states[filepath].get("completed"):
@@ -2660,7 +4034,7 @@ def monitor_files():
                                     source_client = Client115(cookie=source_cookie)
                                     task_clients_by_cookie[source_cookie] = source_client
                                 runtime_task['source_client_115'] = _LockedClientProxy(source_client, client_115_lock)
-                            executor_kind = "fast" if (task.get("enable_second_transfer") and is_dir) else "local"
+                            executor_kind = "fast" if task.get("enable_second_transfer") else "local"
                             limit = max_workers if executor_kind == "fast" else local_workers
                             if _file_monitor_pending_kind_count(pending_transfers, executor_kind) >= limit:
                                 state["in_progress"] = False
@@ -2707,6 +4081,12 @@ def monitor_files():
         if monitored_file_states:
             for path in list(monitored_file_states.keys()):
                 if path in scan_seen:
+                    continue
+                # Recursive paths are observed incrementally by scanner
+                # workers.  They are removed only when a worker completes a
+                # full generation; probing every missing CloudFS path here
+                # would reintroduce a blocking FUSE call on the main thread.
+                if path in recursive_monitored_paths:
                     continue
                 if not os.path.exists(path):
                     monitored_file_states.pop(path, None)

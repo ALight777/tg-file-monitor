@@ -478,22 +478,42 @@ class ClientGuangya:
         return token, ""
 
     def _share_files_list(self, access_token: str, parent_id: str = "") -> Tuple[List[dict], str]:
-        data = self._public_post(
-            "/userres/v1/get_share_page_files_list",
-            {
-                "accessToken": access_token,
-                "parentId": parent_id or "",
-                "page": 1,
-                "pageSize": 100,
-                "orderBy": 0,
-                "sortType": 0,
-            },
-            timeout=self.timeout,
-        )
-        if not self._ok(data):
-            return [], self._message(data, "获取分享文件列表失败")
-        items = self._extract_items(data)
-        return [self._normalize_item(item) for item in items if isinstance(item, dict)], ""
+        items = []
+        seen = set()
+        page = 1
+        while True:
+            data = self._public_post(
+                "/userres/v1/get_share_page_files_list",
+                {
+                    "accessToken": access_token,
+                    "parentId": parent_id or "",
+                    "page": page,
+                    "pageSize": 100,
+                    "orderBy": 0,
+                    "sortType": 0,
+                },
+                timeout=self.timeout,
+            )
+            if not self._ok(data):
+                return [], self._message(data, "获取分享文件列表失败")
+            batch = [self._normalize_item(item) for item in self._extract_items(data)]
+            if any(not item["id"] for item in batch):
+                return [], "分享文件列表缺少文件 ID"
+            new_items = [item for item in batch if item["id"] not in seen]
+            if batch and not new_items:
+                return [], "分享文件列表分页重复，请稍后重试"
+            items.extend(new_items)
+            seen.update(item["id"] for item in new_items)
+            if len(batch) < 100:
+                return items, ""
+            page += 1
+
+    @staticmethod
+    def _safe_folder_name(name: str) -> str:
+        # A message title is a single directory, never a relative path.
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', " ", str(name or ""))
+        name = re.sub(r"\s+", " ", name).strip(" .")
+        return name.encode("utf-8")[:240].decode("utf-8", errors="ignore").rstrip(" .")
 
     def receive_share_link(
         self,
@@ -501,6 +521,7 @@ class ClientGuangya:
         target_cid: str = "",
         file_ids: Optional[List[str]] = None,
         accept_all: bool = False,
+        folder_name: str = "",
     ) -> dict:
         if not self.access_token:
             return {"success": False, "message": "未配置光鸭 Access Token"}
@@ -516,15 +537,41 @@ class ClientGuangya:
             return {"success": False, "message": err}
 
         selected_ids = [str(item).strip() for item in (file_ids or []) if str(item).strip()]
-        if not selected_ids:
+        folder_name = self._safe_folder_name(folder_name)
+        if not selected_ids or folder_name:
             items, err = self._share_files_list(access_token)
             if err:
                 return {"success": False, "message": err}
             if not items:
                 return {"success": False, "message": "分享文件列表为空"}
-            if not accept_all and len(items) > 1:
+            if selected_ids:
+                selected_set = set(selected_ids)
+                items = [item for item in items if item.get("id") in selected_set]
+                if {item.get("id") for item in items} != selected_set:
+                    return {"success": False, "message": "所选分享项目已失效，请重新发送链接"}
+            elif not accept_all and len(items) > 1:
                 return {"success": False, "need_select": True, "items": items, "message": "分享包含多个项目"}
             selected_ids = [item["id"] for item in items if item.get("id")]
+
+        if folder_name:
+            # Replace just the shared wrapper directory. Preserve season and
+            # other subdirectories, as well as every individual file name.
+            if (len(items) == 1 and items[0].get("is_dir") and not re.fullmatch(
+                r"(?:S\d{1,2}|Season[ ._-]*\d+|第[一二三四五六七八九十\d]+季)",
+                items[0].get("name", "").strip(), re.IGNORECASE,
+            )):
+                children, err = self._share_files_list(access_token, parent_id=items[0]["id"])
+                if err:
+                    return {"success": False, "message": err}
+                if not children:
+                    return {"success": False, "message": "分享文件夹为空，未转存"}
+                selected_ids = [item["id"] for item in children if item.get("id")]
+            if not selected_ids:
+                return {"success": False, "message": "分享文件列表缺少文件 ID"}
+            folder_id, err = self.ensure_folder_path(folder_name, parent_id=target_cid)
+            if err or not folder_id:
+                return {"success": False, "message": err or "创建标题文件夹失败"}
+            target_cid = folder_id
 
         data = self._post(
             "/userres/v1/restore_share",
@@ -532,4 +579,7 @@ class ClientGuangya:
         )
         if not self._ok(data):
             return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
-        return {"success": True, "message": "光鸭转存完成", "raw": data}
+        return {
+            "success": True, "message": "光鸭转存完成", "raw": data,
+            "folder_name": folder_name, "target_cid": target_cid,
+        }

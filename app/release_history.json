@@ -1,5 +1,283 @@
 [
   {
+    "version": "0.10.81",
+    "date": "2026-10-10",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.81",
+    "changes": [
+      "修复左侧导航 Emoji 在黑色风格下不醒目，以及主页概览与其他分类图标显示不一致的问题",
+      "修复分集下载已完成但目录含有 qBittorrent 临时文件时被误判为未完成，允许整理已完成分集并保留正在下载的文件"
+    ]
+  },
+  {
+    "version": "0.10.69",
+    "date": "2026-10-10",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.69",
+    "changes": [
+      "追剧配置中心精简顶部布局与快速导航，新增电影和电视剧订阅海报墙、类型筛选及名称搜索",
+      "订阅海报使用 TMDB 图片，联动 Emby 实际入库集数，右上角显示亮绿色进度角标，零集显示未入库",
+      "修复新版 MoviePilot 媒体标识导致追剧日历空白，日历按 Emby 具体集号判断入库状态",
+      "修复配置说明问号错位，电影和电视剧采用不同颜色标签"
+    ]
+  },
+  {
+    "version": "0.10.68",
+    "date": "2026-10-09",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.68",
+    "changes": [
+      "重新发布光鸭标题命名开关版本，功能与 0.10.66 一致：可在光鸭配置中关闭标题命名，保留分享原目录"
+    ]
+  },
+  {
+    "version": "0.10.66",
+    "date": "2026-10-09",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.66",
+    "changes": [
+      "光鸭云盘配置新增“按消息标题创建文件夹”开关，关闭后保留分享原目录和文件名",
+      "开关兼容普通转存、手动选择及重试，默认延续标题命名行为，不影响秒传 JSON 导入"
+    ]
+  },
+  {
+    "version": "0.10.65",
+    "date": "2026-10-09",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.65",
+    "changes": [
+      "修复光鸭转存标题残留“名称：”“【剧集】”等模板前缀，兼容加粗标记、不可见字符和连续分类标签",
+      "标题文件夹仅保留片名及年份，不误删片名中的电影、剧集等文字"
+    ]
+  },
+  {
+    "version": "0.10.63",
+    "date": "2026-10-09",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.63",
+    "changes": [
+      "光鸭分享转存支持按消息模板中的片名和年份创建或复用文件夹，去除画质、集数等发布说明",
+      "替换分享中的乱码外层目录，保留分季目录和文件名；无标题消息沿用原命名",
+      "光鸭分享列表支持完整分页读取，防止超过 100 个文件时漏转存"
+    ]
+  },
+  {
+    "version": "0.10.62",
+    "date": "2026-10-09",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.62",
+    "changes": [
+      "修复批量海报预览遇到保护冷却后无法继续的问题，冷却结束后自动等待并重试",
+      "暂停状态显示后端保护原因和预计可重试时间，保留用户手动暂停后的继续操作"
+    ]
+  },
+  {
+    "version": "0.10.60",
+    "date": "2026-10-08",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.60",
+    "changes": [
+      "AVDB 自动任务改为分页查询，在服务端按版块、日期及关键词过滤，逐页保存下载进度并保留去重记录",
+      "修复 AVDB 子进程返回结果较大时的管道阻塞，分页批次超时前保留已提交记录",
+      "AVDB 自动任务需要配套部署分页接口 /api/v1/automation/torrents，部署说明见 docs/patches/avdb_paging/README.md"
+    ]
+  },
+  {
+    "version": "0.10.59",
+    "date": "2026-10-07",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.59",
+    "changes": [
+      "本地文件通过 CloudDrive 实际上传时，先写入整理监控范围外的暂存区，115 确认文件大小及 SHA1 后再移入目标目录",
+      "上传等待状态持久化，重试复用暂存文件，保留未完成上传的源文件，避免提前被 Symedia 整理",
+      "过滤 qBittorrent 的 .!qB 未完成下载文件，避免提前校验和同步"
+    ]
+  },
+  {
+    "version": "0.10.58",
+    "date": "2026-10-07",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.58",
+    "changes": [
+      "本地海报保存及 Emby 写入独立于视频读取保护，已生成的海报无需等待 115 冷却或截帧间隔",
+      "手动与自动保存共用独立写入锁，保留覆盖确认，并在自动保存前重新检查手动写入结果",
+      "本地保存和 Emby 上传失败不再触发 115 冷却，读取视频截帧继续沿用原有保护配置"
+    ]
+  },
+  {
+    "version": "0.10.56",
+    "date": "2026-10-07",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.56",
+    "changes": [
+      "海报方向新增“跟随 Emby（默认）”，支持手动、批量和自动补全",
+      "优先沿用 Emby 海报比例，缺少比例时按媒体类型及视频方向判断，复用媒体信息而不增加 115 请求",
+      "预览与保存使用实际解析出的海报方向，保留已有明确方向配置及覆盖确认"
+    ]
+  },
+  {
+    "version": "0.10.55",
+    "date": "2026-10-07",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.55",
+    "changes": [
+      "手动与自动海报补全分别配置限速、截帧上限和失败退避，405/429 冷却持久化并跨模式共享",
+      "手动批量海报串行处理，按配置等待，访问受限时暂停整批并保留预览",
+      "自动海报分批扫描并保存进度，首次完成后优先检查新增入库，按周期复查存量及重试失败候选"
+    ]
+  },
+  {
+    "version": "0.10.53",
+    "date": "2026-10-07",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.53",
+    "changes": [
+      "文件同步按文件持久记录成功进度，避免目录部分失败、新增文件及容器重启后重复上传",
+      "115 登录或目录接口失败时保留源文件并退避重试，恢复目录内中途秒传检测",
+      "秒传与本地复制保持相同目录层级，校验后重新定位目录，防止下游整理导致目录 ID 失效"
+    ]
+  },
+  {
+    "version": "0.10.52",
+    "date": "2026-10-07",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.52",
+    "changes": [
+      "修复频道资源卡片中新版 Telegram 复制按钮的链接识别，支持光鸭按钮转存",
+      "转发时将 URL 与复制按钮链接补入正文，保留原有格式并避免重复链接"
+    ]
+  },
+  {
+    "version": "0.10.51",
+    "date": "2026-10-07",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.51",
+    "changes": [
+      "修复 MoviePilot v3 订阅同步无法识别 media_source/media_id，避免已完成剧集被每轮重复下载",
+      "新增 MP v3 活动订阅和完成历史的重复订阅回归测试"
+    ]
+  },
+  {
+    "version": "0.10.36",
+    "date": "2026-10-03",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.36",
+    "changes": [
+      "黄果短剧已有本地下载记录且 Emby 暂未索引时跳过重复下载，等待文件同步重试原文件",
+      "修复同步目标已存在或 CloudFS 后端延迟时反复上传同一剧集的问题"
+    ]
+  },
+  {
+    "version": "0.10.35",
+    "date": "2026-10-03",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.35",
+    "changes": [
+      "修复文件同步监控启动时遗漏启动前已存在文件的问题，按实际修改时间恢复稳定时长并立即处理已稳定文件",
+      "新增启动前文件同步回归测试，避免监控重启或短时运行时遗留待同步文件"
+    ]
+  },
+  {
+    "version": "0.10.33",
+    "date": "2026-10-03",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.33",
+    "changes": [
+      "新增 Telegram 监控和文件同步单任务暂停/恢复，暂停状态持久化并在容器重启后保持暂停"
+    ]
+  },
+  {
+    "version": "0.10.32",
+    "date": "2026-10-03",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.32",
+    "changes": [
+      "新增 Telegram 监控和文件同步单任务暂停/恢复，暂停状态持久化并在容器重启后保持暂停"
+    ]
+  },
+  {
+    "version": "0.10.31",
+    "date": "2026-10-01",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.31",
+    "changes": [
+      "读取 MoviePilot 完成订阅历史，防止白名单定时任务重复创建已完成订阅",
+      "已完成季在 Emby 暂时不可见时也保持幂等，不再重复下载整季"
+    ]
+  },
+  {
+    "version": "0.10.30",
+    "date": "2026-10-01",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.30",
+    "changes": [
+      "Emby 已完整的普通订阅自动清理，保留洗版订阅",
+      "加入综艺库扫描并忽略 SxxE00 特殊集"
+    ]
+  },
+  {
+    "version": "0.10.26",
+    "date": "2026-09-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.26",
+    "changes": [
+      "白名单按 TMDB 全部正式季逐季同步 MoviePilot，已入库季跳过、缺集季补订，并在定时同步中复核后续季",
+      "统一手动和定时入口的 Emby 季集比对，按实际集号检测首集、末集及中间缺失，保留现有洗版订阅",
+      "修复单集洗版订阅在多次状态检查中被反复暂停的问题"
+    ]
+  },
+  {
+    "version": "0.10.13",
+    "date": "2026-09-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.13",
+    "changes": [
+      "同步整理按 UTF-8 字节数自动缩短过长名称，保留常用扩展名并附加稳定摘要，覆盖重命名规则、继承目录名、递归同步与 115 同步",
+      "修复临时复制文件及重名后缀超长问题，保留完整标题用于关键词路由，并跟踪改名后的目标路径完成删除源文件前校验"
+    ]
+  },
+  {
+    "version": "0.10.12",
+    "date": "2026-09-18",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.12",
+    "changes": [
+      "115 目录查询及持锁操作增加网络和总等待超时，避免 TLS 握手卡住后持续占用操作队列，暂存路径查询也采用有界等待",
+      "启用秒传的普通文件使用独立秒传线程池，避免 CloudDrive 整剧暂存等待占满本地线程后跳过 upload 文件检测"
+    ]
+  },
+  {
+    "version": "0.10.11",
+    "date": "2026-09-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.11",
+    "changes": [
+      "115 客户端初始化遇到连接中断时自动重试一次，持续失败时返回清晰提示，补齐转存前初始化阶段的恢复逻辑",
+      "115 客户端初始化改用日志记录，避免标准输出管道断开导致 Broken pipe 并误报初始化失败"
+    ]
+  },
+  {
+    "version": "0.10.10",
+    "date": "2026-09-08",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.10",
+    "changes": [
+      "黄果短剧、AI 换脸和 AI 魔改三条递归任务全部改为整目录事务发布，避免任一类别先暴露海报再使视频上传命中失效目录 CID",
+      "整目录发布必须在 115 后端逐文件核对路径、大小和 SHA1 后才删除本地源文件"
+    ]
+  },
+  {
+    "version": "0.10.09",
+    "date": "2026-09-08",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.09",
+    "changes": [
+      "黄果内容改为整剧写入 CloudDrive 隐藏暂存区，115 后端确认完整后才发布并删除本地源文件，避免海报先触发整理导致视频上传 10014",
+      "新增 CloudFS FUSE 挂载启动及写入保护，挂载未就绪时禁止写入裸目录并保留源文件等待重试",
+      "115 目录接口不再把 10014 等上游失败当成空目录成功，并禁止使用未确认的临时目录 CID 或删除任务配置根目录"
+    ]
+  },
+  {
+    "version": "0.10.06",
+    "date": "2026-09-04",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.06",
+    "changes": [
+      "AI 换脸和 AI 魔改递归同步仅在同一条目检测到视频后才搬运 poster.jpg",
+      "历史遗留的图片-only目录不会再被同步为已完成视频条目"
+    ]
+  },
+  {
+    "version": "0.10.05",
+    "date": "2026-09-04",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.05",
+    "changes": [
+      "递归文件监控改为后台分批扫描，CloudFS/FUSE 目录读取不会再阻塞其他同步任务",
+      "黄果视频下载失败时保留视频缺失标记，避免只把 poster.jpg 搬到目标目录"
+    ]
+  },
+  {
+    "version": "0.10.03",
+    "date": "2026-09-04",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.03",
+    "changes": [
+      "修复黄果 AI 换脸和 AI 魔改递归同步在视频下载期间提前搬运海报的问题",
+      "下载目录存在黄果下载锁时，递归同步会等待视频任务完成后再搬运整个条目"
+    ]
+  },
+  {
     "version": "0.10.01",
     "date": "2026-09-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.01",

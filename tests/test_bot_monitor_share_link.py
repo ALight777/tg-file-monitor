@@ -60,6 +60,31 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertTrue(bot_monitor._is_monitor_resource_card_message(msg, msg.message))
         self.assertEqual(bot_monitor._extract_guangya_share_link_from_message(msg), share_url)
 
+    def test_monitor_resource_card_reads_copy_text_guangya_button(self):
+        share_url = "https://www.guangyapan.com/s/1953361879728111616_agMSfNdDtEib4eC5"
+        msg = SimpleNamespace(
+            message="【资源更新】\n名称：雷霆令",
+            entities=[], media=None,
+            reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[
+                SimpleNamespace(text="光鸭", url=None,
+                                 button=SimpleNamespace(type=SimpleNamespace(copy_text=share_url)))
+            ])]),
+            buttons=None,
+        )
+        self.assertEqual(bot_monitor._extract_guangya_share_link_from_message(msg), share_url)
+
+        # Actual new-layer raw buttons store the URL on type.copy_text.
+        raw = SimpleNamespace(text="光鸭", type=SimpleNamespace(copy_text=share_url))
+        msg.reply_markup.rows[0].buttons = [raw]
+        self.assertEqual(bot_monitor._extract_guangya_share_link_from_message(msg), share_url)
+        msg.reply_markup = None
+        msg.buttons = [[SimpleNamespace(button=raw)]]
+        self.assertEqual(bot_monitor._extract_guangya_share_link_from_message(msg), share_url)
+
+        # Older Telethon exposes a copy button's text directly.
+        msg.buttons = [[SimpleNamespace(text="光鸭", copy_text=share_url)]]
+        self.assertEqual(bot_monitor._extract_guangya_share_link_from_message(msg), share_url)
+
     def test_monitor_resource_card_preserves_resolved_115_link(self):
         share_url = "https://115cdn.com/s/swsod4e3np7?password=vwe"
         msg = SimpleNamespace(
@@ -962,6 +987,65 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertNotIn("ed2k://", feedback)
         self.assertNotIn("解析说明", feedback)
 
+    def test_115_client_init_connection_failure_retries_and_caches_success(self):
+        client = object()
+        with patch.object(bot_monitor, "CLIENT_115", None), patch.object(
+            bot_monitor, "CLIENT_115_COOKIE", None
+        ), patch.object(
+            bot_monitor, "Client115", side_effect=[BrokenPipeError(32, "Broken pipe"), client]
+        ) as factory:
+            result, error = bot_monitor.get_115_client({"115_cookie": "UID=1"})
+            cached, cached_error = bot_monitor.get_115_client({"115_cookie": "UID=1"})
+            self.assertIs(bot_monitor.CLIENT_115, client)
+            self.assertEqual(bot_monitor.CLIENT_115_COOKIE, "UID=1")
+
+        self.assertIs(result, client)
+        self.assertIs(cached, client)
+        self.assertEqual((error, cached_error), ("", ""))
+        self.assertEqual(factory.call_count, 2)
+        self.assertTrue(all(call.kwargs == {"cookie": "UID=1"} for call in factory.call_args_list))
+
+    def test_115_client_init_persistent_connection_failure_is_sanitized(self):
+        with patch.object(bot_monitor, "CLIENT_115", None), patch.object(
+            bot_monitor, "CLIENT_115_COOKIE", None
+        ), patch.object(
+            bot_monitor, "Client115", side_effect=BrokenPipeError(32, "Broken pipe")
+        ) as factory:
+            client, error = bot_monitor.get_115_client({"115_cookie": "UID=1"})
+            self.assertIsNone(bot_monitor.CLIENT_115)
+            self.assertIsNone(bot_monitor.CLIENT_115_COOKIE)
+
+        self.assertIsNone(client)
+        self.assertEqual(factory.call_count, 2)
+        self.assertIn("自动重试仍失败", error)
+        self.assertNotIn("Broken pipe", error)
+        self.assertNotIn("Errno", error)
+
+    def test_115_client_init_non_connection_failure_is_not_retried(self):
+        with patch.object(bot_monitor, "CLIENT_115", None), patch.object(
+            bot_monitor, "CLIENT_115_COOKIE", None
+        ), patch.object(bot_monitor, "Client115", side_effect=ValueError("invalid cookie")) as factory:
+            client, error = bot_monitor.get_115_client({"115_cookie": "UID=1"})
+
+        self.assertIsNone(client)
+        factory.assert_called_once_with(cookie="UID=1")
+        self.assertIn("invalid cookie", error)
+
+    def test_115_client_init_failed_cookie_change_does_not_return_old_account(self):
+        old_client = object()
+        with patch.object(bot_monitor, "CLIENT_115", old_client), patch.object(
+            bot_monitor, "CLIENT_115_COOKIE", "UID=old"
+        ), patch.object(
+            bot_monitor, "Client115", side_effect=BrokenPipeError(32, "Broken pipe")
+        ) as factory:
+            client, error = bot_monitor.get_115_client({"115_cookie": "UID=new"})
+            self.assertEqual(bot_monitor.CLIENT_115_COOKIE, "UID=old")
+
+        self.assertIsNone(client)
+        self.assertTrue(error)
+        self.assertEqual(factory.call_count, 2)
+        self.assertTrue(all(call.kwargs == {"cookie": "UID=new"} for call in factory.call_args_list))
+
     def test_115_share_405_rebuilds_cached_client_and_retries_once(self):
         class FakeClient:
             def __init__(self, name):
@@ -1017,6 +1101,135 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         self.assertEqual(cookie_after, "UID=1")
         self.assertEqual(len(old_client.calls), 1)
         self.assertEqual(len(new_client.calls), 1)
+
+    def test_115_share_broken_pipe_rebuilds_cached_client_and_hides_socket_error(self):
+        class FakeClient:
+            def __init__(self, name):
+                self.name = name
+                self.closed = False
+                self.calls = []
+
+            def receive_share_link(self, link, **kwargs):
+                self.calls.append((link, dict(kwargs)))
+                if self.name == "old":
+                    return {
+                        "success": False,
+                        "message": "转存失败: 115 转存异常: BrokenPipeError: [Errno 32] Broken pipe",
+                        "error": "SHARE_RECEIVE_EXCEPTION",
+                    }
+                return {"success": True, "message": "ok"}
+
+            def close(self):
+                self.closed = True
+
+        old_client = FakeClient("old")
+        new_client = FakeClient("new")
+        previous_client = bot_monitor.CLIENT_115
+        previous_cookie = bot_monitor.CLIENT_115_COOKIE
+        bot_monitor.CLIENT_115 = old_client
+        bot_monitor.CLIENT_115_COOKIE = "UID=1"
+
+        def fake_client_factory(cookie):
+            self.assertEqual(cookie, "UID=1")
+            return new_client
+
+        try:
+            with patch.object(bot_monitor, "Client115", side_effect=fake_client_factory):
+                result = asyncio.run(bot_monitor._receive_115_share_link_with_timeout(
+                    old_client,
+                    {
+                        "115_cookie": "UID=1",
+                        "115_transfer_timeout_seconds": 20,
+                        "115_transfer_process_isolation": "0",
+                    },
+                    "https://115.com/s/share?password=abcd",
+                    target_cid="target",
+                ))
+        finally:
+            bot_monitor.CLIENT_115 = previous_client
+            bot_monitor.CLIENT_115_COOKIE = previous_cookie
+
+        self.assertTrue(result.get("success"))
+        self.assertTrue(old_client.closed)
+        self.assertEqual(len(old_client.calls), 1)
+        self.assertEqual(len(new_client.calls), 1)
+
+    def test_115_share_broken_pipe_failure_is_sanitized_after_retry(self):
+        class FakeClient:
+            def __init__(self):
+                self.closed = False
+
+            def receive_share_link(self, link, **kwargs):
+                return {
+                    "success": False,
+                    "message": "115 转存异常: BrokenPipeError: [Errno 32] Broken pipe",
+                    "error": "TRANSFER_EXCEPTION",
+                }
+
+            def close(self):
+                self.closed = True
+
+        old_client = FakeClient()
+        new_client = FakeClient()
+        previous_client = bot_monitor.CLIENT_115
+        previous_cookie = bot_monitor.CLIENT_115_COOKIE
+        bot_monitor.CLIENT_115 = old_client
+        bot_monitor.CLIENT_115_COOKIE = "UID=1"
+        try:
+            with patch.object(bot_monitor, "Client115", return_value=new_client):
+                result = asyncio.run(bot_monitor._receive_115_share_link_with_timeout(
+                    old_client,
+                    {
+                        "115_cookie": "UID=1",
+                        "115_transfer_timeout_seconds": 20,
+                        "115_transfer_process_isolation": "0",
+                    },
+                    "https://115.com/s/share?password=abcd",
+                    target_cid="target",
+                ))
+        finally:
+            bot_monitor.CLIENT_115 = previous_client
+            bot_monitor.CLIENT_115_COOKIE = previous_cookie
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "TRANSFER_EXCEPTION")
+        self.assertIn("网络连接暂时中断", result.get("message", ""))
+        self.assertNotIn("BrokenPipeError", result.get("message", ""))
+
+    def test_115_share_broken_pipe_exception_retries_with_new_client(self):
+        class OldClient:
+            def close(self):
+                pass
+
+            def receive_share_link(self, link, **kwargs):
+                raise BrokenPipeError(32, "Broken pipe")
+
+        class NewClient:
+            def receive_share_link(self, link, **kwargs):
+                return {"success": True}
+
+        old_client = OldClient()
+        previous_client = bot_monitor.CLIENT_115
+        previous_cookie = bot_monitor.CLIENT_115_COOKIE
+        bot_monitor.CLIENT_115 = old_client
+        bot_monitor.CLIENT_115_COOKIE = "UID=1"
+        try:
+            with patch.object(bot_monitor, "Client115", return_value=NewClient()):
+                result = asyncio.run(bot_monitor._receive_115_share_link_with_timeout(
+                    old_client,
+                    {
+                        "115_cookie": "UID=1",
+                        "115_transfer_timeout_seconds": 20,
+                        "115_transfer_process_isolation": "0",
+                    },
+                    "https://115.com/s/share?password=abcd",
+                    target_cid="target",
+                ))
+        finally:
+            bot_monitor.CLIENT_115 = previous_client
+            bot_monitor.CLIENT_115_COOKIE = previous_cookie
+
+        self.assertTrue(result.get("success"))
 
     def test_115_real_client_uses_process_isolation_when_fork_is_available(self):
         if not bot_monitor.Client115:
