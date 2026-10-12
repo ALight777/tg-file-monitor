@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.10.91",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.91",
+    "changes": [
+      "修正 0.10.90 中 MoviePilot 补缺只按 TMDB ID 校验的做法：实测多数 MoviePilot 的搜索接口并不返回 tmdbid，该做法会把补缺全部阻止",
+      "补缺身份校验改为分层判定：种子带 TMDB/media_id 时按 ID 比对；否则用 MoviePilot 自己识别出的媒体名与 Emby 的 Name/OriginalTitle 归一化后精确比对，并校验年份",
+      "搜索关键词改为「中文名+年份 → 英文原名 → 中文名」依次尝试，首个产出身份一致资源的关键词即采用，避免只用中文名搜出一堆同名资源",
+      "Emby 身份读取扩展为读取 Tmdb / OriginalTitle / ProductionYear；MoviePilot 返回旧版纯种子数组（不含识别信息）时保持原有行为"
+    ]
+  },
+  {
     "version": "0.10.90",
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.90",
