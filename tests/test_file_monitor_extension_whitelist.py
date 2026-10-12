@@ -924,7 +924,7 @@ class FileMonitorExtensionWhitelistTestCase(unittest.TestCase):
             self.assertTrue((source / "待确认剧.mp4").exists())
             self.assertFalse((destination / "待确认剧").exists())
             staging_root = cloud_mount / ".tg-file-monitor-staging"
-            self.assertEqual(len(list(staging_root.glob("series-*"))), 1)
+            self.assertEqual(len(list(staging_root.rglob("series-*"))), 1)
 
             # A retry must reuse the same staged object instead of creating a
             # second CloudFS upload batch.
@@ -944,7 +944,7 @@ class FileMonitorExtensionWhitelistTestCase(unittest.TestCase):
                         persistence_timeout_seconds=0,
                         persistence_poll_seconds=0,
                     )
-            self.assertEqual(len(list(staging_root.glob("series-*"))), 1)
+            self.assertEqual(len(list(staging_root.rglob("series-*"))), 1)
 
     def test_atomic_cloudfs_publish_deletes_source_only_after_backend_confirmation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -982,7 +982,12 @@ class FileMonitorExtensionWhitelistTestCase(unittest.TestCase):
             self.assertFalse(source.exists())
             self.assertTrue((destination / "已确认剧" / "已确认剧.mp4").exists())
             self.assertEqual(len(backend.calls), 1)
-            self.assertTrue(backend.calls[0][0].startswith("/.tg-file-monitor-staging/series-"))
+            # Staged paths are sharded by digest prefix so one directory can
+            # never grow into the thousands of entries CloudDrive cannot list.
+            self.assertRegex(
+                backend.calls[0][0],
+                r"^/\.tg-file-monitor-staging/[0-9a-f]{2}/series-",
+            )
             self.assertIn("已确认剧.mp4", backend.calls[0][1])
 
     def test_cloudfs_persistence_checker_uses_fs_dir_getid_and_fs_files(self):

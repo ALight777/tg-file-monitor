@@ -10,6 +10,8 @@ inside ``/CloudNAS/115open/.tg-file-monitor-staging``.
 This helper is deliberately conservative:
 
 * it only ever looks inside ``*/.tg-file-monitor-staging`` directories;
+* entries are sharded one level deep (``<root>/ab/series-<digest>``) as of
+  v0.10.93; legacy flat entries are still found and cleaned;
 * it never touches the media destinations themselves;
 * it runs as a dry run unless ``--apply`` is given;
 * it keeps directories still referenced by the staging journal;
@@ -53,9 +55,25 @@ import time
 from pathlib import Path
 
 STAGING_DIRNAME = ".tg-file-monitor-staging"
+STAGING_DIRNAME_ENV = "CLOUDFS_STAGING_DIRNAME"
+# Staged entries are sharded by digest prefix (``<root>/ab/series-<digest>``)
+# so one directory can never grow into the thousands of entries that make
+# CloudDrive stop answering.  Flat entries from older versions are still found
+# directly under the root.
+ENTRY_PREFIXES = ("series-", "file-", "backup-")
 DEFAULT_MAX_DELETE = 500
 DEFAULT_OLDER_THAN_HOURS = 24.0
 DEFAULT_TIMEOUT_SECONDS = 30.0
+
+
+def _resolve_dirname(explicit: str | None) -> str:
+    """Staging dir name to clean; follows the override used by file_monitor."""
+    raw = str(explicit or "").strip()
+    if not raw:
+        raw = (os.environ.get(STAGING_DIRNAME_ENV) or "").strip()
+    if not raw or raw in (".", "..") or "/" in raw:
+        return STAGING_DIRNAME
+    return raw
 
 
 class MountTimeout(TimeoutError):
@@ -79,7 +97,7 @@ def _alarm_guard(seconds: float, description: str, fn, *args):
         signal.signal(signal.SIGALRM, old_handler)
 
 
-def _iter_staging_roots(explicit_root: str | None, timeout: float) -> list[str]:
+def _iter_staging_roots(explicit_root: str | None, timeout: float, dirname: str) -> list[str]:
     if explicit_root:
         return [os.path.abspath(explicit_root)]
     roots = []
@@ -95,7 +113,7 @@ def _iter_staging_roots(explicit_root: str | None, timeout: float) -> list[str]:
         print(f"无法扫描 {base}: {exc}", file=sys.stderr)
         return roots
     for name in names:
-        candidate = os.path.join(base, name, STAGING_DIRNAME)
+        candidate = os.path.join(base, name, dirname)
         try:
             if _alarm_guard(timeout, f"stat {candidate}", os.path.isdir, candidate):
                 roots.append(candidate)
@@ -137,7 +155,8 @@ def _iter_entry_names(path: str, timeout: float, progress_every: int = 500) -> l
     """Stream directory entries with progress lines so slow mounts stay visible."""
     names: list[str] = []
     started = time.monotonic()
-    with os.scandir(path) as entries:
+    handle = _alarm_guard(timeout, f"打开目录 {path}", os.scandir, path)
+    with handle as entries:
         for entry in entries:
             name = _alarm_guard(
                 timeout, f"读取 {path} 下一项", lambda e=entry: e.name
@@ -147,6 +166,32 @@ def _iter_entry_names(path: str, timeout: float, progress_every: int = 500) -> l
                 rate = len(names) / max(1e-9, time.monotonic() - started)
                 print(f"  …已枚举 {len(names)} 项（{rate:.0f} 项/s），仍在继续", flush=True)
     return names
+
+
+def _expand_staging_entries(root: str, names: list[str], timeout: float):
+    """Yield ``(entry_name, path)`` for sharded and legacy layouts alike.
+
+    Current versions shard the staging root by digest prefix
+    (``<root>/ab/series-<digest>``) so no single directory can grow into the
+    thousands of entries that make CloudDrive stop answering.  Entries written
+    by older versions sit directly under the root and are handled the same way.
+    """
+    for name in names:
+        if name in (".keep",) or name.startswith("."):
+            continue
+        path = os.path.join(root, name)
+        if name.startswith(ENTRY_PREFIXES):
+            yield name, path
+            continue
+        try:
+            children = _iter_entry_names(path, timeout, progress_every=2000)
+        except (MountTimeout, OSError) as exc:
+            print(f"  跳过无法枚举的分片目录 {name}: {exc}", file=sys.stderr)
+            continue
+        for child in sorted(children):
+            if child.startswith("."):
+                continue
+            yield child, os.path.join(path, child)
 
 
 def _stat_guarded(path: str, timeout: float) -> os.stat_result | None:
@@ -234,10 +279,12 @@ def _format_size(value: int) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", help="staging root, e.g. /CloudNAS/115open/.tg-file-monitor-staging")
+    parser.add_argument("--dirname", default="", help=f"staging directory name (default: ${STAGING_DIRNAME_ENV} or {STAGING_DIRNAME})")
     parser.add_argument("--config-dir", default="", help="directory holding file_sync_receipts.sqlite3 (container: /app/config; host: the bind-mounted source)")
     parser.add_argument("--older-than-hours", type=float, default=DEFAULT_OLDER_THAN_HOURS)
     parser.add_argument("--prefix", action="append", default=[], help="only entries whose NAME starts with this prefix, e.g. --prefix series- (repeatable; NOT a mount path)")
     parser.add_argument("--empty-only", action="store_true", help="only remove directories that are already empty")
+    parser.add_argument("--ignore-live-journal", action="store_true", help="also clean file-* entries the journal still marks as unpublished; only when those tasks are known to be wedged")
     parser.add_argument("--max-delete", type=int, default=DEFAULT_MAX_DELETE)
     parser.add_argument("--apply", action="store_true", help="actually delete (default is a dry run)")
     parser.add_argument("--list", type=int, default=20, help="how many entries to print")
@@ -255,10 +302,12 @@ def main() -> int:
             return 1
 
     timeout = max(0.0, args.timeout_seconds)
-    roots = _iter_staging_roots(args.root, timeout)
+    dirname = _resolve_dirname(args.dirname)
+    roots = _iter_staging_roots(args.root, timeout, dirname)
     if not roots:
-        print("没有找到任何 .tg-file-monitor-staging 目录", file=sys.stderr)
+        print(f"没有找到任何 {dirname} 目录", file=sys.stderr)
         return 1
+    print(f"暂存目录名: {dirname}")
 
     db_path, journal_found = _resolve_journal_path(args.config_dir)
     if journal_found:
@@ -276,12 +325,17 @@ def main() -> int:
             print("[ABORT] --apply 模式下不允许在缺少暂存日志时继续，请先补 --config-dir。", file=sys.stderr)
             return 1
 
-    live_keys = _live_file_stage_keys(db_path) if journal_found else set()
+    live_keys = (
+        _live_file_stage_keys(db_path)
+        if journal_found and not args.ignore_live_journal
+        else set()
+    )
     cutoff = time.time() - max(0.0, args.older_than_hours) * 3600.0
 
     total_scanned = 0
     total_candidates = 0
     total_bytes = 0
+    total_live = 0
     deleted = 0
     failed = 0
 
@@ -300,14 +354,12 @@ def main() -> int:
         names = sorted(names)
 
         keep_live = 0
+        scanned_before = total_scanned
         candidates: list[tuple[str, int, float]] = []
-        for name in names:
-            if name in (".keep",) or name.startswith("."):
-                continue
+        for name, path in _expand_staging_entries(root, names, timeout):
             total_scanned += 1
             if prefixes and not name.startswith(prefixes):
                 continue
-            path = os.path.join(root, name)
             stat = _stat_guarded(path, timeout)
             if stat is None:
                 continue
@@ -322,7 +374,11 @@ def main() -> int:
 
         candidates.sort(key=lambda item: item[2])
         total_candidates += len(candidates)
-        print(f"  条目 {len(names)}，符合条件 {len(candidates)}，保留在途暂存 {keep_live}")
+        total_live += keep_live
+        print(
+            f"  条目 {total_scanned - scanned_before}，符合条件 {len(candidates)}，"
+            f"保留在途暂存 {keep_live}"
+        )
 
         for index, (path, _size, _mtime) in enumerate(candidates[: max(0, args.max_delete - deleted)]):
             entries_bytes, entries = _directory_size(path)
@@ -359,6 +415,11 @@ def main() -> int:
     print()
     print(f"扫描 {total_scanned} 项，命中 {total_candidates} 项，{mode} {deleted} 项，失败 {failed} 项")
     print(f"预计释放约 {_format_size(total_bytes)}")
+    if total_live:
+        print(
+            f"保留在途暂存 {total_live} 项（journal 标记为未发布）。"
+            "确认这些任务已卡死、不会再重试时，可加 --ignore-live-journal 一并清理。"
+        )
     if not args.apply:
         print("加上 --apply 才会真正删除。")
     elif total_candidates > deleted:

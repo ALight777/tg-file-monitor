@@ -29,7 +29,7 @@ def test_upload_stays_outside_watched_inbox_until_backend_confirms(staging):
     for _ in range(2):
         assert not fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
     assert not (inbox / source.name).exists()
-    stages = list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))
+    stages = list((account / '.tg-file-monitor-staging').rglob('*.mp4'))
     assert len(stages) == 1
     assert stages[0].read_bytes() == source.read_bytes()
     expected = client.confirm_remote_persistence.call_args.args[1][source.name]
@@ -45,7 +45,7 @@ def test_upload_stays_outside_watched_inbox_until_backend_confirms(staging):
     (inbox / source.name).unlink()
     assert fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
     assert not (inbox / source.name).exists()
-    assert not list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))
+    assert not list((account / '.tg-file-monitor-staging').rglob('*.mp4'))
 
 
 def test_move_retains_source_until_cloud_confirmed(staging):
@@ -63,7 +63,7 @@ def test_backend_error_retains_same_pending_upload(staging):
     client.confirm_remote_persistence.side_effect = RuntimeError('HTTP 405')
     assert not fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
     assert source.exists() and not (inbox / source.name).exists()
-    assert len(list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))) == 1
+    assert len(list((account / '.tg-file-monitor-staging').rglob('*.mp4'))) == 1
 
 
 def test_rename_failure_never_falls_back_to_copy(staging):
@@ -73,7 +73,7 @@ def test_rename_failure_never_falls_back_to_copy(staging):
         assert not fm.perform_local_action(str(source), source.name, str(inbox), 'move', 'rename', client_115=client)
     move.assert_not_called()
     assert source.exists()
-    assert len(list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))) == 1
+    assert len(list((account / '.tg-file-monitor-staging').rglob('*.mp4'))) == 1
 
 
 def test_conflict_during_upload_does_not_overwrite(staging):
@@ -123,12 +123,12 @@ def test_missing_stage_copy_is_restaged_instead_of_looping_forever(staging):
     """
     source, account, inbox, client = staging
     assert not fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
-    staged = list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))
+    staged = list((account / '.tg-file-monitor-staging').rglob('*.mp4'))
     assert len(staged) == 1
     staged[0].unlink()
 
     assert not fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
-    staged = list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))
+    staged = list((account / '.tg-file-monitor-staging').rglob('*.mp4'))
     assert len(staged) == 1
     assert staged[0].read_bytes() == source.read_bytes()
 

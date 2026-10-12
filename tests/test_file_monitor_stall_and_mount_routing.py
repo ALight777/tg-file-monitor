@@ -9,6 +9,7 @@ asked the 115 API about a 123云盘 staging path.
 """
 import os
 import threading
+import time
 from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
@@ -101,9 +102,42 @@ def test_saturated_pool_is_reported_instead_of_silent():
     logged.assert_not_called()
 
 
+def test_wedged_tasks_are_not_counted_as_occupying_slots():
+    """A wedged task must not make the log claim the pool is over-subscribed."""
+    fm._file_monitor_slot_full_log_state.clear()
+    wedged = _pending_entry("/downloads/黄果短剧/一个乖乖女", started_at=0.0)
+    wedged["stuck"] = True
+    fresh = _pending_entry("/downloads/黄果短剧/新任务", started_at=590.0)
+    pending = {Future(): wedged, Future(): fresh}
+    with patch.object(fm.time, "monotonic", return_value=600.0), patch.object(
+        fm, "log_message"
+    ) as logged:
+        fm._file_monitor_log_slot_exhausted("local", pending, 2)
+    message = logged.call_args[0][0]
+    assert "1/2" in message, message
+    assert "另有 1 个任务已判定卡死" in message, message
+
+
+# --------------------------------------------------- staging dir override ---
+
+
+def test_staging_dirname_defaults_to_the_historical_name(monkeypatch):
+    monkeypatch.delenv("CLOUDFS_STAGING_DIRNAME", raising=False)
+    assert fm._cloudfs_staging_dirname() == ".tg-file-monitor-staging"
+
+
+def test_staging_dirname_can_be_overridden_to_abandon_a_wedged_dir(monkeypatch):
+    monkeypatch.setenv("CLOUDFS_STAGING_DIRNAME", ".tfm-staging")
+    assert fm._cloudfs_staging_dirname() == ".tfm-staging"
+
+
+def test_staging_dirname_rejects_paths_and_falls_back(monkeypatch):
+    for bad in ("/etc", "..", ".", "a/b", "   "):
+        monkeypatch.setenv("CLOUDFS_STAGING_DIRNAME", bad)
+        assert fm._cloudfs_staging_dirname() == ".tg-file-monitor-staging", bad
+
+
 # --------------------------------------------------- non-115 mount routing ---
-
-
 def test_mount_routing_is_legacy_until_configured():
     """An unconfigured deployment must keep asking 115 for every mount."""
     fm._set_cloudfs_115_mount_roots([])
@@ -154,6 +188,152 @@ def test_non_115_mount_never_queries_the_115_api(tmp_path):
         fm._set_cloudfs_115_mount_roots([])
     assert confirmed
     assert "挂载" in detail
+
+
+# --------------------------------------------- staging shard + reclamation ---
+
+
+def test_staging_entries_are_sharded_so_one_directory_stays_small():
+    """13788 entries in one directory is what wedged the mount."""
+    digest = fm._atomic_staging_digest(
+        "/downloads/剧A", "/CloudNAS/115open/待归档", "剧A"
+    )
+    path = fm._atomic_staging_directory(
+        "/CloudNAS/115open/.tg-file-monitor-staging",
+        "/downloads/剧A",
+        "/CloudNAS/115open/待归档",
+        "剧A",
+    )
+    assert path == os.path.join(
+        "/CloudNAS/115open/.tg-file-monitor-staging", digest[:2], f"series-{digest}"
+    )
+
+
+def test_staging_lookup_reuses_the_legacy_flat_entry(tmp_path):
+    """An upgrade must resume uploaded copies instead of re-uploading them."""
+    root = tmp_path / ".tg-file-monitor-staging"
+    flat = root / "series-legacy"
+    flat.mkdir(parents=True)
+    assert fm._resolve_cloudfs_staging_entry(str(root), "series-legacy", "le") == str(flat)
+
+
+def test_staging_lookup_prefers_the_sharded_entry(tmp_path):
+    root = tmp_path / ".tg-file-monitor-staging"
+    sharded = root / "le" / "series-legacy"
+    sharded.mkdir(parents=True)
+    (root / "series-legacy").mkdir()
+    assert (
+        fm._resolve_cloudfs_staging_entry(str(root), "series-legacy", "le")
+        == str(sharded)
+    )
+
+
+def test_staging_lookup_returns_the_sharded_path_for_a_new_entry(tmp_path):
+    root = tmp_path / ".tg-file-monitor-staging"
+    root.mkdir()
+    assert fm._resolve_cloudfs_staging_entry(str(root), "file-abc", "ab") == str(
+        root / "ab" / "file-abc"
+    )
+
+
+def test_staging_reclaim_drops_husks_and_expired_copies_but_keeps_retries(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / ".tg-file-monitor-staging"
+    old = time.time() - 3 * 3600
+    husk = root / "aa" / "series-husk"
+    husk.mkdir(parents=True)
+    expired = root / "cc" / "file-expired"
+    expired.mkdir(parents=True)
+    (expired / "ep.mp4").write_bytes(b"payload")
+    retryable = root / "bb" / "series-retryable"
+    retryable.mkdir(parents=True)
+    (retryable / "ep.mp4").write_bytes(b"payload")
+    os.utime(husk, (old, old))
+    os.utime(expired, (old, old))
+    middle = time.time() - 1.5 * 3600
+    os.utime(retryable, (middle, middle))
+
+    monkeypatch.setattr(
+        fm, "_cloudfs_staging_roots", lambda dirname=None: [str(root)]
+    )
+    monkeypatch.setattr(fm, "_cloudfs_staging_ttl_seconds", lambda: 2 * 3600.0)
+    monkeypatch.setattr(fm, "_cloudfs_staging_max_entries", lambda: 2000)
+    monkeypatch.setattr(fm, "log_message", lambda *args, **kwargs: None)
+
+    stats = fm._cloudfs_staging_reclaim_once()
+
+    assert stats["deleted"] == 2
+    assert not husk.exists(), "empty husks are abandoned, not pending"
+    assert not expired.exists(), "a copy past the TTL only costs mount health"
+    assert retryable.exists(), "a copy inside the TTL must survive for a retry"
+    assert not (root / "aa").exists(), "the emptied shard goes with it"
+
+
+def test_staging_reclaim_never_touches_a_fresh_stage(tmp_path, monkeypatch):
+    """A stage being written right now must not be yanked out from under it."""
+    root = tmp_path / ".tg-file-monitor-staging"
+    fresh = root / "aa" / "series-fresh"
+    fresh.mkdir(parents=True)
+    monkeypatch.setattr(
+        fm, "_cloudfs_staging_roots", lambda dirname=None: [str(root)]
+    )
+    monkeypatch.setattr(fm, "_cloudfs_staging_ttl_seconds", lambda: 0.0)
+    monkeypatch.setattr(fm, "log_message", lambda *args, **kwargs: None)
+
+    stats = fm._cloudfs_staging_reclaim_once()
+
+    assert stats["deleted"] == 0
+    assert fresh.exists()
+
+
+def test_staging_reclaim_respects_its_per_run_budget(tmp_path, monkeypatch):
+    root = tmp_path / ".tg-file-monitor-staging"
+    old = time.time() - 4 * 3600
+    for index in range(5):
+        entry = root / "aa" / f"series-{index}"
+        entry.mkdir(parents=True)
+        os.utime(entry, (old, old))
+    monkeypatch.setattr(
+        fm, "_cloudfs_staging_roots", lambda dirname=None: [str(root)]
+    )
+    monkeypatch.setattr(fm, "_cloudfs_staging_ttl_seconds", lambda: 3600.0)
+    monkeypatch.setattr(fm, "_CLOUDFS_STAGING_RECLAIM_MAX_DELETES_PER_RUN", 2)
+    monkeypatch.setattr(fm, "log_message", lambda *args, **kwargs: None)
+
+    stats = fm._cloudfs_staging_reclaim_once()
+
+    assert stats["scanned"] == 5
+    assert stats["deleted"] == 2
+    assert stats["truncated"] is True
+
+
+def test_crowded_staging_warns_once_per_interval(monkeypatch):
+    fm._cloudfs_staging_warn_state.clear()
+    monkeypatch.setattr(fm, "_cloudfs_staging_max_entries", lambda: 3)
+    with patch.object(fm, "log_message") as logged:
+        fm._cloudfs_staging_warn_if_crowded(4)
+        fm._cloudfs_staging_warn_if_crowded(5)
+    assert logged.call_count == 1
+    assert "条目过多" in logged.call_args[0][0]
+    fm._cloudfs_staging_warn_state.clear()
+
+
+def test_staging_limits_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("CLOUDFS_STAGING_TTL_HOURS", "6")
+    monkeypatch.setenv("CLOUDFS_STAGING_MAX_ENTRIES", "50")
+    assert fm._cloudfs_staging_ttl_seconds() == 6 * 3600.0
+    assert fm._cloudfs_staging_max_entries() == 50
+
+    monkeypatch.setenv("CLOUDFS_STAGING_TTL_HOURS", "0")
+    monkeypatch.setenv("CLOUDFS_STAGING_MAX_ENTRIES", "abc")
+    assert fm._cloudfs_staging_ttl_seconds() == 24 * 3600.0
+    assert fm._cloudfs_staging_max_entries() == 2000
+
+    monkeypatch.setenv("CLOUDFS_STAGING_RECLAIM", "off")
+    assert fm._cloudfs_staging_reclaim_enabled() is False
+    monkeypatch.setenv("CLOUDFS_STAGING_RECLAIM", "1")
+    assert fm._cloudfs_staging_reclaim_enabled() is True
 
 
 def test_mount_level_confirmation_detects_missing_and_truncated_files(tmp_path):

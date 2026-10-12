@@ -291,17 +291,30 @@ def _file_monitor_log_slot_exhausted(kind, pending_transfers, limit):
             return
         _file_monitor_slot_full_log_state[kind] = now
     ages = []
+    wedged = 0
     for info in (pending_transfers or {}).values():
         if not isinstance(info, dict) or info.get("executor_kind") != kind:
+            continue
+        if info.get("stuck"):
+            # Already released by the watchdog; counting it here used to make
+            # the log claim "4/2 slots full, oldest 49 min" and hid the fact
+            # that the queue was actually still moving.
+            wedged += 1
             continue
         try:
             ages.append(now - float(info.get("started_at") or now))
         except (TypeError, ValueError):
             continue
     oldest = max(ages) if ages else 0.0
+    suffix = (
+        f"；另有 {wedged} 个任务已判定卡死在挂载调用上并释放槽位"
+        f"（需修复或重启对应挂载才能让其退出）"
+        if wedged
+        else ""
+    )
     log_message(
         f"⏳ {kind} 同步槽位已满（{len(ages)}/{max(1, int(limit or 1))}），"
-        f"最旧在途任务已运行 {oldest / 60.0:.0f} 分钟；新任务排队等待，未丢任务",
+        f"最旧在途任务已运行 {oldest / 60.0:.0f} 分钟；新任务排队等待，未丢任务{suffix}",
         level="WARN",
     )
 
@@ -507,8 +520,8 @@ def _temporary_target_path(target_path):
     return os.path.join(target_dir, f".tg-sync.part-{uuid.uuid4().hex}")
 
 
-def _atomic_staging_directory(staging_root, source_dir, destination_dir, filename):
-    """Return one stable staging directory for a source publication.
+def _atomic_staging_digest(source_dir, destination_dir, filename):
+    """Stable identity of one source publication's staged copy.
 
     A random directory made every retry look like a new upload to CloudFS.
     Stable identity makes retries and process restarts resume the same remote
@@ -518,8 +531,13 @@ def _atomic_staging_directory(staging_root, source_dir, destination_dir, filenam
         os.path.normpath(os.path.abspath(str(value or "")))
         for value in (source_dir, destination_dir, filename)
     )
-    digest = hashlib.sha256(identity.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
-    return os.path.join(staging_root, f"series-{digest}")
+    return hashlib.sha256(identity.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
+
+
+def _atomic_staging_directory(staging_root, source_dir, destination_dir, filename):
+    """Return the sharded staging directory for a source publication."""
+    digest = _atomic_staging_digest(source_dir, destination_dir, filename)
+    return os.path.join(str(staging_root), digest[:2], f"series-{digest}")
 
 
 def _copy_file_for_sync(source_path, target_path, overwrite=False):
@@ -697,6 +715,324 @@ def _remote_persistence_path(mount_root, local_path):
     if relative in (".", "") or relative == ".." or relative.startswith(".." + os.sep):
         return ""
     return "/" + relative.replace(os.sep, "/")
+
+
+# Name of the hidden staging directory inside a CloudFS account.  Every file
+# uploaded into one account shares this single directory, so once a mount stops
+# serving it the whole sync queue is stuck: on netcup 13788 leftovers made the
+# FUSE layer answer nothing, and every touch wedged the caller in D state.
+# Overriding the name lets a broken staging directory be abandoned without
+# waiting for the cloud side to be repaired.  Default keeps the historical name.
+CLOUDFS_STAGING_DIRNAME_DEFAULT = ".tg-file-monitor-staging"
+_CLOUDFS_STAGING_DIRNAME_ENV = "CLOUDFS_STAGING_DIRNAME"
+
+
+def _cloudfs_staging_dirname():
+    """Return the staging directory name, honouring CLOUDFS_STAGING_DIRNAME."""
+    raw = (os.environ.get(_CLOUDFS_STAGING_DIRNAME_ENV) or "").strip()
+    if not raw or raw in (".", "..") or "/" in raw or os.sep in raw:
+        return CLOUDFS_STAGING_DIRNAME_DEFAULT
+    return raw
+
+
+# The staging area is an upload relay, not a cache: a complete copy is written
+# there, confirmed against the cloud backend, then renamed into the final
+# directory.  Only that happy path removed it, so a long-lived instance kept
+# every failed or interrupted copy forever - on netcup 13788 entries piled up
+# inside ONE directory until CloudDrive's readdir stopped answering and every
+# caller wedged in D state.  Three guards replace that: shard the root so no
+# single directory can grow unbounded, reclaim stale stages on a timer, and
+# warn before the entry count becomes dangerous.
+CLOUDFS_STAGING_TTL_ENV = "CLOUDFS_STAGING_TTL_HOURS"
+CLOUDFS_STAGING_MAX_ENTRIES_ENV = "CLOUDFS_STAGING_MAX_ENTRIES"
+CLOUDFS_STAGING_RECLAIM_ENV = "CLOUDFS_STAGING_RECLAIM"
+CLOUDFS_MOUNT_BASE = "/CloudNAS"
+_CLOUDFS_STAGING_TTL_HOURS_DEFAULT = 24.0
+_CLOUDFS_STAGING_MAX_ENTRIES_DEFAULT = 2000
+_CLOUDFS_STAGING_ENTRY_PREFIXES = ("series-", "file-", "backup-")
+# A stage younger than this is never touched: it is still being written, and
+# the directory mtime moves forward while files land inside it.
+_CLOUDFS_STAGING_MIN_AGE_SECONDS = 3600.0
+_CLOUDFS_STAGING_RECLAIM_INTERVAL_SECONDS = 3600.0
+_CLOUDFS_STAGING_RECLAIM_FIRST_DELAY_SECONDS = 300.0
+_CLOUDFS_STAGING_RECLAIM_MAX_DELETES_PER_RUN = 200
+_CLOUDFS_STAGING_WARN_INTERVAL_SECONDS = 24 * 3600.0
+_cloudfs_staging_warn_state = {}
+_cloudfs_staging_reclaim_thread = None
+_cloudfs_staging_reclaim_lock = threading.Lock()
+
+
+def _cloudfs_staging_shard(name):
+    """Return the digest shard a staged entry belongs to.
+
+    Two hex characters give 256 buckets, so 13788 leftovers spread over about
+    54 entries per directory instead of one directory CloudDrive cannot list.
+    """
+    text = str(name or "")
+    for prefix in _CLOUDFS_STAGING_ENTRY_PREFIXES:
+        if text.startswith(prefix):
+            tail = text[len(prefix):]
+            if len(tail) >= 2:
+                return tail[:2].lower()
+            break
+    return "00"
+
+
+def _cloudfs_staging_entry_paths(staging_root, name, shard=None):
+    """Candidate locations for one staged entry, current layout first.
+
+    Sharding keeps any single directory small enough for CloudDrive to
+    enumerate quickly and stops one sick shard from taking the whole queue
+    with it.  The flat layout written by older versions is still probed, so an
+    upgrade reuses the uploads it already published instead of queueing them
+    again.
+    """
+    root = os.path.normpath(str(staging_root or ""))
+    if not root:
+        return []
+    bucket = _cloudfs_staging_shard(name) if shard is None else str(shard or "")
+    paths = []
+    if bucket:
+        paths.append(os.path.join(root, bucket, name))
+    paths.append(os.path.join(root, name))
+    return paths
+
+
+def _resolve_cloudfs_staging_entry(staging_root, name, shard=None):
+    """Existing staged entry when there is one, otherwise the sharded path."""
+    candidates = _cloudfs_staging_entry_paths(staging_root, name, shard)
+    for candidate in candidates:
+        try:
+            if os.path.isdir(candidate):
+                return candidate
+        except OSError:
+            continue
+    return candidates[0] if candidates else ""
+
+
+def _remove_empty_staging_dirs(staging_root, stage_path=None):
+    """Drop the shard and root left behind once a stage has been published.
+
+    Without this the shard level keeps one empty directory per digest and the
+    root survives forever because it is never empty.
+    """
+    candidates = []
+    if stage_path:
+        candidates.append(os.path.dirname(os.path.normpath(str(stage_path))))
+    candidates.append(os.path.normpath(str(staging_root or "")))
+    seen = set()
+    for candidate in candidates:
+        if not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        try:
+            if os.path.isdir(candidate) and not os.listdir(candidate):
+                os.rmdir(candidate)
+        except OSError:
+            continue
+
+
+def _cloudfs_staging_ttl_seconds():
+    try:
+        hours = float(str(os.environ.get(CLOUDFS_STAGING_TTL_ENV) or "").strip())
+    except (TypeError, ValueError):
+        hours = _CLOUDFS_STAGING_TTL_HOURS_DEFAULT
+    if hours <= 0:
+        hours = _CLOUDFS_STAGING_TTL_HOURS_DEFAULT
+    return hours * 3600.0
+
+
+def _cloudfs_staging_max_entries():
+    try:
+        value = int(str(os.environ.get(CLOUDFS_STAGING_MAX_ENTRIES_ENV) or "").strip())
+    except (TypeError, ValueError):
+        value = _CLOUDFS_STAGING_MAX_ENTRIES_DEFAULT
+    return value if value > 0 else _CLOUDFS_STAGING_MAX_ENTRIES_DEFAULT
+
+
+def _cloudfs_staging_reclaim_enabled():
+    raw = str(os.environ.get(CLOUDFS_STAGING_RECLAIM_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _cloudfs_staging_roots(dirname=None):
+    """Every account's staging root below the CloudNAS mount point."""
+    name = dirname or _cloudfs_staging_dirname()
+    roots = []
+    try:
+        entries = sorted(os.listdir(CLOUDFS_MOUNT_BASE))
+    except OSError:
+        return roots
+    for entry in entries:
+        candidate = os.path.join(CLOUDFS_MOUNT_BASE, entry, name)
+        try:
+            if os.path.isdir(candidate):
+                roots.append(candidate)
+        except OSError:
+            continue
+    return roots
+
+
+def _cloudfs_staging_reclaim_once(now=None):
+    """Delete staged copies that outlived their usefulness.
+
+    Only the happy path used to clean up, which is exactly how tens of
+    thousands of leftovers accumulated.  A stage is kept for the whole TTL so
+    a retry still resumes the same cloud objects; past that the source file is
+    untouched and the entry only costs mount health.
+    """
+    now = time.time() if now is None else float(now)
+    ttl = _cloudfs_staging_ttl_seconds()
+    budget = _CLOUDFS_STAGING_RECLAIM_MAX_DELETES_PER_RUN
+    stats = {"scanned": 0, "deleted": 0, "bytes": 0, "truncated": False}
+    for root in _cloudfs_staging_roots():
+        pending = [(root, 0)]
+        while pending:
+            directory, depth = pending.pop()
+            try:
+                with os.scandir(directory) as iterator:
+                    children = list(iterator)
+            except OSError:
+                continue
+            for child in children:
+                name = child.name
+                if name.startswith("."):
+                    continue
+                if not name.startswith(_CLOUDFS_STAGING_ENTRY_PREFIXES):
+                    # Exactly one shard level; anything deeper is not ours.
+                    if depth == 0:
+                        try:
+                            if child.is_dir(follow_symlinks=False):
+                                pending.append((child.path, depth + 1))
+                        except OSError:
+                            continue
+                    continue
+                stats["scanned"] += 1
+                try:
+                    info = child.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                age = now - float(info.st_mtime)
+                if age < _CLOUDFS_STAGING_MIN_AGE_SECONDS:
+                    continue
+                try:
+                    is_dir = child.is_dir(follow_symlinks=False)
+                    empty = is_dir and not os.listdir(child.path)
+                except OSError:
+                    continue
+                # Empty shells go as soon as they are provably abandoned; a
+                # stage that still holds a copy is kept until the TTL expires
+                # so a retry can resume it without another upload.
+                if not empty and age < ttl:
+                    continue
+                if budget <= 0:
+                    stats["truncated"] = True
+                    continue
+                try:
+                    if is_dir:
+                        shutil.rmtree(child.path)
+                    else:
+                        os.remove(child.path)
+                except OSError:
+                    continue
+                budget -= 1
+                stats["deleted"] += 1
+                if not is_dir:
+                    try:
+                        stats["bytes"] += int(info.st_size)
+                    except (TypeError, ValueError, AttributeError):
+                        pass
+        _prune_empty_staging_shards(root)
+    _cloudfs_staging_warn_if_crowded(stats["scanned"])
+    return stats
+
+
+def _prune_empty_staging_shards(root):
+    """Remove shard directories that no longer hold any staged entry."""
+    try:
+        with os.scandir(root) as iterator:
+            children = list(iterator)
+    except OSError:
+        return
+    for child in children:
+        name = child.name
+        if name.startswith(".") or name.startswith(_CLOUDFS_STAGING_ENTRY_PREFIXES):
+            continue
+        try:
+            if child.is_dir(follow_symlinks=False) and not os.listdir(child.path):
+                os.rmdir(child.path)
+        except OSError:
+            continue
+
+
+def _cloudfs_staging_warn_if_crowded(count):
+    """Warn long before the entry count makes the mount unusable."""
+    limit = _cloudfs_staging_max_entries()
+    if count <= limit:
+        return
+    now = time.monotonic()
+    with _cloudfs_staging_reclaim_lock:
+        last = _cloudfs_staging_warn_state.get("crowded")
+        # ``monotonic`` starts near zero on a fresh boot, so treating "never
+        # warned" as 0.0 used to swallow the first warning for a whole day.
+        if last is not None and now - float(last) < _CLOUDFS_STAGING_WARN_INTERVAL_SECONDS:
+            return
+        _cloudfs_staging_warn_state["crowded"] = now
+    log_message(
+        f"⚠️ 上传暂存区条目过多（{count} 条，阈值 {limit}）："
+        f"请排查长期失败的同步任务，或用 scripts/clean_cloudfs_staging.py 清理",
+        level="WARN",
+    )
+
+
+# Bound at import time: the monitor's own tests replace ``time.sleep`` with a
+# call counter that eventually raises, and a background reclaimer must neither
+# consume those iterations nor inherit that exception.
+_reclaim_sleep = time.sleep
+
+
+def _cloudfs_staging_reclaim_loop():
+    delay = _CLOUDFS_STAGING_RECLAIM_FIRST_DELAY_SECONDS
+    while True:
+        try:
+            _reclaim_sleep(max(30.0, delay))
+        except Exception:
+            return
+        delay = _CLOUDFS_STAGING_RECLAIM_INTERVAL_SECONDS
+        if not _cloudfs_staging_reclaim_enabled():
+            continue
+        try:
+            stats = _cloudfs_staging_reclaim_once()
+        except Exception as exc:
+            debug_log(f"暂存区回收失败，下轮重试: {exc}")
+            continue
+        if stats.get("deleted"):
+            log_message(
+                "🧹 暂存区回收完成: 删除 {} 项（扫描 {} 项）{}".format(
+                    stats["deleted"],
+                    stats["scanned"],
+                    "；本轮达到删除上限，其余留待下轮" if stats.get("truncated") else "",
+                )
+            )
+
+
+def _start_cloudfs_staging_reclaim_thread():
+    """Reclaim staging in the background so the sync queue never blocks on it."""
+    global _cloudfs_staging_reclaim_thread
+    if not _cloudfs_staging_reclaim_enabled():
+        return None
+    with _cloudfs_staging_reclaim_lock:
+        thread = _cloudfs_staging_reclaim_thread
+        if thread is not None and thread.is_alive():
+            return thread
+        thread = threading.Thread(
+            target=_cloudfs_staging_reclaim_loop,
+            name="cloudfs-staging-reclaim",
+            daemon=True,
+        )
+        _cloudfs_staging_reclaim_thread = thread
+    thread.start()
+    return thread
 
 
 _CLOUDFS_115_MOUNT_ROOTS = set()
@@ -974,14 +1310,14 @@ def _atomic_publish_directory(
         }
 
     staging_base = mount_root or destination_dir
-    staging_root = os.path.join(staging_base, ".tg-file-monitor-staging")
+    staging_root = os.path.join(staging_base, _cloudfs_staging_dirname())
     _ensure_parent_dir(os.path.join(staging_root, ".keep"))
     os.makedirs(staging_root, exist_ok=True)
-    stage_path = _atomic_staging_directory(
+    stage_digest = _atomic_staging_digest(source_dir, destination_dir, filename)
+    stage_path = _resolve_cloudfs_staging_entry(
         staging_root,
-        source_dir,
-        destination_dir,
-        filename,
+        f"series-{stage_digest}",
+        stage_digest[:2],
     )
     # Migrate stages created by older versions, which used a random UUID. If
     # one has exactly the current source manifest, reuse it instead of adding
@@ -1212,8 +1548,7 @@ def _atomic_publish_directory(
         raise
     finally:
         try:
-            if os.path.isdir(staging_root) and not os.listdir(staging_root):
-                os.rmdir(staging_root)
+            _remove_empty_staging_dirs(staging_root, stage_path)
         except OSError:
             pass
 
@@ -2641,7 +2976,8 @@ def _publish_cloudfs_file(source, filename, destination_dir, handle_duplicate, c
         return True
     before = os.stat(source)
     fingerprint = (before.st_size, before.st_mtime_ns)
-    stage_dir = os.path.join(account_root, '.tg-file-monitor-staging', 'file-' + key)
+    staging_root = os.path.join(account_root, _cloudfs_staging_dirname())
+    stage_dir = _resolve_cloudfs_staging_entry(staging_root, 'file-' + key, key[:2])
     stage_file = os.path.join(stage_dir, os.path.basename(filename))
     if os.path.commonpath([stage_dir, os.path.abspath(destination_dir)]) == os.path.abspath(destination_dir):
         raise RuntimeError('上传暂存区位于整理目标内，请使用独立的待归档子目录')
@@ -2707,10 +3043,7 @@ def _publish_cloudfs_file(source, filename, destination_dir, handle_duplicate, c
     _cloudfs_file_stage_state(source, destination, {**state, 'published': True})
     if remove_source:
         os.remove(source)
-    try:
-        os.rmdir(stage_dir)
-    except OSError:
-        pass
+    _remove_empty_staging_dirs(staging_root, stage_dir)
     log_message(f'✅ 115 已确认大小和 SHA1，已移入待整理目录: {filename} -> {final_path}')
     return True
 
@@ -3710,6 +4043,10 @@ def monitor_files():
     rar_extract_workers = 0
     pending_transfers = {}
     active_transfer_paths = set()
+    # Stale staging entries used to pile up until CloudDrive could no longer
+    # list the directory and every caller wedged inside the mount.  Reclaim
+    # them from a background thread so a slow mount never blocks this loop.
+    _start_cloudfs_staging_reclaim_thread()
     # Recursive CloudFS scans run independently from the scheduler.  A single
     # FUSE readdir may block for minutes; keeping one scanner per recursive
     # task prevents it from starving the other tasks and the transfer workers.
