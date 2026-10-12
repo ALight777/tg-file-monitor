@@ -134,7 +134,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.10.85"
+VERSION = "0.10.86"
 
 
 def _load_release_history() -> tuple:
@@ -31032,6 +31032,29 @@ def _emby_fetch_episode_items(
     return all_items, ""
 
 
+def _emby_missing_marker_fields_state(samples) -> Optional[bool]:
+    """Judge whether this Emby still emits the explicit missing-episode fields.
+
+    Emby 4.9+ removed the virtual "missing episode" entries entirely: the
+    ``IsMissing=true`` filter is silently ignored and asking for
+    ``Fields=LocationType,IsMissing`` returns items without those keys at all
+    (verified on 4.10.0.40 where both keys are absent while older servers always
+    emit them, possibly as null). Telling the two eras apart matters because the
+    strict "markers only" mode finds nothing at all on the newer servers.
+
+    Returns True when the sample proves the fields exist, False when the sample
+    proves they are gone, and None when the sample carries no items at all.
+    """
+    seen_item = False
+    for item in (samples or []):
+        if not isinstance(item, dict) or not item:
+            continue
+        seen_item = True
+        if "IsMissing" in item or "LocationType" in item:
+            return True
+    return False if seen_item else None
+
+
 def _emby_fetch_missing_episode_items(
     base_url: str,
     api_key: str,
@@ -31390,6 +31413,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         "missing_items": [],
         "submitted_items": [],
         "strict_missing_markers_only": False,
+        "missing_markers_supported": None,
         "tmdb_validation_enabled": False,
     }
 
@@ -31640,6 +31664,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         season_level_probe_enabled = total_series <= season_level_probe_limit
         season_level_probe_skipped = 0
         season_level_probe_skip_logged = False
+        marker_field_probe_sampled = False
+        marker_field_probe_supported = False
 
         def _publish_bulk_missing_progress(meta: dict) -> None:
             _emby_gap_fill_pause_checkpoint("批量读取 Episode 索引")
@@ -31866,6 +31892,17 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     sync_preview=(scanned_count % 20 == 0),
                 )
                 continue
+
+            if not marker_field_probe_sampled:
+                probe_state = _emby_missing_marker_fields_state(missing_items)
+                if probe_state is not None:
+                    marker_field_probe_sampled = True
+                    marker_field_probe_supported = bool(probe_state)
+                    if not probe_state:
+                        _append_emby_gap_fill_log([
+                            f"[{now_str}] [WARN] 该 Emby 未返回 IsMissing/LocationType 字段，"
+                            f"缺失剧集标记不可用（新版 Emby 已移除虚拟缺失条目），只能依赖集号断档推断"
+                        ])
 
             tmdb_validation_candidate_counts = _extract_emby_missing_seasons(missing_items, only_aired=False)
             missing_seasons = _extract_emby_missing_seasons(missing_items, only_aired=only_aired)
@@ -32379,13 +32416,40 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
             message += f"，提交失败 {submit_errors}"
         if tmdb_conflicts > 0:
             message += f"，TMDB 冲突跳过 {tmdb_conflicts}"
+        missing_markers_supported = (
+            bool(marker_field_probe_supported) if marker_field_probe_sampled else None
+        )
+        result["missing_markers_supported"] = missing_markers_supported
         if not series_items and not series_err:
             message = "未获取到可扫描的 Emby 剧集"
             status = "warning"
-        elif missing_filter_ignored_series > 0:
-            message += "（Emby 缺集标记不可用，已按集号断档推断）"
-            if status == "success":
-                status = "warning"
+        else:
+            if missing_filter_ignored_series > 0:
+                message += "（Emby 缺集标记不可用，已按集号断档推断）"
+                if status == "success":
+                    status = "warning"
+            if missing_markers_supported is False:
+                if strict_missing_markers_only:
+                    message += (
+                        "；严格模式已开启，但该 Emby 不再提供缺失剧集标记（新版 Emby 已移除该功能），"
+                        "本次不会发现任何缺集，请取消「严格模式：仅认 Emby 缺失标记」后重试"
+                    )
+                    if status == "success":
+                        status = "warning"
+                elif missing_episode_total <= 0:
+                    message += (
+                        "；该 Emby 未返回缺失剧集标记（新版 Emby 已移除），只能靠集号断档推断发现缺集，"
+                        "季尾缺集与整季缺失不会被识别"
+                    )
+                    if status == "success":
+                        status = "warning"
+            if bulk_missing_error and not bulk_episode_index_used:
+                message += f"（Episode 索引读取失败，已回退逐剧查询：{bulk_missing_error}）"
+                # 回退逐剧通常仍能出结果，只有"什么都扫不到"才说明这次结果不可信。
+                if status == "success" and missing_episode_total <= 0:
+                    status = "warning"
+            if season_level_probe_skipped > 0:
+                message += f"（大库跳过逐剧季度兜底 {season_level_probe_skipped} 部）"
         if tmdb_conflicts > 0 and status == "success":
             status = "warning"
 
@@ -32412,7 +32476,9 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
             f"season_level_probe_skipped={int(season_level_probe_skipped)} "
             f"resource_provider={effective_resource_provider} "
             f"missing_filter_ignored_series={int(missing_filter_ignored_series)} "
-            f"missing_filter_ignored={str(missing_filter_ignored_series > 0).lower()}"
+            f"missing_filter_ignored={str(missing_filter_ignored_series > 0).lower()} "
+            f"missing_markers_supported="
+            f"{'true' if missing_markers_supported is True else ('false' if missing_markers_supported is False else 'unknown')}"
         ]
         if preview_only:
             for item in missing_items_out[:20]:

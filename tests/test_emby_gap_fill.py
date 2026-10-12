@@ -1318,11 +1318,13 @@ class EmbyGapFillTestCase(unittest.TestCase):
              patch("app.app._run_self_service_request") as run_request:
             result = _run_emby_gap_fill_once(config, trigger="scheduler")
 
-        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("status"), "warning")
         self.assertEqual(result.get("summary", {}).get("missing"), 0)
         self.assertEqual(result.get("summary", {}).get("submitted"), 0)
         fetch_seasons.assert_not_called()
         run_request.assert_not_called()
+        # 索引不可用且什么都没扫到时，状态必须降级并写明原因（不再静默显示成功）
+        self.assertIn("Episode 索引读取失败", str(result.get("message") or ""))
 
     def test_run_emby_gap_fill_strict_mode_skips_index_gap_inference(self):
         config = self._build_base_config(max_missing_requests=1)
@@ -1346,11 +1348,12 @@ class EmbyGapFillTestCase(unittest.TestCase):
              patch("app.app._run_self_service_request") as run_request:
             result = _run_emby_gap_fill_once(config, trigger="scheduler")
 
-        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("status"), "warning")
         self.assertEqual(result.get("summary", {}).get("missing"), 0)
         self.assertEqual(result.get("summary", {}).get("submitted"), 0)
         fetch_all_episodes.assert_not_called()
         run_request.assert_not_called()
+        self.assertIn("Episode 索引读取失败", str(result.get("message") or ""))
 
     def test_run_emby_gap_fill_scheduler_tmdb_conflict_skips_submit(self):
         config = self._build_base_config(max_missing_requests=1)
@@ -1584,7 +1587,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
              patch("app.app._run_self_service_request") as run_request:
             result = _run_emby_gap_fill_once(config, trigger="scheduler")
 
-        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("status"), "warning")
         self.assertEqual(result.get("summary", {}).get("missing"), 0)
         self.assertEqual(result.get("summary", {}).get("submitted"), 0)
         self.assertEqual(result.get("summary", {}).get("tmdb_checked_series"), 0)
@@ -1592,6 +1595,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
         fetch_tv_detail.assert_not_called()
         fetch_tv_season_detail.assert_not_called()
         run_request.assert_not_called()
+        self.assertIn("Episode 索引读取失败", str(result.get("message") or ""))
 
     def test_run_emby_gap_fill_scheduler_skips_ignored_season(self):
         config = self._build_base_config(max_missing_requests=2)

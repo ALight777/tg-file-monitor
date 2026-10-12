@@ -2630,6 +2630,10 @@
                             <input class="form-check-input" type="checkbox" id="drama_emby_strict_missing_markers_only" name="drama_emby_strict_missing_markers_only"
                                 {% if emby_gap_strict_missing_markers_only %}checked{% endif %}>
                             <label class="form-check-label small" for="drama_emby_strict_missing_markers_only">严格模式：仅认 Emby 明确缺失标记</label>
+                            <div class="form-text small text-warning">
+                                <i class="bi bi-exclamation-triangle me-1"></i>
+                                新版 Emby（4.9 及以上）已移除「缺失剧集」标记，开启本项后将无法发现任何缺集（扫出 0 集）。仅在旧版 Emby 且已在媒体库/用户两处开启缺失剧集时使用。
+                            </div>
                         </div>
                         <div class="text-end mt-3">
                             <button type="submit" class="btn btn-primary btn-sm">
