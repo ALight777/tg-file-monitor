@@ -220,8 +220,101 @@ def _file_monitor_can_submit(pending_transfers, max_workers):
     return len(pending_transfers or {}) < max(1, int(max_workers or 1))
 
 
+# A worker blocked inside an uninterruptible FUSE/CloudDrive request can never
+# be interrupted or killed, so it would otherwise reserve its slot forever and
+# starve every later item.  Observed in production: two wedged workers made the
+# whole recursive sync stop submitting for hours while still logging "检测到稳定".
+_FILE_MONITOR_STUCK_TASK_TIMEOUT_SECONDS = 30 * 60
+_FILE_MONITOR_STUCK_LOG_INTERVAL_SECONDS = 300
+_FILE_MONITOR_SLOT_FULL_LOG_INTERVAL_SECONDS = 60
+_file_monitor_stuck_task_log_state = {}
+_file_monitor_slot_full_log_state = {}
+_file_monitor_watchdog_lock = threading.Lock()
+
+
+def _file_monitor_prune_stale_pending(pending_transfers):
+    """Flag tasks wedged past the watchdog window so they stop holding slots.
+
+    Threads that are stuck inside a mount syscall cannot be killed; the only
+    way to keep the sync queue alive is to stop counting them against the pool
+    limit.  The path stays in ``active_transfer_paths`` so the same item is not
+    dispatched twice.
+    """
+    now = time.monotonic()
+    stale = []
+    for future, info in list((pending_transfers or {}).items()):
+        if not isinstance(info, dict) or info.get("stuck"):
+            continue
+        try:
+            if future.done():
+                continue
+        except Exception:
+            continue
+        started = info.get("started_at")
+        if started is None:
+            info["started_at"] = now
+            continue
+        try:
+            started = float(started)
+        except (TypeError, ValueError):
+            info["started_at"] = now
+            continue
+        if now - started < _FILE_MONITOR_STUCK_TASK_TIMEOUT_SECONDS:
+            continue
+        info["stuck"] = True
+        stale.append((str(info.get("filepath") or info.get("filename") or "?"), now - started))
+
+    if stale:
+        reported = []
+        with _file_monitor_watchdog_lock:
+            for key, elapsed in stale:
+                if now - _file_monitor_stuck_task_log_state.get(key, 0.0) >= _FILE_MONITOR_STUCK_LOG_INTERVAL_SECONDS:
+                    _file_monitor_stuck_task_log_state[key] = now
+                    reported.append((key, elapsed))
+        for key, elapsed in reported:
+            log_message(
+                "🚨 同步任务已卡死 {:.0f} 分钟（疑似卡在网盘挂载的系统调用上，线程无法中断），"
+                "已释放其工作槽位以保证队列继续: {}".format(
+                    elapsed / 60.0,
+                    os.path.basename(key),
+                ),
+                level="ERROR",
+            )
+    return stale
+
+
+def _file_monitor_log_slot_exhausted(kind, pending_transfers, limit):
+    """Make a saturated worker pool visible instead of silently skipping."""
+    now = time.monotonic()
+    with _file_monitor_watchdog_lock:
+        if now - _file_monitor_slot_full_log_state.get(kind, 0.0) < _FILE_MONITOR_SLOT_FULL_LOG_INTERVAL_SECONDS:
+            return
+        _file_monitor_slot_full_log_state[kind] = now
+    ages = []
+    for info in (pending_transfers or {}).values():
+        if not isinstance(info, dict) or info.get("executor_kind") != kind:
+            continue
+        try:
+            ages.append(now - float(info.get("started_at") or now))
+        except (TypeError, ValueError):
+            continue
+    oldest = max(ages) if ages else 0.0
+    log_message(
+        f"⏳ {kind} 同步槽位已满（{len(ages)}/{max(1, int(limit or 1))}），"
+        f"最旧在途任务已运行 {oldest / 60.0:.0f} 分钟；新任务排队等待，未丢任务",
+        level="WARN",
+    )
+
+
 def _file_monitor_pending_kind_count(pending_transfers, kind):
-    return sum(1 for info in (pending_transfers or {}).values() if info.get("executor_kind") == kind)
+    """Count live workers; wedged ones must not reserve a slot forever."""
+    return sum(
+        1
+        for info in (pending_transfers or {}).values()
+        if isinstance(info, dict)
+        and info.get("executor_kind") == kind
+        and not info.get("stuck")
+    )
 
 
 def _file_monitor_task_priority(task):
@@ -606,11 +699,100 @@ def _remote_persistence_path(mount_root, local_path):
     return "/" + relative.replace(os.sep, "/")
 
 
+_CLOUDFS_115_MOUNT_ROOTS = set()
+
+
+def _normalize_cloudfs_mount_root(path):
+    text = os.path.normpath(os.path.abspath(str(path or ""))).rstrip(os.sep)
+    return text or os.sep
+
+
+def _set_cloudfs_115_mount_roots(roots):
+    """Record which CloudFS mounts are backed by the 115 account.
+
+    Only these mounts may be verified through the 115 API.  Every other
+    CloudDrive account (123云盘 / 大猫玩 / PikPak ...) has no client here, so
+    asking 115 about their staging paths can never succeed and used to block a
+    file forever ("115 尚未返回暂存目录 CID").
+    """
+    normalized = set()
+    for value in roots or ():
+        text = str(value or "").strip()
+        if not text or not _cloudfs_mount_key(text):
+            continue
+        normalized.add(_normalize_cloudfs_mount_root(text))
+    _CLOUDFS_115_MOUNT_ROOTS.clear()
+    _CLOUDFS_115_MOUNT_ROOTS.update(normalized)
+    return set(normalized)
+
+
+def _cloudfs_115_mount_roots_from_config(config):
+    """Collect configured 115-backed mounts (config first, then env)."""
+    roots = []
+    raw = (config or {}).get("cloudfs_115_mount_roots")
+    if isinstance(raw, (list, tuple, set)):
+        roots.extend(str(item) for item in raw if str(item or "").strip())
+    elif isinstance(raw, str) and raw.strip():
+        roots.append(raw)
+    for key in ("CLOUDFS_REQUIRED_MOUNT", "CLOUDFS_REQUIRED_MOUNTS"):
+        value = str(os.environ.get(key) or "").strip()
+        if value:
+            roots.append(value)
+    expanded = []
+    for item in roots:
+        expanded.extend(part.strip() for part in str(item).replace(",", "\n").splitlines())
+    return [item for item in expanded if item]
+
+
+def _cloudfs_mount_is_115(mount_root):
+    """True when staged files on this mount can be verified through 115.
+
+    An unconfigured deployment keeps the historical behaviour (assume 115) so
+    existing installs do not silently lose their persistence gate.
+    """
+    if not _CLOUDFS_115_MOUNT_ROOTS:
+        return True
+    candidate = _normalize_cloudfs_mount_root(mount_root)
+    for root in _CLOUDFS_115_MOUNT_ROOTS:
+        if candidate == root or candidate.startswith(root + os.sep):
+            return True
+    return False
+
+
+def _confirm_cloudfs_mount_staging_persistence(staging_path, expected_files):
+    """Fallback verification for CloudFS mounts without an API client.
+
+    A mount that is not backed by 115 cannot be queried through the 115 API, so
+    confirm what the mount itself reports instead of blocking the item forever.
+    """
+    missing = []
+    for relative, expected in (expected_files or {}).items():
+        expected_size = expected.get("size") if isinstance(expected, dict) else expected
+        parts = str(relative).replace("\\", "/").split("/")
+        target = os.path.join(str(staging_path), *parts)
+        try:
+            if not os.path.isfile(target):
+                missing.append(str(relative))
+                continue
+            if expected_size:
+                if os.path.getsize(target) != int(expected_size):
+                    missing.append(str(relative))
+        except OSError:
+            missing.append(str(relative))
+    if missing:
+        return False, f"{len(missing)} 个暂存文件在当前挂载上尚不可见"
+    return True, "非 115 后端挂载，已按挂载视图确认暂存文件"
+
+
 def _confirm_cloudfs_staging_persistence(client_115, mount_root, staging_path, expected_files):
     """Confirm staged files through 115 metadata before deleting local source."""
     if not mount_root:
         # Local destinations have no remote backend to query.
         return True, "local destination"
+    if not _cloudfs_mount_is_115(mount_root):
+        # 123云盘 / 大猫玩 / PikPak 等挂载没有对应客户端，115 API 永远查不到
+        # 这些路径，必须改用挂载级校验。
+        return _confirm_cloudfs_mount_staging_persistence(staging_path, expected_files)
     if client_115 is None:
         return False, "未配置 115 客户端，无法确认 CloudDrive 后端持久化"
     remote_path = _remote_persistence_path(mount_root, staging_path)
@@ -866,10 +1048,23 @@ def _atomic_publish_directory(
                 detail = ""
                 verified_metadata = {}
                 if os.path.isfile(target_path):
-                    verified, detail, verified_metadata = _verify_file_integrity_with_metadata_once(
+                    cached_metadata = _atomic_stage_cached_metadata(
+                        stage_path,
+                        rel_path,
                         source_path,
                         target_path,
                     )
+                    if cached_metadata:
+                        # Reading a staged CloudFS file back for a full SHA1 on
+                        # every retry is what wedged workers inside the mount.
+                        verified = True
+                        detail = "复用本次运行已验证的暂存清单"
+                        verified_metadata = cached_metadata
+                    else:
+                        verified, detail, verified_metadata = _verify_file_integrity_with_metadata_once(
+                            source_path,
+                            target_path,
+                        )
                 if not verified:
                     _copy_file_for_sync(source_path, target_path, overwrite=True)
                     _flush_file_to_mount(target_path)
@@ -881,6 +1076,13 @@ def _atomic_publish_directory(
                     )
                 if not verified:
                     raise RuntimeError(f"整剧暂存校验失败: {rel_path}: {detail}")
+                _atomic_stage_remember_metadata(
+                    stage_path,
+                    rel_path,
+                    source_path,
+                    target_path,
+                    verified_metadata,
+                )
                 copied_items.append(source_path)
                 expected_files[rel_path.replace(os.sep, "/")] = verified_metadata
                 if os.path.splitext(name)[1].lower() in _ATOMIC_PUBLISH_VIDEO_EXTENSIONS:
@@ -1389,6 +1591,71 @@ def _atomic_stage_manifest(directory_path):
     except OSError:
         return None
     return manifest
+
+
+# Verified staging fingerprints for the current process run.  A retry that
+# waits for CloudFS used to re-read (and re-hash) every staged episode straight
+# from the mount, which both wasted bandwidth and blocked workers forever when
+# the FUSE daemon died mid-request.  The cache is validated against the source
+# size/mtime and the staged size, so any real change falls back to a full check.
+_atomic_stage_metadata_cache = {}
+_atomic_stage_metadata_cache_lock = threading.Lock()
+_ATOMIC_STAGE_METADATA_CACHE_LIMIT = 500
+
+
+def _atomic_stage_cache_key(stage_path):
+    return os.path.normpath(str(stage_path or ""))
+
+
+def _atomic_stage_cached_metadata(stage_path, rel_path, source_path, target_path):
+    key = _atomic_stage_cache_key(stage_path)
+    with _atomic_stage_metadata_cache_lock:
+        entry = dict((_atomic_stage_metadata_cache.get(key) or {}).get(rel_path) or {})
+    if not entry:
+        return {}
+    try:
+        expected_size = int(entry.get("size") or 0)
+        if expected_size <= 0:
+            return {}
+        if expected_size != os.path.getsize(source_path):
+            return {}
+        if int(entry.get("source_mtime_ns") or -1) != os.stat(source_path).st_mtime_ns:
+            return {}
+        if expected_size != os.path.getsize(target_path):
+            return {}
+    except (OSError, TypeError, ValueError):
+        return {}
+    sha1 = str(entry.get("sha1") or "")
+    if not sha1:
+        return {}
+    return {"size": expected_size, "sha1": sha1}
+
+
+def _atomic_stage_remember_metadata(stage_path, rel_path, source_path, target_path, metadata):
+    if not isinstance(metadata, dict):
+        return
+    sha1 = str(metadata.get("sha1") or "")
+    try:
+        size = int(metadata.get("size") or 0)
+    except (TypeError, ValueError):
+        return
+    if not sha1 or size <= 0:
+        return
+    try:
+        if os.path.getsize(target_path) != size:
+            return
+        source_mtime_ns = os.stat(source_path).st_mtime_ns
+    except OSError:
+        return
+    key = _atomic_stage_cache_key(stage_path)
+    with _atomic_stage_metadata_cache_lock:
+        if len(_atomic_stage_metadata_cache) > _ATOMIC_STAGE_METADATA_CACHE_LIMIT:
+            _atomic_stage_metadata_cache.clear()
+        _atomic_stage_metadata_cache.setdefault(key, {})[rel_path] = {
+            "size": size,
+            "sha1": sha1,
+            "source_mtime_ns": source_mtime_ns,
+        }
 
 
 def _recursive_scan_components(
@@ -2332,6 +2599,21 @@ def _cloudfs_file_stage_state(source, destination, update=None):
     return key, json.loads(row[0]) if row else {}
 
 
+def _cloudfs_file_stage_state_clear(source, destination):
+    """Drop a journal row whose staged copy no longer exists on the mount."""
+    try:
+        key, _state = _cloudfs_file_stage_state(source, destination)
+    except OSError:
+        return None
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with sqlite3.connect(os.path.join(CONFIG_DIR, 'file_sync_receipts.sqlite3'), timeout=10) as db:
+            db.execute('DELETE FROM cloudfs_stages WHERE key=?', (key,))
+    except sqlite3.Error:
+        return key
+    return key
+
+
 def _cloudfs_account_root(path):
     if not _cloudfs_mount_key(path):
         raise ValueError('非 CloudNAS 目标')
@@ -2345,12 +2627,12 @@ def _publish_cloudfs_file(source, filename, destination_dir, handle_duplicate, c
     An unconfirmed upload stays outside the watched destination and is never
     recopied merely because cloud metadata has not caught up.
     """
-    if client_115 is None:
-        raise RuntimeError('未配置 115 客户端，无法确认上传完成，已保留源文件')
     _ensure_cloudfs_destination_ready(destination_dir)
     # CloudDrive may mount all accounts together or mount each account alone.
     # Stage inside the destination account, outside its watched inbox.
     account_root = _cloudfs_account_root(destination_dir)
+    if client_115 is None and _cloudfs_mount_is_115(account_root):
+        raise RuntimeError('未配置 115 客户端，无法确认上传完成，已保留源文件')
     destination = os.path.join(destination_dir, filename)
     key, state = _cloudfs_file_stage_state(source, destination)
     if state.get('published'):
@@ -2363,6 +2645,25 @@ def _publish_cloudfs_file(source, filename, destination_dir, handle_duplicate, c
     stage_file = os.path.join(stage_dir, os.path.basename(filename))
     if os.path.commonpath([stage_dir, os.path.abspath(destination_dir)]) == os.path.abspath(destination_dir):
         raise RuntimeError('上传暂存区位于整理目标内，请使用独立的待归档子目录')
+    if state:
+        # A journal row whose staged copy vanished (CloudDrive restart, mount
+        # rebuild, manual cleanup) used to retry the cloud confirmation forever,
+        # so the source file could never move.  Detect it and stage again.
+        metadata = state.get('metadata') or {}
+        try:
+            expected_size = int(metadata.get('size') or 0)
+        except (TypeError, ValueError):
+            expected_size = 0
+        try:
+            staged_ok = os.path.isfile(stage_file) and (
+                expected_size <= 0 or os.path.getsize(stage_file) == expected_size
+            )
+        except OSError:
+            staged_ok = False
+        if not staged_ok:
+            log_message(f'♻️ 暂存副本已丢失或大小不符，重新写入上传暂存区: {filename}')
+            _cloudfs_file_stage_state_clear(source, destination)
+            state = {}
     if not state:
         final_path = resolve_destination_path(destination_dir, filename, handle_duplicate)
         if os.path.exists(final_path) and handle_duplicate == 'skip':
@@ -3626,6 +3927,8 @@ def monitor_files():
             if last_reported_task_count is None or current_task_count != last_reported_task_count:
                 debug_log(f"当前监控任务数: {current_task_count}")
                 last_reported_task_count = current_task_count
+        # Which CloudFS mounts can be verified through the 115 API.
+        _set_cloudfs_115_mount_roots(_cloudfs_115_mount_roots_from_config(config))
         # 尝试从配置读取115 cookie
         cookie_115 = config.get('115_cookie') or config.get('web_115_cookie')
         if cookie_115 and Client115:
@@ -3710,6 +4013,10 @@ def monitor_files():
         if not tasks:
             time.sleep(max(3, scan_interval))
             continue
+
+        # Release slots held by workers wedged inside an uninterruptible mount
+        # call before deciding whether new work may be submitted.
+        _file_monitor_prune_stale_pending(pending_transfers)
 
         for task_index, task in enumerate(tasks):
             if isinstance(task, dict) and task.get("enabled", True) is False:
@@ -3846,6 +4153,7 @@ def monitor_files():
                             limit = max_workers if executor_kind == "fast" else local_workers
                             if _file_monitor_pending_kind_count(pending_transfers, executor_kind) >= limit:
                                 state["in_progress"] = False
+                                _file_monitor_log_slot_exhausted(executor_kind, pending_transfers, limit)
                                 continue
                             executor = transfer_executor if executor_kind == "fast" else local_executor
                             future = executor.submit(
@@ -3868,6 +4176,7 @@ def monitor_files():
                                 "current_state": dict(current_state),
                                 "is_dir": item_is_dir,
                                 "executor_kind": executor_kind,
+                                "started_at": time.monotonic(),
                             }
                             active_transfer_paths.add(filepath)
                             task_submitted_this_scan += 1
@@ -4038,6 +4347,7 @@ def monitor_files():
                             limit = max_workers if executor_kind == "fast" else local_workers
                             if _file_monitor_pending_kind_count(pending_transfers, executor_kind) >= limit:
                                 state["in_progress"] = False
+                                _file_monitor_log_slot_exhausted(executor_kind, pending_transfers, limit)
                                 continue
                             executor = transfer_executor if executor_kind == "fast" else local_executor
                             future = executor.submit(
@@ -4060,6 +4370,7 @@ def monitor_files():
                                 "current_state": dict(current_state),
                                 "is_dir": is_dir,
                                 "executor_kind": executor_kind,
+                                "started_at": time.monotonic(),
                             }
                             active_transfer_paths.add(filepath)
                             task_submitted_this_scan += 1

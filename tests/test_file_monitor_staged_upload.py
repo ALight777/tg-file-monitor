@@ -112,3 +112,26 @@ def test_incomplete_qb_files_are_excluded(tmp_path):
 
 def test_account_root_keeps_115_account_inside_shared_mount():
     assert fm._cloudfs_account_root('/CloudNAS/115open/我的接收/待归档') == '/CloudNAS/115open'
+
+
+def test_missing_stage_copy_is_restaged_instead_of_looping_forever(staging):
+    """A journal row without its staged file must upload again, not stall.
+
+    Production hit this after a CloudDrive restart dropped the staged copy: the
+    journal still claimed it existed, so ``_publish_cloudfs_file`` skipped the
+    upload and retried the cloud confirmation forever.
+    """
+    source, account, inbox, client = staging
+    assert not fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
+    staged = list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))
+    assert len(staged) == 1
+    staged[0].unlink()
+
+    assert not fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
+    staged = list((account / '.tg-file-monitor-staging').glob('file-*/*.mp4'))
+    assert len(staged) == 1
+    assert staged[0].read_bytes() == source.read_bytes()
+
+    client.confirm_remote_persistence.return_value = (True, 'verified')
+    assert fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename', client_115=client)
+    assert (inbox / source.name).read_bytes() == source.read_bytes()
