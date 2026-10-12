@@ -134,7 +134,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.10.82"
+VERSION = "0.10.83"
 
 
 def _load_release_history() -> tuple:
@@ -694,6 +694,7 @@ def _default_emby_role_localization_config() -> dict:
         "ai_model": "gpt-4o-mini",
         "ai_timeout_seconds": 30,
         "ai_retry_times": 3,
+        "ai_skip_tls_verify": False,
         "max_items": 0,
         "item_delay_ms": 200,
         "mode": "incremental",
@@ -18406,6 +18407,11 @@ def _normalize_emby_role_localization_config(raw_cfg: Optional[dict], legacy_gap
         auto_recent_limit = 30
     cfg["auto_recent_limit"] = max(5, min(auto_recent_limit, 200))
     cfg["auto_excluded_library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("auto_excluded_library_ids")))
+    skip_tls_raw = cfg.get("ai_skip_tls_verify", False)
+    if isinstance(skip_tls_raw, str):
+        cfg["ai_skip_tls_verify"] = skip_tls_raw.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        cfg["ai_skip_tls_verify"] = bool(skip_tls_raw)
     raw_max_items = cfg.get("max_items", 0)
     if isinstance(raw_max_items, str):
         raw_max_items = raw_max_items.strip()
@@ -19491,7 +19497,10 @@ def _emby_request_json_impl(
             continue
 
         status = int(getattr(resp, "status_code", 0) or 0)
-        text = (resp.text or "").strip()
+        try:
+            text = resp.content.decode("utf-8", errors="replace").strip()
+        except Exception:
+            text = (resp.text or "").strip()
         if status == 404 and idx == 0 and len(candidate_paths) > 1:
             last_error = "HTTP 404"
             continue
@@ -19635,7 +19644,10 @@ def _emby_post_json(
             continue
 
         status = int(getattr(resp, "status_code", 0) or 0)
-        text = (resp.text or "").strip()
+        try:
+            text = resp.content.decode("utf-8", errors="replace").strip()
+        except Exception:
+            text = (resp.text or "").strip()
         if status == 404 and idx == 0 and len(candidate_paths) > 1:
             last_error = "HTTP 404"
             continue
@@ -21848,6 +21860,7 @@ def _resolve_role_localization_ai_config(role_cfg: dict) -> dict:
         ),
         "timeout_seconds": timeout_seconds,
         "retry_times": retry_times,
+        "skip_tls_verify": bool(role_cfg.get("ai_skip_tls_verify", False)),
     }
 
 
@@ -22265,6 +22278,21 @@ def _parse_role_localization_ai_stream_response(resp) -> Tuple[dict, str]:
     return {"choices": [{"message": {"content": content}}]}, ""
 
 
+def _is_tls_certificate_error(exc: Exception) -> bool:
+    """True for TLS/证书 verification failures, which never recover by retrying."""
+    raw = f"{type(exc).__name__}: {exc}".lower()
+    return any(marker in raw for marker in (
+        "certificate_verify_failed",
+        "self signed certificate",
+        "self-signed certificate",
+        "unable to get local issuer certificate",
+        "certificate has expired",
+        "hostname mismatch",
+        "doesn't match",
+        "does not match",
+    ))
+
+
 def _post_role_localization_ai_request(
     url: str,
     headers: dict,
@@ -22272,6 +22300,7 @@ def _post_role_localization_ai_request(
     *,
     timeout_seconds: int = 30,
     retry_times: int = 3,
+    skip_tls_verify: bool = False,
     progress_cb: Optional[Callable[[dict], None]] = None,
 ) -> Tuple[Optional[requests.Response], str]:
     def _emit_progress(phase: str, **fields) -> None:
@@ -22286,6 +22315,14 @@ def _post_role_localization_ai_request(
 
     request_payload = payload
     request_headers = dict(headers or {})
+    skip_tls_verify = bool(skip_tls_verify)
+    if skip_tls_verify:
+        try:
+            import urllib3
+
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
     try:
         timeout_seconds = int(timeout_seconds or 30)
     except Exception:
@@ -22318,6 +22355,8 @@ def _post_role_localization_ai_request(
                 "timeout": timeout_seconds,
                 "proxy_scope": "service",
             }
+            if skip_tls_verify:
+                request_kwargs["verify"] = False
             if stream_mode:
                 request_kwargs["stream"] = True
             resp = _requests_post(
@@ -22326,6 +22365,22 @@ def _post_role_localization_ai_request(
             )
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
             last_err = f"{type(e).__name__}: {e}"
+            if _is_tls_certificate_error(e):
+                # A self-signed / untrusted certificate never recovers by retrying.
+                _emit_progress(
+                    "fatal",
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    err=last_err,
+                    cert_error=True,
+                )
+                if skip_tls_verify:
+                    return None, f"AI 接口 TLS 证书校验失败（已尝试跳过校验）：{last_err}"
+                return None, (
+                    "AI 接口 TLS 证书校验失败（疑似自签证书，重试无效）。"
+                    "请在「角色中文化」设置里勾选「忽略 AI 接口证书校验」后重试，"
+                    f"或为该接口配置受信任证书。原始错误：{last_err}"
+                )
             wait_seconds = min(2 * attempt, 5)
             _emit_progress(
                 "retry",
@@ -22521,6 +22576,7 @@ def _ai_translate_emby_roles(
             payload,
             timeout_seconds=timeout_seconds,
             retry_times=retry_times,
+            skip_tls_verify=bool((ai_cfg or {}).get("skip_tls_verify", False)),
             progress_cb=_post_progress,
         )
         if request_err:
@@ -22536,6 +22592,22 @@ def _ai_translate_emby_roles(
             data = resp.json()
         except Exception:
             return {}, "AI 响应不是 JSON"
+        if isinstance(data, dict) and not data.get("choices"):
+            # Gateways such as cpa answer HTTP 200 with a business error body
+            # ({"code":1008,"message":"会话已过期"}); surface it instead of
+            # the misleading "AI 响应缺少 translations".
+            code = data.get("code")
+            message = str(data.get("message") or data.get("msg") or "").strip()
+            error_obj = data.get("error")
+            if isinstance(error_obj, dict):
+                message = message or str(error_obj.get("message") or "").strip()
+                if code in (None, "", 0, "0"):
+                    code = error_obj.get("code")
+            elif isinstance(error_obj, str) and not message:
+                message = error_obj.strip()
+            snippet = f"{code}: {message}".strip(": ").strip() if code not in (None, "", 0, "0") else message
+            if snippet:
+                return {}, f"AI 接口业务错误 {snippet}"
         choices = data.get("choices") if isinstance(data, dict) else None
         content = ""
         if isinstance(choices, list) and choices:
@@ -22839,6 +22911,68 @@ def _emby_fetch_role_item_detail(base_url: str, api_key: str, user_id: str, item
     return {}, err or "媒体详情查询失败"
 
 
+def _emby_detail_error_means_item_gone(err: str) -> bool:
+    """True when Emby answered 404 / ResourceNotFound for the item itself.
+
+    Emby 4.10 replies `404 text/plain 找不到所请求的项目。可能已从服务器中删除了。`
+    (English: Resource not found. Type: LibraryItem) for ids that no longer exist,
+    which is what stale retry lists hit after an item was deleted or re-imported
+    with a new id.
+    """
+    text = str(err or "").strip()
+    if not text:
+        return False
+    if "HTTP 404" in text or "ResourceNotFound" in text:
+        return True
+    return "找不到所请求的项目" in text or "Resource not found" in text
+
+
+def _emby_check_items_exist(base_url: str, api_key: str, item_ids: list) -> Tuple[set, set, bool]:
+    """Check which ids still exist on Emby via batched `/Items?Ids=` lookups.
+
+    Returns (existing_ids, missing_ids, checked). checked=False means the lookup
+    itself failed, so callers must keep every id instead of treating it as gone.
+    """
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    ids = []
+    seen = set()
+    for raw in item_ids or []:
+        iid = str(raw or "").strip()
+        if not iid or iid in seen:
+            continue
+        seen.add(iid)
+        ids.append(iid)
+    if not base or not token or not ids:
+        return set(), set(), False
+    existing = set()
+    batch_size = 40
+    for start in range(0, len(ids), batch_size):
+        batch = ids[start:start + batch_size]
+        ok, payload, _err = _emby_request_json(
+            base,
+            token,
+            "/Items",
+            params={
+                "Ids": ",".join(batch),
+                "Recursive": "true",
+                "Fields": "Id",
+                "Limit": str(len(batch)),
+            },
+            timeout=25,
+        )
+        if not ok or not isinstance(payload, dict):
+            return set(), set(), False
+        for item in payload.get("Items") or []:
+            if not isinstance(item, dict):
+                continue
+            iid = str(item.get("Id") or "").strip()
+            if iid:
+                existing.add(iid)
+    missing = {iid for iid in ids if iid not in existing}
+    return existing, missing, True
+
+
 def _emby_update_item_people_roles(base_url: str, api_key: str, item: dict) -> Tuple[bool, str]:
     item_id = str((item or {}).get("Id") or "").strip()
     if not item_id:
@@ -23106,6 +23240,7 @@ def _run_emby_role_localization_once(
     updated_items = 0
     skipped_items = 0
     detail_failed = 0
+    detail_gone_items = 0
     no_people_or_roles = 0
     douban_matched_items = 0
     douban_matched_roles = 0
@@ -23167,12 +23302,28 @@ def _run_emby_role_localization_once(
         _raise_if_emby_role_localization_cancelled()
         if not detail:
             detail_failed += 1
-            if detail_err and len(errors) < 8:
-                errors.append(f"{item.get('Name') or item_id}: {detail_err}")
-            if detail_err and detail_failed <= 5:
-                _append_emby_manage_log([
-                    _emby_manage_log_line("WARN", "role_localization", "媒体详情获取失败", title=item.get("Name") or item_id, err=detail_err)
-                ])
+            if _emby_detail_error_means_item_gone(detail_err):
+                detail_gone_items += 1
+                if item_id:
+                    resolved_failure_ids.add(item_id)
+                if detail_gone_items <= 10:
+                    _append_emby_manage_log([
+                        _emby_manage_log_line(
+                            "WARN",
+                            "role_localization",
+                            "媒体已不存在，已从失败列表移除",
+                            title=item.get("Name") or item_id,
+                            item_id=item_id,
+                            err=detail_err,
+                        )
+                    ])
+            else:
+                if detail_err and len(errors) < 8:
+                    errors.append(f"{item.get('Name') or item_id}: {detail_err}")
+                if detail_err and detail_failed <= 5:
+                    _append_emby_manage_log([
+                        _emby_manage_log_line("WARN", "role_localization", "媒体详情获取失败", title=item.get("Name") or item_id, err=detail_err)
+                    ])
             continue
         candidates = _emby_item_role_candidates(detail, mode=mode, role_prefix_mode=role_prefix_mode)
         if not candidates:
@@ -23295,6 +23446,20 @@ def _run_emby_role_localization_once(
                             attempt=attempt_label,
                             candidates=len(ai_candidates),
                             timeout_seconds=timeout_label,
+                        )
+                    ])
+                    return
+                if phase == "fatal" and (event or {}).get("cert_error"):
+                    _append_emby_manage_log([
+                        _emby_manage_log_line(
+                            "WARN",
+                            "role_localization",
+                            "AI 接口证书校验失败，已跳过无意义重试",
+                            title=title or item_id,
+                            progress=f"{pos}/{scanned}",
+                            hint="在「角色中文化」设置里勾选「忽略 AI 接口证书校验」即可继续",
+                            base_url=ai_cfg.get("base_url") or "",
+                            err=(event or {}).get("err") or "",
                         )
                     ])
                     return
@@ -23470,6 +23635,8 @@ def _run_emby_role_localization_once(
         f"豆瓣命中 {douban_matched_items} 个条目 / {douban_matched_roles} 个角色，"
         f"跳过 {skipped_items}，详情失败 {detail_failed}，AI失败 {ai_failed}，写回失败 {write_failed}"
     )
+    if detail_gone_items:
+        message += f"；{detail_gone_items} 个条目已从 Emby 删除，已移出失败列表"
     if fetch_err:
         errors.append(fetch_err)
     if errors:
@@ -23492,6 +23659,7 @@ def _run_emby_role_localization_once(
             "trigger": trigger,
             "skipped_items": skipped_items,
             "detail_failed": detail_failed,
+            "detail_gone_items": detail_gone_items,
             "no_people_or_roles": no_people_or_roles,
             "douban_matched_items": douban_matched_items,
             "douban_matched_roles": douban_matched_roles,
@@ -29958,6 +30126,7 @@ def _emby_role_localization_cfg_from_form(base: dict, legacy_gap_cfg: Optional[d
     except Exception:
         ai_retry_times = 3
     role_cfg["ai_retry_times"] = max(0, min(ai_retry_times, 8))
+    role_cfg["ai_skip_tls_verify"] = request.form.get("drama_emby_role_ai_skip_tls_verify") == "on"
     # 角色中文化自动任务固定按增量执行，手动任务模式由运行表单单次选择。
     role_cfg["mode"] = "incremental"
     english_role_strategy = (request.form.get("drama_emby_role_english_strategy") or "keep").strip().lower()
@@ -29992,6 +30161,7 @@ def _form_has_emby_role_localization_settings(form) -> bool:
         "drama_emby_role_ai_model",
         "drama_emby_role_ai_timeout_seconds",
         "drama_emby_role_ai_retry_times",
+        "drama_emby_role_ai_skip_tls_verify",
         "drama_emby_role_english_strategy",
         "drama_emby_role_prefix_mode",
         "drama_emby_role_auto_enabled",
@@ -30021,6 +30191,12 @@ def _emby_role_localization_cfg_from_payload(base: dict, payload: Optional[dict]
             role_cfg["ai_retry_times"] = max(0, min(int(data.get("ai_retry_times") or 0), 8))
         except Exception:
             role_cfg["ai_retry_times"] = 3
+    if "ai_skip_tls_verify" in data:
+        raw_skip = data.get("ai_skip_tls_verify")
+        if isinstance(raw_skip, str):
+            role_cfg["ai_skip_tls_verify"] = raw_skip.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            role_cfg["ai_skip_tls_verify"] = bool(raw_skip)
     if "english_role_strategy" in data:
         english_role_strategy = str(data.get("english_role_strategy") or "keep").strip().lower()
         role_cfg["english_role_strategy"] = (
@@ -41249,6 +41425,31 @@ def emby_manage():
                 ])
                 flash("角色中文化失败列表为空。", "info")
                 return redirect(url_for("emby_manage", tab="role_localization"))
+            # Pre-check against Emby: entries deleted/re-imported since they were
+            # recorded would only produce a 404 storm on retry.
+            retry_emby_cfg = _normalize_emby_gap_fill_config((config.get("drama_calendar") or {}).get("emby_gap_fill"))
+            existing_retry_ids, missing_retry_ids, retry_checked = _emby_check_items_exist(
+                retry_emby_cfg.get("base_url"),
+                retry_emby_cfg.get("api_key"),
+                [item.get("Id") for item in candidate_items],
+            )
+            if retry_checked and missing_retry_ids:
+                removed_retry = _remove_emby_role_localization_failures(list(missing_retry_ids))
+                _append_emby_manage_log([
+                    _emby_manage_log_line(
+                        "WARN",
+                        "role_localization",
+                        "失败列表预检：媒体已从 Emby 删除，已移出失败列表",
+                        count=removed_retry or len(missing_retry_ids),
+                    )
+                ])
+                candidate_items = [
+                    item for item in candidate_items
+                    if str(item.get("Id") or "").strip() in existing_retry_ids
+                ]
+                if not candidate_items:
+                    flash("失败列表中的条目均已从 Emby 删除，已全部移出失败列表。", "info")
+                    return redirect(url_for("emby_manage", tab="role_localization"))
             started = _start_emby_role_localization_background(
                 config,
                 selected_library_ids=[],

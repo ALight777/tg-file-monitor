@@ -1,0 +1,229 @@
+/* =========================================================================
+   TG File Monitor · UI Tokens
+   统一设计令牌层 —— 全站视觉唯一真源
+   -------------------------------------------------------------------------
+   加载顺序： bootstrap → compact-help → moviepilot-theme → ui-tokens → ui-polish
+   本层职责： 颜色 / 圆角 / 阴影 / 排版 / 动效 的统一定义与向后兼容映射
+   ========================================================================= */
+
+:root {
+    color-scheme: light;
+
+    /* ---------- 基础色 · 浅色 ---------- */
+    --ui-bg: #f5f6fa;
+    --ui-bg-tint: rgba(139, 92, 246, 0.07);
+    --ui-surface: #ffffff;
+    --ui-surface-soft: #f8f9fc;
+    --ui-surface-sunken: #f1f2f7;
+    --ui-surface-raised: #ffffff;
+
+    --ui-border: rgba(26, 22, 48, 0.075);
+    --ui-border-strong: rgba(26, 22, 48, 0.14);
+    --ui-border-hairline: rgba(26, 22, 48, 0.055);
+
+    /* ---------- 文字 ---------- */
+    --ui-ink: #2b2933;
+    --ui-ink-soft: #57545f;
+    --ui-muted: #7a7787;
+    --ui-placeholder: rgba(122, 119, 135, 0.72);
+
+    /* ---------- 主色 · 统一紫 ---------- */
+    --ui-primary: #8b5cf6;
+    --ui-primary-strong: #7c3aed;
+    --ui-primary-deep: #6d28d9;
+    --ui-primary-soft: rgba(139, 92, 246, 0.10);
+    --ui-primary-softer: rgba(139, 92, 246, 0.055);
+    --ui-primary-line: rgba(139, 92, 246, 0.26);
+    --ui-primary-ring: rgba(139, 92, 246, 0.18);
+    --ui-primary-gradient: linear-gradient(135deg, #9a71f8 0%, #7c4de8 100%);
+
+    /* ---------- 语义色（含高对比文字色） ---------- */
+    --ui-info: #2aa8e0;
+    --ui-info-ink: #1078a5;
+    --ui-info-soft: rgba(42, 168, 224, 0.10);
+    --ui-info-line: rgba(42, 168, 224, 0.24);
+
+    --ui-success: #38bd6b;
+    --ui-success-ink: #23874b;
+    --ui-success-soft: rgba(56, 189, 107, 0.10);
+    --ui-success-line: rgba(56, 189, 107, 0.24);
+
+    --ui-warning: #e3a52c;
+    --ui-warning-ink: #8f6210;
+    --ui-warning-soft: rgba(227, 165, 44, 0.11);
+    --ui-warning-line: rgba(227, 165, 44, 0.26);
+
+    --ui-error: #ef4f63;
+    --ui-error-ink: #cf2743;
+    --ui-error-soft: rgba(239, 79, 99, 0.10);
+    --ui-error-line: rgba(239, 79, 99, 0.24);
+
+    --ui-neutral: #8a8d96;
+    --ui-neutral-ink: #5f6270;
+    --ui-neutral-soft: rgba(138, 141, 150, 0.11);
+    --ui-neutral-line: rgba(138, 141, 150, 0.22);
+
+    /* ---------- 圆角体系 ---------- */
+    --ui-radius-xs: 0.375rem;
+    --ui-radius-sm: 0.5rem;
+    --ui-radius-md: 0.75rem;
+    --ui-radius-lg: 1rem;
+    --ui-radius-xl: 1.25rem;
+    --ui-radius-pill: 999px;
+
+    /* ---------- 阴影层次 ---------- */
+    --ui-shadow-xs: 0 1px 2px rgba(26, 22, 48, 0.05);
+    --ui-shadow-sm: 0 1px 3px rgba(26, 22, 48, 0.055), 0 1px 2px rgba(26, 22, 48, 0.03);
+    --ui-shadow-md: 0 4px 14px -4px rgba(26, 22, 48, 0.09), 0 2px 6px -2px rgba(26, 22, 48, 0.05);
+    --ui-shadow-lg: 0 14px 38px -12px rgba(26, 22, 48, 0.16), 0 4px 12px -4px rgba(26, 22, 48, 0.07);
+    --ui-shadow-xl: 0 28px 64px -20px rgba(26, 22, 48, 0.24), 0 8px 20px -8px rgba(26, 22, 48, 0.10);
+    --ui-shadow-primary: 0 6px 20px -6px rgba(139, 92, 246, 0.45);
+
+    /* ---------- 排版 ---------- */
+    --ui-font-sans: "Noto Sans SC", "Plus Jakarta Sans", "Inter", -apple-system,
+        BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    --ui-font-mono: "JetBrains Mono", "SFMono-Regular", "Fira Code", Menlo, Consolas, monospace;
+
+    --ui-text-xs: 0.75rem;
+    --ui-text-sm: 0.8125rem;
+    --ui-text-base: 0.875rem;
+    --ui-text-md: 0.9375rem;
+    --ui-text-lg: 1.0625rem;
+    --ui-text-xl: 1.25rem;
+
+    --ui-leading-tight: 1.3;
+    --ui-leading-normal: 1.6;
+    --ui-tracking-tight: -0.011em;
+
+    /* ---------- 动效 ---------- */
+    --ui-ease: cubic-bezier(0.32, 0.72, 0, 1);
+    --ui-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --ui-dur-fast: 140ms;
+    --ui-dur: 200ms;
+    --ui-dur-slow: 320ms;
+
+    /* ---------- 尺寸 ---------- */
+    --ui-sidebar-width: 250px;
+
+    /* =====================================================================
+       向后兼容映射 —— 让既有 --mp-* / --bs-* / --accent-color 体系
+       自动继承新令牌，无需逐个改写模板
+       ===================================================================== */
+    --mp-primary: var(--ui-primary);
+    --mp-primary-strong: var(--ui-primary-strong);
+    --mp-primary-soft: var(--ui-primary-soft);
+    --mp-primary-gradient-end: #7c4de8;
+    --mp-info: var(--ui-info);
+    --mp-info-ink: var(--ui-info-ink);
+    --mp-success: var(--ui-success);
+    --mp-success-ink: var(--ui-success-ink);
+    --mp-warning: var(--ui-warning);
+    --mp-warning-ink: var(--ui-warning-ink);
+    --mp-error: var(--ui-error);
+    --mp-secondary: var(--ui-neutral);
+    --mp-background: var(--ui-bg);
+    --mp-surface: var(--ui-surface);
+    --mp-surface-soft: var(--ui-surface-soft);
+    --mp-ink: var(--ui-ink);
+    --mp-muted: var(--ui-muted);
+    --mp-border: var(--ui-border);
+    --mp-border-strong: var(--ui-border-strong);
+    --mp-hover: rgba(26, 22, 48, 0.045);
+    --mp-stripe: rgba(26, 22, 48, 0.022);
+    --mp-header-bg: rgba(255, 255, 255, 0.86);
+    --mp-placeholder: var(--ui-placeholder);
+    --mp-shadow: var(--ui-shadow-sm);
+    --mp-font-family: var(--ui-font-sans);
+
+    --accent-color: var(--ui-primary);
+    --accent-color-strong: var(--ui-primary-strong);
+    --accent-color-soft: #9a71f8;
+    --icon-color: var(--ui-primary);
+    --icon-color-strong: var(--ui-primary-strong);
+    --page-ink: var(--ui-ink);
+    --page-muted: var(--ui-muted);
+    --panel-shadow: var(--ui-shadow-sm);
+
+    --bs-primary: var(--ui-primary);
+    --bs-primary-rgb: 139, 92, 246;
+    --bs-link-color: var(--ui-primary);
+    --bs-link-hover-color: var(--ui-primary-strong);
+    --bs-body-font-size: 0.875rem;
+    --bs-border-radius: var(--ui-radius-sm);
+    --bs-body-color: var(--ui-ink);
+}
+
+/* =========================================================================
+   深色模式
+   ========================================================================= */
+:root[data-theme="dark"] {
+    color-scheme: dark;
+
+    --ui-bg: #0f1017;
+    --ui-bg-tint: rgba(139, 92, 246, 0.10);
+    --ui-surface: #171922;
+    --ui-surface-soft: #1d2029;
+    --ui-surface-sunken: #13151d;
+    --ui-surface-raised: #1f222c;
+
+    --ui-border: rgba(232, 230, 245, 0.085);
+    --ui-border-strong: rgba(232, 230, 245, 0.16);
+    --ui-border-hairline: rgba(232, 230, 245, 0.06);
+
+    --ui-ink: #e9e8f0;
+    --ui-ink-soft: #c2c0ce;
+    --ui-muted: #9c99ab;
+    --ui-placeholder: rgba(156, 153, 171, 0.68);
+
+    --ui-primary: #a78bfa;
+    --ui-primary-strong: #b9a2ff;
+    --ui-primary-deep: #8b5cf6;
+    --ui-primary-soft: rgba(167, 139, 250, 0.15);
+    --ui-primary-softer: rgba(167, 139, 250, 0.08);
+    --ui-primary-line: rgba(167, 139, 250, 0.32);
+    --ui-primary-ring: rgba(167, 139, 250, 0.22);
+    --ui-primary-gradient: linear-gradient(135deg, #a98bfb 0%, #8261ea 100%);
+
+    --ui-info: #4cc0f0;
+    --ui-info-ink: #7dd4f7;
+    --ui-info-soft: rgba(76, 192, 240, 0.14);
+    --ui-info-line: rgba(76, 192, 240, 0.28);
+
+    --ui-success: #4ecf80;
+    --ui-success-ink: #7ee0a3;
+    --ui-success-soft: rgba(78, 207, 128, 0.14);
+    --ui-success-line: rgba(78, 207, 128, 0.28);
+
+    --ui-warning: #f0b84a;
+    --ui-warning-ink: #facd78;
+    --ui-warning-soft: rgba(240, 184, 74, 0.14);
+    --ui-warning-line: rgba(240, 184, 74, 0.28);
+
+    --ui-error: #f87184;
+    --ui-error-ink: #fda4b1;
+    --ui-error-soft: rgba(248, 113, 132, 0.14);
+    --ui-error-line: rgba(248, 113, 132, 0.28);
+
+    --ui-neutral: #9aa0ad;
+    --ui-neutral-ink: #c3c8d2;
+    --ui-neutral-soft: rgba(154, 160, 173, 0.14);
+    --ui-neutral-line: rgba(154, 160, 173, 0.26);
+
+    --ui-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --ui-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+    --ui-shadow-md: 0 4px 14px -4px rgba(0, 0, 0, 0.45), 0 2px 6px -2px rgba(0, 0, 0, 0.3);
+    --ui-shadow-lg: 0 14px 38px -12px rgba(0, 0, 0, 0.6), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+    --ui-shadow-xl: 0 28px 64px -20px rgba(0, 0, 0, 0.7), 0 8px 20px -8px rgba(0, 0, 0, 0.5);
+    --ui-shadow-primary: 0 6px 20px -6px rgba(139, 92, 246, 0.55);
+
+    --mp-hover: rgba(232, 230, 245, 0.06);
+    --mp-stripe: rgba(232, 230, 245, 0.022);
+    --mp-header-bg: rgba(23, 25, 34, 0.88);
+    --mp-primary: var(--ui-primary);
+    --mp-primary-strong: var(--ui-primary-strong);
+    --mp-primary-soft: var(--ui-primary-soft);
+    --mp-info-ink: var(--ui-info-ink);
+    --mp-success-ink: var(--ui-success-ink);
+    --mp-warning-ink: var(--ui-warning-ink);
+    --bs-primary-rgb: 167, 139, 250;
+}

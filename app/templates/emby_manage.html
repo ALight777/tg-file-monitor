@@ -2803,6 +2803,14 @@
                                     value="{{ role_localization_cfg.get('ai_api_key', '') }}" placeholder="也可用 OPENAI_API_KEY">
                             </div>
                             <div class="col-md-6 col-xl-3">
+                                <label class="form-label small" for="drama_emby_role_ai_skip_tls_verify">忽略 AI 接口证书校验</label>
+                                <div class="form-check form-switch mt-1">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="drama_emby_role_ai_skip_tls_verify" name="drama_emby_role_ai_skip_tls_verify" {% if role_localization_cfg.get('ai_skip_tls_verify') %}checked{% endif %}>
+                                    <label class="form-check-label small" for="drama_emby_role_ai_skip_tls_verify">自签证书时开启</label>
+                                </div>
+                                <div class="form-text">AI 接口用自签/不受信任证书时开启，否则会报 <code>certificate verify failed</code>。</div>
+                            </div>
+                            <div class="col-md-6 col-xl-3">
                                 <label class="form-label small" for="drama_emby_role_auto_enabled">入库自动中文化</label>
                                 <div class="form-check form-switch mt-1">
                                     <input class="form-check-input" type="checkbox" role="switch" id="drama_emby_role_auto_enabled" name="drama_emby_role_auto_enabled" {% if role_localization_cfg.get('auto_enabled') %}checked{% endif %}>
@@ -3658,6 +3666,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ai_model: formData.get('drama_emby_role_ai_model') || '',
             ai_timeout_seconds: formData.get('drama_emby_role_ai_timeout_seconds') || '',
             ai_retry_times: formData.get('drama_emby_role_ai_retry_times') || '',
+            ai_skip_tls_verify: formData.get('drama_emby_role_ai_skip_tls_verify') === 'on',
             english_role_strategy: formData.get('drama_emby_role_english_strategy') || 'keep',
         };
     }

@@ -1226,6 +1226,16 @@
     </style>
     {% block extra_head %}{% endblock %}
     <link rel="stylesheet" href="{{ url_for('static', filename='moviepilot-theme.css') }}">
+    <!-- 统一设计令牌层（颜色 / 圆角 / 阴影 / 排版 / 动效） -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-tokens.css') }}">
+    <!-- 组件质感层（必须位于所有主题样式之后） -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-polish.css') }}">
+    <!-- 卡片层级重构层（最后加载，优先级最高） -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-cards.css') }}">
+    <!-- 深色沉浸式外壳层 -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-immersive.css') }}">
+    <!-- 极光玻璃拟态层（最终视觉层，优先级最高） -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-aurora.css') }}">
 </head>
 
 <body>
