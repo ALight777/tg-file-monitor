@@ -4335,6 +4335,7 @@ def _moviepilot_search_and_download_missing_episodes(
     year: str,
     season: int,
     missing_episode_numbers=None,
+    tmdb_id: str = "",
 ) -> dict:
     """Search MoviePilot once, choose resources covering the gap, and add downloads."""
     runtime = _resolve_moviepilot_sync_runtime(drama_cfg or {})
@@ -4403,12 +4404,43 @@ def _moviepilot_search_and_download_missing_episodes(
             continue
         normalized_torrent = dict(torrent)
         meta_info = item.get("meta_info") if isinstance(item.get("meta_info"), dict) else {}
-        tmdb_id = meta_info.get("tmdbid")
-        if tmdb_id and not normalized_torrent.get("tmdbid"):
-            normalized_torrent["tmdbid"] = tmdb_id
+        # 注意不要覆盖同名参数 tmdb_id（那是 Emby 条目的期望身份）。
+        meta_tmdb_id = meta_info.get("tmdbid")
+        if meta_tmdb_id and not normalized_torrent.get("tmdbid"):
+            normalized_torrent["tmdbid"] = meta_tmdb_id
         torrents.append(normalized_torrent)
     if not torrents:
         return {"ok": False, "message": "MoviePilot 未搜索到资源", "downloaded": 0}
+
+    # 剧名搜索是模糊的：搜「英雄」会命中《水浒英雄谱》这类同名资源，MP 的
+    # 媒体识别还可能把它们归到另一部剧。拿到 Emby 条目的 TMDB ID 时，必须
+    # 只下载身份一致的种子，否则会把不相干的剧下载进库。
+    expected_tmdb_id = str(tmdb_id or "").strip()
+    if expected_tmdb_id.isdigit():
+        matched, mismatched = [], []
+        for torrent in torrents:
+            torrent_tmdb = str(torrent.get("tmdbid") or "").strip()
+            if torrent_tmdb == expected_tmdb_id:
+                matched.append(torrent)
+            else:
+                mismatched.append(torrent)
+        if not matched and mismatched:
+            sample = "、".join(
+                "{}(tmdbid={})".format(
+                    str(t.get("title") or "")[:40],
+                    str(t.get("tmdbid") or "未知"),
+                )
+                for t in mismatched[:3]
+            )
+            return {
+                "ok": False,
+                "message": (
+                    f"MoviePilot 已阻止错配下载：搜索到的 {len(mismatched)} 条资源 TMDB ID "
+                    f"与条目（{expected_tmdb_id}）均不一致（{sample}），请检查 Emby 条目刮削或手动搜索"
+                ),
+                "downloaded": 0,
+            }
+        torrents = matched
 
     ranked = []
     oversized_count = 0
@@ -4547,10 +4579,10 @@ def _moviepilot_search_and_download_missing_episodes(
     for torrent, _coverage, _season_pack, _hit_count, _seeders, _year_match, _torrent_size in selected:
         try:
             torrent_payload = dict(torrent)
-            tmdb_id = torrent_payload.pop("tmdbid", None)
+            torrent_tmdb_id = torrent_payload.pop("tmdbid", None)
             request_payload = {"torrent_in": torrent_payload}
-            if tmdb_id:
-                request_payload["tmdbid"] = tmdb_id
+            if torrent_tmdb_id:
+                request_payload["tmdbid"] = torrent_tmdb_id
             download_response = requests.post(
                 f"{base_url}/api/v1/download/add",
                 params={"token": token},
@@ -32305,6 +32337,10 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                         year=year,
                         season=season,
                         missing_episode_numbers=missing_episode_numbers,
+                        tmdb_id=_emby_fetch_series_tmdb_id(
+                            emby_cfg.get("base_url"), emby_cfg.get("api_key"),
+                            str(item.get("series_id") or "").strip(),
+                        ),
                     )
                     if not mp_result.get("ok"):
                         submit_errors += 1
@@ -32719,6 +32755,7 @@ def _submit_emby_gap_item(
             year=show_year,
             season=season_num,
             missing_episode_numbers=missing_numbers,
+            tmdb_id=_emby_fetch_series_tmdb_id(emby_cfg.get("base_url"), emby_cfg.get("api_key"), sid),
         )
         if not mp_result.get("ok"):
             _append_emby_gap_fill_log([
