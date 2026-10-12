@@ -2621,6 +2621,18 @@
                                     value="{{ emby_cfg.get('moviepilot_max_torrent_size_gb', 50) }}">
                                 <div class="form-text">MP 每轮最多提交 1 个补缺项；整季包大小未知或总下载超过此值时不自动下载。</div>
                             </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_moviepilot_downloader">MP 下载器</label>
+                                {% set emby_mp_downloader = emby_cfg.get('moviepilot_downloader', '') %}
+                                <select class="form-select form-select-sm" id="drama_emby_moviepilot_downloader" name="drama_emby_moviepilot_downloader">
+                                    <option value="__default__" {% if emby_mp_downloader == '__default__' %}selected{% endif %}>跟随 MP 默认下载器</option>
+                                    <option value="" {% if not emby_mp_downloader %}selected{% endif %}>不指定（跟随种子站点下载器）</option>
+                                    {% if emby_mp_downloader and emby_mp_downloader != '__default__' %}
+                                    <option value="{{ emby_mp_downloader }}" selected>{{ emby_mp_downloader }}</option>
+                                    {% endif %}
+                                </select>
+                                <div class="form-text">MP 搜索到的种子自带「站点下载器」，不指定时补缺会落到它上面；选「跟随 MP 默认下载器」可强制走 MP 的默认下载器，也可直接指定某个下载器实例。</div>
+                            </div>
                         </div>
                         <div class="form-check mt-3">
                             <input class="form-check-input" type="checkbox" id="drama_emby_only_aired" name="drama_emby_only_aired"
@@ -6632,5 +6644,32 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
 });
+
+(() => {
+    const select = document.getElementById('drama_emby_moviepilot_downloader');
+    if (!select) return;
+    fetch("{{ url_for('emby_gap_fill_moviepilot_downloaders') }}", { headers: { 'Accept': 'application/json' } })
+        .then((response) => response.json())
+        .then((data) => {
+            if (!data || !data.ok) return;
+            const saved = String(data.saved || '').trim();
+            const names = Array.isArray(data.downloaders) ? data.downloaders : [];
+            names.forEach((name) => {
+                name = String(name || '').trim();
+                if (!name || name === '__default__') return;
+                if (Array.from(select.options).some((option) => option.value === name)) return;
+                const option = document.createElement('option');
+                option.value = name;
+                option.textContent = name;
+                if (name === saved) option.selected = true;
+                select.appendChild(option);
+            });
+            if (data.default) {
+                const fallback = Array.from(select.options).find((option) => option.value === '__default__');
+                if (fallback) fallback.textContent = `跟随 MP 默认下载器（${data.default}）`;
+            }
+        })
+        .catch(() => {});
+})();
 </script>
 {% endblock %}

@@ -628,6 +628,7 @@ def _default_emby_gap_fill_config() -> dict:
         "max_series": 0,
         "max_missing_requests": 3,
         "moviepilot_max_torrent_size_gb": 50,
+        "moviepilot_downloader": "",
         "request_cooldown_hours": 24,
         "series_workers": 6,
         "auto_sync_interval_minutes": 360,
@@ -4432,6 +4433,9 @@ def _moviepilot_filter_identity(rows, *, expected_tmdb_id: str = "",
     return verified, rejected
 
 
+MOVIEPILOT_DOWNLOADER_DEFAULT = "__default__"
+
+
 def _moviepilot_search_and_download_missing_episodes(
     drama_cfg: dict,
     *,
@@ -4441,6 +4445,7 @@ def _moviepilot_search_and_download_missing_episodes(
     missing_episode_numbers=None,
     tmdb_id: str = "",
     original_title: str = "",
+    downloader: str = "",
 ) -> dict:
     """Search MoviePilot once, choose resources covering the gap, and add downloads."""
     runtime = _resolve_moviepilot_sync_runtime(drama_cfg or {})
@@ -4660,13 +4665,22 @@ def _moviepilot_search_and_download_missing_episodes(
 
     downloaded = 0
     failures = []
+    configured_downloader = str(downloader or "").strip()
     for torrent, _coverage, _season_pack, _hit_count, _seeders, _year_match, _torrent_size in selected:
         try:
             torrent_payload = dict(torrent)
+            # 搜索返回的种子自带站点下载器（site_downloader），MoviePilot 在未显式
+            # 指定 downloader 时按 `downloader or site_downloader` 优先采用它，于是
+            # 补缺会落到「站点下载器」而不是 MP 的默认下载器。
+            # feedback: 值选择见 _moviepilot_resolve_downloader。
+            if configured_downloader == MOVIEPILOT_DOWNLOADER_DEFAULT:
+                torrent_payload.pop("site_downloader", None)
             torrent_tmdb_id = torrent_payload.pop("tmdbid", None)
             request_payload = {"torrent_in": torrent_payload}
             if torrent_tmdb_id:
                 request_payload["tmdbid"] = torrent_tmdb_id
+            if configured_downloader and configured_downloader != MOVIEPILOT_DOWNLOADER_DEFAULT:
+                request_payload["downloader"] = configured_downloader
             download_response = requests.post(
                 f"{base_url}/api/v1/download/add",
                 params={"token": token},
@@ -18351,6 +18365,10 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         cfg["moviepilot_max_torrent_size_gb"] = 50
     cfg["moviepilot_max_torrent_size_gb"] = max(1, min(cfg["moviepilot_max_torrent_size_gb"], 1000))
 
+    # 留空时由 MoviePilot 自行决定（搜索返回的种子多带站点下载器，会被 MP 优先采用）；
+    # 指定后补缺提交会显式带上 downloader，固定使用该下载器。
+    cfg["moviepilot_downloader"] = str(cfg.get("moviepilot_downloader") or "").strip()
+
     cooldown_raw = cfg.get("request_cooldown_hours", 24)
     if isinstance(cooldown_raw, str):
         cooldown_raw = cooldown_raw.strip()
@@ -30253,6 +30271,7 @@ def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
         )
     except Exception:
         emby_gap_fill["moviepilot_max_torrent_size_gb"] = 50
+    emby_gap_fill["moviepilot_downloader"] = (request.form.get("drama_emby_moviepilot_downloader") or "").strip()
     try:
         emby_gap_fill["request_cooldown_hours"] = max(
             0,
@@ -32446,6 +32465,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                         missing_episode_numbers=missing_episode_numbers,
                         tmdb_id=series_identity.get("tmdb_id") or "",
                         original_title=series_identity.get("original_title") or "",
+                        downloader=emby_cfg.get("moviepilot_downloader") or "",
                     )
                     if not mp_result.get("ok"):
                         submit_errors += 1
@@ -32865,6 +32885,7 @@ def _submit_emby_gap_item(
             missing_episode_numbers=missing_numbers,
             tmdb_id=series_identity.get("tmdb_id") or "",
             original_title=series_identity.get("original_title") or "",
+            downloader=emby_cfg.get("moviepilot_downloader") or "",
         )
         if not mp_result.get("ok"):
             _append_emby_gap_fill_log([
@@ -41855,6 +41876,58 @@ def emby_gap_fill_status():
         "missing_item_count": len(state.get("last_missing_items") or [])
         if isinstance(state.get("last_missing_items"), list) else 0,
     })
+
+
+@app.route('/api/emby/gap_fill/moviepilot_downloaders')
+@login_required
+def emby_gap_fill_moviepilot_downloaders():
+    """List MoviePilot downloader instances for the gap-fill downloader picker.
+
+    Search results carry a per-site `site_downloader` which MoviePilot prefers
+    over its own default, so gap fills silently land on the site downloader.
+    Exposing the instance list lets the user pin an explicit downloader.
+    """
+    config = load_config()
+    drama_cfg = (config or {}).get("drama_calendar") or {}
+    runtime = _resolve_moviepilot_sync_runtime(drama_cfg)
+    base_url = str(runtime.get("base_url") or "").rstrip("/")
+    token = str(runtime.get("api_token") or "").strip()
+    if not runtime.get("enabled") or not base_url or not token:
+        return jsonify({"ok": False, "message": "MoviePilot 同步未启用或未配置地址/API Token"}), 200
+    timeout = max(5, min(30, int(runtime.get("timeout") or 15)))
+    try:
+        response = requests.get(
+            f"{base_url}/api/v1/download/clients",
+            params={"token": token},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except Exception as exc:
+        return jsonify({"ok": False, "message": f"读取 MoviePilot 下载器失败（{type(exc).__name__}）"}), 200
+    names = []
+    for item in ((payload or {}).get("data") or []):
+        name = str((item or {}).get("name") or "").strip() if isinstance(item, dict) else ""
+        if name and name not in names:
+            names.append(name)
+    default_name = ""
+    try:
+        settings_response = requests.get(
+            f"{base_url}/api/v1/system/setting/Downloaders",
+            params={"token": token},
+            timeout=timeout,
+        )
+        settings_payload = settings_response.json()
+        for instance in (((settings_payload or {}).get("data") or {}).get("value") or []):
+            if not isinstance(instance, dict):
+                continue
+            if instance.get("default"):
+                default_name = str(instance.get("name") or "").strip()
+                break
+    except Exception:
+        default_name = ""
+    saved = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill")).get("moviepilot_downloader") or ""
+    return jsonify({"ok": True, "downloaders": names, "default": default_name, "saved": saved})
 
 
 def _resolve_emby_poster_api_runtime(config: dict) -> Tuple[dict, str]:
