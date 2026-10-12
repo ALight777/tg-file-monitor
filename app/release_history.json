@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.10.86",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.86",
+    "changes": [
+      "查漏补缺识别新版 Emby（4.9 及以上）已移除缺失剧集标记，命中时明确提示只能依赖集号断档推断，避免误以为漏集已扫完",
+      "严格模式开启但该 Emby 不再提供缺失标记时，结果直接给出警告并说明本次不会发现任何缺集，请在旧版 Emby 上使用",
+      "Episode 索引读取失败、大库跳过逐剧季度兜底不再静默，均写入结果消息并把状态置为警告，不再显示为成功"
+    ]
+  },
+  {
     "version": "0.10.85",
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.85",
