@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.10.89",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.89",
+    "changes": [
+      "海报补全新增「自动移除失效媒体」开关：识别媒体源 404 与文件损坏（moov atom not found / Invalid data found），开启后自动从 Emby 删除失效电影条目，仅电影条目会被删除，剧集与文件夹只跳过不删，避免误删整季或整个目录",
+      "海报补全不再对已失效媒体反复重试：流 404、容器损坏等重试必然失败的错误改为终态处理并移出待办队列，不再每轮失败后触发「连续失败已暂停 15 分钟」；超时与网络抖动等可恢复错误仍按原逻辑重试",
+      "追剧白名单全季核对不再反复重建已完成的订阅：订阅历史读取失败或条目无法识别身份时改为暂缓该季新增并把原因写入日志，避免「添加订阅→订阅完成→再次添加」的死循环",
+      "全季核对新增两道防护：Emby 目标库为空或库范围配错时阻止自动新增订阅，同名条目但刮削身份不一致时暂缓该剧；结果与日志新增 history_error / history_items / history_keyed / history_unavailable 便于定位",
+      "光鸭转存文件夹名剥离【IMAX版】等规格前缀，转存标题不再带入 4K、HDR、杜比、REMUX、中字、修复版等类目标签"
+    ]
+  },
+  {
     "version": "0.10.88",
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.88",
