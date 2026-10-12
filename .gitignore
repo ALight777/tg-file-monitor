@@ -114,3 +114,7 @@ scripts/fix_drama_calendar_state_split.py
 config/emby_poster_guard.json
 config/emby_poster_guard.lock
 config/emby_poster_save.lock
+
+# 本地工具数据与生成的预览截图（不参与同步）
+.workbuddy/
+docs/ui-preview/
