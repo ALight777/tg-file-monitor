@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.10.90",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.90",
+    "changes": [
+      "修复 MoviePilot 补缺按剧名搜索导致下载到不相干剧集的问题：例如《英雄》补缺会命中《水浒英雄谱》并被下载为《水浒传 2006》",
+      "MoviePilot 补缺新增 TMDB 身份校验：提交前读取 Emby 条目的 ProviderIds.Tmdb，只允许 TMDB ID 一致的种子参与挑选与下载，一条都对不上时直接阻止并给出命中资源样例",
+      "修复函数内局部变量覆盖同名参数导致上述校验静默失效的问题；批量补缺与手动单项补缺两条链路均已生效"
+    ]
+  },
+  {
     "version": "0.10.89",
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.89",
