@@ -1,7 +1,26 @@
 import unittest
 from unittest.mock import patch
 
-from app.app import _emby_fetch_series_tmdb_id
+from app.app import _emby_fetch_series_identity, _emby_fetch_series_tmdb_id
+
+
+class EmbyFetchSeriesIdentityTestCase(unittest.TestCase):
+    def test_returns_original_title_and_year(self):
+        with patch("app.app._emby_request_json", return_value=(
+            True,
+            {"Items": [{"Id": "591381", "Name": "英雄", "OriginalTitle": "Heroes",
+                        "ProductionYear": 2006,
+                        "ProviderIds": {"Tmdb": "1639"}}], "TotalRecordCount": 1},
+            "",
+        )):
+            identity = _emby_fetch_series_identity("http://emby:8096", "key", "591381")
+        self.assertEqual(identity, {"tmdb_id": "1639", "original_title": "Heroes",
+                                    "name": "英雄", "year": "2006"})
+
+    def test_returns_empty_identity_on_failure(self):
+        with patch("app.app._emby_request_json", return_value=(False, None, "timeout")):
+            identity = _emby_fetch_series_identity("http://emby:8096", "key", "591381")
+        self.assertEqual(identity, {"tmdb_id": "", "original_title": "", "name": "", "year": ""})
 
 
 class EmbyFetchSeriesTmdbIdTestCase(unittest.TestCase):
@@ -26,7 +45,8 @@ class EmbyFetchSeriesTmdbIdTestCase(unittest.TestCase):
             self.assertEqual(_emby_fetch_series_tmdb_id("http://emby:8096", "key", "591381"), "1639")
         params = request_json.call_args.kwargs["params"]
         self.assertEqual(params["Ids"], "591381")
-        self.assertEqual(params["Fields"], "ProviderIds")
+        # OriginalTitle/ProductionYear 供 MoviePilot 侧做身份校验使用。
+        self.assertEqual(params["Fields"], "ProviderIds,OriginalTitle,ProductionYear")
 
     def test_accepts_alternate_key_case(self):
         with patch(

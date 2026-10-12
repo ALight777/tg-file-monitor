@@ -4328,6 +4328,110 @@ def _moviepilot_torrent_episode_coverage(torrent: dict, season: int) -> tuple[se
     return episodes, season_pack
 
 
+def _moviepilot_normalize_media_title(value: str) -> str:
+    """Normalize a media title for identity comparison.
+
+    Punctuation, spacing, a leading article and trailing year/season markers are
+    removed, so "Heroes (2006)" and "heroes" compare equal while
+    "The Heroes Of The Water Margin" stays distinct from "Heroes".
+    """
+    text = str(value or "").strip().lower()
+    text = re.sub(r"[\[\]【】()（）<>《》{}'\"“”‘’:：,，.。、/\\|_\-–—+&*!?！？;；~]", " ", text)
+    text = re.sub(r"第\s*\d{1,2}\s*[季部]", " ", text)
+    text = re.sub(r"\bseason\s*\d{1,2}\b", " ", text)
+    text = re.sub(r"\bs\d{1,2}\b", " ", text)
+    text = re.sub(r"\b(?:19|20)\d{2}\b", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if text.startswith("the "):
+        text = text[4:].strip()
+    return text.replace(" ", "")
+
+
+def _moviepilot_acceptable_titles(title: str, original_title: str = "") -> list:
+    titles = []
+    for value in (str(title or "").strip(), str(original_title or "").strip()):
+        normalized = _moviepilot_normalize_media_title(value)
+        if normalized and normalized not in titles:
+            titles.append(normalized)
+    return titles
+
+
+def _moviepilot_identity_label(torrent: dict, meta_info: dict) -> str:
+    name = str((meta_info or {}).get("cn_name") or (meta_info or {}).get("name")
+               or (torrent or {}).get("title") or "").strip()[:40]
+    media_year = str((meta_info or {}).get("year") or "").strip()
+    return f"{name}({media_year})" if media_year else name
+
+
+def _moviepilot_filter_identity(rows, *, expected_tmdb_id: str = "",
+                                accepted_titles=None, expected_year: str = ""):
+    """Split MoviePilot search contexts into identity-verified torrents and rejected ones.
+
+    MoviePilot's title search is a media-title recognition endpoint, not a full
+    text match: searching 「英雄」 also returns 蜘蛛侠 and 水浒英雄谱 releases.
+    Downloading whatever happens to cover the wanted episodes therefore pulls in
+    unrelated shows, so every candidate must prove its identity first.
+    """
+    accepted = list(accepted_titles or [])
+    expected_tmdb_id = str(expected_tmdb_id or "").strip()
+    expected_year = str(expected_year or "").strip()
+    contexts = []
+    verifiable = False
+    for item in rows or []:
+        if not isinstance(item, dict):
+            continue
+        torrent = item if item.get("title") else item.get("torrent_info")
+        if not isinstance(torrent, dict) or not torrent.get("title"):
+            continue
+        normalized_torrent = dict(torrent)
+        meta_info = item.get("meta_info") if isinstance(item.get("meta_info"), dict) else {}
+        # 注意不要覆盖同名参数 tmdb_id（那是 Emby 条目的期望身份）。
+        meta_tmdb_id = meta_info.get("tmdbid")
+        if meta_tmdb_id and not normalized_torrent.get("tmdbid"):
+            normalized_torrent["tmdbid"] = meta_tmdb_id
+        media_source = str(normalized_torrent.get("media_source") or "").strip().lower()
+        torrent_tmdb = str(normalized_torrent.get("tmdbid") or "").strip()
+        if not torrent_tmdb and media_source in ("themoviedb", "tmdb"):
+            torrent_tmdb = str(normalized_torrent.get("media_id") or "").strip()
+        if torrent_tmdb or any(str(meta_info.get(key) or "").strip()
+                               for key in ("name", "cn_name", "en_name")):
+            verifiable = True
+        contexts.append((normalized_torrent, meta_info, torrent_tmdb))
+    if not verifiable:
+        # 该 MP 版本不返回任何识别信息（旧版返回纯 TorrentInfo 数组）：无从校验，
+        # 保持原有的按剧集覆盖度挑选行为。
+        return [context[0] for context in contexts], []
+    verified, rejected = [], []
+    for normalized_torrent, meta_info, torrent_tmdb in contexts:
+        # 1) 权威身份：TMDB ID（多数 MP 版本的搜索结果并不提供，仅在有值时采用）。
+        if torrent_tmdb and expected_tmdb_id:
+            if torrent_tmdb == expected_tmdb_id:
+                verified.append(normalized_torrent)
+            else:
+                rejected.append(_moviepilot_identity_label(normalized_torrent, meta_info))
+            continue
+        # 2) 退化为 MP 自己识别出的媒体名 + 年份比对（MP 未提供 TMDB 时的唯一可靠信号）。
+        if not accepted:
+            verified.append(normalized_torrent)
+            continue
+        matched = False
+        for value in (meta_info.get("cn_name"), meta_info.get("name"),
+                      meta_info.get("en_name"), normalized_torrent.get("cn_name")):
+            normalized = _moviepilot_normalize_media_title(value)
+            if normalized and normalized in accepted:
+                matched = True
+                break
+        if matched:
+            meta_year = str(meta_info.get("year") or "").strip()
+            if expected_year and meta_year and meta_year != expected_year:
+                matched = False
+        if matched:
+            verified.append(normalized_torrent)
+        else:
+            rejected.append(_moviepilot_identity_label(normalized_torrent, meta_info))
+    return verified, rejected
+
+
 def _moviepilot_search_and_download_missing_episodes(
     drama_cfg: dict,
     *,
@@ -4336,6 +4440,7 @@ def _moviepilot_search_and_download_missing_episodes(
     season: int,
     missing_episode_numbers=None,
     tmdb_id: str = "",
+    original_title: str = "",
 ) -> dict:
     """Search MoviePilot once, choose resources covering the gap, and add downloads."""
     runtime = _resolve_moviepilot_sync_runtime(drama_cfg or {})
@@ -4355,16 +4460,26 @@ def _moviepilot_search_and_download_missing_episodes(
     gap_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
     max_download_size_gb = int(gap_cfg.get("moviepilot_max_torrent_size_gb") or 50)
     max_download_size_bytes = max_download_size_gb * 1024 * 1024 * 1024
-    # MoviePilot's title endpoint performs media-title recognition rather than
-    # generic full-text matching. Appending year/season can make a title that is
-    # searchable in the MP UI return no results, so mirror the UI and search by
-    # title only; season/episode filtering is applied to returned torrents below.
+    # MoviePilot 的 title 接口做的是"媒体识别"而不是全文匹配：搜「英雄」会返回
+    # 蜘蛛侠、水浒英雄谱等一切被识别到含该词的资源，所以每轮搜索结果都必须先做
+    # 身份校验（TMDB ID 优先，其次 MP 识别名 + 年份），只下载确认同一部剧的种子。
+    # 中文名 + 年份、英文原名、中文名依次尝试，任一关键词出现通过校验的资源即采用。
+    accepted_titles = _moviepilot_acceptable_titles(title, original_title)
+    expected_tmdb_id = str(tmdb_id or "").strip()
+    expected_year = str(year or "").strip()
     title_keyword = str(title or "").strip()
-    precise_keyword = " ".join(
-        part for part in (title_keyword, str(year or "").strip(), f"S{season_num:02d}") if part
-    )
-    search_keywords = list(dict.fromkeys([title_keyword, precise_keyword]))
-    payload = None
+    search_keywords = []
+    for keyword in (
+        " ".join(part for part in (title_keyword, expected_year) if part),
+        str(original_title or "").strip(),
+        title_keyword,
+    ):
+        keyword = str(keyword or "").strip()
+        if keyword and keyword not in search_keywords:
+            search_keywords.append(keyword)
+    collected = []
+    rejected_samples = []
+    last_message = ""
     for keyword in search_keywords:
         try:
             response = requests.get(
@@ -4382,65 +4497,34 @@ def _moviepilot_search_and_download_missing_episodes(
             }
         except Exception as exc:
             return {"ok": False, "message": f"MoviePilot 搜索请求失败（{type(exc).__name__}）", "downloaded": 0}
-        payload = candidate_payload
-        if (
-            isinstance(candidate_payload, dict)
-            and bool(candidate_payload.get("success", False))
-            and isinstance(candidate_payload.get("data"), list)
-            and candidate_payload.get("data")
-        ):
+        if not isinstance(candidate_payload, dict) or not bool(candidate_payload.get("success", False)):
+            last_message = (str(candidate_payload.get("message") or "未搜索到资源")
+                            if isinstance(candidate_payload, dict) else "搜索响应格式异常")
+            continue
+        torrents, rejected = _moviepilot_filter_identity(
+            candidate_payload.get("data") or [],
+            expected_tmdb_id=expected_tmdb_id,
+            accepted_titles=accepted_titles,
+            expected_year=expected_year,
+        )
+        rejected_samples.extend(rejected)
+        if torrents:
+            collected = torrents
             break
-    if not isinstance(payload, dict) or not bool(payload.get("success", False)):
-        message = str(payload.get("message") or "未搜索到资源") if isinstance(payload, dict) else "搜索响应格式异常"
-        return {"ok": False, "message": f"MoviePilot {message}", "downloaded": 0}
-    torrents = []
-    for item in payload.get("data") or []:
-        if not isinstance(item, dict):
-            continue
-        # MP v2 has shipped both flat TorrentInfo arrays and Context arrays
-        # containing `torrent_info`; accept both wire formats.
-        torrent = item if item.get("title") else item.get("torrent_info")
-        if not isinstance(torrent, dict) or not torrent.get("title"):
-            continue
-        normalized_torrent = dict(torrent)
-        meta_info = item.get("meta_info") if isinstance(item.get("meta_info"), dict) else {}
-        # 注意不要覆盖同名参数 tmdb_id（那是 Emby 条目的期望身份）。
-        meta_tmdb_id = meta_info.get("tmdbid")
-        if meta_tmdb_id and not normalized_torrent.get("tmdbid"):
-            normalized_torrent["tmdbid"] = meta_tmdb_id
-        torrents.append(normalized_torrent)
-    if not torrents:
-        return {"ok": False, "message": "MoviePilot 未搜索到资源", "downloaded": 0}
-
-    # 剧名搜索是模糊的：搜「英雄」会命中《水浒英雄谱》这类同名资源，MP 的
-    # 媒体识别还可能把它们归到另一部剧。拿到 Emby 条目的 TMDB ID 时，必须
-    # 只下载身份一致的种子，否则会把不相干的剧下载进库。
-    expected_tmdb_id = str(tmdb_id or "").strip()
-    if expected_tmdb_id.isdigit():
-        matched, mismatched = [], []
-        for torrent in torrents:
-            torrent_tmdb = str(torrent.get("tmdbid") or "").strip()
-            if torrent_tmdb == expected_tmdb_id:
-                matched.append(torrent)
-            else:
-                mismatched.append(torrent)
-        if not matched and mismatched:
-            sample = "、".join(
-                "{}(tmdbid={})".format(
-                    str(t.get("title") or "")[:40],
-                    str(t.get("tmdbid") or "未知"),
-                )
-                for t in mismatched[:3]
-            )
+    if not collected:
+        if rejected_samples:
+            sample = "、".join(dict.fromkeys(rejected_samples))[:160]
             return {
                 "ok": False,
-                "message": (
-                    f"MoviePilot 已阻止错配下载：搜索到的 {len(mismatched)} 条资源 TMDB ID "
-                    f"与条目（{expected_tmdb_id}）均不一致（{sample}），请检查 Emby 条目刮削或手动搜索"
-                ),
+                "message": (f"MoviePilot 已阻止错配下载：搜索到的资源识别为「{sample}」，"
+                            f"与条目 {title_keyword}（{original_title or title_keyword}）不一致，"
+                            "请检查 Emby 刮削或改用 MP 手动搜索"),
                 "downloaded": 0,
             }
-        torrents = matched
+        return {"ok": False, "message": f"MoviePilot {last_message or '未搜索到资源'}", "downloaded": 0}
+    torrents = collected
+    if not torrents:
+        return {"ok": False, "message": "MoviePilot 未搜索到资源", "downloaded": 0}
 
     ranked = []
     oversized_count = 0
@@ -22970,17 +23054,21 @@ def _emby_detail_error_means_item_gone(err: str) -> bool:
     return "找不到所请求的项目" in text or "Resource not found" in text
 
 
-def _emby_fetch_series_tmdb_id(base_url: str, api_key: str, series_id: str) -> str:
-    """Fetch the TMDB id of an Emby series via `/Items?Ids=&Fields=ProviderIds`.
+def _emby_fetch_series_identity(base_url: str, api_key: str, series_id: str) -> dict:
+    """Fetch the identity fields of an Emby series used for MoviePilot matching.
 
-    Returns "" when the lookup fails or the item carries no Tmdb provider id,
-    so callers can fall back to the legacy keyword search.
+    Returns ``{"tmdb_id": "", "original_title": "", "name": "", "year": ""}``
+    on any failure so callers can fall back to the legacy keyword search.  The
+    original title matters because the Emby display name can be a localized one
+    (e.g. 英雄) while every release of the show is named after the original title
+    (Heroes), and searching the localized name pulls in unrelated shows.
     """
+    identity = {"tmdb_id": "", "original_title": "", "name": "", "year": ""}
     base = str(base_url or "").strip().rstrip("/")
     token = str(api_key or "").strip()
     sid = str(series_id or "").strip()
     if not base or not token or not sid:
-        return ""
+        return identity
     ok, payload, _err = _emby_request_json(
         base,
         token,
@@ -22988,24 +23076,39 @@ def _emby_fetch_series_tmdb_id(base_url: str, api_key: str, series_id: str) -> s
         params={
             "Ids": sid,
             "Recursive": "true",
-            "Fields": "ProviderIds",
+            "Fields": "ProviderIds,OriginalTitle,ProductionYear",
             "Limit": "1",
         },
         timeout=25,
     )
     if not ok or not isinstance(payload, dict):
-        return ""
+        return identity
     items = payload.get("Items") or []
     if not items or not isinstance(items[0], dict):
-        return ""
-    provider_ids = items[0].get("ProviderIds")
-    if not isinstance(provider_ids, dict):
-        return ""
-    for key in ("Tmdb", "TMDB", "tmdb"):
-        value = str(provider_ids.get(key) or "").strip()
-        if value:
-            return value
-    return ""
+        return identity
+    item = items[0]
+    provider_ids = item.get("ProviderIds")
+    if isinstance(provider_ids, dict):
+        for key in ("Tmdb", "TMDB", "tmdb"):
+            value = str(provider_ids.get(key) or "").strip()
+            if value:
+                identity["tmdb_id"] = value
+                break
+    identity["original_title"] = str(item.get("OriginalTitle") or "").strip()
+    identity["name"] = str(item.get("Name") or "").strip()
+    year_value = item.get("ProductionYear")
+    if year_value not in (None, ""):
+        identity["year"] = str(year_value).strip()
+    return identity
+
+
+def _emby_fetch_series_tmdb_id(base_url: str, api_key: str, series_id: str) -> str:
+    """Fetch the TMDB id of an Emby series via `/Items?Ids=&Fields=ProviderIds`.
+
+    Returns "" when the lookup fails or the item carries no Tmdb provider id,
+    so callers can fall back to the legacy keyword search.
+    """
+    return str(_emby_fetch_series_identity(base_url, api_key, series_id).get("tmdb_id") or "")
 
 
 def _emby_check_items_exist(base_url: str, api_key: str, item_ids: list) -> Tuple[set, set, bool]:
@@ -32331,16 +32434,18 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                 if missing_episode_label:
                     missing_note += f"：{missing_episode_label}"
                 if wants_moviepilot_provider:
+                    series_identity = _emby_fetch_series_identity(
+                        emby_cfg.get("base_url"), emby_cfg.get("api_key"),
+                        str(item.get("series_id") or "").strip(),
+                    )
                     mp_result = _moviepilot_search_and_download_missing_episodes(
                         drama_cfg,
                         title=title,
                         year=year,
                         season=season,
                         missing_episode_numbers=missing_episode_numbers,
-                        tmdb_id=_emby_fetch_series_tmdb_id(
-                            emby_cfg.get("base_url"), emby_cfg.get("api_key"),
-                            str(item.get("series_id") or "").strip(),
-                        ),
+                        tmdb_id=series_identity.get("tmdb_id") or "",
+                        original_title=series_identity.get("original_title") or "",
                     )
                     if not mp_result.get("ok"):
                         submit_errors += 1
@@ -32749,13 +32854,17 @@ def _submit_emby_gap_item(
     if missing_episode_label:
         missing_note += f"：{missing_episode_label}"
     if wants_moviepilot_provider:
+        series_identity = _emby_fetch_series_identity(
+            emby_cfg.get("base_url"), emby_cfg.get("api_key"), sid
+        )
         mp_result = _moviepilot_search_and_download_missing_episodes(
             drama_cfg,
             title=show_title,
             year=show_year,
             season=season_num,
             missing_episode_numbers=missing_numbers,
-            tmdb_id=_emby_fetch_series_tmdb_id(emby_cfg.get("base_url"), emby_cfg.get("api_key"), sid),
+            tmdb_id=series_identity.get("tmdb_id") or "",
+            original_title=series_identity.get("original_title") or "",
         )
         if not mp_result.get("ok"):
             _append_emby_gap_fill_log([
