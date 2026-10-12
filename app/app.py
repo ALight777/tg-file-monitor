@@ -134,7 +134,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.10.86"
+VERSION = "0.10.87"
 
 
 def _load_release_history() -> tuple:
@@ -22927,6 +22927,44 @@ def _emby_detail_error_means_item_gone(err: str) -> bool:
     return "找不到所请求的项目" in text or "Resource not found" in text
 
 
+def _emby_fetch_series_tmdb_id(base_url: str, api_key: str, series_id: str) -> str:
+    """Fetch the TMDB id of an Emby series via `/Items?Ids=&Fields=ProviderIds`.
+
+    Returns "" when the lookup fails or the item carries no Tmdb provider id,
+    so callers can fall back to the legacy keyword search.
+    """
+    base = str(base_url or "").strip().rstrip("/")
+    token = str(api_key or "").strip()
+    sid = str(series_id or "").strip()
+    if not base or not token or not sid:
+        return ""
+    ok, payload, _err = _emby_request_json(
+        base,
+        token,
+        "/Items",
+        params={
+            "Ids": sid,
+            "Recursive": "true",
+            "Fields": "ProviderIds",
+            "Limit": "1",
+        },
+        timeout=25,
+    )
+    if not ok or not isinstance(payload, dict):
+        return ""
+    items = payload.get("Items") or []
+    if not items or not isinstance(items[0], dict):
+        return ""
+    provider_ids = items[0].get("ProviderIds")
+    if not isinstance(provider_ids, dict):
+        return ""
+    for key in ("Tmdb", "TMDB", "tmdb"):
+        value = str(provider_ids.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def _emby_check_items_exist(base_url: str, api_key: str, item_ids: list) -> Tuple[set, set, bool]:
     """Check which ids still exist on Emby via batched `/Items?Ids=` lookups.
 
@@ -32283,6 +32321,9 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     )
                     continue
                 request_id = uuid.uuid4().hex
+                batch_tmdb_id = _emby_fetch_series_tmdb_id(
+                    emby_cfg.get("base_url"), emby_cfg.get("api_key"), str(item.get("series_id") or "").strip()
+                )
                 payload = {
                     "query": query,
                     "pansou_query": pansou_query,
@@ -32299,7 +32340,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     "missing_episode_label": missing_episode_label,
                     "hdhive_url": "",
                     "tmdb_api_key": runtime.get("tmdb_api_key") or "",
-                    "tmdb_id": "",
+                    "tmdb_id": batch_tmdb_id,
                     "use_open_api": bool(runtime.get("use_open_api")),
                     "resource_provider": effective_resource_provider,
                     "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
@@ -32694,6 +32735,15 @@ def _submit_emby_gap_item(
             },
         }
     request_id = uuid.uuid4().hex
+    series_tmdb_id = _emby_fetch_series_tmdb_id(emby_cfg.get("base_url"), emby_cfg.get("api_key"), sid)
+    if series_tmdb_id:
+        _append_emby_gap_fill_log([
+            f"[{now_str}] [INFO] trigger={trigger_label} tmdb_id_resolved title={show_title} season={season_label} emby_id={sid} tmdb_id={series_tmdb_id}"
+        ])
+    else:
+        _append_emby_gap_fill_log([
+            f"[{now_str}] [WARN] trigger={trigger_label} tmdb_id_unresolved title={show_title} season={season_label} emby_id={sid} -> 回退按剧名关键词搜索，可能匹配到同名/近似名资源"
+        ])
     payload = {
         "query": query,
         "pansou_query": pansou_query,
@@ -32710,7 +32760,7 @@ def _submit_emby_gap_item(
         "missing_episode_label": missing_episode_label,
         "hdhive_url": "",
         "tmdb_api_key": runtime.get("tmdb_api_key") or "",
-        "tmdb_id": "",
+        "tmdb_id": series_tmdb_id,
         "use_open_api": bool(runtime.get("use_open_api")),
         "resource_provider": effective_resource_provider,
         "hdhive_open_api_key": runtime.get("hdhive_api_key") or "",
