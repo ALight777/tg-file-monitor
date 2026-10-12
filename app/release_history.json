@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.10.93",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.93",
+    "changes": [
+      "上传暂存目录改为按摘要前缀分片存放（<挂载>/.tg-file-monitor-staging/ab/series-<摘要>）：单个目录的条目数从数万降到数十，CD2 不会再因为一个目录里条目过多而枚举挂起、进而把调用方卡进 D 状态。旧版平铺布局仍会被识别并复用，升级不会导致重复上传",
+      "新增后台暂存自动回收：每小时清理超过有效期的暂存副本和已废弃的空壳目录（有效期默认 24 小时，CLOUDFS_STAGING_TTL_HOURS 可调；条目、空壳、分片目录一并回收）。此前只有「发布成功」这一条路径会清理，失败或中断的副本会永久堆积直到拖垮挂载",
+      "暂存条目数超过阈值（默认 2000，CLOUDFS_STAGING_MAX_ENTRIES 可调）时限频记录 WARN 日志，堆积早期即可发现，不必等到挂载卡死；回收线程（CLOUDFS_STAGING_RECLAIM=0 可关闭）独立于同步队列运行，慢挂载不会影响正常同步",
+      "新增 CLOUDFS_STAGING_DIRNAME 环境变量：可指定上传暂存目录名。当某个挂载上的暂存目录本身损坏时（实测 netcup 上 .tg-file-monitor-staging 目录积累 13788 项后，CD2 对该目录的读取永久挂起、写入报 Transport endpoint is not connected），换一个目录名即可立即绕过，不必先修好云端那个目录",
+      "修复槽位占用日志的误导性数字：已判定卡死并释放槽位的任务不再计入「槽位已满（x/y）」的分子与最旧时长，改为单独提示「另有 N 个任务已判定卡死在挂载调用上并释放槽位（需修复或重启对应挂载才能让其退出）」。此前会显示 4/2 已满、最旧 49 分钟，掩盖了队列其实仍在推进的事实",
+      "scripts/clean_cloudfs_staging.py 适配分片布局（同时兼容旧平铺布局），新增 --dirname 参数跟随 CLOUDFS_STAGING_DIRNAME，新增 --ignore-live-journal 用于清理日志仍标记为在途、实际已卡死的暂存"
+    ]
+  },
+  {
     "version": "0.10.92",
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.92",
