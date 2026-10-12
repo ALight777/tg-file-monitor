@@ -445,6 +445,29 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             self.assertFalse(os.path.exists(source))
             self.assertTrue(os.path.exists(os.path.join(dst_dir, "episode.mkv")))
 
+    def test_single_file_fallback_keeps_115_client_for_local_publish(self):
+        """Regression: a秒传 miss must still publish through the 115 client.
+
+        The single-file fallback used to omit ``client_115`` when calling
+        ``perform_local_action``, so every CloudFS destination died with
+        「未配置 115 客户端，无法确认上传完成」 and the same item failed each
+        round while the user's 115 login was perfectly fine.
+        """
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as dest:
+            self._make_file(source, "only.mkv", b"only")
+            client = _DirectoryTransferClient()
+            with patch.object(file_monitor, "log_message"), \
+                    patch.object(file_monitor, "perform_local_action", return_value=True) as copy:
+                result = file_monitor._process_directory_with_second_transfer(
+                    source, "TV", dest, "copy", "overwrite", {}, client, "123", []
+                )
+            self.assertTrue(result["success"])
+            kwargs = copy.call_args.kwargs
+            self.assertIs(kwargs["client_115"], client)
+            self.assertTrue(kwargs["target"].startswith("U_1_"))
+            self.assertTrue(kwargs["file_sha1"])
+            self.assertGreater(kwargs["file_size"], 0)
+
     def test_single_alphanumeric_file_inherits_directory_name_before_second_transfer(self):
         with tempfile.TemporaryDirectory() as src_parent, tempfile.TemporaryDirectory() as dst_dir:
             source = os.path.join(src_parent, "完整影片标题")

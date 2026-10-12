@@ -2549,10 +2549,16 @@ def _process_directory_with_second_transfer(
                 return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
             log_message(f"⚠️ 跨账号 API 秒传未命中，保留源文件且不回退下载: {flat_name}", level="ERROR")
             return {"success": False, "failed": 1, "second_transfer_missed": True}
+        # Reuse these on the local fallback below instead of hashing the file
+        # twice; a multi-gigabyte episode would otherwise pay for it again.
+        flat_sha1 = None
+        flat_size = 0
         try:
+            flat_sha1 = compute_sha1(only_file)
+            flat_size = os.path.getsize(only_file)
             check = client_115.check_file_exists(
-                compute_sha1(only_file),
-                os.path.getsize(only_file),
+                flat_sha1,
+                flat_size,
                 flat_name,
                 target=f"U_1_{target_cid}",
                 file_path=only_file,
@@ -2577,6 +2583,14 @@ def _process_directory_with_second_transfer(
         log_message(f"⚠️ 单文件目录秒传未命中，回退本地 {action_type}: {flat_name}")
         flattened = perform_local_action(
             only_file, flat_name, destination_dir, action_type, handle_duplicate,
+            # The fallback still publishes through the same 115 backend.  It
+            # used to omit the client, so CloudFS targets died with a misleading
+            # "115 client not configured" error and the item failed every round
+            # (same SHA1 keep failing with "目标路径: 未定义").
+            client_115=client_115,
+            file_sha1=flat_sha1,
+            file_size=flat_size,
+            target=f"U_1_{target_cid}",
             extension_whitelist=extension_whitelist,
             delete_source_after_transfer=task.get("delete_source_after_transfer", False),
             sync_rename_rules=task.get("sync_rename_rules"),
@@ -2967,7 +2981,13 @@ def _publish_cloudfs_file(source, filename, destination_dir, handle_duplicate, c
     # Stage inside the destination account, outside its watched inbox.
     account_root = _cloudfs_account_root(destination_dir)
     if client_115 is None and _cloudfs_mount_is_115(account_root):
-        raise RuntimeError('未配置 115 客户端，无法确认上传完成，已保留源文件')
+        # Wording matters here: this is a caller-side wiring problem (the code
+        # path forgot to hand over the client), not a missing 115 login.  The
+        # old text sent users hunting through their credentials for nothing.
+        raise RuntimeError(
+            '本次同步路径未提供 115 客户端，无法通过 115 API 确认上传完成'
+            '（与 115 账号配置无关，属程序调用缺参），已保留源文件'
+        )
     destination = os.path.join(destination_dir, filename)
     key, state = _cloudfs_file_stage_state(source, destination)
     if state.get('published'):
