@@ -476,7 +476,12 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.10.80 (2026-10-10) - Current version
+### v0.10.82 (2026-10-12) - Current Release
+
+- Process completed episodes even when their directory contains qBittorrent temporary files, while preserving downloads still in progress.
+- Synchronize release metadata for recent subscription, Emby poster, Guangya transfer, and AVDB pagination updates so the application displays the correct release history.
+
+### v0.10.80 (2026-10-10)
 
 - Fixed sidebar emoji visibility in the dark theme and inconsistent icons between the overview and other categories
 

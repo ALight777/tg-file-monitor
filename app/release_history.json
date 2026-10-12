@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.10.82",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.82",
+    "changes": [
+      "修复已完成分集目录含有 qBittorrent 临时文件时的整理判断，保留仍在下载的文件并继续处理已完成分集",
+      "同步追剧、Emby 海报、光鸭转存和 AVDB 分页等近期功能更新的版本信息，确保页面、源码与发布版本一致"
+    ]
+  },
+  {
     "version": "0.10.81",
     "date": "2026-10-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.81",
