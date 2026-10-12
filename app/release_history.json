@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.10.85",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.85",
+    "changes": [
+      "修复浅色模式下日志终端深色背景配深色文字导致日志看不清的问题，终端字色现跟随主题切换",
+      "浅色模式日志终端改为亮紫纸面风格，深色模式保留深空玻璃效果，五个日志查看页统一生效"
+    ]
+  },
+  {
     "version": "0.10.83",
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.83",
