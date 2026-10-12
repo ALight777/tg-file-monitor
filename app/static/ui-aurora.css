@@ -489,7 +489,8 @@ input, select, textarea { accent-color: #8b5cf6; }
 }
 
 /* --------------------------------------------------------------------------
-   12 · 日志终端 —— 深空玻璃 + 霓虹边
+   12 · 日志终端 —— 浅色：亮紫纸面终端；深色：深空玻璃 + 霓虹边
+   （字色必须与背景同主题切换，否则浅色模式下会出现深字配深底）
    -------------------------------------------------------------------------- */
 .log-viewer-card {
     border: 1px solid rgba(139, 92, 246, .22) !important;
@@ -498,13 +499,24 @@ input, select, textarea { accent-color: #8b5cf6; }
 .log-viewer-card .log-output,
 .log-viewer-card .card-body pre,
 pre.log-output {
-    background: rgba(11, 13, 23, .92) !important;
+    background: rgba(250, 249, 255, .92) !important;
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
-    border: 1px solid rgba(139, 92, 246, .25) !important;
+    border: 1px solid rgba(139, 92, 246, .22) !important;
     border-radius: .9rem !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .60),
+                0 0 24px -10px rgba(139, 92, 246, .25) !important;
+    color: var(--ui-ink) !important;
+}
+:root[data-theme="dark"] .log-viewer-card pre,
+:root[data-theme="dark"] .log-viewer-card .log-output,
+:root[data-theme="dark"] .log-viewer-card .card-body pre,
+:root[data-theme="dark"] pre.log-output {
+    background: rgba(11, 13, 23, .92) !important;
+    border-color: rgba(139, 92, 246, .25) !important;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04),
                 0 0 24px -10px rgba(139, 92, 246, .35) !important;
+    color: #e9e8f0 !important;
 }
 
 /* --------------------------------------------------------------------------
