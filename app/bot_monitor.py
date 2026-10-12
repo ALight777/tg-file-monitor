@@ -404,6 +404,20 @@ _115_SHARE_URL_RE = re.compile(
 _115_SHARE_CODE_RE = re.compile(r'\b[0-9A-Za-z]{8,}-[0-9A-Za-z]{4,}\b')
 _115_CID_RE = re.compile(r'(?:cid|目录|目标)\s*[:=]\s*(U_1_)?(\d+)', re.IGNORECASE)
 _GUANGYA_CID_RE = re.compile(r'(?:gycid|光鸭目录|光鸭目标|gydir|gy)\s*[:=]\s*([0-9A-Za-z_-]+)', re.IGNORECASE)
+
+# Release-specification tags that may prefix a card title inside 【】/[] —
+# these describe the release (video/audio specs), never the work itself, so
+# they must not leak into the transfer folder name.
+_GUANGYA_SPEC_TAG_BODY = (
+    r"IMAX(?:\s*版)?|CINEMY|杜比视界|杜比全景声|杜比(?:影院版)?|Dolby(?:\s*(?:Vision|Atmos))?"
+    r"|HDR(?:10\+?)?|4K|8K|2160p|1080p|720p|高码(?:率)?|原盘|REMUX|BluRay|蓝光(?:原盘)?"
+    r"|中字|国语|粤语|双语|普通话|简繁(?:双语)?|简体|繁体|特效字幕"
+    r"|修复(?:版)?|导演剪辑(?:版)?|未删减(?:版)?|加长(?:版)?|典藏(?:版)?|收藏(?:版)?|限量(?:版)?"
+)
+_GUANGYA_SPEC_TAG_RE = re.compile(
+    rf"^(?:【\s*(?:{_GUANGYA_SPEC_TAG_BODY})\s*】|\[\s*(?:{_GUANGYA_SPEC_TAG_BODY})\s*\])\s*",
+    re.IGNORECASE,
+)
 _GUANGYA_PATH_RE = re.compile(r'(?:gypath|光鸭路径|光鸭目录路径|目录路径)\s*[:=]\s*([^\r\n]+)', re.IGNORECASE)
 _GUANGYA_SHARE_URL_RE = re.compile(r'https?://(?:www\.)?guangyapan\.com/\S+', re.IGNORECASE)
 _HDHIVE_RESOURCE_RE = re.compile(
@@ -658,6 +672,10 @@ def _extract_guangya_folder_name(text: str) -> str:
                 r"\[\s*(?:剧集(?:\s*[·•丨|｜]\s*光鸭)?|电视剧|电影|动漫|动画|综艺|纪录片|短剧|高码资源|低码资源|超清资源|蓝光资源)\s*\])\s*",
                 "", line,
             ).strip()
+            # Peel release-spec tags like 【IMAX版】/【杜比视界】/【4K】 — these
+            # describe the release, not the title, and must not reach the
+            # transfer folder name.
+            line = _GUANGYA_SPEC_TAG_RE.sub("", line).strip()
             if line == previous:
                 break
         if not line:
