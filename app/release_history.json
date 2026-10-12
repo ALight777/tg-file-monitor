@@ -1,8 +1,8 @@
 [
   {
-    "version": "0.10.87",
+    "version": "0.10.88",
     "date": "2026-10-12",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.87",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.88",
     "changes": [
       "补缺订阅改为按 TMDB ID 精确匹配：提交前自动从 Emby 条目读取 ProviderIds.Tmdb 并随请求下发，不再只靠剧名模糊搜索",
       "修复《英雄 (2006)》按名称订阅误中《水浒传 2006》同类名资源的错配问题；批量自动补缺与手动单项补缺同时生效",
