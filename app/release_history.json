@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.10.83",
+    "date": "2026-10-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.83",
+    "changes": [
+      "修复角色中文化在媒体条目已被删除时反复报 404 并卡住的问题，自动将失效条目移出失败列表，同时修正中文错误提示乱码",
+      "角色中文化新增忽略 AI 接口证书校验开关，证书类错误不再盲目重试，并支持直接透出网关业务错误码",
+      "管理界面重建极光玻璃拟态视觉体系，新增浅色与深色双主题外壳、卡片层级和组件质感样式"
+    ]
+  },
+  {
     "version": "0.10.82",
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.82",
