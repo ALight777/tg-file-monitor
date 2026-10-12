@@ -659,6 +659,7 @@ def _default_emby_gap_fill_config() -> dict:
         "poster_scheduler_review_hours": 168,
         "poster_scheduler_fast_mode": True,
         "poster_scheduler_retry_count": 0,
+        "poster_scheduler_remove_dead_items": False,
         "poster_auto_protection": normalize_poster_policy(),
         "poster_manual_protection": normalize_poster_policy(),
         "duplicate_source_rules": [
@@ -18189,6 +18190,7 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         except (TypeError, ValueError, OverflowError):
             cfg[key] = default
     cfg["poster_scheduler_fast_mode"] = bool(cfg.get("poster_scheduler_fast_mode", True))
+    cfg["poster_scheduler_remove_dead_items"] = bool(cfg.get("poster_scheduler_remove_dead_items", False))
     try:
         cfg["poster_scheduler_retry_count"] = max(0, min(5, int(cfg.get("poster_scheduler_retry_count", 0))))
     except (TypeError, ValueError):
@@ -29924,6 +29926,7 @@ def _emby_gap_cfg_from_form(base: dict) -> dict:
         request.form.get("drama_emby_poster_scheduler_image_mode") or emby_gap_fill.get("poster_scheduler_image_mode") or "auto"
     )
     emby_gap_fill["poster_scheduler_replace_existing"] = request.form.get("drama_emby_poster_scheduler_replace_existing") == "on"
+    emby_gap_fill["poster_scheduler_remove_dead_items"] = request.form.get("drama_emby_poster_scheduler_remove_dead_items") == "on"
     for key in ('poster_scheduler_scan_limit', 'poster_scheduler_review_hours'):
         name = 'drama_emby_' + key
         if name in request.form:
@@ -36026,6 +36029,8 @@ def _run_emby_poster_scheduler_protected(config: dict, guard) -> dict:
                 guard.summary['candidates'] += 1
                 success = _process_scheduled_poster_candidate(runtime, cfg, guard, candidate)
                 terminal_failure = bool(candidate.pop('_terminal_failure', False))
+                if candidate.pop('_removed', False):
+                    guard.summary['removed'] = int(guard.summary.get('removed', 0)) + 1
                 if success:
                     guard.summary['succeeded'] += 1
                 elif terminal_failure:
@@ -36059,19 +36064,42 @@ def _run_emby_poster_scheduler_protected(config: dict, guard) -> dict:
                    pending=len(scan.entry['pending']), cycle_finished=scan.finished)
     summary['message'] = (f"{'新增入库扫描' if mode == 'recent' else '分批复查'}：检查 {scan.scanned}，"
                           f"成功 {summary['succeeded']}，失败 {summary['failed']}，"
+                          f"移除失效 {int(summary.get('removed') or 0)}，"
                           f"待处理 {summary['pending']}，下次位置 {summary['next_cursor']}")
     return summary
+
+
+_EMBY_DEAD_MEDIA_ERROR_RE = re.compile(
+    r'(?:HTTP\s*404|Server\s+returned\s+404|找不到文件|没有可用于截帧'
+    r'|moov\s+atom\s+not\s+found|Invalid\s+data\s+found\s+when\s+processing\s+input'
+    r'|No\s+such\s+file\s+or\s+directory|does\s+not\s+contain\s+any\s+stream'
+    r'|matches\s+no\s+streams|no\s+video\s+stream)',
+    re.IGNORECASE,
+)
+
+
+def _emby_dead_media_error(error: str) -> bool:
+    """Strict subset of unplayable errors: the media file itself is gone or corrupt.
+
+    Timeouts and transient network failures are deliberately excluded so an
+    automatic deletion can never be triggered by a flaky cloud drive mount.
+    """
+    return bool(_EMBY_DEAD_MEDIA_ERROR_RE.search(str(error or '').strip()))
 
 
 def _is_terminal_poster_candidate_error(error: str) -> bool:
     text = str(error or '').strip()
     if not text:
         return False
-    return bool(re.search(
+    if re.search(
         r'(?:HTTP\s*404|找不到文件|没有可用于截帧)',
         text,
         re.IGNORECASE,
-    ))
+    ):
+        return True
+    # 媒体源已失效（404 流、容器损坏、无可用流等）时重试永远不会成功，
+    # 按终态处理，避免每轮扫描都反复失败并触发连续失败暂停。
+    return _emby_poster_error_is_unplayable(text)
 
 
 def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
@@ -36099,6 +36127,25 @@ def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
     if not preview:
         preview_err = preview_err or '截帧失败'
         terminal = _is_terminal_poster_candidate_error(preview_err)
+        # 自动移除仅针对“媒体文件本身已不存在/损坏”的错误，且只删电影条目。
+        # 剧集/文件夹的失败往往只是某一分集坏了，删整个条目会误伤整季内容。
+        if (cfg.get('poster_scheduler_remove_dead_items') and terminal
+                and _emby_dead_media_error(preview_err)
+                and str(item.get('Type') or '').strip() == 'Movie'):
+            deleted, delete_err = _emby_delete_item(
+                runtime['base_url'], runtime['api_key'], str(item.get('Id') or ''),
+                user_id=runtime.get('user_id') or '',
+            )
+            if deleted:
+                candidate['_terminal_failure'] = True
+                candidate['_removed'] = True
+                guard.finish_item(item.get('Id'))
+                _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '已移除失效媒体（源文件不存在或损坏）', item_id=item.get('Id'), title=item.get('Name'), err=preview_err)])
+                return False
+            _append_emby_manage_log([_emby_manage_log_line('WARN', 'poster_scheduler', '失效媒体移除失败，已跳过并停止重试', item_id=item.get('Id'), title=item.get('Name'), err=delete_err or '未知错误')])
+            candidate['_terminal_failure'] = True
+            guard.finish_item(candidate.get('id'), preview_err, terminal=True)
+            return False
         guard.finish_item(candidate.get('id'), preview_err, terminal=terminal)
         if terminal:
             candidate['_terminal_failure'] = True
@@ -36219,6 +36266,7 @@ def _emby_poster_scheduler_loop():
                 candidates=result.get('candidates', 0),
                 succeeded=result.get('succeeded', 0),
                 failed=result.get('failed', 0),
+                removed=result.get('removed', 0),
                 detail=result.get('message', ''),
             )
         ])

@@ -158,7 +158,8 @@ def test_missing_emby_item_is_terminal_and_not_retried():
     guard.finish_item.assert_called_once_with('gone', 'HTTP 404: 找不到文件', terminal=True)
 
 
-def test_missing_video_stream_404_remains_retryable():
-    assert not app_module._is_terminal_poster_candidate_error(
+def test_missing_video_stream_404_is_terminal():
+    # 源文件已不存在的 404 重试永远不会成功，应按终态处理并从队列丢弃。
+    assert app_module._is_terminal_poster_candidate_error(
         '视频截帧失败：https://emby/Videos/gone/stream: Server returned 404 Not Found'
     )
