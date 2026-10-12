@@ -611,6 +611,7 @@ def _sync_moviepilot_all_seasons(
     """Expand a whitelist into explicit seasons, comparing the same season in Emby."""
     result = dict(enabled=True, skipped=False, message="", attempted=0, added=0, existing=0,
                   failed=0, tmdb_enriched=0, tmdb_miss=0, library_complete=0, history_complete=0, deferred=0,
+                  history_error="", history_unavailable=0, history_items=0, history_keyed=0,
                   failures=[], decisions=[], planned=0, dry_run=dry_run)
     params = {"token": api_token}
     base = emby_base_url.strip().rstrip("/")
@@ -622,6 +623,7 @@ def _sync_moviepilot_all_seasons(
         if not isinstance(subscriptions, list):
             raise ValueError("MoviePilot 订阅列表格式异常")
         completed_history = []
+        history_error = ""
         try:
             history_payload = _sync_json_get(
                 base_url + "/api/v1/subscribe/history/电视剧",
@@ -631,11 +633,20 @@ def _sync_moviepilot_all_seasons(
                 completed_history = history_payload
             elif isinstance(history_payload, dict) and isinstance(history_payload.get("data"), list):
                 completed_history = history_payload["data"]
-        except (ValueError, TypeError, requests.RequestException):
+            else:
+                history_error = "订阅历史响应格式异常"
+        except (ValueError, TypeError, requests.RequestException) as exc:
             # History is an additional guard. A temporary API failure must not
-            # make the Emby reconciliation unsafe or invent a completed title.
+            # make the Emby reconciliation unsafe or invent a completed title,
+            # but it must never be silently treated as "no completed history"
+            # either: that recreates finished subscriptions on every pass.
             completed_history = []
+            history_error = str(exc) or type(exc).__name__
         user, inventory = _sync_emby_inventory(base, emby_api_key, str(emby_user_id or "").strip(), emby_library_ids)
+        if not inventory:
+            # An empty (or mis-scoped) Emby inventory would mark every title as
+            # missing and re-create every subscription; refuse to act instead.
+            raise ValueError("Emby 目标库未检索到任何条目，请检查库范围配置；已阻止自动新增订阅")
     except (ValueError, TypeError, requests.RequestException) as exc:
         result.update(skipped=True, message=str(exc), failed=len(titles))
         return result
@@ -666,9 +677,11 @@ def _sync_moviepilot_all_seasons(
             continue
         existing_by_key[key] = item
     history_keys = set()
+    history_items = 0
     for item in completed_history:
         if not isinstance(item, dict):
             continue
+        history_items += 1
         try:
             media_id = moviepilot_media_id(item)
             if not media_id:
@@ -676,6 +689,9 @@ def _sync_moviepilot_all_seasons(
             history_keys.add((str(item.get("type")), media_id, int(item.get("season") or 0)))
         except (TypeError, ValueError):
             continue
+    # 历史读不到、或读到了却没有任何条目能被识别（字段结构不兼容）时，都不能
+    # 当成“没有已完成订阅”，否则已完成的季会在每轮核对里被反复重建。
+    history_unusable = bool(history_error) or (history_items > 0 and not history_keys)
 
     def plan_title(title):
         options = dict(api_key=tmdb_api_key, language=tmdb_language, region=tmdb_region,
@@ -743,6 +759,18 @@ def _sync_moviepilot_all_seasons(
                     matches.append(item)
                 else:
                     raise ValueError("Emby 同名条目缺少可靠身份，暂缓自动订阅")
+        # Emby 里明明存在同名条目，却没通过 TMDB 身份匹配（缺 ID、ID 与 TMDB
+        # 解析结果不一致或年份不符）。此时若判为“库里没有”，每轮核对都会重新
+        # 创建同一个订阅：MP 完成后移出活跃列表，下一轮又被当成缺集新建。
+        same_name_items = []
+        expected_type = "Series" if media_type == "电视剧" else "Movie"
+        for item in inventory:
+            if item.get("Type") != expected_type:
+                continue
+            if _normalize_title_for_match(item.get("Name") or "") in title_norms:
+                same_name_items.append(item)
+        if not matches and same_name_items:
+            raise ValueError("Emby 已存在同名剧集但刮削身份不一致，已暂缓自动订阅")
         present = {}
         if media_type == "电视剧":
             for item in matches:
@@ -770,6 +798,12 @@ def _sync_moviepilot_all_seasons(
                 # list and stores it in history. Treat that season as complete
                 # so a whitelist reconciliation cannot recreate the download.
                 decision["action"] = "history_complete"
+            elif history_unusable and matches:
+                # 订阅历史读不到（或条目结构无法识别）时，无法确认该季是否已经
+                # 完成过。库里已经存在该剧条目却仍缺集，一旦判为新增就会在每轮
+                # 核对里反复重建订阅。宁可暂缓并写入日志，也不制造重复订阅。
+                decision["action"] = "deferred"
+                decision["reason"] = "history_unavailable"
             elif count <= 0:
                 decision["action"] = "deferred"
             elif (media_type == "电影" and matches) or (media_type == "电视剧" and len(numbers) == count):
@@ -823,6 +857,8 @@ def _sync_moviepilot_all_seasons(
             continue
         if action != "add":
             result[action] += 1
+            if decision.get("reason") == "history_unavailable":
+                result["history_unavailable"] += 1
             continue
         key = (decision["type"], decision["tmdbid"], decision["season"])
         if key in submitted:
@@ -848,6 +884,9 @@ def _sync_moviepilot_all_seasons(
         except Exception as exc:
             result["failed"] += 1
             result["failures"].append(f"{label}: {type(exc).__name__}")
+    result["history_error"] = history_error
+    result["history_items"] = history_items
+    result["history_keyed"] = len(history_keys)
     return result
 
 
@@ -5064,7 +5103,15 @@ def main() -> int:
                     print(f"[INFO] MoviePilot 全季复核: added={sync_result.get('added', 0)} "
                           f"existing={sync_result.get('existing', 0)} "
                           f"library_complete={sync_result.get('library_complete', 0)} "
+                          f"deferred={sync_result.get('deferred', 0)} "
                           f"failed={sync_result.get('failed', 0)}")
+                    if sync_result.get("history_error") or (
+                            int(sync_result.get("history_items") or 0) > 0
+                            and int(sync_result.get("history_keyed") or 0) == 0):
+                        print(f"[WARN] MoviePilot 订阅历史不可用"
+                              f"（{sync_result.get('history_error') or '条目无法识别身份字段'}；"
+                              f"条目 {sync_result.get('history_items', 0)}/可识别 {sync_result.get('history_keyed', 0)}），"
+                              f"已暂缓 {sync_result.get('history_unavailable', 0)} 个无法确认的季，避免重复建订阅")
                     if sync_result.get("skipped"):
                         print(f"[WARN] MoviePilot 全季复核暂缓: {sync_result.get('message', '')}")
                     for failure in sync_result.get("failures", [])[:20]:
@@ -5156,6 +5203,13 @@ def main() -> int:
                         f"deferred={int(moviepilot_result.get('deferred') or 0)} "
                         f"failed={int(moviepilot_result.get('failed') or 0)}"
                     )
+                    if moviepilot_result.get("history_error") or (
+                            int(moviepilot_result.get("history_items") or 0) > 0
+                            and int(moviepilot_result.get("history_keyed") or 0) == 0):
+                        print(f"[WARN] MoviePilot 订阅历史不可用"
+                              f"（{moviepilot_result.get('history_error') or '条目无法识别身份字段'}；"
+                              f"条目 {moviepilot_result.get('history_items', 0)}/可识别 {moviepilot_result.get('history_keyed', 0)}），"
+                              f"已暂缓 {moviepilot_result.get('history_unavailable', 0)} 个无法确认的季，避免重复建订阅")
                     failures = moviepilot_result.get("failures") or []
                     for item in failures[:20]:
                         print(f"[WARN] MoviePilot 同步失败: {item}")

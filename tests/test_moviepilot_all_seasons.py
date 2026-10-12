@@ -48,6 +48,12 @@ class AllSeasonsSyncTests(unittest.TestCase):
             for n in numbers
         )
 
+    def seed_unrelated_series(self, series_id="unrelated", tmdbid="1"):
+        """An empty Emby inventory now blocks creation, so tests that model
+        subscription/history behaviour need at least one unrelated library row."""
+        self.series.append({"Id": series_id, "Name": "无关剧集", "Type": "Series",
+                            "Status": "Continuing", "ProviderIds": {"Tmdb": tmdbid}})
+
     def run_sync(self, **kwargs):
         options = {**self.kwargs, **kwargs}
         with (
@@ -59,6 +65,7 @@ class AllSeasonsSyncTests(unittest.TestCase):
         return result, post, get
 
     def test_all_formal_seasons_have_explicit_season_numbers(self):
+        self.seed_unrelated_series()
         self.seasons = [{"season_number": n, "episode_count": 8} for n in (0, 1, 2, 3)]
         self.seasons.append({"season_number": 4, "episode_count": 0})
         result, post, _ = self.run_sync()
@@ -139,6 +146,7 @@ class AllSeasonsSyncTests(unittest.TestCase):
         post.assert_not_called()
 
     def test_existing_wash_season_is_not_recreated_and_other_season_is_added(self):
+        self.seed_unrelated_series()
         self.subscriptions = [{"type": "电视剧", "tmdbid": 283297, "season": 1, "best_version": 1, "state": "R"}]
         self.seasons += [{"season_number": 2, "episode_count": 10}]
         result, post, _ = self.run_sync()
@@ -160,12 +168,14 @@ class AllSeasonsSyncTests(unittest.TestCase):
         post.assert_not_called()
 
     def test_completed_history_does_not_recreate_removed_subscription(self):
+        self.seed_unrelated_series()
         self.history = [{"type": "电视剧", "tmdbid": 283297, "season": 1}]
         result, post, _ = self.run_sync()
         self.assertEqual(result["history_complete"], 1)
         post.assert_not_called()
 
     def test_v3_media_identity_history_does_not_recreate_removed_subscription(self):
+        self.seed_unrelated_series()
         self.history = [{"type": "电视剧", "media_source": "themoviedb",
                          "media_id": "283297", "season": 1}]
         result, post, _ = self.run_sync()
@@ -173,6 +183,7 @@ class AllSeasonsSyncTests(unittest.TestCase):
         post.assert_not_called()
 
     def test_v3_media_identity_active_subscription_is_existing(self):
+        self.seed_unrelated_series()
         self.subscriptions = [{"type": "电视剧", "media_source": "themoviedb",
                                "media_id": "283297", "season": 1,
                                "best_version": 1, "state": "R"}]
@@ -211,12 +222,14 @@ class AllSeasonsSyncTests(unittest.TestCase):
         post.assert_not_called()
 
     def test_read_only_preview_never_posts(self):
+        self.seed_unrelated_series()
         result, post, _ = self.run_sync(dry_run=True)
         self.assertEqual(result["planned"], 1)
         self.assertEqual(result["added"], 0)
         post.assert_not_called()
 
     def test_movie_request_never_has_season(self):
+        self.seed_unrelated_series()
         self.identity = None
         with (
             patch.object(sync, "_resolve_tmdb_movie_identity_for_sync", return_value=({"tmdbid": 123, "name": "电影", "year": "2023"}, "ok")),
@@ -232,6 +245,44 @@ class AllSeasonsSyncTests(unittest.TestCase):
         self.seasons = []
         result, post, _ = self.run_sync()
         self.assertEqual(result["failed"], 1)
+        post.assert_not_called()
+
+    def test_empty_emby_inventory_blocks_creation(self):
+        result, post, _ = self.run_sync()
+        self.assertTrue(result["skipped"])
+        self.assertIn("Emby", result["message"])
+        post.assert_not_called()
+
+    def test_duplicate_same_name_library_rows_do_not_recreate_subscription(self):
+        # Emby 里存在两条同名条目且 TMDB ID 各不相同，无法唯一确定身份。
+        # 此时按“库里没有”处理会在每轮核对里重建同一个订阅。
+        self.library(range(1, 9), series_id="dup-a", tmdbid="999")
+        self.library(range(1, 9), series_id="dup-b", tmdbid="888")
+        result, post, _ = self.run_sync()
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("同名", result["failures"][0])
+        post.assert_not_called()
+
+    def test_history_read_failure_defers_instead_of_recreating(self):
+        # 订阅历史不可读时，已完成的季可能被误解为“未订阅”。宁可暂缓，不可重建。
+        self.library(range(1, 8))
+        self.error_url = "/subscribe/history"
+        result, post, _ = self.run_sync()
+        self.assertTrue(result["history_error"])
+        self.assertEqual(result["history_unavailable"], 1)
+        self.assertEqual(result["deferred"], 1)
+        post.assert_not_called()
+
+    def test_history_entries_without_identity_defer_instead_of_recreating(self):
+        # 历史读到了条目，但条目里没有 tmdbid/media_id（字段结构不兼容），
+        # 同样不能当成“没有已完成订阅”，否则每轮核对都会重建。
+        self.library(range(1, 8))
+        self.history = [{"type": "电视剧", "name": "斯特林角"}]
+        result, post, _ = self.run_sync()
+        self.assertEqual(result["history_items"], 1)
+        self.assertEqual(result["history_keyed"], 0)
+        self.assertEqual(result["history_unavailable"], 1)
+        self.assertEqual(result["deferred"], 1)
         post.assert_not_called()
 
 
