@@ -1063,5 +1063,163 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertIn("黄果AI魔改下载完成", log_text)
 
 
+class HuangguoCategorySelectionTestCase(unittest.TestCase):
+    """The unified task must only download the columns the user ticked."""
+
+    def setUp(self):
+        self._log_tmpdir = tempfile.TemporaryDirectory()
+        self._log_patch = patch.object(
+            app_module,
+            "HUANGGUO_SHORT_DRAMA_LOG_FILE",
+            str(Path(self._log_tmpdir.name) / "huangguo_short_drama.log"),
+        )
+        self._log_patch.start()
+        self.addCleanup(self._log_patch.stop)
+        self.addCleanup(self._log_tmpdir.cleanup)
+
+    def test_missing_selection_keeps_all_three_columns(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({})
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai"])
+        self.assertEqual(len(cfg["category_urls"]), 3)
+
+    def test_empty_selection_falls_back_to_all_three_columns(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({"enabled_categories": []})
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai"])
+        self.assertEqual(len(cfg["category_urls"]), 3)
+
+    def test_selection_drops_unchecked_columns(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({
+            "enabled_categories": ["huanlian"],
+        })
+        self.assertEqual(list(cfg["enabled_categories"]), ["huanlian"])
+        self.assertEqual(cfg["category_urls"], ["https://db6sgy.frmdvopen.cc/ai-huanlian/"])
+        self.assertEqual(cfg["category_url"], "https://db6sgy.frmdvopen.cc/ai-huanlian/")
+
+    def test_selection_keeps_custom_category_urls(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({
+            "enabled_categories": ["mogai"],
+            "category_urls": [
+                "https://db6sgy.frmdvopen.cc/ai-duanju/",
+                "https://db6sgy.frmdvopen.cc/ai-mogai/",
+                "https://example.test/custom-channel/",
+            ],
+        })
+        self.assertEqual(cfg["category_urls"], [
+            "https://db6sgy.frmdvopen.cc/ai-mogai/",
+            "https://example.test/custom-channel/",
+        ])
+
+    def test_selection_restores_builtin_url_of_selected_column(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({
+            "enabled_categories": ["duanju", "huanlian"],
+            "category_urls": ["https://example.test/custom-channel/"],
+        })
+        self.assertEqual(cfg["category_urls"], [
+            "https://example.test/custom-channel/",
+            "https://db6sgy.frmdvopen.cc/ai-duanju/",
+            "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+        ])
+
+    def test_legacy_merge_cannot_re_add_unchecked_columns(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({
+            "enabled_categories": ["duanju"],
+        })
+        merged_urls = list(cfg["category_urls"])
+        for legacy_url in (
+            "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+            "https://db6sgy.frmdvopen.cc/ai-mogai/",
+        ):
+            if legacy_url not in merged_urls:
+                merged_urls.append(legacy_url)
+        cfg["category_urls"] = app_module._normalize_huangguo_category_urls(merged_urls)
+        app_module._apply_huangguo_category_selection(cfg)
+        self.assertEqual(cfg["category_urls"], ["https://db6sgy.frmdvopen.cc/ai-duanju/"])
+
+    def test_extension_config_persists_column_selection(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.json"
+            config_path.write_text(json.dumps({"telegram": {}, "drama_calendar": {}}), encoding="utf-8")
+            client = app_module.app.test_client()
+            with client.session_transaction() as session:
+                session["logged_in"] = True
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
+                 patch.object(app_module, "_ensure_huangguo_short_drama_scheduler_started"):
+                response = client.post("/extension_config", data={
+                    "action": "update_huangguo_short_drama",
+                    "huangguo_short_drama_enabled": "on",
+                    "huangguo_short_drama_category_duanju": "on",
+                    "huangguo_short_drama_category_mogai": "on",
+                })
+            self.assertEqual(response.status_code, 302)
+            saved = json.loads(config_path.read_text(encoding="utf-8"))["huangguo_short_drama"]
+            self.assertEqual(list(saved["enabled_categories"]), ["duanju", "mogai"])
+            self.assertEqual(saved["category_urls"], [
+                "https://db6sgy.frmdvopen.cc/ai-duanju/",
+                "https://db6sgy.frmdvopen.cc/ai-mogai/",
+            ])
+
+    def test_unified_run_only_fetches_selected_columns(self):
+        captured = {}
+
+        def fake_fetch(config, cfg, *, log_file=None, task_label=None):
+            captured["category_urls"] = list(cfg.get("category_urls") or [])
+            captured["columns"] = list(cfg.get("enabled_categories") or [])
+            return [], 0, 0, ""
+
+        config = {"huangguo_short_drama": {
+            "enabled": True,
+            "enabled_categories": ["huanlian"],
+            "save_path": "/unused",
+        }}
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_LOG_FILE", str(Path(tmpdir) / "short.log")), \
+             patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value={"media_items": 0, "titles": {}}), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", side_effect=fake_fetch):
+            app_module._run_huangguo_short_drama_once(config)
+
+        self.assertEqual(captured["category_urls"], ["https://db6sgy.frmdvopen.cc/ai-huanlian/"])
+        self.assertEqual(captured["columns"], ["huanlian"])
+
+    def test_legacy_column_task_skips_when_column_unchecked(self):
+        config = {
+            "huangguo_short_drama": {"enabled_categories": ["duanju"]},
+            "huangguo_ai_huanlian": {
+                "enabled": True,
+                "category_url": "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+                "save_path": "/unused",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_LOG_FILE", str(Path(tmpdir) / "huanlian.log")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes") as fetch_mock:
+            result = app_module._run_huangguo_ai_huanlian_once(config)
+            log_text = Path(tmpdir, "huanlian.log").read_text(encoding="utf-8")
+
+        fetch_mock.assert_not_called()
+        self.assertEqual(result["downloaded"], 0)
+        self.assertIn("AI 换脸", result["message"])
+        self.assertIn("未被勾选", result["message"])
+        self.assertIn("未被勾选", log_text)
+
+    def test_legacy_column_task_still_runs_when_column_checked(self):
+        config = {
+            "huangguo_short_drama": {"enabled_categories": ["duanju", "huanlian"]},
+            "huangguo_ai_huanlian": {
+                "enabled": True,
+                "category_url": "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+                "save_path": "/unused",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_LOG_FILE", str(Path(tmpdir) / "huanlian.log")), \
+             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value={"media_items": 0, "titles": {}}), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([], 0, 0, "")) as fetch_mock:
+            app_module._run_huangguo_ai_huanlian_once(config)
+
+        fetch_mock.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -758,6 +758,19 @@ def _default_moviepilot_sync_config() -> dict:
     }
 
 
+HUANGGUO_CATEGORY_KEYS = ("duanju", "huanlian", "mogai")
+HUANGGUO_CATEGORY_LABELS = {
+    "duanju": "黄果短剧",
+    "huanlian": "AI 换脸",
+    "mogai": "AI 魔改",
+}
+HUANGGUO_BUILTIN_CATEGORY_URLS = {
+    "duanju": HUANGGUO_DEFAULT_CATEGORY_URL,
+    "huanlian": HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
+    "mogai": HUANGGUO_AI_MOGAI_CATEGORY_URL,
+}
+
+
 def _default_huangguo_short_drama_config() -> dict:
     return {
         "enabled": False,
@@ -767,6 +780,9 @@ def _default_huangguo_short_drama_config() -> dict:
             HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
             HUANGGUO_AI_MOGAI_CATEGORY_URL,
         ],
+        # Which built-in columns take part in a run. Empty selection falls back
+        # to all three so a saved configuration never ends up doing nothing.
+        "enabled_categories": list(HUANGGUO_CATEGORY_KEYS),
         "interval_minutes": 360,
         "cron_expr": "",
         "max_pages": 1,
@@ -835,6 +851,61 @@ def _normalize_huangguo_category_urls(raw, defaults=None) -> list:
             if url not in normalized:
                 normalized.append(url)
     return normalized
+
+
+def _normalize_huangguo_enabled_categories(raw) -> list:
+    """Normalize the "which columns to download" selection.
+
+    An empty or unusable selection means "all built-in columns", so an older
+    configuration that never stored the key keeps its previous behaviour.
+    """
+    if isinstance(raw, str):
+        values = re.split(r"[\r\n,，;；、\s]+", raw)
+    elif isinstance(raw, (list, tuple, set)):
+        values = [str(item) for item in raw]
+    else:
+        values = []
+    wanted = {str(item or "").strip().lower() for item in values}
+    selected = [key for key in HUANGGUO_CATEGORY_KEYS if key in wanted]
+    return selected or list(HUANGGUO_CATEGORY_KEYS)
+
+
+def _apply_huangguo_category_selection(cfg: dict) -> dict:
+    """Drop unselected built-in columns from ``category_urls``.
+
+    Custom (non built-in) category URLs are always kept, and the built-in URL
+    of a selected column is restored even if the URL list lost it.
+    """
+    if not isinstance(cfg, dict):
+        return cfg
+    selected = _normalize_huangguo_enabled_categories(cfg.get("enabled_categories"))
+    cfg["enabled_categories"] = selected
+    if len(selected) >= len(HUANGGUO_CATEGORY_KEYS):
+        return cfg
+    kept = []
+    kept_keys = set()
+    for url in _normalize_huangguo_category_urls(cfg.get("category_urls")):
+        key = _huangguo_category_key(url)
+        if key and key not in selected:
+            continue
+        if key:
+            kept_keys.add(key)
+        if url not in kept:
+            kept.append(url)
+    for key in selected:
+        if key in kept_keys:
+            continue
+        try:
+            builtin_url = normalize_category_url(HUANGGUO_BUILTIN_CATEGORY_URLS[key])
+        except ValueError:
+            continue
+        if builtin_url not in kept:
+            kept.append(builtin_url)
+    if kept:
+        cfg["category_urls"] = kept
+    if cfg.get("category_urls"):
+        cfg["category_url"] = cfg["category_urls"][0]
+    return cfg
 
 
 def _normalize_huangguo_short_drama_config(raw) -> dict:
@@ -917,7 +988,7 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
     cfg["quality_mode"] = str(cfg.get("quality_mode") or "balanced_hd").strip()
     if cfg["quality_mode"] not in ("super_fast_720p", "fast_compatible", "balanced_hd", "ultra_quality"):
         cfg["quality_mode"] = "balanced_hd"
-    return cfg
+    return _apply_huangguo_category_selection(cfg)
 
 
 def _normalize_huangguo_ai_huanlian_config(raw) -> dict:
@@ -1486,6 +1557,9 @@ def load_config():
                         unified_cfg["enabled"] = True
                 unified_cfg["category_urls"] = _normalize_huangguo_category_urls(merged_urls)
                 unified_cfg["category_url"] = unified_cfg["category_urls"][0] if unified_cfg["category_urls"] else HUANGGUO_DEFAULT_CATEGORY_URL
+                # Re-apply the column selection: the legacy merge above may have
+                # added columns the user explicitly turned off.
+                _apply_huangguo_category_selection(unified_cfg)
                 if "download_risk_control" not in config or not isinstance(config.get("download_risk_control"), dict):
                     config["download_risk_control"] = default_config["download_risk_control"]
                 else:
@@ -35269,6 +35343,10 @@ def _run_huangguo_short_drama_once(
     _append_huangguo_short_drama_log(
         "INFO", f"{task_label}任务开始", file_path=log_file,
         category_urls=",".join(cfg.get("category_urls") or [cfg.get("category_url")]),
+        columns=",".join(
+            HUANGGUO_CATEGORY_LABELS.get(key, key)
+            for key in (cfg.get("enabled_categories") or HUANGGUO_CATEGORY_KEYS)
+        ),
         max_episodes=cfg.get("max_episodes") or 20,
         incremental_only=bool(cfg.get("incremental_only")),
     )
@@ -35820,7 +35898,31 @@ def _run_huangguo_short_drama_once(
     return result
 
 
+def _huangguo_category_selected(config: dict, category_key: str) -> bool:
+    """Whether a column is enabled in the unified Huangguo column selection."""
+    unified_cfg = _normalize_huangguo_short_drama_config((config or {}).get("huangguo_short_drama"))
+    return category_key in (unified_cfg.get("enabled_categories") or HUANGGUO_CATEGORY_KEYS)
+
+
+def _huangguo_category_selection_guard(config: dict, category_key: str, log_file: str) -> dict:
+    """Skip a legacy single-column task whose column was turned off."""
+    if _huangguo_category_selected(config, category_key):
+        return {}
+    label = HUANGGUO_CATEGORY_LABELS.get(category_key, category_key)
+    message = f"{label}栏目已在「黄果内容」未被勾选，本次任务跳过"
+    _append_huangguo_short_drama_log("WARN", message, file_path=log_file)
+    return {
+        "pages": 0, "series": 0, "discovered": 0, "candidates": 0,
+        "downloaded": 0, "skipped": 0, "failed": 0, "message": message,
+    }
+
+
 def _run_huangguo_ai_huanlian_once(config: dict) -> dict:
+    guarded = _huangguo_category_selection_guard(
+        config, "huanlian", HUANGGUO_AI_HUANLIAN_LOG_FILE
+    )
+    if guarded:
+        return guarded
     return _run_huangguo_short_drama_once(
         config,
         state_file=HUANGGUO_AI_HUANLIAN_STATE_FILE,
@@ -35831,6 +35933,11 @@ def _run_huangguo_ai_huanlian_once(config: dict) -> dict:
 
 
 def _run_huangguo_ai_mogai_once(config: dict) -> dict:
+    guarded = _huangguo_category_selection_guard(
+        config, "mogai", HUANGGUO_AI_MOGAI_LOG_FILE
+    )
+    if guarded:
+        return guarded
     return _run_huangguo_short_drama_once(
         config,
         state_file=HUANGGUO_AI_MOGAI_STATE_FILE,
@@ -38785,6 +38892,10 @@ def extension_config():
                 'enabled': request.form.get('huangguo_short_drama_enabled') == 'on',
                 'category_url': (request.form.get('huangguo_short_drama_category_url') or current_cfg.get('category_url') or HUANGGUO_DEFAULT_CATEGORY_URL).strip(),
                 'category_urls': request.form.get('huangguo_short_drama_category_urls') or None,
+                'enabled_categories': [
+                    key for key in HUANGGUO_CATEGORY_KEYS
+                    if request.form.get(f'huangguo_short_drama_category_{key}') == 'on'
+                ],
                 'interval_minutes': request.form.get('huangguo_short_drama_interval_minutes'),
                 'cron_expr': request.form.get('huangguo_short_drama_cron_expr') or '',
                 'max_pages': request.form.get('huangguo_short_drama_max_pages'),

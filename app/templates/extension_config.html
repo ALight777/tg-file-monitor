@@ -1456,10 +1456,23 @@
                     </div>
                     <div class="row g-2">
                         <div class="col-12">
-                            <label class="form-label" for="huangguo_short_drama_category_urls">栏目地址（每行一个）</label>
-                            <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="3" placeholder="https://db6sgy.frmdvopen.cc/ai-duanju/\nhttps://db6sgy.frmdvopen.cc/ai-huanlian/\nhttps://db6sgy.frmdvopen.cc/ai-mogai/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
+                            <label class="form-label">参与下载的栏目</label>
+                            {% set hg_categories = hg.get('enabled_categories') or ['duanju', 'huanlian', 'mogai'] %}
+                            <div class="d-flex flex-wrap gap-3 align-items-center border rounded px-3 py-2">
+                                {% for category_key, category_label in [('duanju', '黄果短剧'), ('huanlian', 'AI 换脸'), ('mogai', 'AI 魔改')] %}
+                                <div class="form-check mb-0">
+                                    <input class="form-check-input" type="checkbox" id="huangguo_short_drama_category_{{ category_key }}" name="huangguo_short_drama_category_{{ category_key }}" {% if category_key in hg_categories %}checked{% endif %}>
+                                    <label class="form-check-label small fw-semibold" for="huangguo_short_drama_category_{{ category_key }}">{{ category_label }}</label>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            <div class="form-text">只有勾选的栏目会被抓取和下载，取消勾选的栏目整轮跳过（定时任务与“保存后立即抓取一次”都生效）；三个都不勾等于恢复全部栏目。</div>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label" for="huangguo_short_drama_category_urls">栏目地址（每行一个，可选）</label>
+                            <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="3" placeholder="https://db6sgy.frmdvopen.cc/ai-duanju/&#10;https://db6sgy.frmdvopen.cc/ai-huanlian/&#10;https://db6sgy.frmdvopen.cc/ai-mogai/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
                             <input type="hidden" name="huangguo_short_drama_category_url" value="{{ hg.get('category_url', '') }}">
-                            <div class="form-text">统一调度、保存目录、增量状态和日志；默认包含 AI 成人短剧、AI 换脸、AI 魔改三个栏目。</div>
+                            <div class="form-text">三个内置栏目地址按上面的勾选自动生效，这里只用于追加自定义栏目地址。统一调度、保存目录、增量状态和日志。</div>
                         </div>
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_short_drama_interval_minutes">执行间隔（分钟）</label>
@@ -1570,6 +1583,7 @@
             <div class="extension-form-card">
                 <div class="alert alert-light border small mb-3">
                     定时抓取黄果 AI 换脸栏目中的最新视频详情，并调用 yt-dlp 下载视频。仅处理公开可访问且你有权保存的内容。
+                    <div class="mt-1 text-muted">该栏目是否下载由「黄果内容 → 参与下载的栏目」统一决定：未勾选「AI 换脸」时，这里即使启用也不会抓取下载。</div>
                 </div>
                 <div class="d-flex flex-wrap justify-content-end gap-2 mb-3">
                     <a href="{{ url_for('huangguo_ai_huanlian_log') }}" class="btn btn-outline-secondary btn-sm">
@@ -1658,6 +1672,7 @@
             <div class="extension-form-card">
                 <div class="alert alert-light border small mb-3">
                     定时抓取黄果 AI 魔改栏目中的最新视频详情，并调用 yt-dlp 下载视频。仅处理公开可访问且你有权保存的内容。
+                    <div class="mt-1 text-muted">该栏目是否下载由「黄果内容 → 参与下载的栏目」统一决定：未勾选「AI 魔改」时，这里即使启用也不会抓取下载。</div>
                 </div>
                 <div class="d-flex flex-wrap justify-content-end gap-2 mb-3">
                     <a href="{{ url_for('huangguo_ai_mogai_log') }}" class="btn btn-outline-secondary btn-sm">
