@@ -37292,14 +37292,56 @@ tg_monitor_mgr = ProcessManager('telegram_monitor.py', 'Telegram 监控程序')
 file_monitor_mgr = ProcessManager('file_monitor.py', '文件监控程序')
 bot_monitor_mgr = ProcessManager('app/bot_monitor.py', 'Bot 监控程序')
 
+def _bot_credentials_configured():
+    """Check whether the bot child has enough credentials to start.
+
+    Returns True when unsure (e.g. config unreadable) so we do not block
+    legitimate restarts; the child itself will refuse to run without creds.
+    """
+    try:
+        cfg = load_config()
+    except Exception:
+        return True
+    telegram_cfg = (cfg or {}).get('telegram', {}) or {}
+    bot_cfg = (cfg or {}).get('bot', {}) or {}
+    api_id = os.environ.get('TELEGRAM_API_ID') or telegram_cfg.get('api_id')
+    api_hash = os.environ.get('TELEGRAM_API_HASH') or telegram_cfg.get('api_hash')
+    bot_token = (bot_cfg.get('token') or '').strip() or (os.environ.get('TELEGRAM_BOT_TOKEN') or '').strip()
+    return bool(api_id and api_hash and bot_token)
+
+
 def _bot_monitor_watchdog():
-    """Keep the bot child alive after transient Telegram/network failures."""
+    """Keep the bot child alive after transient Telegram/network failures.
+
+    Two guards against crash-loop CPU burn:
+    1. Skip restarts entirely while bot credentials are missing (the child
+       exits immediately in that case; re-check each loop so adding creds
+       via the config page takes effect without a restart).
+    2. Exponential backoff (20s -> 300s cap) when the child keeps dying
+       within 30s of launch.
+    """
+    backoff_seconds = 0
+    missing_creds_warned_at = 0.0
     while True:
         try:
             if bot_monitor_mgr.desired_running and (
                 not bot_monitor_mgr.process or bot_monitor_mgr.process.poll() is not None
             ):
-                bot_monitor_mgr.ensure_running()
+                if not _bot_credentials_configured():
+                    now = time.time()
+                    if now - missing_creds_warned_at >= 3600:
+                        print("Bot 监控程序凭证缺失（API ID/Hash/Token），看门狗暂停自动重启，直至配置补齐。")
+                        missing_creds_warned_at = now
+                else:
+                    start_time = bot_monitor_mgr.start_time or 0
+                    fast_exit = bot_monitor_mgr.process is not None and (time.time() - start_time) < 30
+                    if fast_exit:
+                        backoff_seconds = min(backoff_seconds * 2 if backoff_seconds else 20, 300)
+                        print(f"Bot 监控程序启动后 30 秒内退出，看门狗退避 {backoff_seconds} 秒后重试。")
+                        time.sleep(backoff_seconds)
+                    else:
+                        backoff_seconds = 0
+                    bot_monitor_mgr.ensure_running()
         except Exception as exc:
             print(f"Bot watchdog error: {exc}")
         time.sleep(10)
