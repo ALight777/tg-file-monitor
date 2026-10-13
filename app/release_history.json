@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.10.99",
+    "date": "2026-10-13",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.99",
+    "changes": [
+      "修复补缺身份校验误杀中文剧：Emby 刮削常把 OriginalTitle 填成中文名本身，而 MoviePilot 搜索识别出的往往是 TMDB 英文名（如「重生之门」被识别为「Be Reborn(2022)」），纯按中文名比对会把正主当成错配拦下，表现为「已阻止错配下载」但 MP 手动搜索明明能搜到；现在条目带 TMDB ID 时自动用 TMDB 的中文名/英文名/原名扩充可接受身份，校验通过即可正常下载",
+      "保护力度不变：年份不符的资源仍拒绝、无关剧集仍拦截；条目没有 TMDB ID 或未配置 TMDB Key 时保持原有行为，不会产生额外请求"
+    ]
+  },
+  {
     "version": "0.10.98",
     "date": "2026-10-13",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.98",
