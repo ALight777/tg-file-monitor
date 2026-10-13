@@ -2645,6 +2645,24 @@
                                     value="{{ emby_cfg.get('moviepilot_prefer_keywords', '') }}" placeholder="如：1080p, WEB-DL, BluRay">
                                 <div class="form-text">逗号分隔，越靠前越优先；命中资源标题/描述的版本优先入选，留空则不干预。</div>
                             </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_moviepilot_min_speed_kbps">MP 低速换种阈值（KB/s）</label>
+                                <input type="number" min="0" max="1048576" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_min_speed_kbps" name="drama_emby_moviepilot_min_speed_kbps"
+                                    value="{{ emby_cfg.get('moviepilot_min_speed_kbps', 0) }}">
+                                <div class="form-text">补缺下载速度持续低于该值时自动删种并换选做种更多的候选（0 表示关闭）。</div>
+                            </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_moviepilot_stall_grace_minutes">低速宽限（分钟）</label>
+                                <input type="number" min="1" max="1440" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_stall_grace_minutes" name="drama_emby_moviepilot_stall_grace_minutes"
+                                    value="{{ emby_cfg.get('moviepilot_stall_grace_minutes', 30) }}">
+                                <div class="form-text">速度需持续低于阈值满该时长才触发换种，避免误伤临时慢速。</div>
+                            </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_moviepilot_max_swaps">最多换种次数</label>
+                                <input type="number" min="0" max="10" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_max_swaps" name="drama_emby_moviepilot_max_swaps"
+                                    value="{{ emby_cfg.get('moviepilot_max_swaps', 2) }}">
+                                <div class="form-text">同一缺集最多自动换种次数，用尽后放弃并等下轮查漏重新发现。</div>
+                            </div>
                         </div>
                         <div class="form-check mt-3">
                             <input class="form-check-input" type="checkbox" id="drama_emby_only_aired" name="drama_emby_only_aired"

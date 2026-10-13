@@ -631,6 +631,9 @@ def _default_emby_gap_fill_config() -> dict:
         "moviepilot_downloader": "",
         "moviepilot_min_seeders": 0,
         "moviepilot_prefer_keywords": "",
+        "moviepilot_min_speed_kbps": 0,
+        "moviepilot_stall_grace_minutes": 30,
+        "moviepilot_max_swaps": 2,
         "request_cooldown_hours": 24,
         "series_workers": 6,
         "auto_sync_interval_minutes": 360,
@@ -4522,8 +4525,12 @@ def _moviepilot_search_and_download_missing_episodes(
     tmdb_id: str = "",
     original_title: str = "",
     downloader: str = "",
+    exclude_torrents=None,
 ) -> dict:
-    """Search MoviePilot once, choose resources covering the gap, and add downloads."""
+    """Search MoviePilot once, choose resources covering the gap, and add downloads.
+
+    exclude_torrents: 按 enclosure/标题排除的资源（低速换种时排除刚删掉的死种）。
+    """
     runtime = _resolve_moviepilot_sync_runtime(drama_cfg or {})
     if not runtime.get("enabled"):
         return {"ok": False, "message": "MoviePilot 同步未启用", "downloaded": 0}
@@ -4612,6 +4619,29 @@ def _moviepilot_search_and_download_missing_episodes(
     torrents = collected
     if not torrents:
         return {"ok": False, "message": "MoviePilot 未搜索到资源", "downloaded": 0}
+
+    excluded_tokens = {
+        str(token or "").strip()
+        for token in (exclude_torrents or [])
+        if str(token or "").strip()
+    }
+    if excluded_tokens:
+        kept_torrents = []
+        for torrent in torrents:
+            candidates = {
+                str(torrent.get("enclosure") or "").strip(),
+                str(torrent.get("title") or "").strip(),
+            }
+            if candidates & excluded_tokens:
+                continue
+            kept_torrents.append(torrent)
+        if not kept_torrents:
+            return {
+                "ok": False,
+                "message": "MoviePilot 剩余候选均已换种尝试过，没有可再选的资源",
+                "downloaded": 0,
+            }
+        torrents = kept_torrents
 
     ranked = []
     oversized_count = 0
@@ -4764,6 +4794,7 @@ def _moviepilot_search_and_download_missing_episodes(
     downloaded = 0
     failures = []
     picked_labels = []
+    picked_torrents = []
     configured_downloader = str(downloader or "").strip()
     for torrent, _coverage, _season_pack, _hit_count, _seeders, _year_match, _torrent_size, _prefer_rank in selected:
         try:
@@ -4809,6 +4840,11 @@ def _moviepilot_search_and_download_missing_episodes(
             elif isinstance(download_payload, dict) and bool(download_payload.get("success", False)):
                 downloaded += 1
                 picked_labels.append(f"{str(torrent.get('title') or '')[:40]}（做种 {_seeders}）")
+                picked_torrents.append({
+                    "title": str(torrent.get("title") or ""),
+                    "enclosure": str(torrent.get("enclosure") or ""),
+                    "seeders": int(_seeders or 0),
+                })
             else:
                 failures.append(str((download_payload or {}).get("message") or "任务添加失败"))
         except Exception as exc:
@@ -4823,13 +4859,244 @@ def _moviepilot_search_and_download_missing_episodes(
             "ok": False,
             "message": f"MoviePilot 仅成功添加 {downloaded}/{len(selected)} 个任务，缺集未完整覆盖，稍后可重试",
             "downloaded": downloaded,
+            "picked": picked_torrents,
         }
     message = f"MoviePilot 已添加 {downloaded} 个下载任务"
     if picked_labels:
         message += f"：{'；'.join(picked_labels[:3])}"
     if remaining:
         message += f"，仍未匹配 E{min(remaining):02d} 等 {len(remaining)} 集"
-    return {"ok": True, "message": message, "downloaded": downloaded, "remaining": sorted(remaining)}
+    return {
+        "ok": True,
+        "message": message,
+        "downloaded": downloaded,
+        "remaining": sorted(remaining),
+        "picked": picked_torrents,
+    }
+
+
+def _moviepilot_parse_speed_kbps(raw) -> float:
+    """Parse MoviePilot's human speed strings ("1.15M", "0.0B", "500K") into KB/s."""
+    text = str(raw or "").strip()
+    if not text:
+        return -1.0
+    match = re.match(r"^([0-9]+(?:\.[0-9]+)?)\s*([BKMGT]?)I?B?(?:/S)?$", text, re.IGNORECASE)
+    if not match:
+        return -1.0
+    value = float(match.group(1))
+    unit = (match.group(2) or "B").upper()
+    factor = {
+        "B": 1.0 / 1024.0,
+        "K": 1.0,
+        "M": 1024.0,
+        "G": 1024.0 * 1024.0,
+        "T": 1024.0 * 1024.0 * 1024.0,
+    }.get(unit, 1.0 / 1024.0)
+    return value * factor
+
+
+def _track_moviepilot_gap_download(
+    series_id: str,
+    season: int,
+    *,
+    title: str,
+    year: str,
+    missing_episode_numbers,
+    tmdb_id: str,
+    original_title: str,
+    picked: list,
+) -> None:
+    """记录补缺提交的下载，供低速看门狗跟踪换种。"""
+    if not picked:
+        return
+    first = picked[0] if isinstance(picked[0], dict) else {}
+    torrent_title = str(first.get("title") or "").strip()
+    if not torrent_title:
+        return
+    state = _load_emby_gap_fill_state_data()
+    downloads = state.get("downloads")
+    if not isinstance(downloads, dict):
+        downloads = {}
+    excluded = []
+    existing = downloads.get(_build_emby_gap_key(series_id, season))
+    if isinstance(existing, dict):
+        excluded = [str(token) for token in (existing.get("excluded") or []) if str(token or "").strip()]
+    downloads[_build_emby_gap_key(series_id, season)] = {
+        "series_id": str(series_id or "").strip(),
+        "title": str(title or "").strip(),
+        "season": int(season or 0),
+        "year": str(year or "").strip(),
+        "missing_episode_numbers": _normalize_episode_numbers(missing_episode_numbers or []),
+        "tmdb_id": str(tmdb_id or "").strip(),
+        "original_title": str(original_title or "").strip(),
+        "torrent_title": torrent_title,
+        "enclosure": str(first.get("enclosure") or "").strip(),
+        "excluded": excluded,
+        "added_at": time.time(),
+        "below_since": None,
+        "swap_count": int((existing or {}).get("swap_count") or 0) if isinstance(existing, dict) else 0,
+    }
+    state["downloads"] = downloads
+    _save_emby_gap_fill_state_data(state)
+
+
+def _moviepilot_stall_watchdog(drama_cfg: dict) -> None:
+    """低速死种看门狗：速度持续低于阈值则删种并按偏好重选下一个候选。
+
+    只处理 _track_moviepilot_gap_download 记录下来的补缺下载；订阅等其它
+    MP 下载不受影响。换种次数有限（moviepilot_max_swaps），耗尽力后放弃，
+    等下一轮查漏重新发现。
+    """
+    gap_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
+    min_speed_kbps = int(gap_cfg.get("moviepilot_min_speed_kbps") or 0)
+    if min_speed_kbps <= 0:
+        return
+    runtime = _resolve_moviepilot_sync_runtime(drama_cfg or {})
+    if not runtime.get("enabled"):
+        return
+    base_url = str(runtime.get("base_url") or "").rstrip("/")
+    token = str(runtime.get("api_token") or "").strip()
+    timeout = int(runtime.get("timeout") or 15)
+    if not base_url or not token:
+        return
+    state = _load_emby_gap_fill_state_data()
+    downloads = state.get("downloads")
+    if not isinstance(downloads, dict) or not downloads:
+        return
+    try:
+        response = requests.get(
+            f"{base_url}/api/v1/download/",
+            params={"token": token},
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except Exception:
+        return
+    active_items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(active_items, list):
+        return
+    active_by_title = {}
+    for item in active_items:
+        if not isinstance(item, dict):
+            continue
+        item_title = str(item.get("title") or "").strip()
+        if item_title:
+            active_by_title[item_title] = item
+
+    grace_seconds = int(gap_cfg.get("moviepilot_stall_grace_minutes") or 30) * 60
+    max_swaps = int(gap_cfg.get("moviepilot_max_swaps") or 0)
+    now_ts = time.time()
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    changed = False
+    for key, entry in list(downloads.items()):
+        if not isinstance(entry, dict):
+            downloads.pop(key, None)
+            changed = True
+            continue
+        torrent_title = str(entry.get("torrent_title") or "").strip()
+        title_label = str(entry.get("title") or "").strip()
+        season_label = f"S{int(entry.get('season') or 0):02d}"
+        if not torrent_title:
+            downloads.pop(key, None)
+            changed = True
+            continue
+        active = active_by_title.get(torrent_title)
+        if active is None:
+            # 任务已不在下载列表（完成或被手动处理）→ 停止跟踪；若仍缺集，
+            # 下一轮查漏会重新发现并走正常补缺流程。
+            downloads.pop(key, None)
+            changed = True
+            continue
+        try:
+            progress = float(active.get("progress") or 0)
+        except Exception:
+            progress = 0.0
+        if progress >= 100:
+            downloads.pop(key, None)
+            changed = True
+            _append_emby_gap_fill_log([
+                f"[{now_str}] [INFO] trigger=stall_watchdog completed title={title_label} season={season_label} torrent={torrent_title[:60]}"
+            ])
+            continue
+        speed_kbps = _moviepilot_parse_speed_kbps(active.get("dlspeed"))
+        if speed_kbps < 0 or speed_kbps >= min_speed_kbps:
+            if entry.get("below_since"):
+                entry["below_since"] = None
+                changed = True
+            continue
+        below_since = entry.get("below_since")
+        try:
+            below_since = float(below_since or 0)
+        except Exception:
+            below_since = 0
+        if below_since <= 0:
+            entry["below_since"] = now_ts
+            changed = True
+            _append_emby_gap_fill_log([
+                f"[{now_str}] [INFO] trigger=stall_watchdog slow_detected title={title_label} season={season_label} speed={active.get('dlspeed') or '-'} torrent={torrent_title[:60]}"
+            ])
+            continue
+        if now_ts - below_since < grace_seconds:
+            continue
+
+        swap_count = int(entry.get("swap_count") or 0)
+        if swap_count >= max_swaps:
+            downloads.pop(key, None)
+            changed = True
+            _append_emby_gap_fill_log([
+                f"[{now_str}] [WARN] trigger=stall_watchdog swap_exhausted title={title_label} season={season_label} swaps={swap_count} 已换种 {swap_count} 次仍低速，放弃并等待下轮查漏"
+            ])
+            continue
+
+        # 删除死种（连已下载的残文件一起），再把旧资源加进排除清单重搜。
+        hash_value = str(active.get("hash") or "").strip()
+        if hash_value:
+            try:
+                requests.delete(
+                    f"{base_url}/api/v1/download/{hash_value}",
+                    params={"token": token, "delete_file": "true"},
+                    timeout=timeout,
+                )
+            except Exception:
+                pass
+        excluded = [str(token) for token in (entry.get("excluded") or []) if str(token or "").strip()]
+        for token_value in (torrent_title, str(entry.get("enclosure") or "").strip()):
+            if token_value and token_value not in excluded:
+                excluded.append(token_value)
+        mp_result = _moviepilot_search_and_download_missing_episodes(
+            drama_cfg,
+            title=title_label,
+            year=str(entry.get("year") or "").strip(),
+            season=int(entry.get("season") or 0),
+            missing_episode_numbers=entry.get("missing_episode_numbers") or [],
+            tmdb_id=str(entry.get("tmdb_id") or "").strip(),
+            original_title=str(entry.get("original_title") or "").strip(),
+            downloader=gap_cfg.get("moviepilot_downloader") or "",
+            exclude_torrents=excluded,
+        )
+        picked = mp_result.get("picked") if isinstance(mp_result, dict) else None
+        if mp_result.get("ok") and picked:
+            new_pick = picked[0]
+            entry["torrent_title"] = str(new_pick.get("title") or "").strip()
+            entry["enclosure"] = str(new_pick.get("enclosure") or "").strip()
+            entry["excluded"] = excluded
+            entry["added_at"] = now_ts
+            entry["below_since"] = None
+            entry["swap_count"] = swap_count + 1
+            changed = True
+            _append_emby_gap_fill_log([
+                f"[{now_str}] [INFO] trigger=stall_watchdog swapped title={title_label} season={season_label} swap={swap_count + 1}/{max_swaps} old={torrent_title[:50]} new={str(new_pick.get('title') or '')[:50]}（做种 {int(new_pick.get('seeders') or 0)}）"
+            ])
+        else:
+            downloads.pop(key, None)
+            changed = True
+            _append_emby_gap_fill_log([
+                f"[{now_str}] [WARN] trigger=stall_watchdog swap_failed title={title_label} season={season_label} err={mp_result.get('message') or '未知错误'}"
+            ])
+    if changed:
+        state["downloads"] = downloads
+        _save_emby_gap_fill_state_data(state)
 
 
 def _is_moviepilot_tv_type(raw_type: str) -> bool:
@@ -18481,6 +18748,24 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     # 版本偏好关键词（逗号分隔，越靠前越优先），命中标题/描述的资源优先入选。
     cfg["moviepilot_prefer_keywords"] = str(cfg.get("moviepilot_prefer_keywords") or "").strip()
 
+    # 低速死种自动换种：下载速度持续低于该值（KB/s，0 = 关闭看门狗）超过宽限
+    # 时间后，删除当前任务并按偏好重选下一个候选，最多换 moviepilot_max_swaps 次。
+    try:
+        cfg["moviepilot_min_speed_kbps"] = int(cfg.get("moviepilot_min_speed_kbps", 0) or 0)
+    except Exception:
+        cfg["moviepilot_min_speed_kbps"] = 0
+    cfg["moviepilot_min_speed_kbps"] = max(0, min(cfg["moviepilot_min_speed_kbps"], 1024 * 1024))
+    try:
+        cfg["moviepilot_stall_grace_minutes"] = int(cfg.get("moviepilot_stall_grace_minutes", 30) or 30)
+    except Exception:
+        cfg["moviepilot_stall_grace_minutes"] = 30
+    cfg["moviepilot_stall_grace_minutes"] = max(1, min(cfg["moviepilot_stall_grace_minutes"], 24 * 60))
+    try:
+        cfg["moviepilot_max_swaps"] = int(cfg.get("moviepilot_max_swaps", 2) or 0)
+    except Exception:
+        cfg["moviepilot_max_swaps"] = 0
+    cfg["moviepilot_max_swaps"] = max(0, min(cfg["moviepilot_max_swaps"], 10))
+
     cooldown_raw = cfg.get("request_cooldown_hours", 24)
     if isinstance(cooldown_raw, str):
         cooldown_raw = cooldown_raw.strip()
@@ -30393,6 +30678,27 @@ def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
         emby_gap_fill["moviepilot_min_seeders"] = 0
     emby_gap_fill["moviepilot_prefer_keywords"] = (request.form.get("drama_emby_moviepilot_prefer_keywords") or "").strip()
     try:
+        emby_gap_fill["moviepilot_min_speed_kbps"] = max(
+            0,
+            min(1024 * 1024, int((request.form.get("drama_emby_moviepilot_min_speed_kbps") or "0").strip() or 0)),
+        )
+    except Exception:
+        emby_gap_fill["moviepilot_min_speed_kbps"] = 0
+    try:
+        emby_gap_fill["moviepilot_stall_grace_minutes"] = max(
+            1,
+            min(24 * 60, int((request.form.get("drama_emby_moviepilot_stall_grace_minutes") or "30").strip() or 30)),
+        )
+    except Exception:
+        emby_gap_fill["moviepilot_stall_grace_minutes"] = 30
+    try:
+        emby_gap_fill["moviepilot_max_swaps"] = max(
+            0,
+            min(10, int((request.form.get("drama_emby_moviepilot_max_swaps") or "2").strip() or 0)),
+        )
+    except Exception:
+        emby_gap_fill["moviepilot_max_swaps"] = 2
+    try:
         emby_gap_fill["request_cooldown_hours"] = max(
             0,
             min(24 * 30, int((request.form.get("drama_emby_request_cooldown_hours") or "24").strip() or 24)),
@@ -32593,6 +32899,14 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                             f"[{now_str}] [ERROR] MoviePilot 补缺失败 title={title} season={season_label} err={mp_result.get('message') or '未知错误'}"
                         ])
                         continue
+                    _track_moviepilot_gap_download(
+                        str(item.get("series_id") or "").strip(), season,
+                        title=title, year=year,
+                        missing_episode_numbers=missing_episode_numbers,
+                        tmdb_id=series_identity.get("tmdb_id") or "",
+                        original_title=series_identity.get("original_title") or "",
+                        picked=mp_result.get("picked") or [],
+                    )
                     key = _build_emby_gap_key(item.get("series_id") or "", season)
                     requested_map[key] = now_ts
                     submitted.append({
@@ -33015,6 +33329,14 @@ def _submit_emby_gap_item(
         requested_map[key] = now_ts
         state["requested"] = requested_map
         _save_emby_gap_fill_state_data(state)
+        _track_moviepilot_gap_download(
+            sid, season_num,
+            title=show_title, year=show_year,
+            missing_episode_numbers=missing_numbers,
+            tmdb_id=series_identity.get("tmdb_id") or "",
+            original_title=series_identity.get("original_title") or "",
+            picked=mp_result.get("picked") or [],
+        )
         _append_emby_gap_fill_log([
             f"[{now_str}] [INFO] trigger={trigger_label} moviepilot_submit title={show_title} season={season_label} miss={miss_count} episodes={missing_episode_label or '-'} downloads={int(mp_result.get('downloaded') or 0)}"
         ])
@@ -33611,6 +33933,7 @@ def start_drama_scheduler():
 def _emby_gap_fill_scheduler_loop():
     next_run_ts = 0.0
     last_signature = None
+    last_watchdog_ts = 0.0
 
     while not _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.is_set():
         config = load_config()
@@ -33645,6 +33968,16 @@ def _emby_gap_fill_scheduler_loop():
         if _EMBY_GAP_FILL_RUN_LOCK.locked():
             _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.wait(2)
             continue
+
+        # 低速死种看门狗每 5 分钟巡检一次（不受查漏 enabled 开关影响：
+        # 已提交的下载即便在暂停查漏时也需要盯着换种）。
+        watchdog_now = time.time()
+        if watchdog_now - last_watchdog_ts >= 300:
+            last_watchdog_ts = watchdog_now
+            try:
+                _moviepilot_stall_watchdog(drama_cfg)
+            except Exception:
+                pass
 
         if not enabled:
             _set_emby_gap_fill_scheduler_state(
