@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.10.98",
+    "date": "2026-10-13",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.98",
+    "changes": [
+      "修复 Bot 监控程序看门狗崩溃重启循环：当 Telegram 凭证（API ID/Hash/Token）缺失时，bot 子进程启动即退出，而看门狗此前每 10 秒无条件重拉，实测生产环境 22 小时重启 7173 次，每次都要完整 fork + 加载依赖，持续空烧 CPU；现在凭证缺失时看门狗完全暂停自动重启（每轮重查配置，面板补齐凭证后自动生效，无需重启容器），并每小时最多提示一次",
+      "看门狗新增快速退出退避：bot 子进程启动后 30 秒内退出视为异常，重启间隔按 20 秒起指数退避、最长 5 分钟封顶；网络抖动等瞬时故障仍能快速自愈，持续崩溃不再打满 CPU"
+    ]
+  },
+  {
     "version": "0.10.96",
     "date": "2026-10-13",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.96",
