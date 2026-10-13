@@ -2633,6 +2633,18 @@
                                 </select>
                                 <div class="form-text">MP 搜索到的种子自带「站点下载器」，不指定时补缺会落到它上面；选「跟随 MP 默认下载器」可强制走 MP 的默认下载器，也可直接指定某个下载器实例。</div>
                             </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_moviepilot_min_seeders">MP 最低做种数</label>
+                                <input type="number" min="0" max="100000" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_min_seeders" name="drama_emby_moviepilot_min_seeders"
+                                    value="{{ emby_cfg.get('moviepilot_min_seeders', 0) }}">
+                                <div class="form-text">做种数低于该值的资源不参与挑选（0 表示不过滤），避免抓到没人做种的死种。</div>
+                            </div>
+                            <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_moviepilot_prefer_keywords">MP 版本偏好关键词</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_moviepilot_prefer_keywords" name="drama_emby_moviepilot_prefer_keywords"
+                                    value="{{ emby_cfg.get('moviepilot_prefer_keywords', '') }}" placeholder="如：1080p, WEB-DL, BluRay">
+                                <div class="form-text">逗号分隔，越靠前越优先；命中资源标题/描述的版本优先入选，留空则不干预。</div>
+                            </div>
                         </div>
                         <div class="form-check mt-3">
                             <input class="form-check-input" type="checkbox" id="drama_emby_only_aired" name="drama_emby_only_aired"

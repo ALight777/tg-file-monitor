@@ -629,6 +629,8 @@ def _default_emby_gap_fill_config() -> dict:
         "max_missing_requests": 3,
         "moviepilot_max_torrent_size_gb": 50,
         "moviepilot_downloader": "",
+        "moviepilot_min_seeders": 0,
+        "moviepilot_prefer_keywords": "",
         "request_cooldown_hours": 24,
         "series_workers": 6,
         "auto_sync_interval_minutes": 360,
@@ -4539,6 +4541,12 @@ def _moviepilot_search_and_download_missing_episodes(
     gap_cfg = _normalize_emby_gap_fill_config((drama_cfg or {}).get("emby_gap_fill"))
     max_download_size_gb = int(gap_cfg.get("moviepilot_max_torrent_size_gb") or 50)
     max_download_size_bytes = max_download_size_gb * 1024 * 1024 * 1024
+    min_seeders = int(gap_cfg.get("moviepilot_min_seeders") or 0)
+    prefer_keywords = [
+        keyword.strip().lower()
+        for keyword in re.split(r"[,，;；\n]+", str(gap_cfg.get("moviepilot_prefer_keywords") or ""))
+        if keyword.strip()
+    ]
     # MoviePilot 的 title 接口做的是"媒体识别"而不是全文匹配：搜「英雄」会返回
     # 蜘蛛侠、水浒英雄谱等一切被识别到含该词的资源，所以每轮搜索结果都必须先做
     # 身份校验（TMDB ID 优先，其次 MP 识别名 + 年份），只下载确认同一部剧的种子。
@@ -4608,6 +4616,7 @@ def _moviepilot_search_and_download_missing_episodes(
     ranked = []
     oversized_count = 0
     unknown_pack_size_count = 0
+    low_seeders_count = 0
     for torrent in torrents:
         coverage, season_pack = _moviepilot_torrent_episode_coverage(torrent, season_num)
         covered_wanted = wanted & coverage
@@ -4633,15 +4642,28 @@ def _moviepilot_search_and_download_missing_episodes(
             str(torrent.get("title") or ""),
             str(torrent.get("description") or ""),
         ])
+        # 做种太少的资源基本是死种（下不动），按配置门槛直接跳过。
+        if min_seeders > 0 and seeders < min_seeders:
+            low_seeders_count += 1
+            continue
+        # 版本偏好：命中越靠前的关键词越优先；未命中排最后。
+        torrent_text_lower = torrent_text.lower()
+        prefer_rank = len(prefer_keywords)
+        for keyword_index, keyword in enumerate(prefer_keywords):
+            if keyword in torrent_text_lower:
+                prefer_rank = keyword_index
+                break
         year_match = bool(str(year or "").strip() and str(year or "").strip() in torrent_text)
-        ranked.append((torrent, coverage, season_pack, len(covered_wanted), seeders, year_match, torrent_size))
+        ranked.append((torrent, coverage, season_pack, len(covered_wanted), seeders, year_match, torrent_size, prefer_rank))
     if not ranked:
-        if oversized_count or unknown_pack_size_count:
+        if oversized_count or unknown_pack_size_count or low_seeders_count:
             detail_parts = []
             if oversized_count:
                 detail_parts.append(f"{oversized_count} 个资源超过 {max_download_size_gb}GB")
             if unknown_pack_size_count:
                 detail_parts.append(f"{unknown_pack_size_count} 个整季包大小未知")
+            if low_seeders_count:
+                detail_parts.append(f"{low_seeders_count} 个资源做种数低于 {min_seeders}")
             return {
                 "ok": False,
                 "message": f"MoviePilot 已阻止自动下载：{'，'.join(detail_parts)}",
@@ -4664,7 +4686,7 @@ def _moviepilot_search_and_download_missing_episodes(
     selected = []
     remaining = set(wanted)
     if not wanted:
-        selected = [max(ranked, key=lambda row: (1 if row[2] else 0, 1 if row[5] else 0, row[4]))]
+        selected = [max(ranked, key=lambda row: (1 if row[2] else 0, -row[7], row[4], 1 if row[5] else 0))]
     else:
         def _target_coverage(row) -> set:
             return set(wanted) if row[2] else (set(row[1]) & wanted)
@@ -4672,8 +4694,9 @@ def _moviepilot_search_and_download_missing_episodes(
         def _single_quality(row) -> tuple:
             # Prefer an explicit range that covers exactly the missing episodes;
             # a season pack remains the fallback when no precise full cover exists.
+            # Then prefer-keyword hits, then swarm health (seeders), then year matches.
             extra_count = len(set(row[1]) - wanted) if not row[2] else 1000000
-            return (1 if not row[2] else 0, -extra_count, 1 if row[5] else 0, row[4])
+            return (1 if not row[2] else 0, -extra_count, -row[7], row[4], 1 if row[5] else 0)
 
         full_cover_rows = [row for row in ranked if _target_coverage(row) >= wanted]
         if full_cover_rows:
@@ -4688,9 +4711,10 @@ def _moviepilot_search_and_download_missing_episodes(
 
             def _combo_quality(combo: list) -> tuple:
                 extra = sum(len(set(row[1]) - wanted) for row in combo if not row[2])
-                years = sum(1 for row in combo if row[5])
+                prefer_total = sum(row[7] for row in combo)
                 seeders_total = sum(row[4] for row in combo)
-                return (-extra, years, seeders_total)
+                years = sum(1 for row in combo if row[5])
+                return (-extra, -prefer_total, seeders_total, years)
 
             def _combo_size(combo: list) -> int:
                 return sum(max(0, int(row[6] or 0)) for row in combo)
@@ -4739,8 +4763,9 @@ def _moviepilot_search_and_download_missing_episodes(
 
     downloaded = 0
     failures = []
+    picked_labels = []
     configured_downloader = str(downloader or "").strip()
-    for torrent, _coverage, _season_pack, _hit_count, _seeders, _year_match, _torrent_size in selected:
+    for torrent, _coverage, _season_pack, _hit_count, _seeders, _year_match, _torrent_size, _prefer_rank in selected:
         try:
             torrent_payload = dict(torrent)
             # 搜索返回的种子自带站点下载器（site_downloader），MoviePilot 在未显式
@@ -4783,6 +4808,7 @@ def _moviepilot_search_and_download_missing_episodes(
                 )
             elif isinstance(download_payload, dict) and bool(download_payload.get("success", False)):
                 downloaded += 1
+                picked_labels.append(f"{str(torrent.get('title') or '')[:40]}（做种 {_seeders}）")
             else:
                 failures.append(str((download_payload or {}).get("message") or "任务添加失败"))
         except Exception as exc:
@@ -4799,6 +4825,8 @@ def _moviepilot_search_and_download_missing_episodes(
             "downloaded": downloaded,
         }
     message = f"MoviePilot 已添加 {downloaded} 个下载任务"
+    if picked_labels:
+        message += f"：{'；'.join(picked_labels[:3])}"
     if remaining:
         message += f"，仍未匹配 E{min(remaining):02d} 等 {len(remaining)} 集"
     return {"ok": True, "message": message, "downloaded": downloaded, "remaining": sorted(remaining)}
@@ -18443,6 +18471,16 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     # 指定后补缺提交会显式带上 downloader，固定使用该下载器。
     cfg["moviepilot_downloader"] = str(cfg.get("moviepilot_downloader") or "").strip()
 
+    # 做种数低于该值的资源不参与补缺挑选（0 = 不过滤）。
+    try:
+        cfg["moviepilot_min_seeders"] = int(cfg.get("moviepilot_min_seeders", 0) or 0)
+    except Exception:
+        cfg["moviepilot_min_seeders"] = 0
+    cfg["moviepilot_min_seeders"] = max(0, min(cfg["moviepilot_min_seeders"], 100000))
+
+    # 版本偏好关键词（逗号分隔，越靠前越优先），命中标题/描述的资源优先入选。
+    cfg["moviepilot_prefer_keywords"] = str(cfg.get("moviepilot_prefer_keywords") or "").strip()
+
     cooldown_raw = cfg.get("request_cooldown_hours", 24)
     if isinstance(cooldown_raw, str):
         cooldown_raw = cooldown_raw.strip()
@@ -30346,6 +30384,14 @@ def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
     except Exception:
         emby_gap_fill["moviepilot_max_torrent_size_gb"] = 50
     emby_gap_fill["moviepilot_downloader"] = (request.form.get("drama_emby_moviepilot_downloader") or "").strip()
+    try:
+        emby_gap_fill["moviepilot_min_seeders"] = max(
+            0,
+            min(100000, int((request.form.get("drama_emby_moviepilot_min_seeders") or "0").strip() or 0)),
+        )
+    except Exception:
+        emby_gap_fill["moviepilot_min_seeders"] = 0
+    emby_gap_fill["moviepilot_prefer_keywords"] = (request.form.get("drama_emby_moviepilot_prefer_keywords") or "").strip()
     try:
         emby_gap_fill["request_cooldown_hours"] = max(
             0,
