@@ -3378,7 +3378,270 @@ async def resolve_hdhive_115_url_with_note(
     )
 
 
-async def convert_message_hdhive_links(msg) -> Tuple[bool, str]:
+# ---------------------------------------------------------------------------
+# HDHive 解析瞬时故障自动重试
+#
+# 桥接机器失联、服务端 502/503/504、网络抖动都属于瞬时故障，隔几分钟重试
+# 通常就能成功。解析失败被判定为瞬时故障时进入持久化重试队列（进程重启
+# 不丢），由后台协程延迟重试；成功后把真实链接发回原转发目标——目标里
+# 包含 Bot 时 Bot 会自动接续转存，实现「失败 → 几分钟后自动转存成功」。
+# 消息统一使用「【HDHive重试】」标记，注意它不能进入 bot_monitor 的
+# MONITOR_RELAY_MARKERS 忽略名单，否则 Bot 不会处理其中的真实链接。
+# ---------------------------------------------------------------------------
+
+HDHIVE_RESOLVE_RETRY_QUEUE_FILE = os.path.join(CONFIG_DIR, 'hdhive_resolve_retry_queue.json')
+HDHIVE_RESOLVE_RETRY_SCAN_SECONDS = 30
+HDHIVE_RESOLVE_RETRY_DEFAULT_DELAY_MINUTES = 5
+HDHIVE_RESOLVE_RETRY_DEFAULT_MAX_ATTEMPTS = 5
+HDHIVE_RESOLVE_RETRY_MAX_ENTRIES = 200
+HDHIVE_RESOLVE_RETRY_HINT_MAX_CHARS = 500
+
+_HDHIVE_RESOLVE_TRANSIENT_RE = re.compile(
+    r"(?:\bHTTP\s*5\d\d\b|\b(?:500|502|503|504)\b|Bad\s*Gateway|Gateway\s*Timeout"
+    r"|Service\s*Unavailable|Internal\s*Server\s*Error|网关|<!doctype\b|<html\b"
+    r"|网络错误|NETWORK_ERROR|timed?\s*out|超时"
+    r"|connection\s*(?:refused|reset|aborted|error)|连接(?:失败|中断|被拒绝|重置|异常)"
+    r"|remote\s*(?:server|host)|远程(?:主机|服务器)|暂时不可用|失联)",
+    re.IGNORECASE,
+)
+
+_HDHIVE_RESOLVE_RETRY_LOCK = threading.Lock()
+_hdhive_retry_worker_task = None
+
+
+def _get_hdhive_resolve_retry_settings(config_obj: Optional[dict] = None) -> dict:
+    cfg = _get_hdhive_runtime_config(config_obj) or {}
+
+    def _int(key: str, default: int, lo: int, hi: int) -> int:
+        try:
+            val = int(cfg.get(key) or default)
+        except Exception:
+            val = default
+        return max(lo, min(hi, val))
+
+    return {
+        "enabled": _config_bool(cfg.get("hdhive_resolve_retry_enabled"), default=True),
+        "delay_minutes": _int("hdhive_resolve_retry_delay_minutes",
+                              HDHIVE_RESOLVE_RETRY_DEFAULT_DELAY_MINUTES, 1, 120),
+        "max_attempts": _int("hdhive_resolve_retry_max_attempts",
+                             HDHIVE_RESOLVE_RETRY_DEFAULT_MAX_ATTEMPTS, 1, 20),
+    }
+
+
+def _hdhive_resolve_is_transient(note: str) -> bool:
+    text = str(note or "")
+    return bool(text and _HDHIVE_RESOLVE_TRANSIENT_RE.search(text))
+
+
+def _hdhive_retry_short_reason(note: str, limit: int = 90) -> str:
+    text = re.sub(r"<[^>]{0,200}>", " ", str(note or ""))
+    text = re.sub(r"\s+", " ", text).strip(" ；;，,")
+    if len(text) > limit:
+        text = text[: max(1, limit - 1)] + "…"
+    return text or "未知错误"
+
+
+def _load_hdhive_resolve_retry_queue() -> list:
+    try:
+        with open(HDHIVE_RESOLVE_RETRY_QUEUE_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, list):
+            return [entry for entry in raw if isinstance(entry, dict) and entry.get("hdhive_url")]
+    except (OSError, ValueError, TypeError):
+        pass
+    return []
+
+
+def _save_hdhive_resolve_retry_queue(entries: list) -> None:
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        tmp_path = HDHIVE_RESOLVE_RETRY_QUEUE_FILE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(entries, f, ensure_ascii=False, indent=1)
+        os.replace(tmp_path, HDHIVE_RESOLVE_RETRY_QUEUE_FILE)
+    except Exception as e:
+        log_message(f"[HDHive重试] 重试队列写入失败: {e}")
+
+
+def _enqueue_hdhive_resolve_retry(hdhive_url: str, *, episode_hint_text: str = "",
+                                  target_user_ids=None, note: str = "",
+                                  settings: Optional[dict] = None) -> Optional[dict]:
+    """瞬时下失败入队（按 slug 去重），返回队列条目；配置关闭时返回 None。"""
+    settings = settings or _get_hdhive_resolve_retry_settings()
+    if not settings.get("enabled"):
+        return None
+    hdhive_url = str(hdhive_url or "").strip()
+    if not hdhive_url:
+        return None
+    slug = _extract_hdhive_slug(hdhive_url) or hdhive_url.rstrip("/").split("/")[-1]
+    hint = str(episode_hint_text or "")[:HDHIVE_RESOLVE_RETRY_HINT_MAX_CHARS]
+    targets = [str(uid).strip() for uid in (target_user_ids or []) if str(uid).strip()]
+    now_ts = time.time()
+    with _HDHIVE_RESOLVE_RETRY_LOCK:
+        entries = _load_hdhive_resolve_retry_queue()
+        for entry in entries:
+            if str(entry.get("slug") or "") == str(slug):
+                # 已有同资源在排队：合并目标与最新原因，不重复排队。
+                merged = list(dict.fromkeys([*(entry.get("target_user_ids") or []), *targets]))
+                entry["target_user_ids"] = merged
+                entry["last_note"] = _hdhive_retry_short_reason(note)
+                _save_hdhive_resolve_retry_queue(entries)
+                return entry
+        entry = {
+            "slug": slug,
+            "hdhive_url": hdhive_url,
+            "episode_hint_text": hint,
+            "target_user_ids": targets,
+            "attempts": 0,
+            "max_attempts": settings.get("max_attempts"),
+            "delay_minutes": settings.get("delay_minutes"),
+            "next_attempt_at": now_ts + int(settings.get("delay_minutes") or 5) * 60,
+            "created_at": now_ts,
+            "last_note": _hdhive_retry_short_reason(note),
+        }
+        entries.append(entry)
+        # 上限保护：超量时丢弃最旧的条目。
+        entries.sort(key=lambda item: float(item.get("created_at") or 0))
+        entries = entries[-HDHIVE_RESOLVE_RETRY_MAX_ENTRIES:]
+        _save_hdhive_resolve_retry_queue(entries)
+    log_message(
+        f"[HDHive重试] 已加入自动重试队列 slug={slug} "
+        f"delay={entry.get('delay_minutes')}分钟 max={entry.get('max_attempts')} 原因={entry.get('last_note')}"
+    )
+    return entry
+
+
+async def _notify_hdhive_retry_result(entry: dict, *, success: bool, real_url: str = "",
+                                      note: str = "", attempts_done: int = 1,
+                                      final_reason: str = "") -> None:
+    targets = [uid for uid in (entry.get("target_user_ids") or []) if str(uid).strip()]
+    if not targets or client is None:
+        return
+    if success:
+        # 成功消息只放真实链接：若再附原始 re0.me 链接，Bot 会把两条链接
+        # 各解析/转存一次，造成重复转存。
+        text = (
+            "【HDHive重试】\n"
+            f"✅ 第 {attempts_done} 次自动重试解析成功（{_hdhive_retry_short_reason(note, 120)}）\n"
+            f"真实链接：{real_url}"
+        )
+    else:
+        text = (
+            "【HDHive重试】\n"
+            f"❌ 自动重试 {attempts_done} 次仍失败，已放弃\n"
+            f"原因：{_hdhive_retry_short_reason(final_reason, 200)}\n"
+            f"原始资源：{entry.get('hdhive_url')}"
+        )
+    for uid in targets:
+        try:
+            target_entity = await client.get_entity(uid)
+            await client.send_message(target_entity, text)
+            log_message(f"[HDHive重试] 重试结果已发送到 {uid}（success={success}）")
+        except Exception as e:
+            log_message(f"[HDHive重试] 发送重试结果到 {uid} 失败: {e}")
+
+
+async def _process_hdhive_resolve_retries() -> None:
+    if client is None:
+        return
+    now_ts = time.time()
+    with _HDHIVE_RESOLVE_RETRY_LOCK:
+        entries = _load_hdhive_resolve_retry_queue()
+    due = [
+        entry for entry in entries
+        if float(entry.get("next_attempt_at") or 0) <= now_ts
+    ]
+    if not due:
+        return
+    changed = False
+    for entry in due:
+        hdhive_url = str(entry.get("hdhive_url") or "").strip()
+        if not hdhive_url:
+            entries.remove(entry)
+            changed = True
+            continue
+        try:
+            max_attempts = int(entry.get("max_attempts") or HDHIVE_RESOLVE_RETRY_DEFAULT_MAX_ATTEMPTS)
+        except Exception:
+            max_attempts = HDHIVE_RESOLVE_RETRY_DEFAULT_MAX_ATTEMPTS
+        try:
+            delay_minutes = int(entry.get("delay_minutes") or HDHIVE_RESOLVE_RETRY_DEFAULT_DELAY_MINUTES)
+        except Exception:
+            delay_minutes = HDHIVE_RESOLVE_RETRY_DEFAULT_DELAY_MINUTES
+        attempts_done = int(entry.get("attempts") or 0) + 1
+        log_message(
+            f"[HDHive重试] 开始第 {attempts_done}/{max_attempts} 次重试 slug={entry.get('slug')}"
+        )
+        real_url, note = await resolve_hdhive_115_url_with_note(
+            hdhive_url,
+            episode_hint_text=str(entry.get("episode_hint_text") or ""),
+        )
+        if real_url:
+            await _notify_hdhive_retry_result(
+                entry, success=True, real_url=real_url, note=note, attempts_done=attempts_done,
+            )
+            entries.remove(entry)
+            changed = True
+            continue
+        if _hdhive_resolve_is_transient(note):
+            entry["attempts"] = attempts_done
+            entry["last_note"] = _hdhive_retry_short_reason(note)
+            if attempts_done >= max_attempts:
+                await _notify_hdhive_retry_result(
+                    entry, success=False, attempts_done=attempts_done, final_reason=note,
+                )
+                entries.remove(entry)
+                log_message(
+                    f"[HDHive重试] slug={entry.get('slug')} 重试 {attempts_done} 次仍失败，放弃"
+                )
+            else:
+                entry["next_attempt_at"] = time.time() + delay_minutes * 60
+                log_message(
+                    f"[HDHive重试] slug={entry.get('slug')} 第 {attempts_done} 次仍失败，"
+                    f"{delay_minutes} 分钟后再试（{entry.get('last_note')}）"
+                )
+            changed = True
+            continue
+        # 非瞬时失败（资源不存在、积分不足、授权失效等）重试无意义，直接放弃并告知。
+        await _notify_hdhive_retry_result(
+            entry, success=False, attempts_done=attempts_done,
+            final_reason=f"非瞬时故障，不再重试：{note}",
+        )
+        entries.remove(entry)
+        changed = True
+        log_message(
+            f"[HDHive重试] slug={entry.get('slug')} 非瞬时故障，移出重试队列（{_hdhive_retry_short_reason(note)}）"
+        )
+    if changed:
+        with _HDHIVE_RESOLVE_RETRY_LOCK:
+            _save_hdhive_resolve_retry_queue(entries)
+
+
+async def _hdhive_resolve_retry_worker() -> None:
+    log_message(
+        f"[HDHive重试] 自动重试协程已启动，每 {HDHIVE_RESOLVE_RETRY_SCAN_SECONDS} 秒扫描一次队列。"
+    )
+    while True:
+        await asyncio.sleep(HDHIVE_RESOLVE_RETRY_SCAN_SECONDS)
+        try:
+            await _process_hdhive_resolve_retries()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log_message(f"[HDHive重试] 处理重试队列异常: {type(e).__name__}: {e}")
+
+
+def _ensure_hdhive_retry_worker() -> None:
+    global _hdhive_retry_worker_task
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _hdhive_retry_worker_task is None or _hdhive_retry_worker_task.done():
+        _hdhive_retry_worker_task = asyncio.create_task(_hdhive_resolve_retry_worker())
+
+
+async def convert_message_hdhive_links(msg, retry_targets=None) -> Tuple[bool, str]:
     """If message contains HDHive 115 links (explicit/implicit/buttons), resolve and convert.
 
     Returns: (changed, new_text)
@@ -3440,8 +3703,32 @@ async def convert_message_hdhive_links(msg) -> Tuple[bool, str]:
             else:
                 summary_lines.append(f"✅ 真实链接（{note}）：{real}")
         else:
+            # 瞬时故障（桥接失联/服务端 5xx/网络抖动）→ 进自动重试队列，
+            # 几分钟后后台协程重新解析，成功会把真实链接发回目标并触发转存。
+            retried_entry = None
+            if _hdhive_resolve_is_transient(note):
+                retried_entry = _enqueue_hdhive_resolve_retry(
+                    hit.hdhive_url,
+                    episode_hint_text=original_text,
+                    target_user_ids=retry_targets,
+                    note=note,
+                )
+            if retried_entry is not None:
+                reason = _hdhive_retry_short_reason(note)
+                attempt_label = (
+                    f"第 {int(retried_entry.get('attempts') or 0) + 1}"
+                    f"/{retried_entry.get('max_attempts')} 次"
+                )
+                retry_text = (
+                    f"⏳ 暂时未解析（{reason}），"
+                    f"{retried_entry.get('delay_minutes')} 分钟后自动重试（{attempt_label}）"
+                )
+                if hit.hdhive_url and hit.hdhive_url in new_text:
+                    summary_lines.append(retry_text)
+                else:
+                    summary_lines.append(f"{retry_text}：{hit.hdhive_url}")
             # Avoid repeating the original URL if it already exists in the message text.
-            if hit.hdhive_url and hit.hdhive_url in new_text:
+            elif hit.hdhive_url and hit.hdhive_url in new_text:
                 summary_lines.append(f"⚠️ 未解析（{note}）")
             else:
                 summary_lines.append(f"⚠️ 未解析（{note}）：{hit.hdhive_url}")
@@ -4253,6 +4540,7 @@ async def keep_client_connected():
                 continue
 
             _register_event_handlers()
+            _ensure_hdhive_retry_worker()
             active_client = client
             await _catch_up_missed_telegram_updates(active_client)
             started_at = time.monotonic()
@@ -5242,7 +5530,9 @@ async def new_message_handler(event, *, backfill: bool = False):
                     log_message(f"正在尝试将 {media_type_detected} 消息发送到 {len(target_user_ids)} 个目标。")
                     
                     final_msg_text = msg.message or ""
-                    has_hdhive, converted_text = await convert_message_hdhive_links(msg)
+                    has_hdhive, converted_text = await convert_message_hdhive_links(
+                        msg, retry_targets=target_user_ids,
+                    )
                     if has_hdhive:
                         final_msg_text = converted_text
                     final_msg_text, has_button_links = _append_message_button_links(
