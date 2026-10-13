@@ -161,13 +161,18 @@ def _load_release_history() -> tuple:
                 })
         if history and history[0].get("version") == VERSION:
             return tuple(history)
+        # 镜像先于 release metadata 提交构建时，文件顶端版本会落后于 VERSION。
+        # 旧逻辑直接退回一条硬编码的上古文案（日期还对不上），界面显示
+        # 「牛头不对马嘴」；有真实历史就展示真实历史，哪怕缺最新一条。
+        if history:
+            return tuple(history)
     except (OSError, ValueError, TypeError):
         pass
     return ({
         "version": VERSION,
-        "date": "2026-07-16",
+        "date": "",
         "url": f"https://github.com/yinfox/tg-file-monitor/releases/tag/v{VERSION}",
-        "changes": ("管理界面新增 MoviePilot 风格浅色与深色主题。",),
+        "changes": ("当前镜像未附带版本更新记录，请查看 GitHub Release 获取更新说明。",),
     },)
 
 
