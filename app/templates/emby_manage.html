@@ -2634,6 +2634,12 @@
                                 <div class="form-text">MP 搜索到的种子自带「站点下载器」，不指定时补缺会落到它上面；选「跟随 MP 默认下载器」可强制走 MP 的默认下载器，也可直接指定某个下载器实例。</div>
                             </div>
                             <div class="col-md-6 col-xl-4">
+                                <label class="form-label small" for="drama_emby_moviepilot_save_path">MP 补缺下载目录</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_moviepilot_save_path" name="drama_emby_moviepilot_save_path"
+                                    value="{{ emby_cfg.get('moviepilot_save_path', '') }}" placeholder="留空使用 MP 默认目录，如：/downloads/补缺">
+                                <div class="form-text">补缺下载在下载器中的保存目录（随提交传给 MP 的 save_path），留空则不干预、走 MP 默认。</div>
+                            </div>
+                            <div class="col-md-6 col-xl-4">
                                 <label class="form-label small" for="drama_emby_moviepilot_min_seeders">MP 最低做种数</label>
                                 <input type="number" min="0" max="100000" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_min_seeders" name="drama_emby_moviepilot_min_seeders"
                                     value="{{ emby_cfg.get('moviepilot_min_seeders', 0) }}">

@@ -161,5 +161,40 @@ class GapFillPreferenceConfigTestCase(unittest.TestCase):
         self.assertEqual(cfg["moviepilot_min_seeders"], 0)
 
 
+class GapFillSavePathTestCase(unittest.TestCase):
+    """补缺下载目录可指定：配置 moviepilot_save_path 后随下载提交传给 MP。
+
+    真实需求（2026-10-13）：补缺 PT 下载需要落到指定目录（与 Emby 媒体库/
+    整理目录对齐），此前提交只带 torrent_in，一律走 MP 默认目录。
+    """
+
+    def run_gap(self, cfg):
+        items = [heroes_item("Heroes.S04E02.1080p", 9)]
+        with patch("app.app.requests.get", return_value=search_response(items)), \
+             patch("app.app.requests.post", return_value=download_response()) as download_post:
+            result = _moviepilot_search_and_download_missing_episodes(
+                cfg, title="英雄", year="2006", season=4,
+                missing_episode_numbers=[2], tmdb_id="", original_title="Heroes",
+            )
+        payload = download_post.call_args.kwargs["json"] if download_post.called else {}
+        return result, payload
+
+    def test_save_path_passed_when_configured(self):
+        result, payload = self.run_gap(make_cfg(moviepilot_save_path="/downloads/补缺"))
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(payload.get("save_path"), "/downloads/补缺")
+
+    def test_save_path_absent_when_empty(self):
+        result, payload = self.run_gap(make_cfg())
+        self.assertTrue(result.get("ok"))
+        self.assertNotIn("save_path", payload)
+
+    def test_save_path_config_defaults_and_strip(self):
+        cfg = _normalize_emby_gap_fill_config({})
+        self.assertEqual(cfg["moviepilot_save_path"], "")
+        cfg = _normalize_emby_gap_fill_config({"moviepilot_save_path": "  /downloads/补缺  "})
+        self.assertEqual(cfg["moviepilot_save_path"], "/downloads/补缺")
+
+
 if __name__ == "__main__":
     unittest.main()

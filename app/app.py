@@ -634,6 +634,7 @@ def _default_emby_gap_fill_config() -> dict:
         "max_missing_requests": 3,
         "moviepilot_max_torrent_size_gb": 50,
         "moviepilot_downloader": "",
+        "moviepilot_save_path": "",
         "moviepilot_min_seeders": 0,
         "moviepilot_prefer_keywords": "",
         "moviepilot_min_speed_kbps": 0,
@@ -4831,6 +4832,7 @@ def _moviepilot_search_and_download_missing_episodes(
     picked_labels = []
     picked_torrents = []
     configured_downloader = str(downloader or "").strip()
+    mp_save_path = str(gap_cfg.get("moviepilot_save_path") or "").strip()
     for torrent, _coverage, _season_pack, _hit_count, _seeders, _year_match, _torrent_size, _prefer_rank in selected:
         try:
             torrent_payload = dict(torrent)
@@ -4846,6 +4848,10 @@ def _moviepilot_search_and_download_missing_episodes(
                 request_payload["tmdbid"] = torrent_tmdb_id
             if configured_downloader and configured_downloader != MOVIEPILOT_DOWNLOADER_DEFAULT:
                 request_payload["downloader"] = configured_downloader
+            # 补缺下载目录：留空走 MP 默认目录，配置后按指定目录存放，
+            # 便于与 Emby 媒体库/整理目录对齐。
+            if mp_save_path:
+                request_payload["save_path"] = mp_save_path
             download_response = requests.post(
                 f"{base_url}/api/v1/download/add",
                 params={"token": token},
@@ -18772,6 +18778,7 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
     # 留空时由 MoviePilot 自行决定（搜索返回的种子多带站点下载器，会被 MP 优先采用）；
     # 指定后补缺提交会显式带上 downloader，固定使用该下载器。
     cfg["moviepilot_downloader"] = str(cfg.get("moviepilot_downloader") or "").strip()
+    cfg["moviepilot_save_path"] = str(cfg.get("moviepilot_save_path") or "").strip()
 
     # 做种数低于该值的资源不参与补缺挑选（0 = 不过滤）。
     try:
@@ -30704,6 +30711,7 @@ def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
     except Exception:
         emby_gap_fill["moviepilot_max_torrent_size_gb"] = 50
     emby_gap_fill["moviepilot_downloader"] = (request.form.get("drama_emby_moviepilot_downloader") or "").strip()
+    emby_gap_fill["moviepilot_save_path"] = (request.form.get("drama_emby_moviepilot_save_path") or "").strip()
     try:
         emby_gap_fill["moviepilot_min_seeders"] = max(
             0,
