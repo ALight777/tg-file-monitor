@@ -4436,6 +4436,31 @@ def _moviepilot_acceptable_titles(title: str, original_title: str = "") -> list:
     return titles
 
 
+def _moviepilot_tmdb_enriched_titles(drama_cfg: dict, tmdb_id: str, accepted_titles=None) -> list:
+    """Enrich accepted identity titles with TMDB zh/en names and the original name.
+
+    Emby 刮削经常只填中文名（OriginalTitle 也写成中文），而 MoviePilot 识别出的
+    往往是 TMDB 英文名——例如「重生之门」被识别为「Be Reborn(2022)」，纯按
+    中文名校验会把正主误判成错配。条目不携带 TMDB ID 或未配置 TMDB Key 时
+    保持原样，不产生额外请求。
+    """
+    titles = list(accepted_titles or [])
+    tmdb_id = str(tmdb_id or "").strip()
+    tmdb_api_key = str((drama_cfg or {}).get("tmdb_api_key")
+                       or os.environ.get("TMDB_API_KEY") or "").strip()
+    if not tmdb_id or not tmdb_api_key:
+        return titles
+    for language in ("zh-CN", "en-US"):
+        detail = _tmdb_fetch_tv_detail(tmdb_api_key, tmdb_id, language=language)
+        if not isinstance(detail, dict):
+            continue
+        for value in (detail.get("name"), detail.get("original_name")):
+            normalized = _moviepilot_normalize_media_title(value)
+            if normalized and normalized not in titles:
+                titles.append(normalized)
+    return titles
+
+
 def _moviepilot_identity_label(torrent: dict, meta_info: dict) -> str:
     name = str((meta_info or {}).get("cn_name") or (meta_info or {}).get("name")
                or (torrent or {}).get("title") or "").strip()[:40]
@@ -4560,6 +4585,11 @@ def _moviepilot_search_and_download_missing_episodes(
     # 中文名 + 年份、英文原名、中文名依次尝试，任一关键词出现通过校验的资源即采用。
     accepted_titles = _moviepilot_acceptable_titles(title, original_title)
     expected_tmdb_id = str(tmdb_id or "").strip()
+    # 有 TMDB ID 时用 TMDB 的中/英文名扩充可接受身份：MP 识别出的常常是
+    # TMDB 英文名（「重生之门」→「Be Reborn」），而 Emby 的 OriginalTitle
+    # 经常就是中文名本身，只用 Emby 两个名字会误杀正主。
+    if expected_tmdb_id:
+        accepted_titles = _moviepilot_tmdb_enriched_titles(drama_cfg, expected_tmdb_id, accepted_titles)
     expected_year = str(year or "").strip()
     title_keyword = str(title or "").strip()
     search_keywords = []
