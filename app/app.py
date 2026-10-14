@@ -649,6 +649,7 @@ def _default_emby_gap_fill_config() -> dict:
         "moviepilot_max_swaps": 2,
         "request_cooldown_hours": 24,
         "series_workers": 6,
+        "tmdb_prefetch_workers": 8,
         "auto_sync_interval_minutes": 360,
         "auto_sync_cron_expr": "",
         "notify_user_ids": "",
@@ -19222,6 +19223,18 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
             cfg["series_workers"] = 6
     cfg["series_workers"] = max(1, min(cfg["series_workers"], 12))
 
+    tmdb_workers_raw = cfg.get("tmdb_prefetch_workers", 8)
+    if isinstance(tmdb_workers_raw, str):
+        tmdb_workers_raw = tmdb_workers_raw.strip()
+    if tmdb_workers_raw in (None, ""):
+        cfg["tmdb_prefetch_workers"] = 8
+    else:
+        try:
+            cfg["tmdb_prefetch_workers"] = int(tmdb_workers_raw)
+        except Exception:
+            cfg["tmdb_prefetch_workers"] = 8
+    cfg["tmdb_prefetch_workers"] = max(0, min(cfg["tmdb_prefetch_workers"], 16))
+
     try:
         cfg["auto_sync_interval_minutes"] = int(cfg.get("auto_sync_interval_minutes", 360) or 360)
     except Exception:
@@ -33032,6 +33045,61 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
             pending=0,
             submitted=0,
         )
+
+        # 并发预热 TMDB 剧集详情缓存：后续逐条汇总（TMDB 校验 + 整季缺失检测）
+        # 会按剧拉 tv detail，串行时每部一次 HTTP 往返，全库 468 部能拖到十几分钟。
+        # 这里先按 tmdb_prefetch_workers 并发拉一遍（写入进程内 TTL 缓存），
+        # 汇总循环里再取时全部命中缓存。
+        # 触发条件与后续实际消费保持一致，避免无谓的全库 TMDB 扫描：
+        # - 整季缺失检测启用且本次走通了 Episode 索引（bulk_episode_index_used），或
+        # - TMDB 校验启用且至少一部剧存在缺失候选。
+        _prefetch_for_whole_season = bool(whole_season_detect_enabled and bulk_episode_index_used)
+        _prefetch_for_validation = bool(
+            tmdb_validation_enabled
+            and any(
+                isinstance(items, list) and items
+                for items, _err in fetch_results.values()
+            )
+        )
+        if tmdb_id_by_series and tmdb_api_key and (_prefetch_for_whole_season or _prefetch_for_validation):
+            try:
+                tmdb_prefetch_workers = int(emby_cfg.get("tmdb_prefetch_workers", 8) or 0)
+            except Exception:
+                tmdb_prefetch_workers = 8
+            tmdb_prefetch_workers = max(0, min(tmdb_prefetch_workers, 16))
+            prefetch_targets = sorted({str(tid).strip() for tid in tmdb_id_by_series.values() if str(tid or "").strip()})
+            if tmdb_prefetch_workers > 0 and prefetch_targets:
+                _publish_running(
+                    f"后台执行中：并发预热 TMDB 详情 {len(prefetch_targets)} 部（并发 {tmdb_prefetch_workers}）...",
+                    scanned=total_series,
+                    missing=0,
+                    pending=0,
+                    submitted=0,
+                )
+                prefetch_done = 0
+
+                def _prefetch_tmdb_detail(tid: str) -> None:
+                    _tmdb_fetch_tv_detail(tmdb_api_key, tid, language=tmdb_language)
+
+                with ThreadPoolExecutor(max_workers=min(tmdb_prefetch_workers, len(prefetch_targets))) as executor:
+                    future_map = {executor.submit(_prefetch_tmdb_detail, tid): tid for tid in prefetch_targets}
+                    for future in as_completed(future_map):
+                        try:
+                            future.result()
+                        except Exception:
+                            pass
+                        prefetch_done += 1
+                        if prefetch_done == 1 or prefetch_done % 40 == 0 or prefetch_done == len(prefetch_targets):
+                            _publish_running(
+                                f"后台执行中：并发预热 TMDB 详情 {prefetch_done}/{len(prefetch_targets)}（并发 {tmdb_prefetch_workers}）...",
+                                scanned=total_series,
+                                missing=0,
+                                pending=0,
+                                submitted=0,
+                            )
+                _append_emby_gap_fill_log([
+                    f"[{now_str}] [INFO] TMDB 详情并发预热完成 count={len(prefetch_targets)} workers={tmdb_prefetch_workers}"
+                ])
 
         for sid, title, production_year in valid_series:
             _emby_gap_fill_pause_checkpoint(f"汇总 {title}")
