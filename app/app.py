@@ -42665,6 +42665,33 @@ def emby_manage():
                 ])
                 flash(f"已提交后台补缺任务：{title} S{season_num:02d}，请稍后查看状态与日志。", "info")
             return redirect(url_for("emby_manage", tab="gap_fill"))
+        if action == "clear_emby_gap_cooldown":
+            series_id = (request.form.get("emby_series_id") or "").strip()
+            title = (request.form.get("emby_title") or "").strip()
+            season_num = _coerce_season_int((request.form.get("emby_season") or "").strip()) or 0
+            if not season_num:
+                season_label_raw = (request.form.get("emby_season_label") or "").strip()
+                m = re.search(r"(\d{1,2})", season_label_raw)
+                season_num = _coerce_season_int(m.group(1)) if m else 0
+            if not series_id or season_num <= 0:
+                flash("缺少清除冷却参数（series_id/季）。", "danger")
+            else:
+                key = _build_emby_gap_key(series_id, season_num)
+                state = _load_emby_gap_fill_state_data()
+                requested = state.get("requested") if isinstance(state.get("requested"), dict) else {}
+                existed = key in requested
+                requested.pop(key, None)
+                state["requested"] = requested
+                _save_emby_gap_fill_state_data(state)
+                label = f"{title or series_id} S{season_num:02d}"
+                _append_emby_gap_fill_log([
+                    f"[{_format_scheduler_ts(time.time())}] [INFO] 手动清除冷却 {label} key={key} existed={existed}"
+                ])
+                if existed:
+                    flash(f"已清除 {label} 的冷却状态，可重新提交补缺。", "success")
+                else:
+                    flash(f"{label} 本就不在冷却中。", "info")
+            return redirect(url_for("emby_manage", tab="gap_fill"))
         if action == "run_emby_role_localization":
             if _form_has_emby_role_localization_settings(request.form):
                 drama_cfg = config.setdefault("drama_calendar", {})

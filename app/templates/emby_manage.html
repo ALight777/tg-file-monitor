@@ -2731,6 +2731,16 @@
                                         {% if item.get('cooldown_active') %}冷却中{% else %}提交补缺{% endif %}
                                     </button>
                                 </form>
+                                {% if item.get('cooldown_active') %}
+                                <form action="{{ url_for('emby_manage') }}" method="POST" class="mt-1">
+                                    <input type="hidden" name="action" value="clear_emby_gap_cooldown">
+                                    <input type="hidden" name="emby_series_id" value="{{ item.get('series_id', '') }}">
+                                    <input type="hidden" name="emby_title" value="{{ item.get('title', '') }}">
+                                    <input type="hidden" name="emby_season" value="{{ item.get('season', '') }}">
+                                    <input type="hidden" name="emby_season_label" value="{{ item.get('season_label', '') }}">
+                                    <button type="submit" class="btn btn-outline-warning btn-sm w-100" onclick="return confirm('确认清除 {{ item.get('title', '') }} {{ item.get('season_label', '') }} 的冷却状态吗？清除后可立即重新提交补缺。');">清除冷却</button>
+                                </form>
+                                {% endif %}
                             </div>
                             {% endfor %}
                         </div>
