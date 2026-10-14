@@ -148,58 +148,70 @@
    并整体压一档底色亮度，保持淡紫调性。深色模式完全不受影响。
    ========================================================================= */
 
-/* 6.1 令牌：纯白 → 微紫灰 */
+/* 6.1 令牌：纯白 → 紫灰（整体压一档亮度，卡片不再"发光"） */
 html:not([data-theme="dark"]) {
-    --ui-bg: #eae9f3;
-    --ui-surface: #faf9fd;
-    --ui-surface-raised: #fbfaff;
-    --ui-surface-soft: #f4f3fa;
-    --ui-surface-sunken: #e9e8f2;
-    background: #eae9f3 !important;
+    --ui-bg: #dedde8;
+    --ui-surface: #ecebf5;
+    --ui-surface-raised: #eeedf7;
+    --ui-surface-soft: #e7e6f0;
+    --ui-surface-sunken: #e0dfe9;
+    --ui-border: rgba(26, 22, 48, 0.12);
+    --ui-border-strong: rgba(26, 22, 48, 0.20);
+
+    /* 侧栏 / 顶栏外壳：不再从近白起手 */
+    --shell-bg: linear-gradient(178deg, #f3f2fa 0%, #eceae6 60%, #e7e5f1 100%);
+    --shell-bg-flat: #eeedf6;
+    --shell-header-bg: rgba(244, 243, 250, 0.94);
+    --shell-line: rgba(40, 32, 70, 0.10);
+    --shell-line-strong: rgba(40, 32, 70, 0.18);
+
+    background: #dedde8 !important;
 }
 
-/* 6.2 主卡片 / 配置分区：降低白度，去掉强白描边与内高光 */
+/* 6.2 主卡片 / 配置分区：明确的纸面感 + 收紧阴影 */
 html:not([data-theme="dark"]) .card,
 html:not([data-theme="dark"]) .settings-section {
-    background: rgba(246, 245, 252, 0.80) !important;
-    border-color: rgba(139, 92, 246, 0.15) !important;
+    background: #ecebf5 !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    border: 1px solid rgba(26, 22, 48, 0.12) !important;
     box-shadow:
-        0 10px 34px -18px rgba(70, 52, 132, 0.22),
-        0 1px 3px -2px rgba(70, 52, 132, 0.10),
-        inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+        0 1px 2px rgba(30, 24, 60, 0.09),
+        0 8px 18px -12px rgba(50, 38, 105, 0.38) !important;
 }
 
-/* 6.2b hover 同样保持柔和，不带白色内高光 */
+/* 6.2b hover：边界变紫，不再是白光晕 */
 html:not([data-theme="dark"]) .card:hover {
-    border-color: rgba(139, 92, 246, 0.28) !important;
+    border-color: rgba(139, 92, 246, 0.38) !important;
     box-shadow:
-        0 18px 44px -20px rgba(70, 52, 132, 0.30),
-        0 0 22px -12px rgba(139, 92, 246, 0.30),
-        inset 0 1px 0 rgba(255, 255, 255, 0.5) !important;
+        0 1px 2px rgba(30, 24, 60, 0.10),
+        0 10px 22px -14px rgba(50, 38, 105, 0.45),
+        0 0 16px -10px rgba(139, 92, 246, 0.45) !important;
 }
 
 /* 6.2c Emby 页自有白色面板 */
 html:not([data-theme="dark"]) .emby-panel {
-    background: rgba(246, 245, 252, 0.76) !important;
-    border-color: rgba(139, 92, 246, 0.14) !important;
+    background: #ecebf5 !important;
+    border-color: rgba(26, 22, 48, 0.12) !important;
 }
 
 html:not([data-theme="dark"]) .emby-panel.is-blue,
 html:not([data-theme="dark"]) .emby-panel.is-green,
 html:not([data-theme="dark"]) .emby-panel.is-orange {
-    background: rgba(246, 245, 252, 0.76) !important;
+    background: #ecebf5 !important;
 }
 
 html:not([data-theme="dark"]) .emby-field-group {
-    background: rgba(250, 249, 254, 0.62) !important;
-    border-color: rgba(139, 92, 246, 0.13) !important;
+    background: #f3f2fa !important;
+    border-color: rgba(26, 22, 48, 0.11) !important;
 }
 
 html:not([data-theme="dark"]) .emby-hero {
     background:
-        radial-gradient(circle at 90% 12%, rgba(139, 92, 246, 0.13), transparent 32%),
-        radial-gradient(circle at 12% 18%, rgba(99, 102, 241, 0.10), transparent 28%),
-        linear-gradient(135deg, rgba(249, 248, 254, 0.72), rgba(244, 243, 250, 0.55)) !important;
+        radial-gradient(circle at 90% 12%, rgba(139, 92, 246, 0.16), transparent 34%),
+        radial-gradient(circle at 12% 18%, rgba(99, 102, 241, 0.12), transparent 30%),
+        linear-gradient(135deg, #efedf8 0%, #e9e7f3 100%) !important;
+    border-color: rgba(26, 22, 48, 0.12) !important;
 }
 
 /* 6.3 卡片头部：白色渐变 → 极浅紫渐变 */html:not([data-theme="dark"]) .card .card-header {
@@ -211,26 +223,13 @@ html:not([data-theme="dark"]) .emby-hero {
 /* 6.4 折叠面板 / 列表项 / 表单控件 */
 html:not([data-theme="dark"]) .accordion-item,
 html:not([data-theme="dark"]) .list-group-item {
-    background: rgba(246, 245, 252, 0.72) !important;
+    background: #e9e8f3 !important;
 }
 
 html:not([data-theme="dark"]) .accordion-button {
     background: linear-gradient(180deg,
-        rgba(139, 92, 246, 0.06),
-        rgba(139, 92, 246, 0.012)) !important;
-}
-
-html:not([data-theme="dark"]) .form-control,
-html:not([data-theme="dark"]) .form-select,
-html:not([data-theme="dark"]) .input-group-text,
-html:not([data-theme="dark"]) textarea.form-control {
-    background: rgba(247, 246, 252, 0.78) !important;
-}
-
-html:not([data-theme="dark"]) .form-control:focus,
-html:not([data-theme="dark"]) .form-select:focus,
-html:not([data-theme="dark"]) textarea.form-control:focus {
-    background: rgba(249, 248, 254, 0.94) !important;
+        rgba(139, 92, 246, 0.10),
+        rgba(139, 92, 246, 0.03)) !important;
 }
 
 /* 6.5 浮层：模态 / 下拉 / 弹层 */
@@ -238,17 +237,19 @@ html:not([data-theme="dark"]) .modal-content,
 html:not([data-theme="dark"]) .dropdown-menu,
 html:not([data-theme="dark"]) .offcanvas,
 html:not([data-theme="dark"]) .popover {
-    background: rgba(246, 245, 252, 0.94) !important;
+    background: #f4f3fb !important;
+    border: 1px solid rgba(26, 22, 48, 0.14) !important;
+    box-shadow: 0 18px 40px -22px rgba(40, 30, 90, 0.5) !important;
 }
 
 html:not([data-theme="dark"]) .modal .accordion-item,
 html:not([data-theme="dark"]) .modal .list-group-item {
-    background: rgba(247, 246, 252, 0.80) !important;
+    background: #ecebf5 !important;
 }
 
 /* 6.6 白色按钮 / 芯片 / 白底工具类 */
 html:not([data-theme="dark"]) .btn-light {
-    background: rgba(246, 245, 252, 0.62) !important;
+    background: #e9e8f3 !important;
 }
 
 html:not([data-theme="dark"]) .btn-light:hover,
@@ -259,36 +260,165 @@ html:not([data-theme="dark"]) .btn-light:focus {
 html:not([data-theme="dark"]) .log-toolbar-chip,
 html:not([data-theme="dark"]) .btn-outline-light,
 html:not([data-theme="dark"]) .btn-outline-secondary {
-    background: rgba(246, 245, 252, 0.68) !important;
+    background: #f0eff8 !important;
 }
 
 html:not([data-theme="dark"]) .bg-white {
-    background: rgba(248, 247, 253, 0.85) !important;
+    background: #eae9f4 !important;
 }
 
 /* 6.7 表格条纹 / 控制台 / 首页指标卡 */
 html:not([data-theme="dark"]) .table-striped > tbody > tr:nth-of-type(odd) > * {
-    background-color: rgba(139, 92, 246, 0.035) !important;
+    background-color: #e4e3ee !important;
 }
 
 html:not([data-theme="dark"]) .log-viewer-card pre,
 html:not([data-theme="dark"]) .log-viewer-card .log-output,
 html:not([data-theme="dark"]) .log-viewer-card .card-body pre,
 html:not([data-theme="dark"]) pre.log-output {
-    background: rgba(246, 245, 252, 0.92) !important;
+    background: #e7e6f0 !important;
+    border-color: rgba(26, 22, 48, 0.12) !important;
 }
 
 html:not([data-theme="dark"]) .hero-metric {
-    background: rgba(246, 245, 252, 0.68) !important;
+    background: #ecebf5 !important;
 }
 
 html:not([data-theme="dark"]) .home-control-form .form-select {
-    background-color: #faf9fd !important;
+    background-color: #f4f3fb !important;
 }
 
 /* 6.8 装饰元素：右下角白色星形 → 淡紫 */
 html:not([data-theme="dark"]) body::after {
     background: rgba(167, 139, 250, 0.55) !important;
+}
+
+/* =========================================================================
+   6.9 清晰度强化（light-only）：边界更实、去掉雾感
+   -------------------------------------------------------------------------
+   玻璃拟态的多层白高光 + 大半径模糊是"发白又发虚"的主因：
+   这里去掉卡片顶部白色高光条，把分隔线/输入框边界做实，文字再压深一档。
+   ========================================================================= */
+
+/* 卡片顶部 1px 白色高光条 → 透明（去掉雾感） */
+html:not([data-theme="dark"]) .card::after,
+html:not([data-theme="dark"]) .main-content .card::after {
+    opacity: 0 !important;
+}
+
+/* 卡片头与内容的分隔线：白色 → 中性实线 */
+html:not([data-theme="dark"]) .card .card-header,
+html:not([data-theme="dark"]) .card-header {
+    background: linear-gradient(180deg,
+        rgba(139, 92, 246, 0.07),
+        rgba(139, 92, 246, 0.02)) !important;
+    border-bottom: 1px solid rgba(26, 22, 48, 0.09) !important;
+    box-shadow: none !important;
+}
+
+/* 输入框：更实的边界，聚焦才发紫光 */
+html:not([data-theme="dark"]) .form-control,
+html:not([data-theme="dark"]) .form-select,
+html:not([data-theme="dark"]) .input-group-text,
+html:not([data-theme="dark"]) textarea.form-control {
+    background: #f4f3fb !important;
+    border: 1px solid rgba(26, 22, 48, 0.15) !important;
+}
+
+/* 表格：行分隔线明确，表头底边加实 */
+html:not([data-theme="dark"]) .table > :not(caption) > * > * {
+    border-bottom-color: rgba(26, 22, 48, 0.09) !important;
+}
+
+html:not([data-theme="dark"]) .table > thead > tr > th {
+    background: rgba(139, 92, 246, 0.06) !important;
+    border-bottom: 1px solid rgba(26, 22, 48, 0.12) !important;
+}
+
+/* 分隔线 / 折叠条目 / 列表项边界 */
+html:not([data-theme="dark"]) hr {
+    border-color: rgba(26, 22, 48, 0.10) !important;
+}
+
+html:not([data-theme="dark"]) .list-group-item,
+html:not([data-theme="dark"]) .accordion-item {
+    border-color: rgba(26, 22, 48, 0.10) !important;
+}
+
+/* 文字再压深一档：标题、正文、次要文字层次更清楚 */
+html:not([data-theme="dark"]) {
+    --ui-ink: #23212b;
+    --ui-ink-soft: #4c4a55;
+    --ui-muted: #6b6878;
+}
+
+html:not([data-theme="dark"]) h1,
+html:not([data-theme="dark"]) h2,
+html:not([data-theme="dark"]) h3,
+html:not([data-theme="dark"]) h4 {
+    color: #23212b;
+}
+
+html:not([data-theme="dark"]) .card-body,
+html:not([data-theme="dark"]) .main-content {
+    color: #2f2d38;
+}
+
+/* =========================================================================
+   6.10 背景更干净 + 控件边界更明确（light-only）
+   -------------------------------------------------------------------------
+   极光斑在浅色下过饱和 + 30px 模糊，卡片之外的留白区会糊出大片彩色雾团，
+   显得脏且削弱边界感。这里收淡极光、加实按钮/表格/标签的边界。
+   ========================================================================= */
+
+/* 极光：降饱和降强度，仅保留顶部一层淡紫呼吸感 */
+html:not([data-theme="dark"]) body::before {
+    background:
+        radial-gradient(36% 42% at 24% 0%,   rgba(139, 92, 246, 0.20), transparent 68%),
+        radial-gradient(38% 44% at 76% 0%,   rgba(99, 102, 241, 0.14), transparent 70%),
+        radial-gradient(30% 34% at 100% 44%, rgba(167, 139, 250, 0.10), transparent 74%),
+        radial-gradient(28% 32% at 18% 100%, rgba(129, 140, 248, 0.08), transparent 74%) !important;
+    filter: blur(48px) !important;
+    opacity: 0.72 !important;
+}
+
+/* 次要按钮：白底 + 实边界，解决"看不清按钮在哪" */
+html:not([data-theme="dark"]) .btn-light,
+html:not([data-theme="dark"]) .btn-outline-light,
+html:not([data-theme="dark"]) .btn-outline-secondary,
+html:not([data-theme="dark"]) .log-toolbar-chip {
+    background: #f4f3fb !important;
+    border: 1px solid rgba(26, 22, 48, 0.16) !important;
+    color: #3a3844 !important;
+}
+
+html:not([data-theme="dark"]) .btn-light:hover,
+html:not([data-theme="dark"]) .btn-outline-light:hover,
+html:not([data-theme="dark"]) .btn-outline-secondary:hover {
+    background: rgba(139, 92, 246, 0.10) !important;
+    border-color: rgba(139, 92, 246, 0.32) !important;
+    color: var(--ui-primary-deep, #5b21b6) !important;
+}
+
+/* 表格：表头有底色、行线清楚、条纹更轻 */
+html:not([data-theme="dark"]) .table-striped > tbody > tr:nth-of-type(odd) > * {
+    background-color: rgba(139, 92, 246, 0.025) !important;
+}
+
+html:not([data-theme="dark"]) .table > :not(caption) > * > * {
+    border-bottom-color: rgba(26, 22, 48, 0.11) !important;
+}
+
+/* 表单标签与提示文字：层次分明 */
+html:not([data-theme="dark"]) .form-label,
+html:not([data-theme="dark"]) .form-check-label {
+    color: #3a3844 !important;
+}
+
+html:not([data-theme="dark"]) .form-text,
+html:not([data-theme="dark"]) .text-muted,
+html:not([data-theme="dark"]) small.text-muted {
+    color: #5d5a68 !important;
 }
 
 /* =========================================================================
