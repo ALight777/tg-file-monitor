@@ -37,12 +37,12 @@
             --page-ink: #1e293b;
             --page-muted: #475569;
             
-            /* Accent Colors */
-            --accent-color: #2563eb;       /* Telegram Blue */
-            --accent-color-strong: #1d4ed8;
-            --accent-color-soft: #3b82f6;
-            --icon-color: #1d4ed8;
-            --icon-color-strong: #1e40af;
+            /* Accent Colors（统一到 --ui-* 紫色令牌，ui-tokens.css 先加载） */
+            --accent-color: var(--ui-primary, #8b5cf6);
+            --accent-color-strong: var(--ui-primary-strong, #7c3aed);
+            --accent-color-soft: var(--ui-primary-soft, rgba(139, 92, 246, 0.10));
+            --icon-color: var(--ui-primary, #8b5cf6);
+            --icon-color-strong: var(--ui-primary-strong, #7c3aed);
             
             --console-mono: "JetBrains Mono", "Fira Code", Menlo, monospace;
             --panel-shadow: 
@@ -70,10 +70,8 @@
         }
 
         body {
-            background:
-                radial-gradient(circle at 10% 20%, rgba(255, 255, 255, 0.15), transparent 50%),
-                radial-gradient(circle at 85% 15%, rgba(255, 255, 255, 0.1), transparent 45%),
-                linear-gradient(135deg, #8faec6 0%, #32587a 100%);
+            /* 底色交给 ui-aurora 层接管（浅 #eaecf6 / 深 #07080e），此处仅兜底 */
+            background: #eaecf6;
             background-attachment: fixed;
             min-height: 100vh;
             color: var(--page-ink);
@@ -234,9 +232,9 @@
         }
 
         .sidebar-version-badge {
-            background: rgba(37, 99, 235, 0.12) !important;
-            color: #2563eb !important;
-            border: 1px solid rgba(37, 99, 235, 0.22);
+            background: var(--ui-primary-soft, rgba(139, 92, 246, 0.10)) !important;
+            color: var(--ui-primary-strong, #7c3aed) !important;
+            border: 1px solid var(--ui-primary-line, rgba(139, 92, 246, 0.26));
             box-shadow: none;
             flex-shrink: 0;
             padding: 0.2rem 0.42rem;
@@ -349,7 +347,7 @@
             margin-right: 0.75rem;
             font-size: 0.96rem;
             color: var(--icon-color);
-            background: rgba(37, 99, 235, 0.08);
+            background: var(--ui-primary-soft, rgba(139, 92, 246, 0.10));
             opacity: 1;
             transition: all 0.2s ease;
             flex: 0 0 1.75rem;
@@ -363,9 +361,9 @@
         }
 
         .nav-link:hover i {
-            background: rgba(37, 99, 235, 0.15);
+            background: var(--ui-primary-soft, rgba(139, 92, 246, 0.16));
             color: var(--icon-color-strong);
-            box-shadow: 0 0 8px rgba(37, 99, 235, 0.15);
+            box-shadow: 0 0 8px rgba(139, 92, 246, 0.18);
         }
 
         .nav-link.active {
@@ -378,7 +376,7 @@
         }
 
         .nav-link.active i {
-            background: rgba(37, 99, 235, 0.12);
+            background: var(--ui-primary-soft, rgba(139, 92, 246, 0.14));
             color: var(--icon-color-strong);
         }
 
@@ -404,9 +402,9 @@
         .sidebar-footer .btn-outline-light:hover,
         .sidebar-footer .btn-outline-light:focus {
             color: #fff;
-            background: linear-gradient(135deg, #0ea5e9, #2563eb);
+            background: linear-gradient(135deg, #8b5cf6, #7c3aed);
             border-color: transparent;
-            box-shadow: 0 4px 12px rgba(14, 165, 233, 0.3);
+            box-shadow: 0 4px 12px rgba(139, 92, 246, 0.35);
         }
 
         .main-content {
@@ -530,7 +528,7 @@
         }
 
         .text-primary {
-            color: #38bdf8 !important;
+            color: var(--ui-primary-strong, #7c3aed) !important;
         }
 
         .text-dark,
@@ -578,7 +576,7 @@
             background: rgba(255, 255, 255, 0.9);
             border-color: var(--accent-color);
             color: var(--page-ink);
-            box-shadow: 0 0 0 0.16rem rgba(37, 99, 235, 0.15);
+            box-shadow: 0 0 0 0.16rem var(--ui-primary-ring, rgba(139, 92, 246, 0.18));
         }
 
         .input-group-text {
@@ -600,7 +598,7 @@
         .form-check-input:checked {
             background-color: var(--accent-color);
             border-color: var(--accent-color);
-            box-shadow: 0 4px 10px rgba(37, 99, 235, 0.2);
+            box-shadow: 0 4px 10px rgba(139, 92, 246, 0.22);
         }
 
         .badge.bg-light.text-dark,
@@ -613,7 +611,7 @@
         }
 
         .badge.bg-primary {
-            background: linear-gradient(135deg, #3b82f6, #1d4ed8) !important;
+            background: linear-gradient(135deg, #8b5cf6, #7c3aed) !important;
             color: #fff !important;
             border: 1px solid transparent;
         }
@@ -872,7 +870,7 @@
 
         code {
             background: rgba(15, 23, 42, 0.6);
-            color: #38bdf8;
+            color: #a78bfa;
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 0.35rem;
             padding: 0.08rem 0.28rem;
@@ -893,7 +891,7 @@
         }
 
         .bg-primary {
-            background: linear-gradient(135deg, #3b82f6, #1d4ed8) !important;
+            background: linear-gradient(135deg, #8b5cf6, #7c3aed) !important;
         }
 
         .bg-success {
@@ -901,21 +899,21 @@
         }
 
         .btn-primary {
-            background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+            background: linear-gradient(135deg, #8b5cf6, #7c3aed);
             border: none;
             font-weight: 700;
             letter-spacing: 0.01em;
             color: #fff;
-            box-shadow: 0 4px 14px rgba(59, 130, 246, 0.25);
+            box-shadow: 0 4px 14px rgba(139, 92, 246, 0.28);
             transition: all 0.25s ease;
         }
 
         .btn-primary:hover,
         .btn-primary:focus {
-            background: linear-gradient(135deg, #2563eb, #1e40af);
+            background: linear-gradient(135deg, #7c3aed, #6d28d9);
             color: #fff;
             transform: translateY(-1px);
-            box-shadow: 0 6px 20px rgba(37, 99, 235, 0.35);
+            box-shadow: 0 6px 20px rgba(124, 58, 237, 0.38);
         }
 
         .btn {
@@ -1004,17 +1002,17 @@
         }
 
         .btn-outline-primary {
-            color: #2563eb !important;
-            border-color: rgba(37, 99, 235, 0.3) !important;
+            color: var(--ui-primary-strong, #7c3aed) !important;
+            border-color: var(--ui-primary-line, rgba(139, 92, 246, 0.3)) !important;
         }
 
 
         .btn-outline-primary:hover,
         .btn-outline-primary:focus {
             color: #fff !important;
-            background: #2563eb;
-            border-color: #2563eb;
-            box-shadow: 0 4px 14px rgba(37, 99, 235, 0.3);
+            background: var(--ui-primary, #8b5cf6);
+            border-color: var(--ui-primary, #8b5cf6);
+            box-shadow: 0 4px 14px rgba(139, 92, 246, 0.32);
         }
 
         .btn-outline-secondary {
@@ -1031,15 +1029,15 @@
         }
 
         .btn-outline-info {
-            color: #0ea5e9;
-            border-color: rgba(14, 165, 233, 0.3);
+            color: var(--ui-primary-strong, #7c3aed);
+            border-color: var(--ui-primary-line, rgba(139, 92, 246, 0.3));
         }
 
         .btn-outline-info:hover,
         .btn-outline-info:focus {
             color: #fff;
-            background: #0284c7;
-            border-color: #0284c7;
+            background: var(--ui-primary-strong, #7c3aed);
+            border-color: var(--ui-primary-strong, #7c3aed);
         }
 
         .btn-outline-danger {
