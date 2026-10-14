@@ -17,7 +17,9 @@ class EmbySubtitleCheckTestCase(unittest.TestCase):
 
         body = response.get_data(as_text=True)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("📊 数据看板", body)
+        # 页签已改为「仅图标 + 文字」紧凑 pill（0.11.9 起去掉 emoji）
+        self.assertIn("bi bi-speedometer2", body)
+        self.assertIn("数据看板", body)
         self.assertNotIn("电视剧字幕检查", body)
         self.assertNotIn("tab=subtitle", body)
 
