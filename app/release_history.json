@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.1",
+    "date": "2026-10-14",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.1",
+    "changes": [
+      "修复日志中心「下载」按钮全部报 500：日志文件路径此前是相对路径，写入时按进程工作目录解析、下载时却被 Web 框架按应用根目录重新拼接，同一个路径被两套基准解读，导致日志文件明明存在、点「下载」却抛 FileNotFoundError。现已统一为绝对路径，Telegram 监控、文件同步、追剧、Emby 管理、中转桥接、黄果短剧等所有日志的下载按钮恢复正常",
+      "现象说明：此前只有「从未生成过内容」的日志看起来是好的（走友好提示重定向而非下载），有内容的日志反而必然失败，所以故障表现得像随机发生",
+      "同类隐患一并消除：配置目录改用绝对路径定位，与 telegram_monitor / file_monitor / bot_monitor 三个子进程保持同一基准，状态文件、Emby 海报预览缓存等路径不再受启动目录影响，后续新增的下载/导出功能也不会再踩同一个坑"
+    ]
+  },
+  {
     "version": "0.11.0",
     "date": "2026-10-13",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.0",
