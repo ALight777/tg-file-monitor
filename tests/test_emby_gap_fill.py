@@ -113,7 +113,8 @@ class EmbyGapFillTestCase(unittest.TestCase):
 
         self.assertTrue(result.get("ok"))
         self.assertEqual(result.get("downloaded"), 1)
-        self.assertEqual(search_get.call_args.kwargs["params"]["keyword"], "Example Show 2026")
+        # 季号限定关键词优先（裸剧名召回常被首季资源占满，目标季进不了候选）
+        self.assertEqual(search_get.call_args.kwargs["params"]["keyword"], "Example Show S01")
         self.assertEqual(search_get.call_args.kwargs["timeout"], 90)
         self.assertEqual(download_post.call_args.kwargs["json"]["torrent_in"]["enclosure"], "gap")
         self.assertEqual(download_post.call_args.args[0], "http://moviepilot:3000/api/v1/download/add")

@@ -4397,7 +4397,21 @@ def _moviepilot_torrent_episode_coverage(torrent: dict, season: int) -> tuple[se
         str((torrent or {}).get("description") or ""),
     ]).upper()
     target_season = max(1, int(season or 1))
-    season_matches = [int(value) for value in re.findall(r"(?<![A-Z0-9])S(?:EASON)?[ ._-]*([0-9]{1,2})(?![0-9])", text)]
+    # 季标识支持 S04 / Season 4 / S01-04（范围）等形式；范围展开后，
+    # 「Heroes S01-04 Complete」这类全季大包才能正确命中其中的目标季。
+    season_numbers = set()
+    for season_match in re.finditer(
+            r"(?<![A-Z0-9])S(?:EASON)?[ ._-]*([0-9]{1,2})(?:[ ._-]*(?:-|~|TO)[ ._-]*(?:S(?:EASON)?[ ._-]*)?([0-9]{1,2}))?(?![0-9])",
+            text):
+        range_start = int(season_match.group(1))
+        range_finish = int(season_match.group(2) or range_start)
+        if range_start > range_finish:
+            range_start, range_finish = range_finish, range_start
+        if range_finish - range_start <= 25:
+            season_numbers.update(range(range_start, range_finish + 1))
+        else:
+            season_numbers.add(range_start)
+    season_matches = sorted(season_numbers)
     if season_matches and target_season not in season_matches:
         return set(), False
 
@@ -4474,6 +4488,36 @@ def _moviepilot_tmdb_enriched_titles(drama_cfg: dict, tmdb_id: str, accepted_tit
     return titles
 
 
+def _moviepilot_tmdb_accepted_years(drama_cfg: dict, tmdb_id: str) -> set:
+    """剧集资源的可接受年份区间（剧首播年 ~ 剧终年+1，含跨年宽容）。
+
+    单季资源在 MP 里的识别年份通常是「该季播出年」（Heroes S04 → 2009），
+    而 Emby 条目的 ProductionYear 是「剧首播年」（2006）。纯按剧年单值比对
+    会把正主单季资源误杀。有 TMDB ID 时用 first_air_date~last_air_date(+1)
+    放宽为区间校验；无 TMDB 数据时返回空集合，调用方维持原有单年比对。
+    """
+    years = set()
+    tmdb_id = str(tmdb_id or "").strip()
+    api_key = str((drama_cfg or {}).get("tmdb_api_key")
+                  or os.environ.get("TMDB_API_KEY") or "").strip()
+    if not tmdb_id or not api_key:
+        return years
+    detail = _tmdb_fetch_tv_detail(api_key, tmdb_id, language="en-US")
+    if not isinstance(detail, dict):
+        return years
+
+    def _year_of(value) -> int:
+        match = re.match(r"(\d{4})", str(value or ""))
+        return int(match.group(1)) if match else 0
+
+    first_year = _year_of(detail.get("first_air_date"))
+    last_year = _year_of(detail.get("last_air_date")) or first_year
+    if first_year:
+        for value in range(first_year, max(first_year, last_year) + 2):
+            years.add(str(value))
+    return years
+
+
 def _moviepilot_identity_label(torrent: dict, meta_info: dict) -> str:
     name = str((meta_info or {}).get("cn_name") or (meta_info or {}).get("name")
                or (torrent or {}).get("title") or "").strip()[:40]
@@ -4482,7 +4526,8 @@ def _moviepilot_identity_label(torrent: dict, meta_info: dict) -> str:
 
 
 def _moviepilot_filter_identity(rows, *, expected_tmdb_id: str = "",
-                                accepted_titles=None, expected_year: str = ""):
+                                accepted_titles=None, expected_year: str = "",
+                                accepted_years=None):
     """Split MoviePilot search contexts into identity-verified torrents and rejected ones.
 
     MoviePilot's title search is a media-title recognition endpoint, not a full
@@ -4541,8 +4586,14 @@ def _moviepilot_filter_identity(rows, *, expected_tmdb_id: str = "",
                 break
         if matched:
             meta_year = str(meta_info.get("year") or "").strip()
-            if expected_year and meta_year and meta_year != expected_year:
-                matched = False
+            if meta_year:
+                # 有 TMDB 年份区间（剧首播~剧终+1）时按区间校验：单季资源的识别年
+                # 是该季播出年，与剧首播年往往不同；否则维持单年精确比对。
+                if accepted_years:
+                    if meta_year not in accepted_years:
+                        matched = False
+                elif expected_year and meta_year != expected_year:
+                    matched = False
         if matched:
             verified.append(normalized_torrent)
         else:
@@ -4595,7 +4646,8 @@ def _moviepilot_search_and_download_missing_episodes(
     # MoviePilot 的 title 接口做的是"媒体识别"而不是全文匹配：搜「英雄」会返回
     # 蜘蛛侠、水浒英雄谱等一切被识别到含该词的资源，所以每轮搜索结果都必须先做
     # 身份校验（TMDB ID 优先，其次 MP 识别名 + 年份），只下载确认同一部剧的种子。
-    # 中文名 + 年份、英文原名、中文名依次尝试，任一关键词出现通过校验的资源即采用。
+    # 各关键词召回的季资源可能不同（「英雄 2006」偏向 S01 资源、英文原名才召回
+    # S04），因此结果要按轮合并去重，而不是首轮非空即停。
     accepted_titles = _moviepilot_acceptable_titles(title, original_title)
     expected_tmdb_id = str(tmdb_id or "").strip()
     # 有 TMDB ID 时用 TMDB 的中/英文名扩充可接受身份：MP 识别出的常常是
@@ -4604,17 +4656,29 @@ def _moviepilot_search_and_download_missing_episodes(
     if expected_tmdb_id:
         accepted_titles = _moviepilot_tmdb_enriched_titles(drama_cfg, expected_tmdb_id, accepted_titles)
     expected_year = str(year or "").strip()
+    # 有 TMDB ID 时年份校验放宽为区间（剧首播~剧终+1）：单季资源的识别年是该季
+    # 播出年，与剧首播年不同，单值比对会把正主单季资源误杀。
+    accepted_years = _moviepilot_tmdb_accepted_years(drama_cfg, expected_tmdb_id)
     title_keyword = str(title or "").strip()
+    original_keyword = str(original_title or "").strip()
+    # 季号限定关键词放最前：裸剧名（尤其短名/中文名）经 MP 媒体识别后召回结果
+    # 常被第一季资源占满（实测「Heroes」70 条里 8 条 S01、仅 1 条全集包），目标
+    # 季的单季包根本进不了候选；而「Heroes S04」会被识别成第四季直接召回 S04
+    # 资源，一轮即可命中，多数情况下后面的宽关键词轮次根本不会执行。
+    season_keyword = f"S{season_num:02d}" if isinstance(season_num, int) else ""
     search_keywords = []
     for keyword in (
+        f"{original_keyword} {season_keyword}" if original_keyword else "",
+        f"{title_keyword} {season_keyword}" if title_keyword else "",
         " ".join(part for part in (title_keyword, expected_year) if part),
-        str(original_title or "").strip(),
+        original_keyword,
         title_keyword,
     ):
         keyword = str(keyword or "").strip()
         if keyword and keyword not in search_keywords:
             search_keywords.append(keyword)
     collected = []
+    collected_keys = set()
     rejected_samples = []
     last_message = ""
     for keyword in search_keywords:
@@ -4643,11 +4707,34 @@ def _moviepilot_search_and_download_missing_episodes(
             expected_tmdb_id=expected_tmdb_id,
             accepted_titles=accepted_titles,
             expected_year=expected_year,
+            accepted_years=accepted_years,
         )
         rejected_samples.extend(rejected)
-        if torrents:
-            collected = torrents
-            break
+        for torrent in torrents:
+            # 同一资源在不同关键词轮次会重复出现，按（下载链接 + 标题）去重；
+            # 只用链接会误伤「同站同链接、不同标题」的不同资源。
+            dedupe_key = "|".join([
+                str(torrent.get("enclosure") or "").strip(),
+                str(torrent.get("title") or "").strip(),
+            ]).strip("|")
+            if dedupe_key and dedupe_key in collected_keys:
+                continue
+            if dedupe_key:
+                collected_keys.add(dedupe_key)
+            collected.append(torrent)
+        # 已收集的资源覆盖全部缺集时提前结束搜索，避免无谓的额外请求。
+        if collected:
+            if not wanted:
+                break
+            covered = set()
+            for collected_torrent in collected:
+                coverage, season_pack = _moviepilot_torrent_episode_coverage(collected_torrent, season_num)
+                if season_pack:
+                    covered |= wanted
+                else:
+                    covered |= coverage
+            if wanted <= covered:
+                break
     if not collected:
         if rejected_samples:
             sample = "、".join(dict.fromkeys(rejected_samples))[:160]

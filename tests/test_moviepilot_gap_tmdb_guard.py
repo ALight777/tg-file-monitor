@@ -114,8 +114,9 @@ class MoviepilotGapIdentityTestCase(unittest.TestCase):
 
         self.assertTrue(result.get("ok"))
         self.assertEqual(result.get("downloaded"), 1)
-        self.assertEqual(search_get.call_args_list[0].kwargs["params"]["keyword"], "英雄 2006")
-        self.assertEqual(search_get.call_args_list[1].kwargs["params"]["keyword"], "Heroes")
+        # 季号限定关键词优先：第一轮英文原名+季号，第二轮中文名+季号
+        self.assertEqual(search_get.call_args_list[0].kwargs["params"]["keyword"], "Heroes S04")
+        self.assertEqual(search_get.call_args_list[1].kwargs["params"]["keyword"], "英雄 S04")
         self.assertEqual(download_post.call_args.kwargs["json"]["torrent_in"]["title"], "Heroes.S04E02.1080p")
 
     def test_single_item_submit_passes_identity_to_moviepilot(self):
