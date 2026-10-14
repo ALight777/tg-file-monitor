@@ -188,7 +188,14 @@ if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
 
 # --- Configuration Management ---
-CONFIG_DIR = os.environ.get("TG_CONFIG_DIR", "config")
+# CONFIG_DIR 必须是绝对路径：
+#   1) 各模块按进程 cwd 打开日志/状态文件时落在仓库根的 config/；
+#   2) Flask 的 send_file() 却把「相对路径」按 app.root_path（<repo>/app）拼接，
+#      两者基准不一致，会导致日志文件明明存在、下载时却 404→500
+#      （FileNotFoundError: .../app/config/logs/xxx.log）。
+# 与 telegram_monitor.py / file_monitor.py / bot_monitor.py 保持同一基准。
+_CONFIG_DIR_ENV = (os.environ.get("TG_CONFIG_DIR") or "").strip()
+CONFIG_DIR = os.path.abspath(_CONFIG_DIR_ENV) if _CONFIG_DIR_ENV else os.path.join(ROOT_DIR, "config")
 SECRET_KEY_FILE = os.path.join(CONFIG_DIR, ".flask_secret_key")
 DRAMA_CALENDAR_SCRIPT = os.path.join(ROOT_DIR, 'scripts', 'update_drama_calendar_env.py')
 
