@@ -178,6 +178,36 @@ class StallWatchdogTestCase(unittest.TestCase):
         self.assertNotIn("sid-1:4", state["downloads"])
         search_mock.assert_not_called()
 
+    def test_mp_renamed_task_still_matched(self):
+        """MP 把任务名加「[英雄  第四季].」前缀，归一化匹配后不得误判失踪而弹掉。"""
+        cfg = make_cfg()
+        entry = tracked_entry(
+            torrent_title="Heroes 2009 S04 Complete 1080p NF WEB-DL H264 DDP5.1-UBWEB",
+        )
+        renamed = "[英雄  第四季].Heroes.2009.S04.Complete.1080p.NF.WEB-DL.H264.DDP5.1-UBWEB"
+        state, _, _, search_mock = run_watchdog(
+            cfg, entry, [download_item(renamed, dlspeed="0.0B")],
+        )
+        self.assertIn("sid-1:4", state["downloads"], '改名任务必须仍能匹配，不得停止跟踪')
+        self.assertTrue(entry.get("below_since"), '0 速应被标记低速起始时间')
+        search_mock.assert_not_called()
+
+    def test_mp_renamed_task_swap_after_grace(self):
+        """改名任务低速满宽限后照样删种换种。"""
+        cfg = make_cfg()
+        entry = tracked_entry(
+            torrent_title="Heroes 2009 S04 Complete 1080p NF WEB-DL H264 DDP5.1-UBWEB",
+            below_since=time.time() - 31 * 60,
+        )
+        renamed = "[英雄  第四季].Heroes.2009.S04.Complete.1080p.NF.WEB-DL.H264.DDP5.1-UBWEB"
+        state, saved, delete_mock, search_mock = run_watchdog(
+            cfg, entry, [download_item(renamed, dlspeed="0.0B", hash_value="dead-hash")],
+        )
+        self.assertEqual(delete_mock.call_count, 1)
+        self.assertIn("dead-hash", delete_mock.call_args.args[0])
+        self.assertEqual(entry["swap_count"], 1)
+        search_mock.assert_called_once()
+
     def test_drops_tracking_when_completed(self):
         cfg = make_cfg()
         entry = tracked_entry()

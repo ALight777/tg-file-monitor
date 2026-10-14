@@ -5422,11 +5422,21 @@ def _moviepilot_stall_watchdog(drama_cfg: dict) -> None:
             changed = True
             continue
         active = active_by_title.get(torrent_title)
+        if active is None and torrent_title:
+            # MP 把任务加进下载器时会改名（加「[剧名 第X季].」媒体名前缀），
+            # 精确相等永远匹配不上 → 归一化后包含匹配（与拆包同一规则）。
+            for active_title, active_item in active_by_title.items():
+                if _moviepilot_pack_names_match(active_title, torrent_title):
+                    active = active_item
+                    break
         if active is None:
             # 任务已不在下载列表（完成或被手动处理）→ 停止跟踪；若仍缺集，
             # 下一轮查漏会重新发现并走正常补缺流程。
             downloads.pop(key, None)
             changed = True
+            _append_emby_gap_fill_log([
+                f"[{now_str}] [INFO] trigger=stall_watchdog not_found title={title_label} season={season_label} torrent={torrent_title[:60]} 任务不在下载列表，停止跟踪"
+            ])
             continue
         try:
             progress = float(active.get("progress") or 0)
