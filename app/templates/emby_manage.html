@@ -16,56 +16,74 @@
     }
 
     .emby-hero {
-        border: 1px solid rgba(20, 184, 166, 0.18);
+        border: 1px solid var(--ui-primary-line, rgba(139, 92, 246, 0.22));
         background:
-            radial-gradient(circle at 90% 12%, rgba(20, 184, 166, 0.16), transparent 30%),
-            radial-gradient(circle at 12% 18%, rgba(59, 130, 246, 0.12), transparent 26%),
-            linear-gradient(135deg, rgba(255, 255, 255, 0.62), rgba(248, 250, 252, 0.34));
+            radial-gradient(circle at 90% 12%, rgba(139, 92, 246, 0.16), transparent 32%),
+            radial-gradient(circle at 12% 18%, rgba(99, 102, 241, 0.12), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.62), rgba(248, 249, 253, 0.34));
     }
 
     .emby-title {
         margin: 0;
-        color: #0f172a;
-        font-size: 1.45rem;
+        color: var(--ui-ink, #2b2933);
+        font-size: 1.4rem;
         font-weight: 800;
+        letter-spacing: -0.01em;
+    }
+
+    .emby-title i {
+        color: var(--ui-primary, #8b5cf6);
     }
 
     .emby-desc {
-        margin: 0.45rem 0 0;
-        color: #64748b;
-        font-size: 0.86rem;
-        line-height: 1.55;
+        margin: 0.35rem 0 0;
+        color: var(--ui-ink-soft, #57545f);
+        font-size: 0.82rem;
+        line-height: 1.5;
     }
 
     .emby-chip-row {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.45rem;
-        margin-top: 0.75rem;
+        gap: 0.4rem;
+        margin-top: 0.6rem;
     }
 
     .emby-chip {
         display: inline-flex;
         align-items: center;
-        gap: 0.32rem;
-        padding: 0.24rem 0.58rem;
+        gap: 0.3rem;
+        padding: 0.2rem 0.55rem;
         border-radius: 999px;
-        background: rgba(226, 232, 240, 0.9);
-        color: #334155;
-        font-size: 0.74rem;
-        font-weight: 800;
-        border: 1px solid rgba(71, 85, 105, 0.14);
+        background: rgba(232, 230, 240, 0.9);
+        color: var(--ui-ink-soft, #57545f);
+        font-size: 0.72rem;
+        font-weight: 700;
+        border: 1px solid rgba(26, 22, 48, 0.10);
     }
 
     .emby-chip.is-on {
-        background: rgba(209, 250, 229, 0.94);
-        color: #047857;
-        border-color: rgba(4, 120, 87, 0.18);
+        background: rgba(139, 92, 246, 0.12);
+        color: var(--ui-primary-deep, #5b21b6);
+        border-color: var(--ui-primary-line, rgba(139, 92, 246, 0.26));
+    }
+
+    /* 页签：单行横向滚动，紧凑 pill，一屏可见全部入口 */
+    .emby-tabbar {
+        overflow-x: auto;
+        overflow-y: hidden;
+        padding-bottom: 0.25rem;
+        scrollbar-width: thin;
+        -webkit-overflow-scrolling: touch;
     }
 
     .emby-page .nav-pills {
-        gap: 0.55rem 0.75rem !important;
+        display: flex;
+        flex-wrap: nowrap;
+        gap: 0.4rem !important;
         align-items: center;
+        margin: 0;
+        width: max-content;
     }
 
     .emby-page .nav-pills .nav-link {
@@ -73,63 +91,61 @@
         max-width: none;
         display: inline-flex;
         align-items: center;
-        gap: 0.28rem;
-        padding: 0.58rem 0.82rem;
-        border-radius: 0.9rem;
-        border: 1px solid rgba(125, 160, 190, 0.12);
-        background: rgba(255, 255, 255, 0.62);
-        color: #1d3650 !important;
-        font-size: 0.86rem;
-        font-weight: 800;
+        gap: 0.34rem;
+        padding: 0.38rem 0.7rem;
+        border-radius: 0.65rem;
+        border: 1px solid rgba(26, 22, 48, 0.10);
+        background: rgba(255, 255, 255, 0.66);
+        color: var(--ui-ink-soft, #57545f) !important;
+        font-size: 0.78rem;
+        font-weight: 700;
         box-shadow: none;
-        min-height: 3.25rem;
+        min-height: 2.3rem;
         white-space: nowrap;
     }
 
     .emby-page .nav-pills .nav-link i {
-        width: 2rem;
-        height: 2rem;
+        width: auto;
+        height: auto;
         margin: 0 !important;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        border-radius: 0.7rem;
-        background: rgba(37, 99, 235, 0.1);
-        color: #2563eb !important;
-        flex: 0 0 2rem;
-        font-size: 0.92rem;
+        background: none;
+        color: inherit !important;
+        flex: 0 0 auto;
+        font-size: 0.9rem;
+        opacity: 0.85;
     }
 
     .emby-page .nav-pills .nav-link:hover,
     .emby-page .nav-pills .nav-link:focus {
-        background: rgba(255, 255, 255, 0.46);
-        color: #0f172a !important;
-        border-color: rgba(125, 160, 190, 0.2);
+        background: rgba(139, 92, 246, 0.08);
+        color: var(--ui-primary-deep, #5b21b6) !important;
+        border-color: var(--ui-primary-line, rgba(139, 92, 246, 0.26));
         transform: translateY(-1px);
     }
 
     .emby-page .nav-pills .nav-link.active {
-        background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(241, 247, 252, 0.88)) !important;
-        color: #0f172a !important;
-        border-color: rgba(255, 255, 255, 0.68) !important;
-        box-shadow:
-            0 14px 26px rgba(37, 78, 122, 0.12),
-            inset 0 1px 0 rgba(255, 255, 255, 0.78);
+        background: linear-gradient(135deg, #8b5cf6, #7c3aed) !important;
+        color: #fff !important;
+        border-color: transparent !important;
+        box-shadow: 0 6px 18px rgba(124, 58, 237, 0.32);
         text-shadow: none;
     }
 
     .emby-page .nav-pills .nav-link.active i {
-        background: rgba(37, 99, 235, 0.14) !important;
-        color: #1d4ed8 !important;
+        background: none !important;
+        color: #fff !important;
+        opacity: 1;
         box-shadow: none;
     }
 
     @media (max-width: 767.98px) {
         .emby-page .nav-pills {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 0.45rem !important;
-            align-items: stretch;
+            display: flex;
+            flex-wrap: nowrap;
+            gap: 0.35rem !important;
         }
 
         .emby-page .nav-pills .nav-item {
@@ -138,25 +154,25 @@
         }
 
         .emby-page .nav-pills .nav-link {
-            width: 100%;
+            width: auto;
             min-width: 0;
-            min-height: 2.7rem;
-            flex: 1 1 auto;
-            justify-content: flex-start;
-            gap: 0.32rem;
-            padding: 0.42rem 0.5rem;
-            border-radius: 0.68rem;
+            min-height: 2.2rem;
+            flex: 0 0 auto;
+            justify-content: center;
+            gap: 0.28rem;
+            padding: 0.34rem 0.6rem;
+            border-radius: 0.6rem;
             font-size: 0.74rem;
             line-height: 1.16;
-            white-space: normal;
+            white-space: nowrap;
         }
 
         .emby-page .nav-pills .nav-link i {
-            width: 1.55rem;
-            height: 1.55rem;
-            flex-basis: 1.55rem;
-            border-radius: 0.52rem;
-            font-size: 0.78rem;
+            width: auto;
+            height: auto;
+            flex-basis: auto;
+            border-radius: 0;
+            font-size: 0.82rem;
         }
     }
 
@@ -235,6 +251,148 @@
         color: #0f172a;
         font-size: 1rem;
         font-weight: 800;
+    }
+
+    /* ---- 配置页分区与高级折叠 ---- */
+    .emby-field-group {
+        margin-bottom: 0.55rem;
+        padding: 0.75rem 0.85rem;
+        border: 1px solid rgba(139, 92, 246, 0.14);
+        border-radius: 0.85rem;
+        background: rgba(255, 255, 255, 0.5);
+    }
+
+    .emby-field-group:last-of-type {
+        margin-bottom: 0;
+    }
+
+    .emby-group-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0.45rem;
+        margin-bottom: 0.6rem;
+        color: var(--ui-primary-deep, #5b21b6);
+        font-size: 0.82rem;
+        font-weight: 800;
+        letter-spacing: 0.01em;
+    }
+
+    .emby-group-head i {
+        color: var(--ui-primary, #8b5cf6);
+    }
+
+    .emby-group-meta {
+        color: var(--ui-ink-soft, #57545f);
+        font-size: 0.72rem;
+        font-weight: 600;
+    }
+
+    .emby-advanced {
+        margin-top: 0.5rem;
+    }
+
+    .emby-advanced.is-group {
+        margin-top: 0;
+    }
+
+    .emby-advanced > summary {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.38rem 0.6rem;
+        border-radius: 0.6rem;
+        background: rgba(139, 92, 246, 0.07);
+        color: var(--ui-primary-strong, #7c3aed);
+        font-size: 0.78rem;
+        font-weight: 700;
+        cursor: pointer;
+        list-style: none;
+        user-select: none;
+    }
+
+    .emby-advanced > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .emby-advanced > summary::after {
+        content: "▾";
+        margin-left: auto;
+        font-size: 0.75rem;
+        opacity: 0.7;
+        transition: transform 0.18s ease;
+    }
+
+    .emby-advanced[open] > summary::after {
+        transform: rotate(180deg);
+    }
+
+    .emby-advanced > summary:hover {
+        background: rgba(139, 92, 246, 0.12);
+    }
+
+    .emby-tag-on {
+        margin-left: 0.35rem;
+        padding: 0.05rem 0.4rem;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.16);
+        color: #047857;
+        font-size: 0.66rem;
+        font-weight: 700;
+    }
+
+    :root[data-theme="dark"] .emby-field-group {
+        border-color: rgba(139, 92, 246, 0.22);
+        background: rgba(255, 255, 255, 0.04);
+    }
+
+    :root[data-theme="dark"] .emby-group-head {
+        color: #c4b5fd;
+    }
+
+    :root[data-theme="dark"] .emby-group-meta {
+        color: rgba(233, 230, 245, 0.6);
+    }
+
+    :root[data-theme="dark"] .emby-advanced > summary {
+        background: rgba(139, 92, 246, 0.14);
+        color: #c4b5fd;
+    }
+
+    :root[data-theme="dark"] .emby-hero {
+        background:
+            radial-gradient(circle at 90% 12%, rgba(139, 92, 246, 0.22), transparent 32%),
+            radial-gradient(circle at 12% 18%, rgba(99, 102, 241, 0.16), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.02));
+        border-color: rgba(139, 92, 246, 0.28);
+    }
+
+    :root[data-theme="dark"] .emby-title {
+        color: #e9e8f0;
+    }
+
+    :root[data-theme="dark"] .emby-chip {
+        background: rgba(255, 255, 255, 0.07);
+        color: rgba(233, 230, 245, 0.72);
+        border-color: rgba(255, 255, 255, 0.10);
+    }
+
+    :root[data-theme="dark"] .emby-chip.is-on {
+        background: rgba(139, 92, 246, 0.2);
+        color: #d6c9ff;
+        border-color: rgba(167, 139, 250, 0.3);
+    }
+
+    :root[data-theme="dark"] .emby-page .nav-pills .nav-link {
+        background: rgba(255, 255, 255, 0.05);
+        border-color: rgba(255, 255, 255, 0.08);
+        color: rgba(233, 230, 245, 0.72) !important;
+    }
+
+    :root[data-theme="dark"] .emby-page .nav-pills .nav-link:hover,
+    :root[data-theme="dark"] .emby-page .nav-pills .nav-link:focus {
+        background: rgba(139, 92, 246, 0.16);
+        color: #d6c9ff !important;
     }
 
     .role-ai-test-result {
@@ -1490,8 +1648,8 @@
         <div class="card-body">
             <div class="d-flex flex-column flex-lg-row justify-content-between gap-3">
                 <div>
-                    <h1 class="emby-title">🍿 Emby 管理</h1>
-                    <p class="emby-desc">集中查看 Emby 连接状态、媒体数据、播放统计、媒体整理、海报补全、补缺、角色中文化与弹幕自动下载状态。</p>
+                    <h1 class="emby-title"><i class="bi bi-collection-play me-2"></i>Emby 管理</h1>
+                    <p class="emby-desc">连接状态、媒体数据与维护工具集中在此。</p>
                     <div class="emby-chip-row">
                         <span class="emby-chip {% if base_url %}is-on{% endif %}">
                             <i class="bi bi-hdd-network"></i>{{ base_url or '未配置 Emby 地址' }}
@@ -1518,58 +1676,60 @@
         </div>
     </div>
 
-    <ul class="nav nav-pills gap-2">
+    <div class="emby-tabbar">
+    <ul class="nav nav-pills">
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'dashboard' %}active{% endif %}" href="{{ url_for('emby_manage', tab='dashboard') }}">
-                <i class="bi bi-speedometer2 me-1"></i>📊 数据看板
+                <i class="bi bi-speedometer2"></i>数据看板
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'playback' %}active{% endif %}" href="{{ url_for('emby_manage', tab='playback') }}">
-                <i class="bi bi-play-circle me-1"></i>▶️ 播放统计
+                <i class="bi bi-play-circle"></i>播放统计
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'duplicates' %}active{% endif %}" href="{% if scan_duplicates %}{{ url_for('emby_manage', tab='duplicates', scan='duplicates') }}{% else %}{{ url_for('emby_manage', tab='duplicates') }}{% endif %}">
-                <i class="bi bi-intersect me-1"></i>🧹 媒体去重
+                <i class="bi bi-intersect"></i>媒体去重
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'organize' %}active{% endif %}" href="{% if scan_duplicates %}{{ url_for('emby_manage', tab='organize', scan='duplicates') }}{% else %}{{ url_for('emby_manage', tab='organize') }}{% endif %}">
-                <i class="bi bi-magic me-1"></i>🗂️ 媒体整理
+                <i class="bi bi-magic"></i>媒体整理
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'low_rating' %}active{% endif %}" href="{{ url_for('emby_manage', tab='low_rating') }}">
-                <i class="bi bi-star-half me-1"></i>低评分筛选
+                <i class="bi bi-star-half"></i>低评分筛选
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'poster' %}active{% endif %}" href="{{ url_for('emby_manage', tab='poster') }}">
-                <i class="bi bi-image me-1"></i>🖼️ 海报补全
-            </a>
-        </li>
-        <li class="nav-item">
-            <a class="nav-link {% if active_tab == 'settings' %}active{% endif %}" href="{{ url_for('emby_manage', tab='settings') }}">
-                <i class="bi bi-sliders me-1"></i>Emby 配置
+                <i class="bi bi-image"></i>海报补全
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'gap_fill' %}active{% endif %}" href="{{ url_for('emby_manage', tab='gap_fill') }}">
-                <i class="bi bi-list-check me-1"></i>查漏补缺
+                <i class="bi bi-list-check"></i>查漏补缺
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'role_localization' %}active{% endif %}" href="{{ url_for('emby_manage', tab='role_localization') }}">
-                <i class="bi bi-translate me-1"></i>角色中文化
+                <i class="bi bi-translate"></i>角色中文化
             </a>
         </li>
         <li class="nav-item">
             <a class="nav-link {% if active_tab == 'danmu' %}active{% endif %}" href="{{ url_for('emby_manage', tab='danmu') }}">
-                <i class="bi bi-chat-dots me-1"></i>弹幕自动下载
+                <i class="bi bi-chat-dots"></i>弹幕下载
+            </a>
+        </li>
+        <li class="nav-item">
+            <a class="nav-link {% if active_tab == 'settings' %}active{% endif %}" href="{{ url_for('emby_manage', tab='settings') }}">
+                <i class="bi bi-sliders"></i>Emby 配置
             </a>
         </li>
     </ul>
+    </div>
 
     {% if active_tab == 'dashboard' %}
     <div class="row g-3">
@@ -2123,8 +2283,8 @@
                 <div class="card-body">
                     <div class="d-flex flex-column flex-lg-row justify-content-between gap-2 mb-3">
                         <div>
-                            <h2 class="emby-panel-title">⚙️ Emby 配置</h2>
-                            <div class="text-muted small">连接凭据、媒体库范围、媒体去重规则和扫描保护参数集中在这里。</div>
+                            <h2 class="emby-panel-title"><i class="bi bi-sliders me-2"></i>Emby 配置</h2>
+                            <div class="text-muted small">连接凭据与常用开关直接编辑，高级参数按需展开。</div>
                         </div>
                         <div class="d-flex gap-2">
                             <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('emby_manage_log') }}">
@@ -2135,7 +2295,10 @@
 
                     <form method="post" action="{{ url_for('emby_manage') }}">
                         <input type="hidden" name="action" value="update_emby_settings">
-                        <div class="row g-2">
+
+                        <div class="emby-field-group">
+                            <div class="emby-group-head"><i class="bi bi-plug"></i>连接与范围</div>
+                            <div class="row g-2">
                             <div class="col-md-6">
                                 <label class="form-label small" for="drama_emby_base_url">Emby 地址</label>
                                 <input type="text" class="form-control form-control-sm" id="drama_emby_base_url" name="drama_emby_base_url"
@@ -2156,198 +2319,223 @@
                                 <input type="text" class="form-control form-control-sm" id="drama_emby_library_ids" name="drama_emby_library_ids"
                                     value="{{ emby_cfg.get('library_ids', '') }}" placeholder="多个用逗号分隔；留空扫描全部库">
                             </div>
-                            <div class="col-12">
-                                <hr class="my-2">
                             </div>
-                            <div class="col-12">
-                                <div class="d-flex flex-column flex-lg-row justify-content-between gap-2">
-                                    <div>
-                                        <div class="fw-semibold small">Emby 入库微信通知</div>
-                                        <div class="text-muted small">
-                                            状态：{{ library_notify_state.get('last_message') or library_notify_state.get('next_check_at') or '未启用' }}
-                                            {% if library_notify_state.get('last_check_at') %} · 上次检查 {{ library_notify_state.get('last_check_at') }}{% endif %}
-                                        </div>
-                                    </div>
-                                    <div class="text-muted small text-lg-end">
-                                        已通知 {{ library_notify_state.get('last_notified_count', 0) or 0 }} / 新增 {{ library_notify_state.get('last_detected_count', 0) or 0 }}
-                                    </div>
-                                </div>
+                        </div>
+
+                        <div class="emby-field-group">
+                            <div class="emby-group-head">
+                                <i class="bi bi-bell"></i>入库微信通知
+                                <span class="emby-group-meta">{{ library_notify_state.get('last_message') or library_notify_state.get('next_check_at') or '未启用' }}{% if library_notify_state.get('last_check_at') %} · 上次检查 {{ library_notify_state.get('last_check_at') }}{% endif %} · 已通知 {{ library_notify_state.get('last_notified_count', 0) or 0 }} / 新增 {{ library_notify_state.get('last_detected_count', 0) or 0 }}</span>
                             </div>
-                            <div class="col-md-6">
-                                <div class="form-check mt-1">
+                            <div class="row g-2">
+                            <div class="col-md-4">
+                                <div class="form-check form-switch">
                                     <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_enabled" name="drama_emby_library_notify_enabled"
                                         {% if library_notify_cfg.get('enabled') %}checked{% endif %}>
-                                    <label class="form-check-label small" for="drama_emby_library_notify_enabled">开启 Emby 入库微信通知</label>
+                                    <label class="form-check-label small" for="drama_emby_library_notify_enabled">开启入库通知</label>
                                 </div>
                             </div>
-                            <div class="col-md-6">
-                                <div class="form-check mt-1">
+                            <div class="col-md-4">
+                                <div class="form-check form-switch">
                                     <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_startup_baseline_only" name="drama_emby_library_notify_startup_baseline_only"
                                         {% if library_notify_cfg.get('startup_baseline_only', True) %}checked{% endif %}>
                                     <label class="form-check-label small" for="drama_emby_library_notify_startup_baseline_only">首次启用只建立基线</label>
                                 </div>
                             </div>
-                            <div class="col-md-6">
-                                <div class="form-check mt-1">
+                            <div class="col-md-4">
+                                <div class="form-check form-switch">
                                     <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_include_cover" name="drama_emby_library_notify_include_cover"
                                         {% if library_notify_cfg.get('include_cover', True) %}checked{% endif %}>
                                     <label class="form-check-label small" for="drama_emby_library_notify_include_cover">推送封面图</label>
                                 </div>
                             </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_library_notify_interval_seconds">入库扫描间隔秒数</label>
-                                <input type="number" min="15" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_interval_seconds" name="drama_emby_library_notify_interval_seconds"
-                                    value="{{ library_notify_cfg.get('interval_seconds', 60) }}">
                             </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_library_notify_recent_limit">最近条目读取上限</label>
-                                <input type="number" min="5" max="200" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_recent_limit" name="drama_emby_library_notify_recent_limit"
-                                    value="{{ library_notify_cfg.get('recent_limit', 50) }}">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_library_notify_episode_group_delay_seconds">剧集聚合等待秒数</label>
-                                <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_episode_group_delay_seconds" name="drama_emby_library_notify_episode_group_delay_seconds"
-                                    value="{{ library_notify_cfg.get('episode_group_delay_seconds', 300) }}">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_library_notify_library_ids">通知媒体库 ID</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_library_ids" name="drama_emby_library_notify_library_ids"
-                                    value="{{ library_notify_cfg.get('library_ids', '') }}" placeholder="留空跟随上方媒体库 ID">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_library_notify_summary_prefix">微信摘要前缀</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_summary_prefix" name="drama_emby_library_notify_summary_prefix"
-                                    value="{{ library_notify_cfg.get('summary_prefix', 'Emby 新入库') }}">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_library_notify_image_base_url">封面访问地址</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_image_base_url" name="drama_emby_library_notify_image_base_url"
-                                    value="{{ library_notify_cfg.get('image_base_url', '') }}" placeholder="留空跟随 Emby 地址">
-                            </div>
-                            <div class="col-12">
-                                <div class="d-flex flex-wrap gap-3">
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_type_movie" name="drama_emby_library_notify_item_type" value="Movie"
-                                            {% if 'Movie' in library_notify_item_types %}checked{% endif %}>
-                                        <label class="form-check-label small" for="drama_emby_library_notify_type_movie">电影</label>
+                            <details class="emby-advanced">
+                                <summary>通知高级参数</summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_library_notify_interval_seconds">入库扫描间隔秒数</label>
+                                        <input type="number" min="15" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_interval_seconds" name="drama_emby_library_notify_interval_seconds"
+                                            value="{{ library_notify_cfg.get('interval_seconds', 60) }}">
                                     </div>
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_type_episode" name="drama_emby_library_notify_item_type" value="Episode"
-                                            {% if 'Episode' in library_notify_item_types %}checked{% endif %}>
-                                        <label class="form-check-label small" for="drama_emby_library_notify_type_episode">剧集分集</label>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_library_notify_recent_limit">最近条目读取上限</label>
+                                        <input type="number" min="5" max="200" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_recent_limit" name="drama_emby_library_notify_recent_limit"
+                                            value="{{ library_notify_cfg.get('recent_limit', 50) }}">
                                     </div>
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_type_series" name="drama_emby_library_notify_item_type" value="Series"
-                                            {% if 'Series' in library_notify_item_types %}checked{% endif %}>
-                                        <label class="form-check-label small" for="drama_emby_library_notify_type_series">剧集合集</label>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_library_notify_episode_group_delay_seconds">剧集聚合等待秒数</label>
+                                        <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_library_notify_episode_group_delay_seconds" name="drama_emby_library_notify_episode_group_delay_seconds"
+                                            value="{{ library_notify_cfg.get('episode_group_delay_seconds', 300) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_library_notify_library_ids">通知媒体库 ID</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_library_ids" name="drama_emby_library_notify_library_ids"
+                                            value="{{ library_notify_cfg.get('library_ids', '') }}" placeholder="留空跟随上方媒体库 ID">
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_library_notify_summary_prefix">微信摘要前缀</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_summary_prefix" name="drama_emby_library_notify_summary_prefix"
+                                            value="{{ library_notify_cfg.get('summary_prefix', 'Emby 新入库') }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_library_notify_image_base_url">封面访问地址</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_emby_library_notify_image_base_url" name="drama_emby_library_notify_image_base_url"
+                                            value="{{ library_notify_cfg.get('image_base_url', '') }}" placeholder="留空跟随 Emby 地址">
+                                    </div>
+                                    <div class="col-md-6 col-xl-6">
+                                        <label class="form-label small d-block">通知媒体类型</label>
+                                        <div class="d-flex flex-wrap gap-3">
+                                            <div class="form-check">
+                                                <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_type_movie" name="drama_emby_library_notify_item_type" value="Movie"
+                                                    {% if 'Movie' in library_notify_item_types %}checked{% endif %}>
+                                                <label class="form-check-label small" for="drama_emby_library_notify_type_movie">电影</label>
+                                            </div>
+                                            <div class="form-check">
+                                                <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_type_episode" name="drama_emby_library_notify_item_type" value="Episode"
+                                                    {% if 'Episode' in library_notify_item_types %}checked{% endif %}>
+                                                <label class="form-check-label small" for="drama_emby_library_notify_type_episode">剧集分集</label>
+                                            </div>
+                                            <div class="form-check">
+                                                <input class="form-check-input" type="checkbox" id="drama_emby_library_notify_type_series" name="drama_emby_library_notify_item_type" value="Series"
+                                                    {% if 'Series' in library_notify_item_types %}checked{% endif %}>
+                                                <label class="form-check-label small" for="drama_emby_library_notify_type_series">剧集合集</label>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
-                            </div>
-                            <div class="col-12">
-                                <hr class="my-2">
-                            </div>
-                            <div class="col-12">
-                                <div class="fw-semibold small">WxPusher 推送</div>
-                            </div>
-                            <div class="col-md-6">
-                                <div class="form-check mt-1">
-                                    <input class="form-check-input" type="checkbox" id="wxpusher_enabled" name="wxpusher_enabled"
-                                        {% if wxpusher_cfg.get('enabled') %}checked{% endif %}>
-                                    <label class="form-check-label small" for="wxpusher_enabled">启用 WxPusher</label>
+                            </details>
+                        </div>
+
+                        <div class="emby-field-group">
+                            <details class="emby-advanced is-group">
+                                <summary><i class="bi bi-send"></i>WxPusher 推送{% if wxpusher_cfg.get('enabled') %}<span class="emby-tag-on">已启用</span>{% endif %}</summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-md-6 col-xl-3">
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" id="wxpusher_enabled" name="wxpusher_enabled"
+                                                {% if wxpusher_cfg.get('enabled') %}checked{% endif %}>
+                                            <label class="form-check-label small" for="wxpusher_enabled">启用 WxPusher</label>
+                                        </div>
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="wxpusher_timeout_seconds">WxPusher 超时秒数</label>
+                                        <input type="number" min="3" max="60" step="1" class="form-control form-control-sm" id="wxpusher_timeout_seconds" name="wxpusher_timeout_seconds"
+                                            value="{{ wxpusher_cfg.get('timeout_seconds', 10) }}">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label small" for="wxpusher_base_url">WxPusher 地址</label>
+                                        <input type="text" class="form-control form-control-sm" id="wxpusher_base_url" name="wxpusher_base_url"
+                                            value="{{ wxpusher_cfg.get('base_url', 'https://wxpusher.zjiecode.com') }}">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label small" for="wxpusher_app_token">WxPusher AppToken</label>
+                                        <input type="password" class="form-control form-control-sm" id="wxpusher_app_token" name="wxpusher_app_token"
+                                            value="{{ wxpusher_cfg.get('app_token', '') }}" autocomplete="off">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label small" for="wxpusher_uids">WxPusher UID</label>
+                                        <textarea class="form-control form-control-sm" id="wxpusher_uids" name="wxpusher_uids" rows="2"
+                                            placeholder="多个 UID 用逗号或换行分隔">{{ wxpusher_cfg.get('uids', '') }}</textarea>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label small" for="wxpusher_topic_ids">WxPusher Topic ID</label>
+                                        <textarea class="form-control form-control-sm" id="wxpusher_topic_ids" name="wxpusher_topic_ids" rows="2"
+                                            placeholder="可选，多个 Topic ID 用逗号或换行分隔">{{ wxpusher_cfg.get('topic_ids', '') }}</textarea>
+                                    </div>
                                 </div>
-                            </div>
+                            </details>
+                        </div>
+
+                        <div class="emby-field-group">
+                            <div class="emby-group-head"><i class="bi bi-signpost-split"></i>路径与规则</div>
+                            <div class="row g-2">
                             <div class="col-md-6">
-                                <label class="form-label small" for="wxpusher_timeout_seconds">WxPusher 超时秒数</label>
-                                <input type="number" min="3" max="60" step="1" class="form-control form-control-sm" id="wxpusher_timeout_seconds" name="wxpusher_timeout_seconds"
-                                    value="{{ wxpusher_cfg.get('timeout_seconds', 10) }}">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="wxpusher_base_url">WxPusher 地址</label>
-                                <input type="text" class="form-control form-control-sm" id="wxpusher_base_url" name="wxpusher_base_url"
-                                    value="{{ wxpusher_cfg.get('base_url', 'https://wxpusher.zjiecode.com') }}">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="wxpusher_app_token">WxPusher AppToken</label>
-                                <input type="password" class="form-control form-control-sm" id="wxpusher_app_token" name="wxpusher_app_token"
-                                    value="{{ wxpusher_cfg.get('app_token', '') }}" autocomplete="off">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="wxpusher_uids">WxPusher UID</label>
-                                <textarea class="form-control form-control-sm" id="wxpusher_uids" name="wxpusher_uids" rows="2"
-                                    placeholder="多个 UID 用逗号或换行分隔">{{ wxpusher_cfg.get('uids', '') }}</textarea>
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="wxpusher_topic_ids">WxPusher Topic ID</label>
-                                <textarea class="form-control form-control-sm" id="wxpusher_topic_ids" name="wxpusher_topic_ids" rows="2"
-                                    placeholder="可选，多个 Topic ID 用逗号或换行分隔">{{ wxpusher_cfg.get('topic_ids', '') }}</textarea>
-                            </div>
-                            <div class="col-12">
                                 <label class="form-label small" for="drama_emby_duplicate_source_rules">媒体去重路径来源规则</label>
-                                <textarea class="form-control form-control-sm" id="drama_emby_duplicate_source_rules" name="drama_emby_duplicate_source_rules" rows="4"
+                                <textarea class="form-control form-control-sm" id="drama_emby_duplicate_source_rules" name="drama_emby_duplicate_source_rules" rows="3"
                                     placeholder="每行一条：名称=路径前缀，例如：115=/CloudNAS/115open/">{{ duplicate_source_rules_text }}</textarea>
-                                <div class="form-text">用于媒体去重的规则勾选。路径按前缀匹配，不同挂载目录直接改这里。</div>
+                                <div class="form-text">每行一条「名称=路径前缀」，用于去重时的来源勾选；换挂载目录改这里。</div>
                             </div>
-                            <div class="col-12">
+                            <div class="col-md-6">
                                 <label class="form-label small" for="drama_emby_poster_path_mappings">海报落盘路径映射</label>
                                 <textarea class="form-control form-control-sm" id="drama_emby_poster_path_mappings" name="drama_emby_poster_path_mappings" rows="3"
                                     placeholder="每行一条：Emby 路径 => 本程序可写路径，例如：/media/光鸭 => /CloudNAS/guangya">{{ poster_path_mappings_text }}</textarea>
-                                <div class="form-text">
-                                    封面补全会在电影 STRM 同级目录、剧集目录或混合库文件夹中创建 poster.jpg；横竖方向由图片尺寸决定。若 Emby 返回 <code>/media/光鸭/...</code>，而本程序挂载为 <code>/CloudNAS/guangya/...</code>，请按上例映射；目标目录必须实际挂载且具有写权限。
-                                </div>
+                                <div class="form-text">每行一条「Emby 路径 => 本程序可写路径」；目标目录需已挂载且可写。</div>
                             </div>
-                            <div id="poster-protection" class="col-12 poster-scheduler-section"><hr class="my-2"><div class="fw-semibold small mb-2">海报补全定时任务</div><div class="row g-2">
-                            <div class="col-12"><div class="form-text mb-2">以下参数用于扫描和读取视频生成海报预览。已生成海报的本地保存及 Emby 写入不受这些间隔或冷却影响。手动、自动分别使用下面的参数，两者共享正在生效的读取冷却，重启或切换模式不会绕过；修改参数只影响后续请求。手动批量任务串行执行，限速时自动等待，受限时暂停整批。间隔和失败媒体跳过设为 0 表示不等待；覆盖已有海报仍按原有选项及确认处理。</div></div>
-{% for mode, title in [('auto', '自动补全请求保护'), ('manual', '手动补全请求保护')] %}
-<div class="col-12"><details class="border rounded p-2"><summary class="small fw-semibold">{{ title }}</summary><div class="row g-2 mt-1">
-{% set protection = emby_cfg.get('poster_' ~ mode ~ '_protection', {}) %}
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_item_interval_seconds">媒体处理间隔（秒）</label><input id="poster_{{ mode }}_item_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="3600" step="1" name="drama_emby_poster_{{ mode }}_protection_item_interval_seconds" value="{{ protection.get('item_interval_seconds', 30) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_frame_interval_seconds">截帧请求间隔（秒）</label><input id="poster_{{ mode }}_frame_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="60" step="1" name="drama_emby_poster_{{ mode }}_protection_frame_interval_seconds" value="{{ protection.get('frame_interval_seconds', 30) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_metadata_interval_seconds">媒体查询间隔（秒）</label><input id="poster_{{ mode }}_metadata_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="30" step="1" name="drama_emby_poster_{{ mode }}_protection_metadata_interval_seconds" value="{{ protection.get('metadata_interval_seconds', 2) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_max_frames">单媒体截帧尝试上限</label><input id="poster_{{ mode }}_max_frames" class="form-control form-control-sm" type="number" min="1" max="10" step="1" name="drama_emby_poster_{{ mode }}_protection_max_frames" value="{{ protection.get('max_frames', 1) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_cooldown_minutes">405/429 初始冷却（分钟）</label><input id="poster_{{ mode }}_cooldown_minutes" class="form-control form-control-sm" type="number" min="1" max="1440" step="1" name="drama_emby_poster_{{ mode }}_protection_cooldown_minutes" value="{{ protection.get('cooldown_minutes', 60) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_max_cooldown_minutes">最大冷却（分钟）</label><input id="poster_{{ mode }}_max_cooldown_minutes" class="form-control form-control-sm" type="number" min="1" max="10080" step="1" name="drama_emby_poster_{{ mode }}_protection_max_cooldown_minutes" value="{{ protection.get('max_cooldown_minutes', 1440) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_backoff_multiplier">重复受限冷却倍数</label><input id="poster_{{ mode }}_backoff_multiplier" class="form-control form-control-sm" type="number" min="1" max="5" step="1" name="drama_emby_poster_{{ mode }}_protection_backoff_multiplier" value="{{ protection.get('backoff_multiplier', 2) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_item_failure_minutes">失败媒体跳过（分钟）</label><input id="poster_{{ mode }}_item_failure_minutes" class="form-control form-control-sm" type="number" min="0" max="10080" step="1" name="drama_emby_poster_{{ mode }}_protection_item_failure_minutes" value="{{ protection.get('item_failure_minutes', 360) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_failure_threshold">连续失败暂停阈值</label><input id="poster_{{ mode }}_failure_threshold" class="form-control form-control-sm" type="number" min="1" max="100" step="1" name="drama_emby_poster_{{ mode }}_protection_failure_threshold" value="{{ protection.get('failure_threshold', 3) }}"></div>
-<div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_failure_pause_minutes">连续失败暂停（分钟）</label><input id="poster_{{ mode }}_failure_pause_minutes" class="form-control form-control-sm" type="number" min="1" max="1440" step="1" name="drama_emby_poster_{{ mode }}_protection_failure_pause_minutes" value="{{ protection.get('failure_pause_minutes', 15) }}"></div>
-</div></details></div>
-{% endfor %}
-                            <div class="col-md-3"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_enabled" {% if emby_cfg.get('poster_scheduler_enabled') %}checked{% endif %}><label class="form-check-label small">启用定时补全海报</label></div></div>
-                            <div class="col-md-3"><label class="form-label small">执行间隔（分钟）</label><input class="form-control form-control-sm" type="number" min="1" name="drama_emby_poster_scheduler_interval_minutes" value="{{ emby_cfg.get('poster_scheduler_interval_minutes', 360) }}"></div>
-                            <div class="col-md-3"><label class="form-label small">Cron（可选）</label><input class="form-control form-control-sm" name="drama_emby_poster_scheduler_cron_expr" value="{{ emby_cfg.get('poster_scheduler_cron_expr', '') }}" placeholder="0 */6 * * *"></div>
-                            <div class="col-12 small text-muted">首次分批检查存量媒体，之后按入库时间扫描新增媒体；多个媒体库轮流处理。游标和失败候选会保存，重启后继续。旧媒体改名、删除海报或回填较早入库时间的变更，由周期复查发现。</div>
-                            <div class="col-md-3"><label class="form-label small" for="posterScanLimit">每轮最多扫描条目</label><input id="posterScanLimit" class="form-control form-control-sm" type="number" min="0" max="50000" name="drama_emby_poster_scheduler_scan_limit" value="{{ emby_cfg.get('poster_scheduler_scan_limit', 0) }}"><div class="form-text">0 = 完整扫描媒体库</div></div>
-                            <div class="col-md-3"><label class="form-label small" for="posterReviewHours">存量复查周期（小时）</label><input id="posterReviewHours" class="form-control form-control-sm" type="number" min="1" max="8760" name="drama_emby_poster_scheduler_review_hours" value="{{ emby_cfg.get('poster_scheduler_review_hours', 168) }}"></div>
-                            <div class="col-md-3"><label class="form-label small">每次最多处理</label><input class="form-control form-control-sm" type="number" min="1" max="200" name="drama_emby_poster_scheduler_max_items" value="{{ emby_cfg.get('poster_scheduler_max_items', 20) }}"></div>
-                            <div class="col-md-3"><label class="form-label small" for="drama_emby_poster_scheduler_image_mode">海报方向</label><select class="form-select form-select-sm" id="drama_emby_poster_scheduler_image_mode" name="drama_emby_poster_scheduler_image_mode"><option value="auto" {% if emby_cfg.get('poster_scheduler_image_mode', 'auto') == 'auto' %}selected{% endif %}>跟随 Emby（默认）</option><option value="portrait" {% if emby_cfg.get('poster_scheduler_image_mode', 'auto') == 'portrait' %}selected{% endif %}>竖屏（1000 × 1500）</option><option value="landscape" {% if emby_cfg.get('poster_scheduler_image_mode') == 'landscape' %}selected{% endif %}>横屏（1920 × 1080）</option></select></div>
-                            <div class="col-md-6"><label class="form-label small">媒体库 ID（逗号分隔，留空为全部）</label><input class="form-control form-control-sm" name="drama_emby_poster_scheduler_library_ids" value="{{ emby_cfg.get('poster_scheduler_library_ids', '') }}"></div>
-                            {% set poster_scheduler_types = emby_cfg.get('poster_scheduler_item_types', 'Movie,Series,Folder').split(',') %}
-                            <div class="col-md-6"><label class="form-label small d-block">媒体类型</label><div class="d-flex flex-wrap gap-3 pt-1">{% for value, label in [('Movie', '电影'), ('Series', '剧集'), ('Folder', '混合库文件夹')] %}<div class="form-check"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_item_type" value="{{ value }}" id="posterSchedulerType{{ value }}" {% if value in poster_scheduler_types %}checked{% endif %}><label class="form-check-label small" for="posterSchedulerType{{ value }}">{{ label }}</label></div>{% endfor %}</div></div>
-                            <div class="col-md-3"><div class="form-check mt-4"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_replace_existing" {% if emby_cfg.get('poster_scheduler_replace_existing') %}checked{% endif %}><label class="form-check-label small">允许覆盖已有海报</label></div></div>
-                            <div class="col-md-3"><div class="form-check mt-4"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_remove_dead_items" {% if emby_cfg.get('poster_scheduler_remove_dead_items') %}checked{% endif %}><label class="form-check-label small" title="海报补全发现媒体源 404 或文件损坏（如 moov atom not found）时，自动从 Emby 删除该失效电影条目；仅限电影，不会删除剧集或文件夹">自动移除失效媒体（404/文件损坏）</label></div></div>
-                            <div class="col-md-3"><div class="form-check mt-4"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_run_now"><label class="form-check-label small">保存后立即执行一次</label></div></div></div></div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_duplicate_scan_enrich_timeout_seconds">去重详情超时秒数</label>
-                                <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_enrich_timeout_seconds" name="drama_emby_duplicate_scan_enrich_timeout_seconds"
-                                    value="{{ emby_cfg.get('duplicate_scan_enrich_timeout_seconds', 0) }}" placeholder="0 表示自动保护">
-                                <div class="form-text">大库完整深扫可调大，例如 1200；0 表示自动保护。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_duplicate_scan_max_enrich_items">去重补全候选上限</label>
-                                <input type="number" min="0" max="300000" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_enrich_items" name="drama_emby_duplicate_scan_max_enrich_items"
-                                    value="{{ emby_cfg.get('duplicate_scan_max_enrich_items', 0) }}" placeholder="0 表示不限制">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_duplicate_scan_max_items">去重读取条目上限</label>
-                                <input type="number" min="0" max="300000" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_items" name="drama_emby_duplicate_scan_max_items"
-                                    value="{{ emby_cfg.get('duplicate_scan_max_items', 0) }}" placeholder="0 表示不限制">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_duplicate_scan_max_scan_seconds">去重读取超时秒数</label>
-                                <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_scan_seconds" name="drama_emby_duplicate_scan_max_scan_seconds"
-                                    value="{{ emby_cfg.get('duplicate_scan_max_scan_seconds', 0) }}" placeholder="0 表示不限制">
                             </div>
                         </div>
+
+                        <div class="emby-field-group">
+                            <div id="poster-protection" class="poster-scheduler-section">
+                            <details class="emby-advanced is-group" id="posterProtectionDetails">
+                                <summary><i class="bi bi-images"></i>海报补全：定时任务与请求保护</summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-12"><div class="form-text mb-2">手动与自动分别使用下面的参数，两者共享读取冷却；间隔设为 0 表示不等待。已生成海报的保存与写入不受这些参数影响。</div></div>
+                                    {% for mode, title in [('auto', '自动补全请求保护'), ('manual', '手动补全请求保护')] %}
+                                    <div class="col-12"><details class="border rounded p-2"><summary class="small fw-semibold">{{ title }}</summary><div class="row g-2 mt-1">
+                                    {% set protection = emby_cfg.get('poster_' ~ mode ~ '_protection', {}) %}
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_item_interval_seconds">媒体处理间隔（秒）</label><input id="poster_{{ mode }}_item_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="3600" step="1" name="drama_emby_poster_{{ mode }}_protection_item_interval_seconds" value="{{ protection.get('item_interval_seconds', 30) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_frame_interval_seconds">截帧请求间隔（秒）</label><input id="poster_{{ mode }}_frame_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="60" step="1" name="drama_emby_poster_{{ mode }}_protection_frame_interval_seconds" value="{{ protection.get('frame_interval_seconds', 30) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_metadata_interval_seconds">媒体查询间隔（秒）</label><input id="poster_{{ mode }}_metadata_interval_seconds" class="form-control form-control-sm" type="number" min="0" max="30" step="1" name="drama_emby_poster_{{ mode }}_protection_metadata_interval_seconds" value="{{ protection.get('metadata_interval_seconds', 2) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_max_frames">单媒体截帧尝试上限</label><input id="poster_{{ mode }}_max_frames" class="form-control form-control-sm" type="number" min="1" max="10" step="1" name="drama_emby_poster_{{ mode }}_protection_max_frames" value="{{ protection.get('max_frames', 1) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_cooldown_minutes">405/429 初始冷却（分钟）</label><input id="poster_{{ mode }}_cooldown_minutes" class="form-control form-control-sm" type="number" min="1" max="1440" step="1" name="drama_emby_poster_{{ mode }}_protection_cooldown_minutes" value="{{ protection.get('cooldown_minutes', 60) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_max_cooldown_minutes">最大冷却（分钟）</label><input id="poster_{{ mode }}_max_cooldown_minutes" class="form-control form-control-sm" type="number" min="1" max="10080" step="1" name="drama_emby_poster_{{ mode }}_protection_max_cooldown_minutes" value="{{ protection.get('max_cooldown_minutes', 1440) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_backoff_multiplier">重复受限冷却倍数</label><input id="poster_{{ mode }}_backoff_multiplier" class="form-control form-control-sm" type="number" min="1" max="5" step="1" name="drama_emby_poster_{{ mode }}_protection_backoff_multiplier" value="{{ protection.get('backoff_multiplier', 2) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_item_failure_minutes">失败媒体跳过（分钟）</label><input id="poster_{{ mode }}_item_failure_minutes" class="form-control form-control-sm" type="number" min="0" max="10080" step="1" name="drama_emby_poster_{{ mode }}_protection_item_failure_minutes" value="{{ protection.get('item_failure_minutes', 360) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_failure_threshold">连续失败暂停阈值</label><input id="poster_{{ mode }}_failure_threshold" class="form-control form-control-sm" type="number" min="1" max="100" step="1" name="drama_emby_poster_{{ mode }}_protection_failure_threshold" value="{{ protection.get('failure_threshold', 3) }}"></div>
+                                    <div class="col-md-4 col-xl-3"><label class="form-label small" for="poster_{{ mode }}_failure_pause_minutes">连续失败暂停（分钟）</label><input id="poster_{{ mode }}_failure_pause_minutes" class="form-control form-control-sm" type="number" min="1" max="1440" step="1" name="drama_emby_poster_{{ mode }}_protection_failure_pause_minutes" value="{{ protection.get('failure_pause_minutes', 15) }}"></div>
+                                    </div></details></div>
+                                    {% endfor %}
+                                    <div class="col-md-3"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_enabled" {% if emby_cfg.get('poster_scheduler_enabled') %}checked{% endif %}><label class="form-check-label small">启用定时补全海报</label></div></div>
+                                    <div class="col-md-3"><label class="form-label small">执行间隔（分钟）</label><input class="form-control form-control-sm" type="number" min="1" name="drama_emby_poster_scheduler_interval_minutes" value="{{ emby_cfg.get('poster_scheduler_interval_minutes', 360) }}"></div>
+                                    <div class="col-md-3"><label class="form-label small">Cron（可选）</label><input class="form-control form-control-sm" name="drama_emby_poster_scheduler_cron_expr" value="{{ emby_cfg.get('poster_scheduler_cron_expr', '') }}" placeholder="0 */6 * * *"></div>
+                                    <div class="col-md-3"><label class="form-label small" for="drama_emby_poster_scheduler_image_mode">海报方向</label><select class="form-select form-select-sm" id="drama_emby_poster_scheduler_image_mode" name="drama_emby_poster_scheduler_image_mode"><option value="auto" {% if emby_cfg.get('poster_scheduler_image_mode', 'auto') == 'auto' %}selected{% endif %}>跟随 Emby（默认）</option><option value="portrait" {% if emby_cfg.get('poster_scheduler_image_mode', 'auto') == 'portrait' %}selected{% endif %}>竖屏（1000 × 1500）</option><option value="landscape" {% if emby_cfg.get('poster_scheduler_image_mode') == 'landscape' %}selected{% endif %}>横屏（1920 × 1080）</option></select></div>
+                                    <div class="col-md-3"><label class="form-label small" for="posterScanLimit">每轮最多扫描条目</label><input id="posterScanLimit" class="form-control form-control-sm" type="number" min="0" max="50000" name="drama_emby_poster_scheduler_scan_limit" value="{{ emby_cfg.get('poster_scheduler_scan_limit', 0) }}"><div class="form-text">0 = 完整扫描媒体库</div></div>
+                                    <div class="col-md-3"><label class="form-label small" for="posterReviewHours">存量复查周期（小时）</label><input id="posterReviewHours" class="form-control form-control-sm" type="number" min="1" max="8760" name="drama_emby_poster_scheduler_review_hours" value="{{ emby_cfg.get('poster_scheduler_review_hours', 168) }}"></div>
+                                    <div class="col-md-3"><label class="form-label small">每次最多处理</label><input class="form-control form-control-sm" type="number" min="1" max="200" name="drama_emby_poster_scheduler_max_items" value="{{ emby_cfg.get('poster_scheduler_max_items', 20) }}"></div>
+                                    <div class="col-md-3"><label class="form-label small">媒体库 ID（留空为全部）</label><input class="form-control form-control-sm" name="drama_emby_poster_scheduler_library_ids" value="{{ emby_cfg.get('poster_scheduler_library_ids', '') }}"></div>
+                                    {% set poster_scheduler_types = emby_cfg.get('poster_scheduler_item_types', 'Movie,Series,Folder').split(',') %}
+                                    <div class="col-md-6"><label class="form-label small d-block">媒体类型</label><div class="d-flex flex-wrap gap-3 pt-1">{% for value, label in [('Movie', '电影'), ('Series', '剧集'), ('Folder', '混合库文件夹')] %}<div class="form-check"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_item_type" value="{{ value }}" id="posterSchedulerType{{ value }}" {% if value in poster_scheduler_types %}checked{% endif %}><label class="form-check-label small" for="posterSchedulerType{{ value }}">{{ label }}</label></div>{% endfor %}</div></div>
+                                    <div class="col-md-6"><div class="d-flex flex-wrap gap-3 pt-1">
+                                        <div class="form-check"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_replace_existing" {% if emby_cfg.get('poster_scheduler_replace_existing') %}checked{% endif %}><label class="form-check-label small">允许覆盖已有海报</label></div>
+                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="posterRemoveDead" name="drama_emby_poster_scheduler_remove_dead_items" {% if emby_cfg.get('poster_scheduler_remove_dead_items') %}checked{% endif %}><label class="form-check-label small" for="posterRemoveDead" title="海报补全发现媒体源 404 或文件损坏（如 moov atom not found）时，自动从 Emby 删除该失效电影条目；仅限电影，不会删除剧集或文件夹">自动移除失效媒体（404/损坏）</label></div>
+                                        <div class="form-check"><input class="form-check-input" type="checkbox" name="drama_emby_poster_scheduler_run_now"><label class="form-check-label small">保存后立即执行一次</label></div>
+                                    </div></div>
+                                    <div class="col-12 form-text">首次分批检查存量媒体，之后按入库时间扫描新增；游标与失败候选会保存，重启后继续。</div>
+                                </div>
+                            </details>
+                            </div>
+                        </div>
+
+                        <div class="emby-field-group">
+                            <details class="emby-advanced is-group">
+                                <summary><i class="bi bi-shield-check"></i>去重扫描保护参数</summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_duplicate_scan_enrich_timeout_seconds">去重详情超时秒数</label>
+                                        <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_enrich_timeout_seconds" name="drama_emby_duplicate_scan_enrich_timeout_seconds"
+                                            value="{{ emby_cfg.get('duplicate_scan_enrich_timeout_seconds', 0) }}" placeholder="0 表示自动保护">
+                                        <div class="form-text">0 = 自动保护；大库完整深扫可调大，例如 1200。</div>
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_duplicate_scan_max_enrich_items">去重补全候选上限</label>
+                                        <input type="number" min="0" max="300000" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_enrich_items" name="drama_emby_duplicate_scan_max_enrich_items"
+                                            value="{{ emby_cfg.get('duplicate_scan_max_enrich_items', 0) }}" placeholder="0 表示不限制">
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_duplicate_scan_max_items">去重读取条目上限</label>
+                                        <input type="number" min="0" max="300000" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_items" name="drama_emby_duplicate_scan_max_items"
+                                            value="{{ emby_cfg.get('duplicate_scan_max_items', 0) }}" placeholder="0 表示不限制">
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_duplicate_scan_max_scan_seconds">去重读取超时秒数</label>
+                                        <input type="number" min="0" max="3600" step="1" class="form-control form-control-sm" id="drama_emby_duplicate_scan_max_scan_seconds" name="drama_emby_duplicate_scan_max_scan_seconds"
+                                            value="{{ emby_cfg.get('duplicate_scan_max_scan_seconds', 0) }}" placeholder="0 表示不限制">
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
+
                         <div class="text-end mt-3">
                             <button type="submit" class="btn btn-primary btn-sm">
                                 <i class="bi bi-save me-1"></i>保存 Emby 配置
@@ -6723,6 +6911,19 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         })
         .catch(() => {});
+})();
+
+// 从海报补全页跳转 #poster-protection 时自动展开折叠的配置组
+(function () {
+    const openPosterProtection = () => {
+        if (location.hash !== '#poster-protection') return;
+        const box = document.getElementById('posterProtectionDetails');
+        if (!box) return;
+        box.open = true;
+        box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    };
+    openPosterProtection();
+    window.addEventListener('hashchange', openPosterProtection);
 })();
 </script>
 {% endblock %}
