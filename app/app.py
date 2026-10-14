@@ -20431,6 +20431,42 @@ def _count_emby_present_episodes_by_season(items: list, *, only_aired: bool = Tr
     return season_counts
 
 
+def _refresh_gap_missing_cooldown_flags(missing_items, requested_map, cooldown_hours):
+    """按实时 requested 状态重算缺失条目的冷却标记。
+
+    调度器快照（last_missing_items）里的 cooldown_active 是扫描时刻计算的，
+    「清除冷却」或冷却自然到期后快照不会自动更新，导致页面仍显示冷却中/隐藏。
+    渲染前用最新的 state.requested 重算，保证取消冷却立即生效。
+    """
+    try:
+        cooldown_seconds = max(0, int(cooldown_hours or 0)) * 3600
+    except Exception:
+        cooldown_seconds = 0
+    now_ts = time.time()
+    refreshed = []
+    for entry in missing_items or []:
+        if not isinstance(entry, dict):
+            refreshed.append(entry)
+            continue
+        item = dict(entry)
+        key = _extract_emby_gap_item_key(item)
+        last_submit_ts = 0.0
+        if key and isinstance(requested_map, dict):
+            try:
+                last_submit_ts = float(requested_map.get(key) or 0)
+            except Exception:
+                last_submit_ts = 0.0
+        cooldown_active = cooldown_seconds > 0 and last_submit_ts > 0 and (now_ts - last_submit_ts) < cooldown_seconds
+        item["cooldown_active"] = bool(cooldown_active)
+        item["cooldown_remaining_hours"] = (
+            round(max(0, cooldown_seconds - (now_ts - last_submit_ts)) / 3600, 1) if cooldown_active else 0
+        )
+        if last_submit_ts > 0:
+            item["last_submitted_at"] = _format_scheduler_ts(last_submit_ts)
+        refreshed.append(item)
+    return refreshed
+
+
 def _filter_visible_gap_missing_items(missing_items, show_cooldown: bool):
     """缺失列表可见性过滤：默认隐藏冷却中的条目（已提交成功、等下载整理），
     ?show_cooldown=1 时全部显示。返回 (可见条目, 隐藏的冷却条目数)。"""
@@ -31915,6 +31951,14 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     missing_items = scheduler_state.get("last_missing_items") if isinstance(scheduler_state.get("last_missing_items"), list) else []
     submitted_items = scheduler_state.get("last_submitted_items") if isinstance(scheduler_state.get("last_submitted_items"), list) else []
     emby_summary = scheduler_state.get("last_summary") if isinstance(scheduler_state.get("last_summary"), dict) else {}
+    # 快照里的冷却标记是扫描时刻算的；渲染前按实时 requested 状态重算，
+    # 保证「清除冷却」/冷却到期立即生效。
+    _live_gap_state = _load_emby_gap_fill_state_data()
+    missing_items = _refresh_gap_missing_cooldown_flags(
+        missing_items,
+        _live_gap_state.get("requested") if isinstance(_live_gap_state.get("requested"), dict) else {},
+        emby_cfg.get("request_cooldown_hours", 24),
+    )
     # 冷却中的条目（已提交成功、等下载整理）默认从缺失列表隐藏，避免碍眼；
     # ?show_cooldown=1 可临时显示全部。
     show_cooldown_items = str(request.args.get("show_cooldown") or "").strip().lower() in ("1", "true", "yes", "on")
