@@ -1,8 +1,8 @@
 [
   {
-    "version": "0.11.7",
+    "version": "0.11.8",
     "date": "2026-10-14",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.7",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.8",
     "changes": [
       "统一全站配色与字体层级：清掉基础模板内联残留的蓝色玻璃拟态（#2563eb / 钢蓝渐变），全站归一到紫色设计令牌，主色不再蓝紫混叠",
       "增强文字对比度：弱灰/弱紫次要文字与表格表头加深，达到 WCAG AA 可读标准",
