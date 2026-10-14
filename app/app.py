@@ -4518,6 +4518,33 @@ def _moviepilot_tmdb_accepted_years(drama_cfg: dict, tmdb_id: str) -> set:
     return years
 
 
+def _moviepilot_tmdb_season_episode_count(drama_cfg: dict, tmdb_id: str, season_num: int) -> int:
+    """TMDB 季的总集数（用于整季包拆包后的下载体积预估）；查不到返回 0。"""
+    tmdb_id = str(tmdb_id or "").strip()
+    api_key = str((drama_cfg or {}).get("tmdb_api_key")
+                  or os.environ.get("TMDB_API_KEY") or "").strip()
+    if not tmdb_id or not api_key:
+        return 0
+    detail = _tmdb_fetch_tv_detail(api_key, tmdb_id, language="en-US")
+    if not isinstance(detail, dict):
+        return 0
+    for season in detail.get("seasons") or []:
+        if not isinstance(season, dict):
+            continue
+        try:
+            if int(season.get("season_number") or -1) == int(season_num):
+                return max(0, int(season.get("episode_count") or 0))
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
+def _moviepilot_pack_file_selection_enabled(gap_cfg: dict) -> bool:
+    """拆包开关：moviepilot_pack_file_selection=false 关闭，默认开启。"""
+    flag = (gap_cfg or {}).get("moviepilot_pack_file_selection")
+    return not (flag is not None and str(flag).strip().lower() in ("0", "false", "no", "off", "关", "否"))
+
+
 def _moviepilot_identity_label(torrent: dict, meta_info: dict) -> str:
     name = str((meta_info or {}).get("cn_name") or (meta_info or {}).get("name")
                or (torrent or {}).get("title") or "").strip()[:40]
@@ -4792,7 +4819,17 @@ def _moviepilot_search_and_download_missing_episodes(
             torrent_size = max(0, int(float(torrent.get("size") or 0)))
         except Exception:
             torrent_size = 0
-        if torrent_size > max_download_size_bytes:
+        # 体积闸：拆包开启时整季包实际只下载缺集（如双峰 S03 缺 7/18 集，
+        # 100GB 整包实际只拉 ~39GB），按 TMDB 季集数预估拆包后体积再判断；
+        # 预估仍超限或集数未知才维持原样拦截。
+        oversized = torrent_size > max_download_size_bytes
+        if oversized and season_pack and wanted and _moviepilot_pack_file_selection_enabled(gap_cfg):
+            episode_count = _moviepilot_tmdb_season_episode_count(drama_cfg, expected_tmdb_id, season_num)
+            if episode_count > len(wanted):
+                estimated_bytes = int(torrent_size * len(wanted) / episode_count)
+                if estimated_bytes <= max_download_size_bytes:
+                    oversized = False
+        if oversized:
             oversized_count += 1
             continue
         if season_pack and torrent_size <= 0:
@@ -5222,8 +5259,7 @@ def _moviepilot_maybe_start_pack_file_selection(
     season_num: int,
 ) -> None:
     """对成功提交的整季包启动拆包线程；moviepilot_pack_file_selection=false 可关。"""
-    flag = (gap_cfg or {}).get("moviepilot_pack_file_selection")
-    if flag is not None and str(flag).strip().lower() in ("0", "false", "no", "off", "关", "否"):
+    if not _moviepilot_pack_file_selection_enabled(gap_cfg):
         return
     wanted_set = {int(n) for n in (wanted or [])}
     if not wanted_set:

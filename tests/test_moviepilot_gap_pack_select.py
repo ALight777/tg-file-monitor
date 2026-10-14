@@ -191,6 +191,64 @@ class WorkerTestCase(unittest.TestCase):
         self.assertTrue(any("拆包完成" in line for line in logs))
 
 
+class OversizeEstimateTestCase(unittest.TestCase):
+    """体积闸 + 拆包联动：整季包超上限时按「缺集/全季集数」预估拆包后体积，
+    预估达标则放行（生产案例：双峰 S03 缺 7/18 集，候选全部 >50GB 被一刀切）。"""
+
+    def _run(self, wanted, episode_count, size_gb):
+        cfg = {
+            "emby_gap_fill": {},
+            "moviepilot_sync": {
+                "enabled": True,
+                "base_url": "http://moviepilot:3000",
+                "api_token": "mp-token",
+            },
+        }
+        torrent = {
+            "torrent_info": {
+                "title": "Twin.Peaks.2017.S03.Complete.1080p.BluRay.x264",
+                "enclosure": "https://site/dl/tp.torrent",
+                "seeders": 10,
+                "size": int(size_gb * 1024 ** 3),
+            },
+            "meta_info": {"name": "Twin Peaks", "year": "2017"},
+        }
+        get = Mock(return_value=_resp({"success": True, "data": [torrent]}))
+        post = Mock(return_value=_resp({"success": True, "data": {"download_id": "dl-1"}}))
+        with patch.object(app_module, "_moviepilot_tmdb_accepted_years",
+                          return_value={"2016", "2017", "2018"}), \
+             patch.object(app_module, "_moviepilot_tmdb_enriched_titles",
+                          side_effect=lambda cfg_, tid, titles: titles), \
+             patch.object(app_module, "_moviepilot_tmdb_season_episode_count",
+                          return_value=episode_count), \
+             patch.object(app_module, "_moviepilot_maybe_start_pack_file_selection"), \
+             patch("app.app.requests.get", get), \
+             patch("app.app.requests.post", post):
+            return app_module._moviepilot_search_and_download_missing_episodes(
+                cfg, title="双峰", year="2017", season=3,
+                missing_episode_numbers=wanted, tmdb_id="1923",
+                original_title="Twin Peaks",
+            )
+
+    def test_oversize_pack_allowed_when_partial_estimate_fits(self):
+        # 100GB 整包缺 7/18 集 → 拆包后约 39GB < 50GB 上限，放行
+        result = self._run(wanted=[2, 3, 8, 9, 10, 12, 13], episode_count=18, size_gb=100)
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result.get("downloaded"), 1)
+
+    def test_oversize_pack_blocked_when_estimate_still_exceeds(self):
+        # 130GB 整包缺 16/18 集 → 拆包后约 115GB 仍超 50GB，维持拦截
+        result = self._run(wanted=list(range(1, 17)), episode_count=18, size_gb=130)
+        self.assertFalse(result.get("ok"))
+        self.assertIn("超过 50GB", result.get("message", ""))
+
+    def test_oversize_pack_blocked_when_episode_count_unknown(self):
+        # TMDB 季集数未知时不做预估，维持原拦截（安全兜底）
+        result = self._run(wanted=[2], episode_count=0, size_gb=100)
+        self.assertFalse(result.get("ok"))
+        self.assertIn("超过 50GB", result.get("message", ""))
+
+
 class GateTestCase(unittest.TestCase):
     def _selected(self, season_pack=True):
         return [({"title": "Heroes 2009 S04 Complete", "enclosure": "e", "seeders": 16},
