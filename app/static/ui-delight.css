@@ -140,7 +140,159 @@
 }
 
 /* =========================================================================
-   6 · 动效偏好：全部关闭
+   6 · 浅色降眩光（light-only）
+   -------------------------------------------------------------------------
+   问题：浅色下大量纯白 / 近白表面（卡片 rgba(255,255,255,.5) + 24px 毛玻璃
+   + 白色描边 + 白色内高光）叠加在浅紫底上，整屏偏白刺眼、层级发虚。
+   做法：把「纯白」换成带紫灰的柔和表面，弱化白色描边与内高光，
+   并整体压一档底色亮度，保持淡紫调性。深色模式完全不受影响。
+   ========================================================================= */
+
+/* 6.1 令牌：纯白 → 微紫灰 */
+html:not([data-theme="dark"]) {
+    --ui-bg: #eae9f3;
+    --ui-surface: #faf9fd;
+    --ui-surface-raised: #fbfaff;
+    --ui-surface-soft: #f4f3fa;
+    --ui-surface-sunken: #e9e8f2;
+    background: #eae9f3 !important;
+}
+
+/* 6.2 主卡片 / 配置分区：降低白度，去掉强白描边与内高光 */
+html:not([data-theme="dark"]) .card,
+html:not([data-theme="dark"]) .settings-section {
+    background: rgba(246, 245, 252, 0.80) !important;
+    border-color: rgba(139, 92, 246, 0.15) !important;
+    box-shadow:
+        0 10px 34px -18px rgba(70, 52, 132, 0.22),
+        0 1px 3px -2px rgba(70, 52, 132, 0.10),
+        inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
+}
+
+/* 6.2b hover 同样保持柔和，不带白色内高光 */
+html:not([data-theme="dark"]) .card:hover {
+    border-color: rgba(139, 92, 246, 0.28) !important;
+    box-shadow:
+        0 18px 44px -20px rgba(70, 52, 132, 0.30),
+        0 0 22px -12px rgba(139, 92, 246, 0.30),
+        inset 0 1px 0 rgba(255, 255, 255, 0.5) !important;
+}
+
+/* 6.2c Emby 页自有白色面板 */
+html:not([data-theme="dark"]) .emby-panel {
+    background: rgba(246, 245, 252, 0.76) !important;
+    border-color: rgba(139, 92, 246, 0.14) !important;
+}
+
+html:not([data-theme="dark"]) .emby-panel.is-blue,
+html:not([data-theme="dark"]) .emby-panel.is-green,
+html:not([data-theme="dark"]) .emby-panel.is-orange {
+    background: rgba(246, 245, 252, 0.76) !important;
+}
+
+html:not([data-theme="dark"]) .emby-field-group {
+    background: rgba(250, 249, 254, 0.62) !important;
+    border-color: rgba(139, 92, 246, 0.13) !important;
+}
+
+html:not([data-theme="dark"]) .emby-hero {
+    background:
+        radial-gradient(circle at 90% 12%, rgba(139, 92, 246, 0.13), transparent 32%),
+        radial-gradient(circle at 12% 18%, rgba(99, 102, 241, 0.10), transparent 28%),
+        linear-gradient(135deg, rgba(249, 248, 254, 0.72), rgba(244, 243, 250, 0.55)) !important;
+}
+
+/* 6.3 卡片头部：白色渐变 → 极浅紫渐变 */html:not([data-theme="dark"]) .card .card-header {
+    background: linear-gradient(180deg,
+        rgba(139, 92, 246, 0.07),
+        rgba(139, 92, 246, 0.015)) !important;
+}
+
+/* 6.4 折叠面板 / 列表项 / 表单控件 */
+html:not([data-theme="dark"]) .accordion-item,
+html:not([data-theme="dark"]) .list-group-item {
+    background: rgba(246, 245, 252, 0.72) !important;
+}
+
+html:not([data-theme="dark"]) .accordion-button {
+    background: linear-gradient(180deg,
+        rgba(139, 92, 246, 0.06),
+        rgba(139, 92, 246, 0.012)) !important;
+}
+
+html:not([data-theme="dark"]) .form-control,
+html:not([data-theme="dark"]) .form-select,
+html:not([data-theme="dark"]) .input-group-text,
+html:not([data-theme="dark"]) textarea.form-control {
+    background: rgba(247, 246, 252, 0.78) !important;
+}
+
+html:not([data-theme="dark"]) .form-control:focus,
+html:not([data-theme="dark"]) .form-select:focus,
+html:not([data-theme="dark"]) textarea.form-control:focus {
+    background: rgba(249, 248, 254, 0.94) !important;
+}
+
+/* 6.5 浮层：模态 / 下拉 / 弹层 */
+html:not([data-theme="dark"]) .modal-content,
+html:not([data-theme="dark"]) .dropdown-menu,
+html:not([data-theme="dark"]) .offcanvas,
+html:not([data-theme="dark"]) .popover {
+    background: rgba(246, 245, 252, 0.94) !important;
+}
+
+html:not([data-theme="dark"]) .modal .accordion-item,
+html:not([data-theme="dark"]) .modal .list-group-item {
+    background: rgba(247, 246, 252, 0.80) !important;
+}
+
+/* 6.6 白色按钮 / 芯片 / 白底工具类 */
+html:not([data-theme="dark"]) .btn-light {
+    background: rgba(246, 245, 252, 0.62) !important;
+}
+
+html:not([data-theme="dark"]) .btn-light:hover,
+html:not([data-theme="dark"]) .btn-light:focus {
+    background: rgba(139, 92, 246, 0.12) !important;
+}
+
+html:not([data-theme="dark"]) .log-toolbar-chip,
+html:not([data-theme="dark"]) .btn-outline-light,
+html:not([data-theme="dark"]) .btn-outline-secondary {
+    background: rgba(246, 245, 252, 0.68) !important;
+}
+
+html:not([data-theme="dark"]) .bg-white {
+    background: rgba(248, 247, 253, 0.85) !important;
+}
+
+/* 6.7 表格条纹 / 控制台 / 首页指标卡 */
+html:not([data-theme="dark"]) .table-striped > tbody > tr:nth-of-type(odd) > * {
+    background-color: rgba(139, 92, 246, 0.035) !important;
+}
+
+html:not([data-theme="dark"]) .log-viewer-card pre,
+html:not([data-theme="dark"]) .log-viewer-card .log-output,
+html:not([data-theme="dark"]) .log-viewer-card .card-body pre,
+html:not([data-theme="dark"]) pre.log-output {
+    background: rgba(246, 245, 252, 0.92) !important;
+}
+
+html:not([data-theme="dark"]) .hero-metric {
+    background: rgba(246, 245, 252, 0.68) !important;
+}
+
+html:not([data-theme="dark"]) .home-control-form .form-select {
+    background-color: #faf9fd !important;
+}
+
+/* 6.8 装饰元素：右下角白色星形 → 淡紫 */
+html:not([data-theme="dark"]) body::after {
+    background: rgba(167, 139, 250, 0.55) !important;
+}
+
+/* =========================================================================
+   7 · 动效偏好：全部关闭
    ========================================================================= */
 @media (prefers-reduced-motion: reduce) {
     .card,
