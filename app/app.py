@@ -4989,6 +4989,11 @@ def _moviepilot_search_and_download_missing_episodes(
     if downloaded <= 0:
         detail = failures[0] if failures else "任务添加失败"
         return {"ok": False, "message": f"MoviePilot 下载失败：{detail}", "downloaded": 0}
+    # 整季包拆包：成功提交后后台关闭非缺集文件，只下载缺的集数
+    _moviepilot_maybe_start_pack_file_selection(
+        gap_cfg, base_url, token,
+        downloader=downloader, selected=selected, wanted=wanted, season_num=season_num,
+    )
     if failures:
         return {
             "ok": False,
@@ -5008,6 +5013,249 @@ def _moviepilot_search_and_download_missing_episodes(
         "remaining": sorted(remaining),
         "picked": picked_torrents,
     }
+
+
+# 拆包下载：整季包提交到下载器后，把非缺集文件优先级置 0（不下载），
+# 只实际拉取缺的集数。只支持 qBittorrent（WebAPI filePrio）。
+MOVIEPILOT_PACK_VIDEO_EXTS = {
+    ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".wmv", ".mpg", ".mpeg", ".vob", ".flv",
+}
+_MOVIEPILOT_PACK_EPISODE_RE = re.compile(r"[Ss](\d{1,2})\s*[Ee](\d{1,3})")
+
+
+def _moviepilot_pack_normalize_name(text) -> str:
+    """种子名归一化：MP 把任务加进 qb 时会改名（实测加「[英雄  第四季].」媒体名
+    前缀），精确相等永远匹配不上；去掉一切非英数字符后做包含判断。"""
+    return re.sub(r"[^0-9a-z]+", "", str(text or "").lower())
+
+
+def _moviepilot_pack_names_match(qb_name: str, torrent_title: str) -> bool:
+    left = _moviepilot_pack_normalize_name(qb_name)
+    right = _moviepilot_pack_normalize_name(torrent_title)
+    if not left or not right:
+        return False
+    return right in left or left in right
+
+
+def _moviepilot_pack_file_episode(file_name: str):
+    """从包内文件路径解析 (季, 集)；解析不出返回 None（保留该文件，不动它）。"""
+    match = _MOVIEPILOT_PACK_EPISODE_RE.search(os.path.basename(str(file_name or "")))
+    if not match:
+        return None
+    try:
+        return int(match.group(1)), int(match.group(2))
+    except (TypeError, ValueError):
+        return None
+
+
+def _moviepilot_qb_downloader_config(base_url: str, token: str, downloader_name: str, timeout: int = 15):
+    """从 MP 下载器设置里挑出实际接收任务的 qBittorrent 连接信息。
+
+    downloader_name 为空 / __default__ 时取 MP 默认下载器。返回 (cfg, error)。
+    """
+    try:
+        resp = requests.get(
+            f"{base_url}/api/v1/system/setting/Downloaders",
+            params={"token": token},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:
+        return None, f"读取 MP 下载器设置失败（{type(exc).__name__}）"
+    downloaders = (((payload or {}).get("data") or {}).get("value")) or []
+    if not isinstance(downloaders, list):
+        return None, "MP 下载器设置格式异常"
+    enabled = [d for d in downloaders if isinstance(d, dict) and d.get("enabled", True)]
+    target = None
+    name = str(downloader_name or "").strip()
+    if name:
+        for item in enabled:
+            if str(item.get("name") or "").strip() == name:
+                target = item
+                break
+        if target is None:
+            return None, f"MP 下载器 {name} 不存在或未启用"
+    if target is None:
+        for item in enabled:
+            if item.get("default"):
+                target = item
+                break
+    if target is None and enabled:
+        target = enabled[0]
+    if target is None:
+        return None, "MP 没有启用的下载器"
+    target_name = str(target.get("name") or "").strip()
+    if str(target.get("type") or "").strip().lower() != "qbittorrent":
+        return None, f"下载器 {target_name or '?'} 不是 qBittorrent，不支持拆包"
+    config = target.get("config") or {}
+    host = str(config.get("host") or "").strip().rstrip("/")
+    if not host:
+        return None, f"下载器 {target_name or '?'} 缺少 qBittorrent 地址"
+    return {
+        "name": target_name,
+        "host": host,
+        "username": str(config.get("username") or ""),
+        "password": str(config.get("password") or ""),
+    }, None
+
+
+def _moviepilot_pack_file_selection_worker(
+    base_url: str,
+    token: str,
+    *,
+    downloader_name: str,
+    torrent_title: str,
+    wanted,
+    season_num: int,
+    wait_minutes: int = 15,
+) -> None:
+    """后台线程：等 MP 把任务加进 qBittorrent 后，关掉非缺集文件。
+
+    安全原则：只动「能明确解析出 SxxEyy 且不属于缺集」的视频文件；
+    解析不了的、非视频的、缺集本身一律保持下载。
+    """
+    label = str(torrent_title or "")[:60]
+    try:
+        qb, err = _moviepilot_qb_downloader_config(base_url, token, downloader_name)
+        if err:
+            _append_emby_gap_fill_log([f"[{_format_scheduler_ts(time.time())}] [WARN] 拆包跳过 {label}：{err}"])
+            return
+        session = requests.Session()
+        session.post(
+            f"{qb['host']}/api/v2/auth/login",
+            data={"username": qb["username"], "password": qb["password"]},
+            timeout=15,
+        )
+        # qb 4.x 登录成功返回 200 "Ok."，qb 5.x 实测返回 204 且无正文；
+        # 不判断登录响应本身，直接用一次受保护请求验证会话是否已认证。
+        probe = session.get(f"{qb['host']}/api/v2/app/version", timeout=15)
+        if probe.status_code != 200:
+            _append_emby_gap_fill_log([
+                f"[{_format_scheduler_ts(time.time())}] [WARN] 拆包跳过 {label}：qBittorrent 登录失败（HTTP {probe.status_code}）"
+            ])
+            return
+        wanted_set = {int(n) for n in (wanted or [])}
+        deadline = time.time() + max(1, int(wait_minutes or 15)) * 60
+        torrent_hash = ""
+        # MP 提交到 qb 有延迟（站点取种、校验），轮询等任务出现。
+        while time.time() < deadline:
+            try:
+                info = session.get(f"{qb['host']}/api/v2/torrents/info", timeout=15)
+                if info.status_code == 200:
+                    for item in info.json() or []:
+                        if _moviepilot_pack_names_match(
+                            str((item or {}).get("name") or ""), str(torrent_title or "")
+                        ):
+                            torrent_hash = str(item.get("hash") or "").strip()
+                            break
+                if torrent_hash:
+                    break
+            except Exception:
+                pass
+            time.sleep(20)
+        if not torrent_hash:
+            _append_emby_gap_fill_log([
+                f"[{_format_scheduler_ts(time.time())}] [WARN] 拆包放弃 {label}：等待 {wait_minutes} 分钟内未在 qBittorrent 找到该任务"
+            ])
+            return
+        files_resp = session.get(
+            f"{qb['host']}/api/v2/torrents/files",
+            params={"hash": torrent_hash},
+            timeout=30,
+        )
+        files_resp.raise_for_status()
+        deselect_ids = []
+        kept_episodes = []
+        for file_item in files_resp.json() or []:
+            if not isinstance(file_item, dict):
+                continue
+            file_name = str(file_item.get("name") or "")
+            ext = os.path.splitext(file_name)[1].lower()
+            if ext not in MOVIEPILOT_PACK_VIDEO_EXTS:
+                continue
+            episode = _moviepilot_pack_file_episode(file_name)
+            if episode is None:
+                continue
+            if episode[0] == int(season_num) and episode[1] in wanted_set:
+                kept_episodes.append(episode[1])
+                continue
+            # qb 5.x 的 files 接口字段是 index，老版本是 id，都兼容
+            file_id = file_item.get("id")
+            if file_id is None:
+                file_id = file_item.get("index")
+            if file_id is None:
+                continue
+            deselect_ids.append(str(int(file_id)))
+        if not deselect_ids:
+            _append_emby_gap_fill_log([
+                f"[{_format_scheduler_ts(time.time())}] [INFO] 拆包无需处理 {label}：包内文件均匹配缺集或无法解析"
+            ])
+            return
+        # qb 的 filePrio 只认单个 id 字段（多值用 | 分隔）；
+        # 重复 id 表单字段只会生效一个（实测 17 个只关了 1 个）。
+        form = [("hash", torrent_hash), ("priority", "0"), ("id", "|".join(deselect_ids))]
+        prio = session.post(f"{qb['host']}/api/v2/torrents/filePrio", data=form, timeout=30)
+        if prio.status_code >= 400:
+            _append_emby_gap_fill_log([
+                f"[{_format_scheduler_ts(time.time())}] [WARN] 拆包失败 {label}：filePrio HTTP {prio.status_code}"
+            ])
+            return
+        kept_label = "、".join(f"E{n:02d}" for n in sorted(set(kept_episodes))[:8]) or "缺集"
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [INFO] 拆包完成 {label}：关闭 {len(deselect_ids)} 个非缺集文件，仅下载 {kept_label}"
+        ])
+    except Exception as exc:
+        _append_emby_gap_fill_log([
+            f"[{_format_scheduler_ts(time.time())}] [WARN] 拆包异常 {label}：{type(exc).__name__}"
+        ])
+
+
+def _moviepilot_maybe_start_pack_file_selection(
+    gap_cfg: dict,
+    base_url: str,
+    token: str,
+    *,
+    downloader: str,
+    selected,
+    wanted,
+    season_num: int,
+) -> None:
+    """对成功提交的整季包启动拆包线程；moviepilot_pack_file_selection=false 可关。"""
+    flag = (gap_cfg or {}).get("moviepilot_pack_file_selection")
+    if flag is not None and str(flag).strip().lower() in ("0", "false", "no", "off", "关", "否"):
+        return
+    wanted_set = {int(n) for n in (wanted or [])}
+    if not wanted_set:
+        return
+    downloader_name = str(downloader or "").strip()
+    if downloader_name == MOVIEPILOT_DOWNLOADER_DEFAULT:
+        downloader_name = ""
+    wait_minutes = int((gap_cfg or {}).get("moviepilot_pack_selection_wait_minutes") or 15)
+    for row in selected or []:
+        try:
+            season_pack = bool(row[2])
+        except Exception:
+            season_pack = False
+        if not season_pack:
+            continue
+        torrent = row[0] if isinstance(row, (list, tuple)) and row else {}
+        torrent_title = str((torrent or {}).get("title") or "").strip()
+        if not torrent_title:
+            continue
+        thread = threading.Thread(
+            target=_moviepilot_pack_file_selection_worker,
+            args=(base_url, token),
+            kwargs={
+                "downloader_name": downloader_name,
+                "torrent_title": torrent_title,
+                "wanted": sorted(wanted_set),
+                "season_num": int(season_num),
+                "wait_minutes": wait_minutes,
+            },
+            daemon=True,
+        )
+        thread.start()
 
 
 def _moviepilot_parse_speed_kbps(raw) -> float:

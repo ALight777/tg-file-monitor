@@ -114,6 +114,7 @@ class SeasonKeywordFirstTestCase(unittest.TestCase):
         with patch.object(app_module, "_moviepilot_tmdb_accepted_years", return_value=HEROES_YEARS), \
              patch.object(app_module, "_moviepilot_tmdb_enriched_titles",
                           side_effect=lambda cfg_, tid, titles: titles), \
+             patch.object(app_module, "_moviepilot_maybe_start_pack_file_selection"), \
              patch("app.app.requests.get", get), \
              patch("app.app.requests.post", post):
             result = app_module._moviepilot_search_and_download_missing_episodes(
@@ -139,6 +140,7 @@ class SearchMergeTestCase(unittest.TestCase):
         with patch.object(app_module, "_moviepilot_tmdb_accepted_years", return_value=HEROES_YEARS), \
              patch.object(app_module, "_moviepilot_tmdb_enriched_titles",
                           side_effect=lambda cfg_, tid, titles: titles), \
+             patch.object(app_module, "_moviepilot_maybe_start_pack_file_selection"), \
              patch("app.app.requests.get", get), \
              patch("app.app.requests.post", post):
             result = app_module._moviepilot_search_and_download_missing_episodes(
