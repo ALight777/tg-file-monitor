@@ -313,8 +313,13 @@
         padding: 1.75rem 2rem 1.15rem;
         border-radius: 1.45rem;
         color: #fff;
-        background: linear-gradient(112deg, #29243e 0%, #39305e 57%, #514390 100%);
-        box-shadow: 0 22px 50px rgba(48, 39, 79, 0.15);
+        background:
+            radial-gradient(52% 90% at 88% -20%, rgba(168, 130, 255, 0.38), transparent 62%),
+            radial-gradient(40% 75% at -6% 110%, rgba(99, 102, 241, 0.34), transparent 60%),
+            linear-gradient(112deg, #231d38 0%, #372b63 55%, #5a47a8 100%);
+        box-shadow:
+            0 26px 60px rgba(48, 33, 110, 0.28),
+            inset 0 1px 0 rgba(255, 255, 255, 0.14);
         isolation: isolate;
     }
 
@@ -327,8 +332,28 @@
         right: -8rem;
         top: -14rem;
         border-radius: 50%;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        box-shadow: 0 0 0 3rem rgba(255, 255, 255, 0.025), 0 0 0 6rem rgba(255, 255, 255, 0.018);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 0 0 3rem rgba(255, 255, 255, 0.03), 0 0 0 6rem rgba(255, 255, 255, 0.02);
+    }
+
+    .home-hero::after {
+        content: "";
+        position: absolute;
+        z-index: -1;
+        inset: 0;
+        background: linear-gradient(105deg, transparent 32%, rgba(255, 255, 255, 0.075) 46%, transparent 60%);
+        transform: translateX(-120%);
+        animation: hero-sheen 7.5s ease-in-out infinite;
+        pointer-events: none;
+    }
+
+    @keyframes hero-sheen {
+        0%, 55% { transform: translateX(-120%); }
+        85%, 100% { transform: translateX(120%); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .home-hero::after { animation: none; }
     }
 
     .home-hero-copy,
@@ -346,8 +371,11 @@
     .home-hero h2 {
         margin: 0 0 0.58rem;
         color: #fff !important;
-        font-size: clamp(1.3rem, 1.7vw, 1.75rem);
-        font-weight: 760;
+        font-size: clamp(1.55rem, 2.2vw, 2.15rem) !important;
+        font-weight: 800 !important;
+        letter-spacing: -0.015em;
+        line-height: 1.22;
+        text-shadow: 0 2px 18px rgba(20, 10, 60, 0.35);
     }
 
     .home-hero-description {
@@ -363,19 +391,31 @@
         align-items: center;
         gap: 0.55rem;
         min-height: 2.4rem;
-        padding: 0.45rem 0.95rem;
+        padding: 0.45rem 1.05rem;
         border: 0;
         border-radius: 0.72rem;
-        background: #8068ed;
+        background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
         color: #fff;
         text-decoration: none;
         font-size: 0.73rem;
         font-weight: 650;
-        box-shadow: 0 9px 22px rgba(17, 9, 59, 0.32);
+        box-shadow:
+            0 10px 26px rgba(124, 58, 237, 0.45),
+            inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
     }
 
     .hero-primary-action:hover,
-    .hero-primary-action:focus { background: #8c75f4; color: #fff; }
+    .hero-primary-action:focus {
+        background: linear-gradient(135deg, #9d74fa 0%, #8b5cf6 100%);
+        color: #fff;
+        transform: translateY(-1.5px);
+        box-shadow:
+            0 14px 32px rgba(124, 58, 237, 0.55),
+            inset 0 1px 0 rgba(255, 255, 255, 0.32);
+    }
+
+    .hero-primary-action:active { transform: translateY(0); }
 
     .hero-metrics {
         display: grid;
@@ -384,16 +424,53 @@
     }
 
     .hero-metric {
+        position: relative;
         min-height: 6.6rem;
         padding: 0.9rem 0.95rem;
-        border: 1px solid rgba(255, 255, 255, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.14);
         border-radius: 1rem;
-        background: rgba(255, 255, 255, 0.045);
+        background: linear-gradient(165deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.035));
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
     }
 
-    .hero-metric-label { color: #bdb7cf; font-size: 0.62rem; }
-    .hero-metric-value { margin: 0.45rem 0 0.18rem; color: #fff; font-size: 1.45rem; font-weight: 720; }
-    .hero-metric-note { color: #61d49c; font-size: 0.58rem; }
+    .hero-metric::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 0.9rem;
+        right: 0.9rem;
+        height: 2px;
+        border-radius: 2px;
+        background: linear-gradient(90deg, rgba(196, 168, 255, 0.95), rgba(196, 168, 255, 0));
+    }
+
+    .hero-metric:hover {
+        transform: translateY(-3px);
+        border-color: rgba(255, 255, 255, 0.26);
+        background: linear-gradient(165deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.05));
+    }
+
+    .hero-metric-label {
+        color: #cdc5e6;
+        font-size: 0.62rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+    .hero-metric-value {
+        margin: 0.45rem 0 0.18rem;
+        color: #fff;
+        font-size: 1.7rem;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.01em;
+        line-height: 1.1;
+    }
+    .hero-metric-value small { font-size: 0.85rem; font-weight: 600; color: rgba(255, 255, 255, 0.55); }
+    .hero-metric-note { color: #6fe3ab; font-size: 0.58rem; font-weight: 600; }
     .hero-metric-note.is-warning { color: #ffc978; }
 
     .hero-trend {
@@ -411,7 +488,13 @@
     }
 
     .hero-trend svg { width: 100%; height: 5.6rem; overflow: visible; }
-    .hero-trend polyline { fill: none; stroke: #b7a7ff; stroke-width: 2.4; vector-effect: non-scaling-stroke; }
+    .hero-trend polyline {
+        fill: none;
+        stroke: #c4b0ff;
+        stroke-width: 2.4;
+        vector-effect: non-scaling-stroke;
+        filter: drop-shadow(0 0 5px rgba(178, 148, 255, 0.65));
+    }
     .hero-trend polygon { fill: url(#heroArea); }
     .hero-trend.is-empty polyline { opacity: 0.45; }
     .trend-empty-label {
