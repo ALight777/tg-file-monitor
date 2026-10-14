@@ -20333,6 +20333,21 @@ def _count_emby_present_episodes_by_season(items: list, *, only_aired: bool = Tr
     return season_counts
 
 
+def _filter_visible_gap_missing_items(missing_items, show_cooldown: bool):
+    """缺失列表可见性过滤：默认隐藏冷却中的条目（已提交成功、等下载整理），
+    ?show_cooldown=1 时全部显示。返回 (可见条目, 隐藏的冷却条目数)。"""
+    if show_cooldown:
+        return list(missing_items or []), 0
+    visible = []
+    hidden = 0
+    for entry in missing_items or []:
+        if isinstance(entry, dict) and entry.get("cooldown_active"):
+            hidden += 1
+            continue
+        visible.append(entry)
+    return visible, hidden
+
+
 def _build_emby_gap_key(series_id: str, season: int) -> str:
     sid = str(series_id or "").strip()
     return f"{sid}:S{int(season):02d}"
@@ -31802,6 +31817,10 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
     missing_items = scheduler_state.get("last_missing_items") if isinstance(scheduler_state.get("last_missing_items"), list) else []
     submitted_items = scheduler_state.get("last_submitted_items") if isinstance(scheduler_state.get("last_submitted_items"), list) else []
     emby_summary = scheduler_state.get("last_summary") if isinstance(scheduler_state.get("last_summary"), dict) else {}
+    # 冷却中的条目（已提交成功、等下载整理）默认从缺失列表隐藏，避免碍眼；
+    # ?show_cooldown=1 可临时显示全部。
+    show_cooldown_items = str(request.args.get("show_cooldown") or "").strip().lower() in ("1", "true", "yes", "on")
+    missing_items, hidden_cooldown_count = _filter_visible_gap_missing_items(missing_items, show_cooldown_items)
     duplicate_scan_query = _emby_duplicate_scan_query(active_tab, selected_duplicate_library_ids, duplicate_year_filter, organize_filter)
     return {
         "emby_cfg": emby_cfg,
@@ -31843,6 +31862,8 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
         "emby_summary": emby_summary,
         "missing_items": missing_items,
         "submitted_items": submitted_items,
+        "show_cooldown_items": show_cooldown_items,
+        "hidden_cooldown_count": hidden_cooldown_count,
         "duplicate_groups": duplicate_groups,
         "duplicate_scan_error": duplicate_scan_error,
         "duplicate_scan_state": duplicate_scan_state,
