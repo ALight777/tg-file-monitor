@@ -15,12 +15,15 @@
    1 · 配色统一：清掉内联残留的蓝色，统一到紫色令牌
    ========================================================================= */
 
-/* 1.1 body 背景：内联钢蓝渐变 → 紫色极光底（与 ui-aurora 一致） */
-body {
+/* 1.1 body 背景：内联钢蓝渐变 → 紫色极光底（仅浅色模式；深色模式交还 ui-aurora 的深空底） */
+:root:not([data-theme="dark"]) body {
     background:
         radial-gradient(38% 44% at 26% 0%, rgba(139, 92, 246, 0.14), transparent 68%),
         radial-gradient(42% 48% at 72% 0%, rgba(99, 102, 241, 0.10), transparent 68%),
         linear-gradient(180deg, #f4f2fb 0%, #eceaf6 100%) !important;
+}
+
+body {
     color: var(--ui-ink, #2b2933);
 }
 
@@ -269,11 +272,9 @@ a:not(.btn):not(.nav-link):not(.dropdown-item):hover {
     box-shadow: 0 0 0 0.16rem var(--ui-primary-ring, rgba(139, 92, 246, 0.18)) !important;
 }
 
-/* 7.3 认证页 / 公共页 body 钢蓝渐变 → 紫色极光底 */
-.auth-shell body,
-.auth-shell,
-body:has(.auth-shell),
-body:has(.public-shell) {
+/* 7.3 认证页 / 公共页 body 钢蓝渐变 → 紫色极光底（仅浅色模式） */
+:root:not([data-theme="dark"]) body:has(.auth-shell),
+:root:not([data-theme="dark"]) body:has(.public-shell) {
     background:
         radial-gradient(38% 44% at 26% 0%, rgba(139, 92, 246, 0.16), transparent 68%),
         radial-gradient(42% 48% at 72% 0%, rgba(99, 102, 241, 0.12), transparent 68%),
