@@ -36378,6 +36378,11 @@ def _fetch_huangguo_short_drama_episodes(
                             break
                     if not unlimited_series and len(series_by_id) >= max_series:
                         break
+                _append_huangguo_short_drama_log(
+                    "INFO", f"{source_label}分页抓取进度", file_path=log_file,
+                    page=pages_fetched, page_url=page_url, page_series=len(page_series),
+                    series_total=len(series_by_id),
+                )
                 if stop_after > 0 and known_streak >= stop_after:
                     stopped_early = True
                     break
@@ -36414,7 +36419,16 @@ def _fetch_huangguo_short_drama_episodes(
         # already complete — re-reading them costs one request each and can
         # never produce a new episode.
         complete_skipped = 0
+        detail_total = len(series_slice)
+        detail_scanned = 0
         for series in series_slice:
+            detail_scanned += 1
+            if detail_scanned == 1 or detail_scanned % 50 == 0 or detail_scanned == detail_total:
+                _append_huangguo_short_drama_log(
+                    "INFO", f"{source_label}详情抓取进度", file_path=log_file,
+                    scanned=detail_scanned, total=detail_total,
+                    episodes=len(source_episodes),
+                )
             if stop_after > 0:
                 try:
                     if known_series_lookup(series, category_url):
