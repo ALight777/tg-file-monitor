@@ -471,7 +471,13 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             saved = json.loads(config_path.read_text(encoding="utf-8"))
             self.assertEqual(
                 saved["huangguo_short_drama"]["category_urls"],
-                ["https://example.test/ai-mogai/", "https://example.test/ai-huanlian/"],
+                [
+                    "https://example.test/ai-mogai/",
+                    "https://example.test/ai-huanlian/",
+                    # All three columns are selected by default, so the missing
+                    # duanju column is healed on the same custom domain.
+                    "https://example.test/ai-duanju/",
+                ],
             )
             self.assertEqual(saved["huangguo_short_drama"]["category_url"], "https://example.test/ai-mogai/")
 
@@ -1219,6 +1225,56 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
             app_module._run_huangguo_ai_huanlian_once(config)
 
         fetch_mock.assert_called_once()
+
+
+class HuangguoFullCrawlTestCase(unittest.TestCase):
+    def test_normalize_zero_limits_mean_unlimited(self):
+        cfg = app_module._normalize_huangguo_short_drama_config(
+            {"max_pages": 0, "max_series": 0, "max_episodes": 0}
+        )
+        self.assertEqual(cfg["max_pages"], 0)
+        self.assertEqual(cfg["max_series"], 0)
+        self.assertEqual(cfg["max_episodes"], 0)
+
+    def test_unlimited_fetch_follows_rel_next_until_catalog_end(self):
+        base = "https://example.test/ai-huanlian/"
+        page1 = (
+            '<div data-track-id="101" data-track-title="第一部"></div>'
+            '<link rel="next" href="/ai-huanlian/2/">'
+        )
+        page2 = '<div data-track-id="102" data-track-title="第二部"></div>'
+
+        def fake_get(url, **kwargs):
+            class Resp:
+                status_code = 200
+                text = ""
+            resp = Resp()
+            if url == base:
+                resp.text = page1
+            elif url == "https://example.test/ai-huanlian/2/":
+                resp.text = page2
+            elif url.endswith("/detail/101/"):
+                resp.text = '<a href="/video/101/" data-ep-id="1">x</a>'
+            elif url.endswith("/detail/102/"):
+                resp.text = '<a href="/video/102/" data-ep-id="1">x</a>'
+            else:
+                resp.status_code = 404
+            return resp
+
+        cfg = app_module._normalize_huangguo_short_drama_config({
+            "category_urls": [base],
+            "enabled_categories": ["huanlian"],
+            "max_pages": 0,
+            "max_series": 0,
+        })
+        with patch.object(app_module, "_requests_get", side_effect=fake_get):
+            episodes, pages, series_count, fetch_err = app_module._fetch_huangguo_short_drama_episodes(
+                {}, cfg, task_label="黄果AI换脸",
+            )
+        self.assertEqual(fetch_err, "")
+        self.assertEqual(pages, 2)
+        self.assertEqual(series_count, 2)
+        self.assertEqual(len(episodes), 2)
 
 
 if __name__ == "__main__":

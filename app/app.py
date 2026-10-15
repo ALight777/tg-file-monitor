@@ -78,6 +78,7 @@ try:
         parse_category_page,
         parse_detail_cover_url,
         parse_detail_episodes,
+        parse_next_page,
         decrypt_cover_bytes,
     )
 except ImportError:
@@ -92,6 +93,7 @@ except ImportError:
         parse_category_page,
         parse_detail_cover_url,
         parse_detail_episodes,
+        parse_next_page,
         decrypt_cover_bytes,
     )
 try:
@@ -900,8 +902,9 @@ def _apply_huangguo_category_selection(cfg: dict) -> dict:
         return cfg
     selected = _normalize_huangguo_enabled_categories(cfg.get("enabled_categories"))
     cfg["enabled_categories"] = selected
-    if len(selected) >= len(HUANGGUO_CATEGORY_KEYS):
-        return cfg
+    # Even when every column is selected, still verify the built-in URLs are
+    # present — a previously saved list may have lost one and would never
+    # recover on its own (this is how the duanju column silently vanished).
     kept = []
     kept_keys = set()
     for url in _normalize_huangguo_category_urls(cfg.get("category_urls")):
@@ -919,8 +922,23 @@ def _apply_huangguo_category_selection(cfg: dict) -> dict:
             builtin_url = normalize_category_url(HUANGGUO_BUILTIN_CATEGORY_URLS[key])
         except ValueError:
             continue
-        if builtin_url not in kept:
-            kept.append(builtin_url)
+        # Prefer restoring on the same host as the URLs already in the list:
+        # when the site migrates to a new domain, healing the missing column
+        # must not silently reintroduce the stale built-in domain.
+        restored_url = builtin_url
+        builtin_slug = urlsplit(builtin_url).path.strip("/").split("/")[-1]
+        for existing in kept:
+            if not _huangguo_category_key(existing):
+                continue
+            existing_path = urlsplit(existing).path
+            new_path, replaced = re.subn(
+                r"ai-(?:duanju|huanlian|mogai)", builtin_slug, existing_path, count=1,
+            )
+            if replaced:
+                restored_url = urlunsplit(urlsplit(existing)._replace(path=new_path))
+                break
+        if restored_url not in kept:
+            kept.append(restored_url)
     if kept:
         cfg["category_urls"] = kept
     if cfg.get("category_urls"):
@@ -966,16 +984,17 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
     except (TypeError, ValueError):
         cfg["interval_minutes"] = 360
     cfg["cron_expr"] = _normalize_cron_expr(str(cfg.get("cron_expr") or ""))
+    # 0 means "no limit" (full crawl); positive values cap each round.
     try:
-        cfg["max_pages"] = max(1, min(100, int(cfg.get("max_pages") or 1)))
+        cfg["max_pages"] = max(0, min(1000, int(cfg.get("max_pages") if cfg.get("max_pages") is not None else 1)))
     except (TypeError, ValueError):
         cfg["max_pages"] = 1
     try:
-        cfg["max_series"] = max(1, min(200, int(cfg.get("max_series") or 20)))
+        cfg["max_series"] = max(0, min(5000, int(cfg.get("max_series") if cfg.get("max_series") is not None else 20)))
     except (TypeError, ValueError):
         cfg["max_series"] = 20
     try:
-        cfg["max_episodes"] = max(1, min(500, int(cfg.get("max_episodes") or 20)))
+        cfg["max_episodes"] = max(0, min(10000, int(cfg.get("max_episodes") if cfg.get("max_episodes") is not None else 20)))
     except (TypeError, ValueError):
         cfg["max_episodes"] = 20
     try:
@@ -36249,8 +36268,17 @@ def _fetch_huangguo_short_drama_episodes(
         cfg.get("category_urls") or [cfg.get("category_url")]
     )
     timeout = max(5, int(cfg.get("request_timeout_seconds") or 25))
-    max_pages = int(cfg.get("max_pages") or 1)
-    max_series = int(cfg.get("max_series") or 20)
+    # 0 = unlimited: follow rel=next until the catalog is exhausted.
+    try:
+        max_pages = int(cfg.get("max_pages") if cfg.get("max_pages") is not None else 1)
+    except (TypeError, ValueError):
+        max_pages = 1
+    try:
+        max_series = int(cfg.get("max_series") if cfg.get("max_series") is not None else 20)
+    except (TypeError, ValueError):
+        max_series = 20
+    unlimited_pages = max_pages <= 0
+    unlimited_series = max_series <= 0
     _append_huangguo_short_drama_log(
         "INFO", f"{task_label}多栏目抓取开始", file_path=log_file,
         category_urls=",".join(category_urls), max_pages=max_pages, max_series=max_series,
@@ -36270,7 +36298,25 @@ def _fetch_huangguo_short_drama_episodes(
             category_url=category_url, max_pages=max_pages, max_series=max_series,
         )
         series_by_id = {}
-        for page_url in iter_page_urls(category_url, max_pages):
+        page_iter = None if unlimited_pages else iter(iter_page_urls(category_url, max_pages))
+        next_page_url = category_url if unlimited_pages else None
+        page_guard = 0
+        # Absolute safety net for unlimited mode: never loop forever even if
+        # the site emits a broken rel=next chain.
+        unlimited_page_hard_cap = 2000
+        while True:
+            if unlimited_pages:
+                page_guard += 1
+                if page_guard > unlimited_page_hard_cap or not next_page_url:
+                    break
+                page_url = next_page_url
+            else:
+                try:
+                    page_url = next(page_iter)
+                except StopIteration:
+                    break
+            page_series = []
+            page_text = ""
             try:
                 response = _requests_get(
                     page_url, config=config, proxy_scope="downloader",
@@ -36278,6 +36324,10 @@ def _fetch_huangguo_short_drama_episodes(
                 )
                 status = int(getattr(response, "status_code", 0) or 0)
                 if status >= 400:
+                    if unlimited_pages and page_guard > 1:
+                        # Past the last real page most sites answer 404; treat
+                        # it as the natural end of the catalog in full mode.
+                        break
                     error = f"栏目请求失败：HTTP {status}"
                     errors.append(f"{source_label}: {error}")
                     _append_huangguo_short_drama_log(
@@ -36285,14 +36335,15 @@ def _fetch_huangguo_short_drama_episodes(
                         page_url=page_url, status=status,
                     )
                     break
-                page_series = parse_category_page(str(getattr(response, "text", "") or ""), page_url)
+                page_text = str(getattr(response, "text", "") or "")
+                page_series = parse_category_page(page_text, page_url)
                 pages_fetched += 1
                 for series in page_series:
                     if series.series_id not in series_by_id:
                         series_by_id[series.series_id] = series
-                    if len(series_by_id) >= max_series:
+                    if not unlimited_series and len(series_by_id) >= max_series:
                         break
-                if len(series_by_id) >= max_series:
+                if not unlimited_series and len(series_by_id) >= max_series:
                     break
             except Exception as exc:
                 error = f"栏目抓取失败：{type(exc).__name__}: {exc}"
@@ -36302,9 +36353,19 @@ def _fetch_huangguo_short_drama_episodes(
                     page_url=page_url, err=f"{type(exc).__name__}: {exc}",
                 )
                 break
+            if unlimited_pages:
+                if not page_series:
+                    break
+                follow = parse_next_page(page_text, page_url)
+                if not follow or follow == page_url:
+                    break
+                next_page_url = follow
 
         source_episodes = []
-        for series in list(series_by_id.values())[:max_series]:
+        series_slice = list(series_by_id.values())
+        if not unlimited_series:
+            series_slice = series_slice[:max_series]
+        for series in series_slice:
             try:
                 response = _requests_get(
                     series.detail_url, config=config, proxy_scope="downloader",
@@ -36397,7 +36458,7 @@ def _run_huangguo_short_drama_once(
             HUANGGUO_CATEGORY_LABELS.get(key, key)
             for key in (cfg.get("enabled_categories") or HUANGGUO_CATEGORY_KEYS)
         ),
-        max_episodes=cfg.get("max_episodes") or 20,
+        max_episodes=(cfg.get("max_episodes") if cfg.get("max_episodes") is not None else 20),
         incremental_only=bool(cfg.get("incremental_only")),
     )
     if stale_markers_removed:
@@ -36477,7 +36538,11 @@ def _run_huangguo_short_drama_once(
         emby_media_items=emby_inventory.get("media_items", 0),
         emby_titles=len(emby_inventory.get("titles") or {}),
     )
-    max_episodes = int(cfg.get("max_episodes") or 20)
+    # 0 = unlimited: download every missing episode found this round.
+    try:
+        max_episodes = int(cfg.get("max_episodes") if cfg.get("max_episodes") is not None else 20)
+    except (TypeError, ValueError):
+        max_episodes = 20
     candidates = []
     skipped = 0
     covers_downloaded = covers_failed = 0
@@ -36625,7 +36690,7 @@ def _run_huangguo_short_drama_once(
             title=getattr(episode, "title", ""),
             episode_url=getattr(episode, "url", ""),
         )
-        if len(candidates) >= max_episodes:
+        if max_episodes > 0 and len(candidates) >= max_episodes:
             break
 
     _append_huangguo_short_drama_log(
