@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.11.11",
+    "date": "2026-10-15",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.11",
+    "changes": [
+      "黄果抓取全程可视：栏目分页每页打一条进度日志（页码/本页部数/累计部数），详情抓取第 1 部、每 50 部及最后一部各打一条（已扫描/总数/已解析集数），全量模式下发现阶段不再几十分钟零输出、看似卡死"
+    ]
+  },
+  {
     "version": "0.11.10",
     "date": "2026-10-15",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.10",
