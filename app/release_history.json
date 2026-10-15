@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.12",
+    "date": "2026-10-15",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.12",
+    "changes": [
+      "黄果详情抓取并发化：线程池并行拉取详情页（默认 8 并发，配置 detail_fetch_workers 可调，上限 16），全量发现阶段从约 41 分钟/栏目压到约 5 分钟/栏目，三个栏目省下一个半小时",
+      "详情请求按线程复用 keep-alive 连接，省掉每部剧一次的 TCP/TLS 握手开销；抓取结果按原顺序合并，下游交错与限量逻辑不受影响"
+    ]
+  },
+  {
     "version": "0.11.11",
     "date": "2026-10-15",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.11",
