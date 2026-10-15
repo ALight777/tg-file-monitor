@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.10",
+    "date": "2026-10-15",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.10",
+    "changes": [
+      "黄果抓取支持全量不限量：max_pages / max_series / max_episodes 允许设为 0（原来强制 ≥1，全量永远抓不全），0 时页数跟随站点 rel=next 翻页直到目录耗尽（尾页 404 视为自然结束，硬顶 2000 页防死循环）",
+      "修复黄果短剧栏 URL 丢失不自愈：三栏全选时不再提前返回，缺失的栏目会自动补回，且优先沿用列表里现存 URL 的域名（站点换域后不再把失效旧域塞回）",
+      "黄果增量早停（集数感知）：增量模式下不再翻完所有页面，列表由新到旧连续 N 部「已下齐」即停止翻页；短剧按站点标注集数判定（有新集不算齐、继续抓），AI 换脸/魔改单集有记录即算齐，集数解析不到一律不算齐（宁多抓不漏更）；新增配置 incremental_stop_after（默认 20，0 关闭）"
+    ]
+  },
+  {
     "version": "0.11.9",
     "date": "2026-10-14",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.9",
