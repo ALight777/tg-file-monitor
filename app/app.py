@@ -1954,12 +1954,13 @@ def _build_telethon_proxy_from_config(config: Optional[dict] = None) -> Optional
     return _build_telethon_proxy_from_scope_cfg(proxy_cfg)
 
 
-def _requests_request(method: str, url: str, *, config: Optional[dict] = None, proxy_scope: Optional[str] = None, **kwargs):
+def _requests_request(method: str, url: str, *, config: Optional[dict] = None, proxy_scope: Optional[str] = None, session=None, **kwargs):
     if proxy_scope and "proxies" not in kwargs:
         proxies = _build_requests_proxies(config, proxy_scope)
         if proxies:
             kwargs["proxies"] = proxies
-    return requests.request(method, url, **kwargs)
+    http = session if session is not None else requests
+    return http.request(method, url, **kwargs)
 
 
 def _requests_get(url: str, *, config: Optional[dict] = None, proxy_scope: Optional[str] = None, **kwargs):
@@ -36419,16 +36420,8 @@ def _fetch_huangguo_short_drama_episodes(
         # already complete — re-reading them costs one request each and can
         # never produce a new episode.
         complete_skipped = 0
-        detail_total = len(series_slice)
-        detail_scanned = 0
+        detail_todo = []
         for series in series_slice:
-            detail_scanned += 1
-            if detail_scanned == 1 or detail_scanned % 50 == 0 or detail_scanned == detail_total:
-                _append_huangguo_short_drama_log(
-                    "INFO", f"{source_label}详情抓取进度", file_path=log_file,
-                    scanned=detail_scanned, total=detail_total,
-                    episodes=len(source_episodes),
-                )
             if stop_after > 0:
                 try:
                     if known_series_lookup(series, category_url):
@@ -36436,31 +36429,92 @@ def _fetch_huangguo_short_drama_episodes(
                         continue
                 except Exception:
                     pass
-            try:
-                response = _requests_get(
-                    series.detail_url, config=config, proxy_scope="downloader",
-                    headers={**headers, "Referer": category_url}, timeout=timeout,
-                )
-                status = int(getattr(response, "status_code", 0) or 0)
-                if status >= 400:
+            detail_todo.append(series)
+        # Detail pages dominate full-crawl wall time (one HTTP request per
+        # series, ~1-3s each).  Fetch them concurrently with a per-worker
+        # keep-alive session; episode order is restored afterwards so the
+        # downstream interleave/limit logic is unaffected.
+        try:
+            detail_workers = int(cfg.get("detail_fetch_workers") or 8)
+        except (TypeError, ValueError):
+            detail_workers = 8
+        detail_workers = max(1, min(16, detail_workers))
+        detail_total = len(detail_todo)
+        detail_tls = threading.local()
+
+        def _fetch_series_detail(series):
+            session = getattr(detail_tls, "session", None)
+            if session is None:
+                session = requests.Session()
+                detail_tls.session = session
+            response = _requests_get(
+                series.detail_url, config=config, proxy_scope="downloader",
+                session=session,
+                headers={**headers, "Referer": category_url}, timeout=timeout,
+            )
+            status = int(getattr(response, "status_code", 0) or 0)
+            if status >= 400:
+                return ("http_error", series, status)
+            detail_text = str(getattr(response, "text", "") or "")
+            cover_url = parse_detail_cover_url(detail_text, series.detail_url, series.title)
+            episodes_for_series = parse_detail_episodes(
+                detail_text, series.detail_url, series,
+                cover_url=cover_url, category_url=category_url,
+            )
+            return ("ok", series, episodes_for_series)
+
+        detail_results = {}
+        detail_scanned = 0
+        detail_progress_lock = threading.Lock()
+        if detail_total and detail_workers <= 1:
+            for index, series in enumerate(detail_todo):
+                try:
+                    detail_results[index] = _fetch_series_detail(series)
+                except Exception as exc:
+                    detail_results[index] = ("exception", series, exc)
+                detail_scanned += 1
+                if detail_scanned == 1 or detail_scanned % 50 == 0 or detail_scanned == detail_total:
                     _append_huangguo_short_drama_log(
-                        "WARN", f"{source_label}详情请求失败", file_path=log_file,
-                        series_id=series.series_id, status=status, url=series.detail_url,
+                        "INFO", f"{source_label}详情抓取进度", file_path=log_file,
+                        scanned=detail_scanned, total=detail_total,
+                        episodes=sum(len(item[2]) for item in detail_results.values() if item[0] == "ok"),
                     )
-                    continue
-                detail_text = str(getattr(response, "text", "") or "")
-                cover_url = parse_detail_cover_url(detail_text, series.detail_url, series.title)
-                source_episodes.extend(
-                    parse_detail_episodes(
-                        detail_text, series.detail_url, series,
-                        cover_url=cover_url, category_url=category_url,
-                    )
+        elif detail_total:
+            with ThreadPoolExecutor(max_workers=detail_workers) as executor:
+                future_map = {
+                    executor.submit(_fetch_series_detail, series): index
+                    for index, series in enumerate(detail_todo)
+                }
+                for future in as_completed(future_map):
+                    index = future_map[future]
+                    series = detail_todo[index]
+                    try:
+                        detail_results[index] = future.result()
+                    except Exception as exc:
+                        detail_results[index] = ("exception", series, exc)
+                    with detail_progress_lock:
+                        detail_scanned += 1
+                        scanned_now = detail_scanned
+                    if scanned_now == 1 or scanned_now % 50 == 0 or scanned_now == detail_total:
+                        _append_huangguo_short_drama_log(
+                            "INFO", f"{source_label}详情抓取进度", file_path=log_file,
+                            scanned=scanned_now, total=detail_total,
+                            episodes=sum(len(item[2]) for item in detail_results.values() if item[0] == "ok"),
+                        )
+        for index in range(detail_total):
+            kind, series, payload = detail_results.get(index, ("exception", detail_todo[index], "no result"))
+            if kind == "ok":
+                source_episodes.extend(payload)
+            elif kind == "http_error":
+                _append_huangguo_short_drama_log(
+                    "WARN", f"{source_label}详情请求失败", file_path=log_file,
+                    series_id=series.series_id, status=payload, url=series.detail_url,
                 )
-            except Exception as exc:
+            else:
                 _append_huangguo_short_drama_log(
                     "WARN", f"{source_label}详情抓取失败", file_path=log_file,
                     series_id=series.series_id, url=series.detail_url,
-                    err=f"{type(exc).__name__}: {exc}",
+                    err=f"{type(payload).__name__}: {payload}" if isinstance(payload, Exception) else str(payload),
                 )
         series_count += len(series_by_id)
         episodes_by_category.append(source_episodes)
