@@ -1497,6 +1497,11 @@
                             <input class="form-control form-control-sm" type="number" min="0" max="10000" id="huangguo_short_drama_max_episodes" name="huangguo_short_drama_max_episodes" value="{{ hg.get('max_episodes', 20) }}">
                             <div class="form-text">0 = 不限制（本轮缺口全部下载）</div>
                         </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="huangguo_short_drama_incremental_stop_after">增量早停</label>
+                            <input class="form-control form-control-sm" type="number" min="0" max="500" id="huangguo_short_drama_incremental_stop_after" name="huangguo_short_drama_incremental_stop_after" value="{{ hg.get('incremental_stop_after', 20) }}">
+                            <div class="form-text">增量模式下，列表由新到旧连续 N 部都「已下齐」才停止翻页；短剧按站点最新集数判定，有新集不算齐（仍会抓取）；0 = 关闭早停（全量扫完）</div>
+                        </div>
                         <div class="col-12">
                             <label class="form-label" for="huangguo_short_drama_save_path">默认保存目录</label>
                             <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path" name="huangguo_short_drama_save_path" value="{{ hg.get('save_path', '') }}" placeholder="downloads/黄果短剧">
@@ -1539,7 +1544,7 @@
                     </div>
                     <div class="form-check mt-2">
                         <input class="form-check-input" type="checkbox" id="huangguo_short_drama_incremental_only" name="huangguo_short_drama_incremental_only" {% if hg.get('incremental_only') %}checked{% endif %}>
-                        <label class="form-check-label small" for="huangguo_short_drama_incremental_only">兼容旧增量配置（启用 Emby 校对后，以 Emby 实际媒体为准）</label>
+                        <label class="form-check-label small" for="huangguo_short_drama_incremental_only">增量模式（勾选后启用「增量早停」，不必每轮翻完全部页面）</label>
                     </div>
                     <div class="form-check mt-2">
                         <input class="form-check-input" type="checkbox" id="huangguo_short_drama_emby_compare_enabled" name="huangguo_short_drama_emby_compare_enabled" {% if hg.get('emby_compare_enabled', True) %}checked{% endif %}>
@@ -1623,6 +1628,11 @@
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_ai_huanlian_max_episodes">每轮最多下载</label>
                             <input class="form-control form-control-sm" type="number" min="0" max="10000" id="huangguo_ai_huanlian_max_episodes" name="huangguo_ai_huanlian_max_episodes" value="{{ ha.get('max_episodes', 20) }}">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="huangguo_ai_huanlian_incremental_stop_after">增量早停</label>
+                            <input class="form-control form-control-sm" type="number" min="0" max="500" id="huangguo_ai_huanlian_incremental_stop_after" name="huangguo_ai_huanlian_incremental_stop_after" value="{{ ha.get('incremental_stop_after', 20) }}">
+                            <div class="form-text">增量模式下连续 N 部已存在即停止翻页（单集内容，有记录即算齐）；0 = 关闭</div>
                         </div>
                         <div class="col-12">
                             <label class="form-label" for="huangguo_ai_huanlian_save_path">保存目录</label>
@@ -1712,6 +1722,11 @@
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_ai_mogai_max_episodes">每轮最多下载</label>
                             <input class="form-control form-control-sm" type="number" min="0" max="10000" id="huangguo_ai_mogai_max_episodes" name="huangguo_ai_mogai_max_episodes" value="{{ hm.get('max_episodes', 20) }}">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="huangguo_ai_mogai_incremental_stop_after">增量早停</label>
+                            <input class="form-control form-control-sm" type="number" min="0" max="500" id="huangguo_ai_mogai_incremental_stop_after" name="huangguo_ai_mogai_incremental_stop_after" value="{{ hm.get('incremental_stop_after', 20) }}">
+                            <div class="form-text">增量模式下连续 N 部已存在即停止翻页（单集内容，有记录即算齐）；0 = 关闭</div>
                         </div>
                         <div class="col-12">
                             <label class="form-label" for="huangguo_ai_mogai_save_path">保存目录</label>

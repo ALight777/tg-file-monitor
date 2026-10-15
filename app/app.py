@@ -810,6 +810,10 @@ def _default_huangguo_short_drama_config() -> dict:
         "max_pages": 1,
         "max_series": 20,
         "max_episodes": 20,
+        # Incremental early stop: the category listing is newest-first, so once
+        # this many consecutive already-known series are seen, paging stops.
+        # 0 = never stop early (needed for a true full sweep).
+        "incremental_stop_after": 20,
         "save_path": os.path.join("downloads", "黄果短剧"),
         "category_save_paths": {
             "duanju": os.path.join("downloads", "黄果短剧"),
@@ -997,6 +1001,13 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
         cfg["max_episodes"] = max(0, min(10000, int(cfg.get("max_episodes") if cfg.get("max_episodes") is not None else 20)))
     except (TypeError, ValueError):
         cfg["max_episodes"] = 20
+    # Incremental early stop threshold (0 disables early stop).
+    try:
+        cfg["incremental_stop_after"] = max(
+            0, min(500, int(cfg.get("incremental_stop_after") if cfg.get("incremental_stop_after") is not None else 20))
+        )
+    except (TypeError, ValueError):
+        cfg["incremental_stop_after"] = 20
     try:
         cfg["request_timeout_seconds"] = max(5, min(120, int(cfg.get("request_timeout_seconds") or 25)))
     except (TypeError, ValueError):
@@ -36263,6 +36274,7 @@ def _fetch_huangguo_short_drama_episodes(
     *,
     log_file: str = None,
     task_label: str = "黄果短剧",
+    known_series_lookup=None,
 ) -> tuple[list, int, int, str]:
     category_urls = _normalize_huangguo_category_urls(
         cfg.get("category_urls") or [cfg.get("category_url")]
@@ -36279,9 +36291,21 @@ def _fetch_huangguo_short_drama_episodes(
         max_series = 20
     unlimited_pages = max_pages <= 0
     unlimited_series = max_series <= 0
+    # Incremental early stop: the listing is newest-first, so a run that keeps
+    # meeting already-known series can stop paging instead of walking the whole
+    # catalog every hour. Only meaningful in incremental mode.
+    try:
+        stop_after = int(
+            cfg.get("incremental_stop_after") if cfg.get("incremental_stop_after") is not None else 20
+        )
+    except (TypeError, ValueError):
+        stop_after = 20
+    if not bool(cfg.get("incremental_only")) or stop_after <= 0 or known_series_lookup is None:
+        stop_after = 0
     _append_huangguo_short_drama_log(
         "INFO", f"{task_label}多栏目抓取开始", file_path=log_file,
         category_urls=",".join(category_urls), max_pages=max_pages, max_series=max_series,
+        incremental_stop_after=stop_after,
     )
     headers = {
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
@@ -36298,6 +36322,8 @@ def _fetch_huangguo_short_drama_episodes(
             category_url=category_url, max_pages=max_pages, max_series=max_series,
         )
         series_by_id = {}
+        known_streak = 0
+        stopped_early = False
         page_iter = None if unlimited_pages else iter(iter_page_urls(category_url, max_pages))
         next_page_url = category_url if unlimited_pages else None
         page_guard = 0
@@ -36341,8 +36367,20 @@ def _fetch_huangguo_short_drama_episodes(
                 for series in page_series:
                     if series.series_id not in series_by_id:
                         series_by_id[series.series_id] = series
+                    if stop_after > 0:
+                        is_known = False
+                        try:
+                            is_known = bool(known_series_lookup(series, category_url))
+                        except Exception:
+                            is_known = False
+                        known_streak = known_streak + 1 if is_known else 0
+                        if known_streak >= stop_after:
+                            break
                     if not unlimited_series and len(series_by_id) >= max_series:
                         break
+                if stop_after > 0 and known_streak >= stop_after:
+                    stopped_early = True
+                    break
                 if not unlimited_series and len(series_by_id) >= max_series:
                     break
             except Exception as exc:
@@ -36361,11 +36399,29 @@ def _fetch_huangguo_short_drama_episodes(
                     break
                 next_page_url = follow
 
+        if stopped_early:
+            _append_huangguo_short_drama_log(
+                "INFO", f"{source_label}增量早停", file_path=log_file,
+                reason=f"连续 {stop_after} 部均为已下载/库中已有",
+                pages=pages_fetched, series=len(series_by_id),
+            )
+
         source_episodes = []
         series_slice = list(series_by_id.values())
         if not unlimited_series:
             series_slice = series_slice[:max_series]
+        # In incremental mode, skip the detail request for items that are
+        # already complete — re-reading them costs one request each and can
+        # never produce a new episode.
+        complete_skipped = 0
         for series in series_slice:
+            if stop_after > 0:
+                try:
+                    if known_series_lookup(series, category_url):
+                        complete_skipped += 1
+                        continue
+                except Exception:
+                    pass
             try:
                 response = _requests_get(
                     series.detail_url, config=config, proxy_scope="downloader",
@@ -36397,6 +36453,7 @@ def _fetch_huangguo_short_drama_episodes(
         _append_huangguo_short_drama_log(
             "INFO", f"{source_label}栏目抓取完成", file_path=log_file,
             pages=pages_fetched, series=len(series_by_id), episodes=len(source_episodes),
+            complete_skipped=complete_skipped,
         )
 
     # Interleave sources so the unified max-episode limit does not starve the
@@ -36506,8 +36563,66 @@ def _run_huangguo_short_drama_once(
         phase="fetching",
         current_title="正在读取黄果目录",
     )
+    # Series-level status used by the incremental early stop. Short dramas keep
+    # receiving new episodes, so "a record exists" is not enough: the locally
+    # available (or Emby-indexed) highest episode must already cover the number
+    # the site currently advertises, otherwise the item still needs work.
+    local_series_stats = {}
+    for record in downloaded.values():
+        if not isinstance(record, dict):
+            continue
+        record_series_id = str(record.get("series_id") or "").strip()
+        if not record_series_id:
+            continue
+        stats = local_series_stats.setdefault(record_series_id, {"max_episode": 0, "has_file": False})
+        try:
+            episode_number = max(0, int(record.get("episode_number") or 0))
+        except (TypeError, ValueError):
+            episode_number = 0
+        record_path = str(record.get("path") or "")
+        if record_path and os.path.exists(record_path):
+            stats["has_file"] = True
+            stats["max_episode"] = max(stats["max_episode"], episode_number or 1)
+    emby_titles = emby_inventory.get("titles") or {}
+
+    def _series_emby_max_episode(series) -> int:
+        if not emby_titles:
+            return 0
+        title = str(getattr(series, "title", "") or "").strip()
+        if not title:
+            return 0
+        entry = emby_titles.get(_normalize_title_for_match(title))
+        if not isinstance(entry, dict):
+            return 0
+        if entry.get("movie"):
+            return 1
+        episodes = entry.get("episodes") or set()
+        try:
+            return max((int(number) for number in episodes), default=0)
+        except (TypeError, ValueError):
+            return 0
+
+    def known_series_lookup(series, category_url: str = "") -> bool:
+        """True only when nothing new can possibly be pulled for this item."""
+        series_id = str(getattr(series, "series_id", "") or "").strip()
+        stats = local_series_stats.get(series_id) or {}
+        have_local = int(stats.get("max_episode") or 0) if stats.get("has_file") else 0
+        have_emby = _series_emby_max_episode(series)
+        # AI 换脸 / AI 魔改 hold one clip each, so a single entry is complete.
+        # Short dramas keep growing: the stored highest episode must cover the
+        # number the site currently advertises, otherwise it still needs work.
+        if _huangguo_category_key(category_url) not in ("", "duanju"):
+            return max(have_local, have_emby) >= 1
+        advertised = max(0, int(getattr(series, "latest_episode", 0) or 0))
+        if advertised <= 0:
+            # Episode count unknown (markup drift or a brand-new item): never
+            # treat it as complete, or a later batch of episodes gets skipped.
+            return False
+        return max(have_local, have_emby) >= advertised
+
     episodes, pages, series_count, fetch_err = _fetch_huangguo_short_drama_episodes(
-        config, cfg, log_file=log_file, task_label=task_label
+        config, cfg, log_file=log_file, task_label=task_label,
+        known_series_lookup=known_series_lookup,
     )
     _set_huangguo_progress(
         config_key,
@@ -37148,6 +37263,7 @@ def _huangguo_short_drama_scheduler_loop():
         sig = (
             enabled, cfg.get("interval_minutes"), cron_expr, tuple(cfg.get("category_urls") or [cfg.get("category_url")]),
             cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
+            cfg.get("incremental_stop_after"),
             cfg.get("save_path"), tuple(sorted((cfg.get("category_save_paths") or {}).items())),
             cfg.get("quality_mode"), cfg.get("retry_count"),
             cfg.get("incremental_only"),
@@ -37202,6 +37318,7 @@ def _huangguo_ai_huanlian_scheduler_loop():
         sig = (
             enabled, cfg.get("interval_minutes"), cron_expr, cfg.get("category_url"),
             cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
+            cfg.get("incremental_stop_after"),
             cfg.get("save_path"), cfg.get("quality_mode"), cfg.get("retry_count"),
             cfg.get("incremental_only"),
         )
@@ -37255,6 +37372,7 @@ def _huangguo_ai_mogai_scheduler_loop():
         sig = (
             enabled, cfg.get("interval_minutes"), cron_expr, cfg.get("category_url"),
             cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
+            cfg.get("incremental_stop_after"),
             cfg.get("save_path"), cfg.get("quality_mode"), cfg.get("retry_count"),
             cfg.get("incremental_only"),
         )
@@ -40058,6 +40176,7 @@ def extension_config():
                 'max_pages': request.form.get('huangguo_short_drama_max_pages'),
                 'max_series': request.form.get('huangguo_short_drama_max_series'),
                 'max_episodes': request.form.get('huangguo_short_drama_max_episodes'),
+                'incremental_stop_after': request.form.get('huangguo_short_drama_incremental_stop_after'),
                 'save_path': (request.form.get('huangguo_short_drama_save_path') or current_cfg.get('save_path') or '').strip(),
                 'quality_mode': request.form.get('huangguo_short_drama_quality_mode') or current_cfg.get('quality_mode') or 'balanced_hd',
                 'request_timeout_seconds': request.form.get('huangguo_short_drama_timeout_seconds'),
@@ -40113,6 +40232,7 @@ def extension_config():
                 'max_pages': request.form.get('huangguo_ai_huanlian_max_pages'),
                 'max_series': request.form.get('huangguo_ai_huanlian_max_series'),
                 'max_episodes': request.form.get('huangguo_ai_huanlian_max_episodes'),
+                'incremental_stop_after': request.form.get('huangguo_ai_huanlian_incremental_stop_after'),
                 'save_path': submitted_save_path or current_category_paths.get('huanlian') or current_cfg.get('save_path') or '',
                 'quality_mode': request.form.get('huangguo_ai_huanlian_quality_mode') or current_cfg.get('quality_mode') or 'balanced_hd',
                 'request_timeout_seconds': request.form.get('huangguo_ai_huanlian_timeout_seconds'),
@@ -40149,6 +40269,7 @@ def extension_config():
                 'max_pages': request.form.get('huangguo_ai_mogai_max_pages'),
                 'max_series': request.form.get('huangguo_ai_mogai_max_series'),
                 'max_episodes': request.form.get('huangguo_ai_mogai_max_episodes'),
+                'incremental_stop_after': request.form.get('huangguo_ai_mogai_incremental_stop_after'),
                 'save_path': submitted_save_path or current_category_paths.get('mogai') or current_cfg.get('save_path') or '',
                 'quality_mode': request.form.get('huangguo_ai_mogai_quality_mode') or current_cfg.get('quality_mode') or 'balanced_hd',
                 'request_timeout_seconds': request.form.get('huangguo_ai_mogai_timeout_seconds'),

@@ -39,6 +39,13 @@ _NEXT_RE = re.compile(
     r'<link[^>]+rel=["\']next["\'][^>]+href=["\'](?P<href>[^"\']+)',
     re.IGNORECASE,
 )
+# Series cards expose the episode the site currently offers, e.g.
+# ``data-ep-base="更新至7集"`` (ongoing) or ``data-ep-base="全21集"`` (complete).
+# Single-clip AI categories carry no such badge.
+_CARD_EPISODE_RE = re.compile(
+    r'data-ep-base=["\'](?:更新至|全|共)\s*(?P<number>\d+)\s*集["\']',
+    re.IGNORECASE,
+)
 _TITLE_RE = re.compile(
     r'<title[^>]*>(?P<title>.*?)</title>', re.IGNORECASE | re.DOTALL
 )
@@ -49,6 +56,8 @@ class HuangguoSeries:
     series_id: str
     title: str
     detail_url: str
+    # Episodes the site currently offers (0 = unknown / single-clip item).
+    latest_episode: int = 0
 
 
 @dataclass(frozen=True)
@@ -85,13 +94,21 @@ def parse_category_page(text: str, page_url: str) -> List[HuangguoSeries]:
     source = str(text or "")
     found: List[HuangguoSeries] = []
     seen = set()
-    for match in _CARD_RE.finditer(source):
+    cards = list(_CARD_RE.finditer(source))
+    for index, match in enumerate(cards):
         series_id = match.group("id")
         if series_id in seen:
             continue
         seen.add(series_id)
         title = html.unescape(match.group("title") or "").strip() or f"黄果短剧 {series_id}"
-        found.append(HuangguoSeries(series_id, title, _absolute(page_url, f"/detail/{series_id}/")))
+        # The episode badge lives inside the card body, so only look ahead to
+        # the next card start (bounded for the last card on the page).
+        window_end = cards[index + 1].start() if index + 1 < len(cards) else min(len(source), match.end() + 2000)
+        episode_match = _CARD_EPISODE_RE.search(source[match.end():window_end])
+        latest_episode = int(episode_match.group("number")) if episode_match else 0
+        found.append(HuangguoSeries(
+            series_id, title, _absolute(page_url, f"/detail/{series_id}/"), latest_episode,
+        ))
 
     # Fallback for markup changes: JSON-LD/detail links still expose stable IDs.
     if not found:

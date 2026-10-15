@@ -1167,7 +1167,7 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
     def test_unified_run_only_fetches_selected_columns(self):
         captured = {}
 
-        def fake_fetch(config, cfg, *, log_file=None, task_label=None):
+        def fake_fetch(config, cfg, *, log_file=None, task_label=None, known_series_lookup=None):
             captured["category_urls"] = list(cfg.get("category_urls") or [])
             captured["columns"] = list(cfg.get("enabled_categories") or [])
             return [], 0, 0, ""
@@ -1275,6 +1275,215 @@ class HuangguoFullCrawlTestCase(unittest.TestCase):
         self.assertEqual(pages, 2)
         self.assertEqual(series_count, 2)
         self.assertEqual(len(episodes), 2)
+
+
+class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
+    base = "https://example.test/ai-huanlian/"
+
+    def _card(self, series_id):
+        return f'<div data-track-id="{series_id}" data-track-title="剧{series_id}"></div>'
+
+    def _fake_get(self, requested):
+        base = self.base
+        page1 = "".join(self._card(2000 + i) for i in range(25)) + '<link rel="next" href="/ai-huanlian/2/">'
+        page2 = "".join(self._card(3000 + i) for i in range(5))
+
+        def fake_get(url, **kwargs):
+            requested.append(url)
+
+            class Resp:
+                status_code = 200
+                text = ""
+            resp = Resp()
+            if url == base:
+                resp.text = page1
+            elif url == "https://example.test/ai-huanlian/2/":
+                resp.text = page2
+            elif "/detail/" in url:
+                series_id = url.rstrip("/").rsplit("/", 1)[-1]
+                resp.text = f'<a href="/video/{series_id}/" data-ep-id="1">x</a>'
+            else:
+                resp.status_code = 404
+            return resp
+
+        return fake_get
+
+    def _cfg(self, **overrides):
+        data = {
+            "category_urls": [self.base],
+            "enabled_categories": ["huanlian"],
+            "max_pages": 0,
+            "max_series": 0,
+            "incremental_only": True,
+            "incremental_stop_after": 5,
+        }
+        data.update(overrides)
+        return app_module._normalize_huangguo_short_drama_config(data)
+
+    def test_incremental_mode_stops_after_consecutive_known_series(self):
+        requested = []
+        cfg = self._cfg()
+        with patch.object(app_module, "_requests_get", side_effect=self._fake_get(requested)):
+            episodes, pages, _series_count, fetch_err = app_module._fetch_huangguo_short_drama_episodes(
+                {}, cfg, task_label="黄果AI换脸", known_series_lookup=lambda series, category_url="": True,
+            )
+        self.assertEqual(fetch_err, "")
+        self.assertEqual(pages, 1)
+        self.assertNotIn("https://example.test/ai-huanlian/2/", requested)
+        # Complete items are not re-read either, so no detail requests at all.
+        self.assertFalse([url for url in requested if "/detail/" in url])
+        self.assertEqual(len(episodes), 0)
+
+    def test_full_mode_keeps_paging_through_all_pages(self):
+        requested = []
+        cfg = self._cfg(incremental_only=False)
+        with patch.object(app_module, "_requests_get", side_effect=self._fake_get(requested)):
+            episodes, pages, _series_count, fetch_err = app_module._fetch_huangguo_short_drama_episodes(
+                {}, cfg, task_label="黄果AI换脸", known_series_lookup=lambda series, category_url="": True,
+            )
+        self.assertEqual(fetch_err, "")
+        self.assertEqual(pages, 2)
+        self.assertIn("https://example.test/ai-huanlian/2/", requested)
+        self.assertEqual(len(episodes), 30)
+
+    def test_early_stop_disabled_when_threshold_zero(self):
+        requested = []
+        cfg = self._cfg(incremental_stop_after=0)
+        with patch.object(app_module, "_requests_get", side_effect=self._fake_get(requested)):
+            _episodes, pages, _series_count, _err = app_module._fetch_huangguo_short_drama_episodes(
+                {}, cfg, task_label="黄果AI换脸", known_series_lookup=lambda series, category_url="": True,
+            )
+        self.assertEqual(pages, 2)
+
+    def test_unknown_series_resets_the_known_streak(self):
+        base = self.base
+        requested = []
+
+        def fake_get(url, **kwargs):
+            requested.append(url)
+
+            class Resp:
+                status_code = 200
+                text = ""
+            resp = Resp()
+            if url == base:
+                # 4 known, then one unknown, then more known: the streak resets,
+                # so paging must continue to page 2.
+                cards = [self._card(2000 + i) for i in range(4)]
+                cards.append(self._card(9001))
+                cards.extend(self._card(2000 + i) for i in range(4, 8))
+                resp.text = "".join(cards) + '<link rel="next" href="/ai-huanlian/2/">'
+            elif url == "https://example.test/ai-huanlian/2/":
+                resp.text = self._card(3000)
+            elif "/detail/" in url:
+                series_id = url.rstrip("/").rsplit("/", 1)[-1]
+                resp.text = f'<a href="/video/{series_id}/" data-ep-id="1">x</a>'
+            else:
+                resp.status_code = 404
+            return resp
+
+        cfg = self._cfg()
+        with patch.object(app_module, "_requests_get", side_effect=fake_get):
+            _episodes, pages, _series_count, _err = app_module._fetch_huangguo_short_drama_episodes(
+                {}, cfg, task_label="黄果AI换脸",
+                known_series_lookup=lambda series, category_url="": series.series_id != "9001",
+            )
+        self.assertEqual(pages, 2)
+
+
+class HuangguoCompleteItemDetectionTestCase(unittest.TestCase):
+    """The incremental early stop must never hide new episodes of a drama."""
+
+    def _lookup(self, state_records, emby_titles=None, tmpdir=None):
+        captured = {}
+
+        def fake_inventory(*_args, **_kwargs):
+            return {"enabled": True, "available": True, "titles": emby_titles or {}}
+
+        def fake_fetch(config, cfg, *, log_file=None, task_label=None, known_series_lookup=None):
+            captured["lookup"] = known_series_lookup
+            return [], 0, 0, ""
+
+        state_path = Path(tmpdir) / "state.json"
+        state_path.write_text(json.dumps({"downloaded": state_records}), encoding="utf-8")
+        config = {"huangguo_short_drama": {"enabled": True, "max_episodes": 20, "retry_count": 0}}
+        with patch.object(app_module, "_huangguo_fetch_emby_inventory", side_effect=fake_inventory), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", side_effect=fake_fetch):
+            app_module._run_huangguo_short_drama_once(config, state_file=str(state_path))
+        return captured["lookup"]
+
+    def test_drama_with_new_episodes_is_not_treated_as_complete(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            local_file = Path(tmpdir) / "ep1.mp4"
+            local_file.write_bytes(b"x")
+            records = {
+                f"https://example.test/video/501/ep-{number}/": {
+                    "path": str(local_file), "series_id": "501", "episode_number": number,
+                    "title": f"剧A 第{number}集",
+                }
+                for number in (1, 2, 3)
+            }
+            lookup = self._lookup(records, tmpdir=tmpdir)
+
+            complete = HuangguoSeries("501", "剧A", "https://example.test/detail/501/", 3)
+            self.assertTrue(lookup(complete, "https://example.test/ai-duanju/"))
+            # The site now advertises 5 episodes: still incomplete.
+            updated = HuangguoSeries("501", "剧A", "https://example.test/detail/501/", 5)
+            self.assertFalse(lookup(updated, "https://example.test/ai-duanju/"))
+            # Unknown episode count must stay unknown as well.
+            unknown = HuangguoSeries("501", "剧A", "https://example.test/detail/501/", 0)
+            self.assertFalse(lookup(unknown, "https://example.test/ai-duanju/"))
+
+    def test_single_clip_category_is_complete_after_one_record(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            local_file = Path(tmpdir) / "clip.mp4"
+            local_file.write_bytes(b"x")
+            records = {
+                "https://example.test/video/601/": {
+                    "path": str(local_file), "series_id": "601", "episode_number": 1,
+                    "title": "AI换脸 示例",
+                }
+            }
+            lookup = self._lookup(records, tmpdir=tmpdir)
+            clip = HuangguoSeries("601", "AI换脸 示例", "https://example.test/detail/601/", 0)
+            self.assertTrue(lookup(clip, "https://example.test/ai-huanlian/"))
+            self.assertFalse(lookup(
+                HuangguoSeries("602", "AI换脸 新片", "https://example.test/detail/602/", 0),
+                "https://example.test/ai-huanlian/",
+            ))
+
+    def test_emby_episodes_also_satisfy_the_advertised_count(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            emby_titles = {
+                app_module._normalize_title_for_match("剧C"): {"status": "present", "episodes": {1, 2, 3}},
+            }
+            lookup = self._lookup({}, emby_titles=emby_titles, tmpdir=tmpdir)
+            self.assertTrue(lookup(
+                HuangguoSeries("701", "剧C", "https://example.test/detail/701/", 3),
+                "https://example.test/ai-duanju/",
+            ))
+            self.assertFalse(lookup(
+                HuangguoSeries("701", "剧C", "https://example.test/detail/701/", 4),
+                "https://example.test/ai-duanju/",
+            ))
+
+
+class HuangguoCardEpisodeParsingTestCase(unittest.TestCase):
+    def test_card_episode_badge_is_parsed(self):
+        from app.huangguo_module import parse_category_page
+
+        html = (
+            '<div class="hg-drama-card" data-track-id="8756" data-track-title="连载剧">'
+            '<span class="hg-drama-card__episode" data-ep-at="1792032826" data-ep-base="更新至7集">更新至7集</span>'
+            '</div>'
+            '<div class="hg-drama-card" data-track-id="8757" data-track-title="完结剧">'
+            '<span class="hg-drama-card__episode" data-ep-at="1792032827" data-ep-base="全21集">全21集</span>'
+            '</div>'
+            '<div class="hg-drama-card" data-track-id="8758" data-track-title="单集">'
+            '</div>'
+        )
+        series = parse_category_page(html, "https://example.test/ai-duanju/")
+        self.assertEqual([item.latest_episode for item in series], [7, 21, 0])
 
 
 if __name__ == "__main__":
