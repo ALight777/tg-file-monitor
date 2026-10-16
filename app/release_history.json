@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.11.16",
+    "date": "2026-10-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.16",
+    "changes": [
+      "修复 Lsp115 频道「查看资源」按钮解析失败：Telegram 新 keyboardInlineButton 构造器把按钮 URL 挪到了 type.url，旧代码读到空值导致只剩机场广告链；现已兼容新构造器，115 链接提取恢复正常"
+    ]
+  },
+  {
     "version": "0.11.15",
     "date": "2026-10-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.15",
