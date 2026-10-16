@@ -818,9 +818,11 @@ class Downloader:
             },
             'noplaylist': True,
             'remote_components': {'ejs:github', 'ejs:npm'},
+            'concurrent_fragments': self._get_concurrent_fragments_from_config(),
         }
         if outtmpl_override:
             base_ydl_opts['outtmpl'] = str(outtmpl_override)
+        self.log(f"HLS/DASH 分片并发数: {base_ydl_opts.get('concurrent_fragments')}", "info")
         if isinstance(http_headers, dict):
             base_ydl_opts['http_headers'].update({
                 str(key): str(value)
@@ -1860,6 +1862,22 @@ class Downloader:
         except Exception:
             pass
         return 'balanced_hd'
+
+    def _get_concurrent_fragments_from_config(self):
+        # HLS/DASH fragment downloads default to a single connection in
+        # yt-dlp, which throttles CDN-limited sites (e.g. huangguo m3u8) to
+        # 1-3 MiB/s.  Allow parallel fragments; keep a sane ceiling to avoid
+        # hammering small CDNs.
+        try:
+            if os.path.exists(CONFIG_FILE):
+                with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+                    cfg = json.load(f)
+                value = int((cfg.get('downloader', {}) or {}).get('concurrent_fragments') or 0)
+                if value > 0:
+                    return max(1, min(16, value))
+        except Exception:
+            pass
+        return 4
 
     def _build_format_spec(self, quality_mode):
         if quality_mode == 'super_fast_720p':
