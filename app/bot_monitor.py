@@ -751,6 +751,56 @@ def _forwarded_source_channel_id(message) -> Optional[int]:
     return None
 
 
+def _forwarded_origin_post_id(message) -> Optional[int]:
+    header = getattr(message, "fwd_from", None) or getattr(message, "forward", None)
+    if not header:
+        return None
+    raw = getattr(header, "channel_post", None) or getattr(header, "msg_id", None)
+    try:
+        return int(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _forwarded_origin_username(message) -> str:
+    """Username of the channel a message was forwarded from (public channels
+    are embedded in the update's chats, so no access-hash lookup needed)."""
+    forward = getattr(message, "forward", None)
+    chat = getattr(forward, "chat", None)
+    username = getattr(chat, "username", None) if chat is not None else None
+    if username:
+        return str(username).lstrip("@")
+    return ""
+
+
+async def _fetch_lsp115_forward_origin_message(client, msg):
+    """Telegram strips inline URL buttons when a channel post is forwarded to
+    the bot, hiding the「查看资源」-> telegra.ph jump.  Fetch the original
+    channel message so its buttons/entities become visible again."""
+    if client is None:
+        return None
+    post_id = _forwarded_origin_post_id(msg)
+    if not post_id:
+        return None
+    username = _forwarded_origin_username(msg)
+    candidates = [username] if username else []
+    channel_id = _forwarded_source_channel_id(msg)
+    if channel_id:
+        try:
+            from telethon.tl.types import PeerChannel
+            candidates.append(PeerChannel(int(channel_id)))
+        except Exception:
+            pass
+    for target in candidates:
+        try:
+            origin = await client.get_messages(target, ids=post_id)
+        except Exception:
+            continue
+        if origin is not None and (getattr(origin, "message", None) or getattr(origin, "reply_markup", None)):
+            return origin
+    return None
+
+
 def _guangya_title_naming_enabled(config: dict, message=None) -> bool:
     """Resolve the per-monitor-channel title naming switch."""
     global_value = config.get("guangya_use_message_title", True)
@@ -4201,6 +4251,26 @@ async def main():
         # --- 3.55 Lsp115 detail/button link -> resource link ---
         lsp115_detail_urls = _extract_lsp115_detail_urls_from_message(event.message)
         lsp115_resources = await _resolve_lsp115_resource_links_from_message(event.message)
+        if not lsp115_resources:
+            # Forwarded posts lose their inline buttons (e.g. 查看资源 ->
+            # telegra.ph); only the in-text ad links survive, which is why a
+            # forward can degrade to airport login pages.  Re-read the
+            # original channel message and extract from it instead.
+            try:
+                origin_msg = await _fetch_lsp115_forward_origin_message(event.client, event.message)
+            except Exception:
+                origin_msg = None
+            if origin_msg is not None:
+                origin_urls = _extract_lsp115_detail_urls_from_message(origin_msg)
+                origin_resources = await _resolve_lsp115_resource_links_from_message(origin_msg)
+                if origin_resources:
+                    downloader.log(
+                        f"Lsp115 转发消息按钮丢失，已从原频道消息解析出 {len(origin_resources)} 个资源",
+                        "info",
+                    )
+                    lsp115_resources = origin_resources
+                    lsp115_detail_urls = origin_urls + [u for u in lsp115_detail_urls if u not in origin_urls]
+
         lsp115_offline_links = [
             link for link, _, link_type in lsp115_resources
             if link_type in ('ed2k', 'magnet')

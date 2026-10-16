@@ -1394,5 +1394,32 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         ])
 
 
+    def test_lsp115_forward_fallback_fetches_origin_channel_message(self):
+        # Forwarded posts lose inline URL buttons; the helper must re-read the
+        # original channel message via fwd_from (username path preferred).
+        fwd_header = SimpleNamespace(channel_post=54896, from_id=SimpleNamespace(channel_id=1948821))
+        forward = SimpleNamespace(chat=SimpleNamespace(username="lsp115"))
+        msg = SimpleNamespace(fwd_from=fwd_header, forward=forward)
+        origin = SimpleNamespace(message="原帖", reply_markup=SimpleNamespace(rows=[]))
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            async def get_messages(self, target, ids=None):
+                self.calls.append((target, ids))
+                return origin if target == "lsp115" else None
+
+        client = FakeClient()
+        result = asyncio.run(bot_monitor._fetch_lsp115_forward_origin_message(client, msg))
+        self.assertIs(result, origin)
+        self.assertEqual(client.calls, [("lsp115", 54896)])
+
+    def test_lsp115_forward_fallback_returns_none_without_forward(self):
+        msg = SimpleNamespace(fwd_from=None, forward=None)
+        result = asyncio.run(bot_monitor._fetch_lsp115_forward_origin_message(object(), msg))
+        self.assertIsNone(result)
+
+
 if __name__ == "__main__":
     unittest.main()
