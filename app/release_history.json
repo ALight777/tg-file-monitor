@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.15",
+    "date": "2026-10-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.15",
+    "changes": [
+      "黄果下载新增手动控制：日志页进度卡可直接暂停/继续（在下的集下完、新集暂停）、停止（立即断流并保留断点，不计失败）、续传（一键起新一轮，断点续传）",
+      "修复转发频道帖子给 Bot 时丢失「查看资源」按钮导致解析到机场登录页的问题：转发消息解析不到资源时自动回读原频道消息提取 telegra.ph 详情页链接，115 转存恢复正常"
+    ]
+  },
+  {
     "version": "0.11.13",
     "date": "2026-10-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.13",
