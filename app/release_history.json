@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.13",
+    "date": "2026-10-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.13",
+    "changes": [
+      "黄果下载全面提速：m3u8 分片并发下载（默认 8 连接，实测单集从 2-4 MiB/s 提到约 11 MiB/s），并支持多集同时下载（默认 2 集并行），批量补集聚合速度数倍提升",
+      "黄果内容面板新增三个可调项：抓取并发（1-16）、下载并发（1-4）、分片并发（1-16），WebUI 直接调，乱填自动回退安全默认值",
+      "并行下载下每个线程使用独立下载器实例，状态/计数器加锁保护，进度与日志行为保持一致"
+    ]
+  },
+  {
     "version": "0.11.12",
     "date": "2026-10-15",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.12",
