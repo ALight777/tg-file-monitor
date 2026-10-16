@@ -11,6 +11,7 @@
 {% set service_clear_endpoint = service_clear_endpoint|default('clear_drama_calendar_log') %}
 {% set service_clear_confirm = service_clear_confirm|default('确认清除追剧日志吗？') %}
 {% set service_status_endpoint = service_status_endpoint|default('') %}
+{% set service_control_endpoint = service_control_endpoint|default('') %}
 
 {% block title %}{{ service_title }}{% endblock %}
 
@@ -187,6 +188,20 @@
             <div class="small text-muted mt-2" id="serviceProgressSummary">正在读取任务状态…</div>
             <div class="log-progress-bar mt-2"><span id="serviceProgressBar"></span></div>
             <div class="small mt-2" id="serviceProgressCurrent"></div>
+            {% if service_control_endpoint %}
+            <div class="d-flex flex-wrap gap-2 mt-3" id="serviceControlRow">
+                <button type="button" class="btn btn-outline-warning btn-sm" id="controlPauseBtn">
+                    <i class="bi bi-pause-circle me-1"></i><span>暂停</span>
+                </button>
+                <button type="button" class="btn btn-outline-danger btn-sm" id="controlStopBtn">
+                    <i class="bi bi-stop-circle me-1"></i>停止
+                </button>
+                <button type="button" class="btn btn-outline-success btn-sm" id="controlResumeBtn">
+                    <i class="bi bi-play-circle me-1"></i>续传（立即新一轮）
+                </button>
+                <span class="small text-muted align-self-center" id="controlHint"></span>
+            </div>
+            {% endif %}
         </div>
     </div>
     {% endif %}
@@ -244,6 +259,7 @@ const autoRefreshToggle = document.getElementById('autoRefreshToggle');
 const refreshCountdown = document.getElementById('refreshCountdown');
 const manualRefreshBtn = document.getElementById('manualRefreshBtn');
 const serviceStatusUrl = {% if service_status_endpoint %}"{{ url_for(service_status_endpoint) }}"{% else %}null{% endif %};
+const serviceControlUrl = {% if service_control_endpoint %}"{{ url_for(service_control_endpoint) }}"{% else %}null{% endif %};
 const serviceProgressStatus = document.getElementById('serviceProgressStatus');
 const serviceProgressSummary = document.getElementById('serviceProgressSummary');
 const serviceProgressCurrent = document.getElementById('serviceProgressCurrent');
@@ -286,7 +302,7 @@ function refreshServiceProgress() {
             const currentIndex = Number(progress.current_index || 0);
             const currentPercent = Number(progress.current_percent || 0);
             const batchPercent = total ? Math.min(100, ((processed + (state.running ? currentPercent / 100 : 0)) / total) * 100) : 0;
-            const phase = { checking_emby: '读取 Emby 独立库', fetching: '读取黄果目录', comparing: '差异比对', preparing: '整理候选', downloading: '下载缺失项', completed: '已完成', error: '出错', idle: '空闲' }[progress.phase] || progress.phase || '空闲';
+            const phase = { checking_emby: '读取 Emby 独立库', fetching: '读取黄果目录', comparing: '差异比对', preparing: '整理候选', downloading: '下载缺失项', paused: '已暂停', stopped: '已停止', completed: '已完成', error: '出错', idle: '空闲' }[progress.phase] || progress.phase || '空闲';
             if (serviceProgressStatus) {
                 serviceProgressStatus.textContent = state.running ? phase : (state.enabled ? '已启用' : '未启用');
                 serviceProgressStatus.className = `badge ${state.running ? 'text-bg-primary' : (progress.phase === 'error' ? 'text-bg-danger' : 'text-bg-secondary')}`;
@@ -302,8 +318,54 @@ function refreshServiceProgress() {
                     ? `当前文件 ${currentIndex}/${total} · ${currentPercent.toFixed(1)}%${progress.speed ? ` · 速度 ${progress.speed}` : ''}${progress.eta ? ` · 剩余 ${progress.eta}` : ''}${progress.current_title ? ` · ${progress.current_title}` : ''}`
                     : `上次执行：${state.last_run_at || '暂无'}${state.next_run_at ? ` · 下次：${state.next_run_at}` : ''}`;
             }
+            updateControlButtons(state, progress);
         })
         .catch(() => {});
+}
+
+const controlPauseBtn = document.getElementById('controlPauseBtn');
+const controlStopBtn = document.getElementById('controlStopBtn');
+const controlResumeBtn = document.getElementById('controlResumeBtn');
+const controlHint = document.getElementById('controlHint');
+
+function updateControlButtons(state, progress) {
+    if (!controlPauseBtn) return;
+    const control = state.control || 'running';
+    const running = !!state.running;
+    const paused = control === 'paused' || (progress && progress.phase === 'paused');
+    const stopped = control === 'stopped' || (progress && progress.phase === 'stopped');
+    // 暂停/继续 only meaningful while a run is active.
+    controlPauseBtn.disabled = !running && !paused;
+    controlPauseBtn.querySelector('span').textContent = paused ? '继续' : '暂停';
+    controlPauseBtn.className = `btn btn-sm ${paused ? 'btn-warning' : 'btn-outline-warning'}`;
+    controlStopBtn.disabled = !running && !paused;
+    controlResumeBtn.disabled = running && !stopped;
+    if (controlHint) {
+        controlHint.textContent = paused
+            ? '已暂停：在下的集会下完，新集不再开始'
+            : (stopped ? '已停止：点「续传」从断点继续' : '');
+    }
+}
+
+function postControl(action) {
+    if (!serviceControlUrl) return;
+    if (action === 'stop' && !window.confirm('确认停止本轮下载吗？在下的集会中断并保留断点，之后可续传。')) return;
+    fetch(serviceControlUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+    })
+        .then(response => response.json())
+        .then(() => refreshServiceProgress())
+        .catch(error => console.error('控制指令失败:', error));
+}
+
+if (controlPauseBtn) {
+    controlPauseBtn.addEventListener('click', () => {
+        postControl(controlPauseBtn.querySelector('span').textContent === '继续' ? 'resume' : 'pause');
+    });
+    controlStopBtn.addEventListener('click', () => postControl('stop'));
+    controlResumeBtn.addEventListener('click', () => postControl('run_now'));
 }
 
 function updateCountdown() {

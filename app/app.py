@@ -8984,6 +8984,15 @@ _HUANGGUO_AI_MOGAI_RUN_LOCK = threading.Lock()
 # Serializes state-file writes/clears so a running task cannot resurrect
 # records removed by the download-record cleanup action.
 _HUANGGUO_STATE_FILE_LOCK = threading.RLock()
+# Manual run control (pause / resume / stop) keyed by huangguo config_key.
+# In-memory only: a restarted app always starts in "running" and each new
+# run resets its key, so a stale "stopped" can never block future rounds.
+_HUANGGUO_DOWNLOAD_CONTROL_LOCK = threading.Lock()
+_HUANGGUO_DOWNLOAD_CONTROL = {}
+
+
+class _HuangguoDownloadAbort(Exception):
+    """Raised inside yt-dlp progress hooks to abort a manually stopped transfer."""
 _HUANGGUO_SHORT_DRAMA_STATE = {
     'enabled': False,
     'running': False,
@@ -35325,6 +35334,19 @@ def get_huangguo_short_drama_state() -> dict:
         return copy.deepcopy(_HUANGGUO_SHORT_DRAMA_STATE)
 
 
+def _get_huangguo_download_control(config_key: str) -> str:
+    with _HUANGGUO_DOWNLOAD_CONTROL_LOCK:
+        return _HUANGGUO_DOWNLOAD_CONTROL.get(config_key, "running")
+
+
+def _set_huangguo_download_control(config_key: str, value: str) -> str:
+    if value not in ("running", "paused", "stopped"):
+        return _get_huangguo_download_control(config_key)
+    with _HUANGGUO_DOWNLOAD_CONTROL_LOCK:
+        _HUANGGUO_DOWNLOAD_CONTROL[config_key] = value
+    return value
+
+
 def _set_huangguo_progress(config_key: str, **kwargs) -> None:
     """Publish live Huangguo progress for the unified status endpoint."""
     state_lock = {
@@ -36569,6 +36591,9 @@ def _run_huangguo_short_drama_once(
         else _normalize_huangguo_short_drama_config(raw_cfg)
     )
     progress_started_at = _format_scheduler_ts(time.time())
+    # Each new run starts in "running": a previous manual stop only aborts
+    # the batch that was active when the button was pressed.
+    _set_huangguo_download_control(config_key, "running")
     stale_markers_removed = _cleanup_stale_huangguo_markers(cfg)
     _set_huangguo_progress(
         config_key,
@@ -36925,6 +36950,7 @@ def _run_huangguo_short_drama_once(
     work_lock = threading.Lock()
     download_tls = threading.local()
     last_failed_error = ""
+    cancelled = 0
 
     def _worker_downloader():
         inst = getattr(download_tls, "instance", None)
@@ -36935,7 +36961,27 @@ def _run_huangguo_short_drama_once(
         return inst
 
     def _process_candidate(current_index, episode):
-        nonlocal processed, success, failed, skipped, emby_skipped, runtime_cfg, path_signature, last_failed_error
+        nonlocal processed, success, failed, skipped, emby_skipped, runtime_cfg, path_signature, last_failed_error, cancelled
+        # Manual stop: remaining queued items exit immediately without
+        # touching state; they stay undownloaded and will be picked up by
+        # the next run (手动续传/定时调度), resuming from .part fragments.
+        if _get_huangguo_download_control(config_key) == "stopped":
+            with work_lock:
+                cancelled += 1
+            return
+        # Manual pause: hold this worker before doing any work until the
+        # user resumes (or stops).  In-flight episodes are not interrupted.
+        while _get_huangguo_download_control(config_key) == "paused":
+            _set_huangguo_progress(
+                config_key,
+                phase="paused",
+                current_title=getattr(episode, "title", "") or "",
+            )
+            time.sleep(2)
+        if _get_huangguo_download_control(config_key) == "stopped":
+            with work_lock:
+                cancelled += 1
+            return
         # A cleanup may have happened after candidate collection. Refresh
         # immediately before deciding whether this URL can be downloaded.
         with work_lock:
@@ -37046,6 +37092,10 @@ def _run_huangguo_short_drama_once(
         lock_path = _huangguo_download_lock_path(series_save_path)
 
         def on_progress(payload):
+            # Manual stop aborts the in-flight transfer; yt-dlp keeps the
+            # .part fragments so a later run resumes where it left off.
+            if _get_huangguo_download_control(config_key) == "stopped":
+                raise _HuangguoDownloadAbort()
             try:
                 progress_callback(payload)
             except Exception:
@@ -37082,6 +37132,7 @@ def _run_huangguo_short_drama_once(
             index=current_index, total=len(candidates), title=getattr(episode, "title", ""),
         )
         worker_downloader = _worker_downloader()
+        aborted = False
         for attempt in range(int(cfg.get("retry_count") or 0) + 1):
             progress_log_state["milestone"] = -1
             _append_huangguo_short_drama_log(
@@ -37116,6 +37167,10 @@ def _run_huangguo_short_drama_once(
                 if result_path and os.path.exists(result_path):
                     break
                 last_error = worker_downloader.get_last_error() or "下载器未返回文件"
+            except _HuangguoDownloadAbort:
+                aborted = True
+                last_error = "已手动停止"
+                break
             except Exception as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
             if attempt < int(cfg.get("retry_count") or 0):
@@ -37164,6 +37219,30 @@ def _run_huangguo_short_drama_once(
             _append_huangguo_short_drama_log("INFO", f"{task_label}下载完成", file_path=log_file, title=episode.title, path=result_path)
             with work_lock:
                 _save_huangguo_short_drama_state(state, state_file=target_state_file)
+        elif aborted:
+            # Manually stopped mid-transfer: keep the missing marker so the
+            # poster-only folder is not published, but do not count as a
+            # failure — the next run resumes from the .part fragments.
+            try:
+                missing_marker = _huangguo_video_missing_marker_path(series_save_path)
+                with open(missing_marker, "a", encoding="utf-8"):
+                    pass
+            except OSError:
+                pass
+            with work_lock:
+                cancelled += 1
+                processed += 1
+            _set_huangguo_progress(
+                config_key,
+                processed=processed,
+                completed=success,
+                skipped=skipped,
+                failed=failed,
+                current_index=current_index,
+                current_percent=0.0,
+                last_error="已手动停止",
+            )
+            _append_huangguo_short_drama_log("INFO", f"{task_label}下载已停止", file_path=log_file, title=episode.title, url=episode.url)
         else:
             # Keep a failed AI/short-drama item together with its poster.  The
             # file monitor skips this directory until a later scheduler retry
@@ -37224,6 +37303,12 @@ def _run_huangguo_short_drama_once(
                 os.remove(lock_path)
         except OSError:
             pass
+    was_stopped = _get_huangguo_download_control(config_key) == "stopped" and (cancelled > 0 or processed < len(candidates))
+    if was_stopped:
+        _append_huangguo_short_drama_log(
+            "WARN", f"{task_label}任务已手动停止", file_path=log_file,
+            processed=processed, total=len(candidates), cancelled=cancelled,
+        )
     result = {
         "pages": pages,
         "series": series_count,
@@ -37232,10 +37317,12 @@ def _run_huangguo_short_drama_once(
         "downloaded": success,
         "skipped": skipped,
         "failed": failed,
+        "cancelled": cancelled,
+        "stopped": was_stopped,
         "covers_downloaded": covers_downloaded,
         "covers_failed": covers_failed,
         "emby_skipped": emby_skipped,
-        "message": f"抓取 {series_count} 部条目、发现 {discovered} 集，Emby 已有跳过 {emby_skipped}，海报新增 {covers_downloaded}，本轮下载 {success}，跳过 {skipped}，失败 {failed}",
+        "message": f"抓取 {series_count} 部条目、发现 {discovered} 集，Emby 已有跳过 {emby_skipped}，海报新增 {covers_downloaded}，本轮下载 {success}，跳过 {skipped}，失败 {failed}" + (f"，手动停止 {cancelled}" if cancelled else ""),
     }
     log_result = dict(result)
     log_result["summary"] = log_result.pop("message", "")
@@ -37244,7 +37331,7 @@ def _run_huangguo_short_drama_once(
     )
     _set_huangguo_progress(
         config_key,
-        phase="completed",
+        phase="stopped" if was_stopped else "completed",
         total=len(candidates),
         processed=processed,
         completed=success,
@@ -40667,7 +40754,49 @@ def extension_config():
 @app.route('/api/huangguo-short-drama/status')
 @login_required
 def huangguo_short_drama_status_api():
-    return jsonify(get_huangguo_short_drama_state())
+    state = get_huangguo_short_drama_state()
+    state["control"] = _get_huangguo_download_control("huangguo_short_drama")
+    return jsonify(state)
+
+
+@app.route('/api/huangguo-short-drama/control', methods=['POST'])
+@login_required
+def huangguo_short_drama_control_api():
+    """Manual control for the unified Huangguo download run.
+
+    pause   - workers hold before starting the next episode (in-flight
+              transfers keep going); resume lets them continue.
+    stop    - abort in-flight transfers (yt-dlp keeps .part fragments) and
+              cancel queued items; nothing is marked as downloaded.
+    run_now - 续传: start a fresh run immediately; partially downloaded
+              episodes resume from their .part fragments.
+    """
+    payload = request.get_json(silent=True) or request.form
+    action = str(payload.get('action') or '').strip()
+    valid_keys = ("huangguo_short_drama", "huangguo_ai_huanlian", "huangguo_ai_mogai")
+    if action in ("pause", "resume", "stop"):
+        control = {"pause": "paused", "resume": "running", "stop": "stopped"}[action]
+        for key in valid_keys:
+            _set_huangguo_download_control(key, control)
+        _append_huangguo_short_drama_log(
+            "WARN" if action == "stop" else "INFO",
+            {"pause": "黄果下载已暂停", "resume": "黄果下载已继续", "stop": "黄果下载收到停止指令"}[action],
+            source="手动控制",
+        )
+        return jsonify({"ok": True, "action": action, "control": control})
+    if action == "run_now":
+        config = load_config()
+        for key in valid_keys:
+            _set_huangguo_download_control(key, "running")
+        threading.Thread(
+            target=_run_huangguo_short_drama_now,
+            args=(config,),
+            name='huangguo-manual-resume',
+            daemon=True,
+        ).start()
+        _append_huangguo_short_drama_log("INFO", "黄果下载手动续传：新一轮任务已启动", source="手动控制")
+        return jsonify({"ok": True, "action": action, "control": "running"})
+    return jsonify({"ok": False, "error": "unknown action"}), 400
 
 
 @app.route('/api/huangguo-ai-huanlian/status')
@@ -41993,6 +42122,7 @@ def huangguo_short_drama_log():
         service_config_label='黄果短剧配置',
         service_data_endpoint='huangguo_short_drama_log_data',
         service_status_endpoint='huangguo_short_drama_status_api',
+        service_control_endpoint='huangguo_short_drama_control_api',
         service_download_endpoint='download_huangguo_short_drama_log',
         service_clear_endpoint='clear_huangguo_short_drama_log',
         service_clear_confirm='确认清除黄果短剧日志吗？',

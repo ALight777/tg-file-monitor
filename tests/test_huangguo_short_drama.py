@@ -1469,6 +1469,80 @@ class HuangguoCompleteItemDetectionTestCase(unittest.TestCase):
             ))
 
 
+    def test_manual_stop_cancels_queued_episodes_without_marking_failed(self):
+        episodes = [
+            type("Episode", (), {
+                "series_id": str(100 + i), "series_title": f"剧集{i}", "episode_number": 1,
+                "url": f"https://example.test/video/{1000 + i}/", "title": f"剧集{i} 第1集",
+                "category_url": "https://example.test/ai-duanju/",
+            })()
+            for i in range(3)
+        ]
+        config = {"huangguo_short_drama": {
+            "enabled": True, "category_url": "https://example.test/ai-duanju/",
+            "max_episodes": 20, "save_path": "downloads/test-huangguo", "retry_count": 0,
+            "download_workers": 2,
+        }}
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=(episodes, 1, 1, "")), \
+             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "x.mp4")) as download_mock:
+            app_module._set_huangguo_download_control("huangguo_short_drama", "stopped")
+            # Run-start resets control to running; stop again via a hooking
+            # patch so the flag lands after the reset.
+            original_reset = app_module._set_huangguo_download_control
+            calls = {"n": 0}
+
+            def stop_after_reset(key, value):
+                calls["n"] += 1
+                return original_reset(key, "stopped" if value == "running" else value)
+
+            with patch.object(app_module, "_set_huangguo_download_control", side_effect=stop_after_reset):
+                result = app_module._run_huangguo_short_drama_once(config)
+            self.assertEqual(download_mock.call_count, 0)
+            self.assertEqual(result["downloaded"], 0)
+            self.assertEqual(result["failed"], 0)
+            self.assertEqual(result["cancelled"], 3)
+            self.assertTrue(result["stopped"])
+            saved = json.loads(Path(tmpdir, "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["downloaded"], {})
+            app_module._set_huangguo_download_control("huangguo_short_drama", "running")
+
+    def test_manual_stop_aborts_inflight_download_via_progress_hook(self):
+        episode = type("Episode", (), {
+            "series_id": "12", "series_title": "神瞳觉醒", "episode_number": 1,
+            "url": "https://example.test/video/12/", "title": "神瞳觉醒 第1集",
+            "category_url": "https://example.test/ai-duanju/",
+        })()
+        config = {"huangguo_short_drama": {
+            "enabled": True, "category_url": "https://example.test/ai-duanju/",
+            "max_episodes": 20, "save_path": "downloads/test-huangguo", "retry_count": 2,
+            "download_workers": 1,
+        }}
+
+        def fake_download(*_args, **kwargs):
+            app_module._set_huangguo_download_control("huangguo_short_drama", "stopped")
+            kwargs["progress_callback"]({"status": "downloading", "_percent_str": "10.0%"})
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
+             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
+             patch.object(downloader_module.Downloader, "download_video", side_effect=fake_download) as download_mock:
+            result = app_module._run_huangguo_short_drama_once(config)
+            # Abort raised inside the progress hook, no retry storm.
+            self.assertEqual(download_mock.call_count, 1)
+            self.assertEqual(result["downloaded"], 0)
+            self.assertEqual(result["failed"], 0)
+            self.assertEqual(result["cancelled"], 1)
+            self.assertTrue(result["stopped"])
+            saved = json.loads(Path(tmpdir, "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["downloaded"], {})
+            app_module._set_huangguo_download_control("huangguo_short_drama", "running")
+
+
 class HuangguoCardEpisodeParsingTestCase(unittest.TestCase):
     def test_card_episode_badge_is_parsed(self):
         from app.huangguo_module import parse_category_page
