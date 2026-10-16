@@ -1420,6 +1420,23 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         result = asyncio.run(bot_monitor._fetch_lsp115_forward_origin_message(object(), msg))
         self.assertIsNone(result)
 
+    def test_lsp115_extract_reads_new_keyboard_inline_button_type_url(self):
+        # Telegram's new `keyboardInlineButton` constructor nests the URL under
+        # `button.type.url` (InlineButtonTypeUrl); `button.url` is None.
+        btn = SimpleNamespace(
+            text="📎 查看资源",
+            url=None,
+            type=SimpleNamespace(url="https://telegra.ph/火柴盒大电影-2026-10-15"),
+        )
+        msg = SimpleNamespace(
+            message="火柴盒大电影 (2026)",
+            entities=[],
+            media=None,
+            reply_markup=SimpleNamespace(rows=[SimpleNamespace(buttons=[btn])]),
+        )
+        urls = bot_monitor._extract_lsp115_detail_urls_from_message(msg)
+        self.assertIn("https://telegra.ph/火柴盒大电影-2026-10-15", urls)
+
 
 if __name__ == "__main__":
     unittest.main()

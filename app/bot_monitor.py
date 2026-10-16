@@ -1562,8 +1562,17 @@ def _extract_lsp115_detail_urls_from_message(msg) -> List[str]:
     rows = getattr(reply_markup, 'rows', None) if reply_markup else None
     for row in rows or []:
         for btn in getattr(row, 'buttons', None) or []:
-            btn_url = str(getattr(btn, 'url', None) or '').strip()
-            btn_text = str(getattr(btn, 'text', None) or '').strip()
+            # New TL constructor `keyboardInlineButton` nests the URL under
+            # `btn.type.url` (InlineButtonTypeUrl) instead of `btn.url`.
+            raw_btn = getattr(btn, 'button', None) or btn
+            btn_kind = getattr(raw_btn, 'type', None)
+            btn_url = str(
+                getattr(btn, 'url', None)
+                or getattr(raw_btn, 'url', None)
+                or getattr(btn_kind, 'url', None)
+                or ''
+            ).strip()
+            btn_text = str(getattr(btn, 'text', None) or getattr(raw_btn, 'text', None) or '').strip()
             if not btn_url:
                 continue
             if (
