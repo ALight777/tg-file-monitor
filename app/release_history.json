@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.11.18",
+    "date": "2026-10-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.18",
+    "changes": [
+      "修复下载完成后残留的 yt-dlp 分片孤儿文件（.part-FragNN.part）阻断整个剧目录同步的问题：最终文件已存在时自动识别并清理孤儿分片，正在下载的分片照常受保护不误删"
+    ]
+  },
+  {
     "version": "0.11.16",
     "date": "2026-10-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.16",
