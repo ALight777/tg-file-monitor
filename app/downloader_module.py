@@ -1866,8 +1866,9 @@ class Downloader:
     def _get_concurrent_fragments_from_config(self):
         # HLS/DASH fragment downloads default to a single connection in
         # yt-dlp, which throttles CDN-limited sites (e.g. huangguo m3u8) to
-        # 1-3 MiB/s.  Allow parallel fragments; keep a sane ceiling to avoid
-        # hammering small CDNs.
+        # 1-3 MiB/s.  Allow parallel fragments; measured ~11 MiB/s at 8
+        # workers (vs ~8 MiB/s at 4, ~2-4 MiB/s single).  Keep a ceiling to
+        # avoid hammering small CDNs.
         try:
             if os.path.exists(CONFIG_FILE):
                 with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
@@ -1877,7 +1878,7 @@ class Downloader:
                     return max(1, min(16, value))
         except Exception:
             pass
-        return 4
+        return 8
 
     def _build_format_spec(self, quality_mode):
         if quality_mode == 'super_fast_720p':

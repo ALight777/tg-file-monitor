@@ -36901,27 +36901,50 @@ def _run_huangguo_short_drama_once(
         eta="",
     )
     processed = 0
-    for current_index, episode in enumerate(candidates, start=1):
+    # Episode-level parallelism: a single m3u8 stream is CDN-throttled per
+    # connection, so one-episode-at-a-time caps total throughput.  Download
+    # several episodes concurrently; each worker gets its own Downloader
+    # instance because the shared singleton keeps per-run state on `self`.
+    try:
+        download_workers = max(1, min(4, int(cfg.get("download_workers") or 2)))
+    except (TypeError, ValueError):
+        download_workers = 2
+    work_lock = threading.Lock()
+    download_tls = threading.local()
+    last_failed_error = ""
+
+    def _worker_downloader():
+        inst = getattr(download_tls, "instance", None)
+        if inst is None:
+            from downloader_module import Downloader as _thread_downloader_cls
+            inst = _thread_downloader_cls()
+            download_tls.instance = inst
+        return inst
+
+    def _process_candidate(current_index, episode):
+        nonlocal processed, success, failed, skipped, emby_skipped, runtime_cfg, path_signature, last_failed_error
         # A cleanup may have happened after candidate collection. Refresh
         # immediately before deciding whether this URL can be downloaded.
-        refresh_state_if_newer()
-        record = downloaded.get(episode.url)
-        emby_presence = _huangguo_emby_presence(emby_inventory, episode)
+        with work_lock:
+            refresh_state_if_newer()
+            record = downloaded.get(episode.url)
+            emby_presence = _huangguo_emby_presence(emby_inventory, episode)
         if emby_presence == "present":
-            skipped += 1
-            emby_skipped += 1
-            current_series_id = str(getattr(episode, "series_id", "") or "").strip()
-            if current_series_id in series_candidate_counts:
-                series_candidate_counts[current_series_id] = max(
-                    0, series_candidate_counts[current_series_id] - 1
-                )
-                if series_candidate_counts[current_series_id] == 0 and current_series_id not in failed_series_ids:
-                    successful_series_ids.add(current_series_id)
+            with work_lock:
+                skipped += 1
+                emby_skipped += 1
+                current_series_id = str(getattr(episode, "series_id", "") or "").strip()
+                if current_series_id in series_candidate_counts:
+                    series_candidate_counts[current_series_id] = max(
+                        0, series_candidate_counts[current_series_id] - 1
+                    )
+                    if series_candidate_counts[current_series_id] == 0 and current_series_id not in failed_series_ids:
+                        successful_series_ids.add(current_series_id)
+                processed += 1
             _append_huangguo_short_drama_log(
                 "INFO", f"{task_label}条目已跳过", file_path=log_file,
                 title=getattr(episode, "title", ""), reason="Emby 库已存在",
             )
-            processed += 1
             _set_huangguo_progress(
                 config_key,
                 processed=processed,
@@ -36931,30 +36954,31 @@ def _run_huangguo_short_drama_once(
                 current_index=current_index,
                 current_percent=100.0,
             )
-            continue
+            return
         if (
             isinstance(record, dict)
             and record.get("path")
             and os.path.exists(str(record.get("path")))
             and emby_presence == "unknown"
         ):
-            skipped += 1
-            current_series_id = str(getattr(episode, "series_id", "") or "").strip()
-            if current_series_id in series_candidate_counts:
-                series_candidate_counts[current_series_id] = max(
-                    0, series_candidate_counts[current_series_id] - 1
-                )
-                if (
-                    series_candidate_counts[current_series_id] == 0
-                    and current_series_id not in failed_series_ids
-                ):
-                    successful_series_ids.add(current_series_id)
+            with work_lock:
+                skipped += 1
+                current_series_id = str(getattr(episode, "series_id", "") or "").strip()
+                if current_series_id in series_candidate_counts:
+                    series_candidate_counts[current_series_id] = max(
+                        0, series_candidate_counts[current_series_id] - 1
+                    )
+                    if (
+                        series_candidate_counts[current_series_id] == 0
+                        and current_series_id not in failed_series_ids
+                    ):
+                        successful_series_ids.add(current_series_id)
+                processed += 1
             _append_huangguo_short_drama_log(
                 "INFO", f"{task_label}条目已跳过", file_path=log_file,
                 title=getattr(episode, "title", ""), reason="Emby 查询失败，保留本地已下载记录",
                 path=record.get("path") or "",
             )
-            processed += 1
             _set_huangguo_progress(
                 config_key,
                 processed=processed,
@@ -36964,14 +36988,15 @@ def _run_huangguo_short_drama_once(
                 current_index=current_index,
                 current_percent=100.0,
             )
-            continue
-        runtime_cfg, path_signature = _refresh_huangguo_runtime_paths(
-            runtime_cfg,
-            config_key,
-            log_file=log_file,
-            task_label=task_label,
-            previous_paths=path_signature,
-        )
+            return
+        with work_lock:
+            runtime_cfg, path_signature = _refresh_huangguo_runtime_paths(
+                runtime_cfg,
+                config_key,
+                log_file=log_file,
+                task_label=task_label,
+                previous_paths=path_signature,
+            )
         root_save_path = _resolve_huangguo_episode_save_path(runtime_cfg, episode)
         series_save_path = _resolve_huangguo_series_save_path(root_save_path, episode)
         os.makedirs(series_save_path, exist_ok=True)
@@ -37001,6 +37026,7 @@ def _run_huangguo_short_drama_once(
             speed="",
             eta="",
             last_error="",
+            download_workers=download_workers,
         )
         progress_callback = _huangguo_progress_callback(config_key)
         progress_log_state = {"milestone": -1}
@@ -37042,6 +37068,7 @@ def _run_huangguo_short_drama_once(
             "INFO", f"{task_label}开始下载", file_path=log_file,
             index=current_index, total=len(candidates), title=getattr(episode, "title", ""),
         )
+        worker_downloader = _worker_downloader()
         for attempt in range(int(cfg.get("retry_count") or 0) + 1):
             progress_log_state["milestone"] = -1
             _append_huangguo_short_drama_log(
@@ -37054,7 +37081,7 @@ def _run_huangguo_short_drama_once(
                 is_ai_duanju = config_key == "huangguo_short_drama" and _huangguo_category_key(
                     getattr(episode, "category_url", "")
                 ) in ("", "duanju")
-                result_path = downloader.download_video(
+                result_path = worker_downloader.download_video(
                     episode.url,
                     series_save_path,
                     proxy=proxy,
@@ -37074,7 +37101,7 @@ def _run_huangguo_short_drama_once(
                 ) or ""
                 if result_path and os.path.exists(result_path):
                     break
-                last_error = downloader.get_last_error() or "下载器未返回文件"
+                last_error = worker_downloader.get_last_error() or "下载器未返回文件"
             except Exception as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
             if attempt < int(cfg.get("retry_count") or 0):
@@ -37089,23 +37116,24 @@ def _run_huangguo_short_drama_once(
                     os.remove(missing_marker)
             except OSError:
                 pass
-            downloaded[episode.url] = {
-                "path": os.path.abspath(result_path),
-                "title": episode.title,
-                "series_id": episode.series_id,
-                "episode_number": episode.episode_number,
-                "category_url": str(getattr(episode, "category_url", "") or ""),
-                "category_key": _huangguo_category_key(getattr(episode, "category_url", "")),
-                "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            current_series_id = str(getattr(episode, "series_id", "") or "").strip()
-            series_candidate_counts[current_series_id] = max(
-                0, series_candidate_counts.get(current_series_id, 1) - 1
-            )
-            if series_candidate_counts[current_series_id] == 0:
-                successful_series_ids.add(current_series_id)
-            success += 1
-            processed += 1
+            with work_lock:
+                downloaded[episode.url] = {
+                    "path": os.path.abspath(result_path),
+                    "title": episode.title,
+                    "series_id": episode.series_id,
+                    "episode_number": episode.episode_number,
+                    "category_url": str(getattr(episode, "category_url", "") or ""),
+                    "category_key": _huangguo_category_key(getattr(episode, "category_url", "")),
+                    "finished_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                current_series_id = str(getattr(episode, "series_id", "") or "").strip()
+                series_candidate_counts[current_series_id] = max(
+                    0, series_candidate_counts.get(current_series_id, 1) - 1
+                )
+                if series_candidate_counts[current_series_id] == 0:
+                    successful_series_ids.add(current_series_id)
+                success += 1
+                processed += 1
             _set_huangguo_progress(
                 config_key,
                 processed=processed,
@@ -37120,7 +37148,8 @@ def _run_huangguo_short_drama_once(
                 eta="",
             )
             _append_huangguo_short_drama_log("INFO", f"{task_label}下载完成", file_path=log_file, title=episode.title, path=result_path)
-            _save_huangguo_short_drama_state(state, state_file=target_state_file)
+            with work_lock:
+                _save_huangguo_short_drama_state(state, state_file=target_state_file)
         else:
             # Keep a failed AI/short-drama item together with its poster.  The
             # file monitor skips this directory until a later scheduler retry
@@ -37132,9 +37161,11 @@ def _run_huangguo_short_drama_once(
                     pass
             except OSError:
                 pass
-            failed_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
-            failed += 1
-            processed += 1
+            with work_lock:
+                failed_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
+                failed += 1
+                processed += 1
+                last_failed_error = last_error or "下载失败"
             _set_huangguo_progress(
                 config_key,
                 processed=processed,
@@ -37146,6 +37177,28 @@ def _run_huangguo_short_drama_once(
                 last_error=last_error or "下载失败",
             )
             _append_huangguo_short_drama_log("WARN", f"{task_label}下载失败", file_path=log_file, title=episode.title, url=episode.url, err=last_error)
+
+    if download_workers <= 1 or len(candidates) <= 1:
+        for current_index, episode in enumerate(candidates, start=1):
+            _process_candidate(current_index, episode)
+    else:
+        _append_huangguo_short_drama_log(
+            "INFO", f"{task_label}并行下载已启用", file_path=log_file,
+            workers=download_workers, total=len(candidates),
+        )
+        with ThreadPoolExecutor(max_workers=download_workers, thread_name_prefix="huangguo-dl") as executor:
+            futures = [
+                executor.submit(_process_candidate, current_index, episode)
+                for current_index, episode in enumerate(candidates, start=1)
+            ]
+            for future in futures:
+                try:
+                    future.result()
+                except Exception as exc:
+                    _append_huangguo_short_drama_log(
+                        "ERROR", f"{task_label}下载工作线程异常", file_path=log_file,
+                        err=f"{type(exc).__name__}: {exc}",
+                    )
     _save_huangguo_short_drama_state(state, state_file=target_state_file)
     # The state index determines whether an item is complete/retryable.  Live
     # download lock files only protect the active run and must not survive a
@@ -37190,7 +37243,7 @@ def _run_huangguo_short_drama_once(
         total_bytes=0,
         speed="",
         eta="",
-        last_error="" if not failed else (last_error or "下载失败"),
+        last_error="" if not failed else (last_failed_error or "下载失败"),
         stale_markers_removed=stale_markers_removed,
     )
     return result

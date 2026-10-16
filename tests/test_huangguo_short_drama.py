@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app.app as app_module
+import downloader_module
 from app.huangguo_module import (
     HuangguoSeries,
     normalize_category_url,
@@ -266,7 +267,7 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
              patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory_missing), \
-             patch.object(app_module.downloader, "download_video", return_value=str(Path(tmpdir) / "retry.mp4")) as download_mock:
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "retry.mp4")) as download_mock:
             Path(tmpdir, "retry.mp4").write_bytes(b"ok")
             Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
                 episode.url: {"path": str(Path(tmpdir) / "old.mp4")}
@@ -280,7 +281,7 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
              patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory_present), \
-             patch.object(app_module.downloader, "download_video") as download_mock:
+             patch.object(downloader_module.Downloader, "download_video") as download_mock:
             result = app_module._run_huangguo_short_drama_once(config)
             self.assertEqual(result["downloaded"], 0)
             self.assertEqual(result["skipped"], 1)
@@ -304,7 +305,7 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
              patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory_missing), \
-             patch.object(app_module.downloader, "download_video") as download_mock:
+             patch.object(downloader_module.Downloader, "download_video") as download_mock:
             existing = Path(tmpdir) / "同步中的剧 第01集.mp4"
             existing.write_bytes(b"already downloaded")
             Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
@@ -732,7 +733,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(app_module.downloader, "download_video", return_value=str(Path(tmpdir) / "episode.mp4")) as download_mock:
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "episode.mp4")) as download_mock:
             Path(tmpdir, "episode.mp4").write_bytes(b"ok")
             stale_marker = Path(tmpdir) / "神瞳觉醒" / ".huangguo-video-missing"
             stale_marker.parent.mkdir(parents=True, exist_ok=True)
@@ -776,7 +777,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(app_module.downloader, "download_video", side_effect=fake_download):
+             patch.object(downloader_module.Downloader, "download_video", side_effect=fake_download):
             result = app_module._run_huangguo_short_drama_once(config)
 
         self.assertEqual(result["downloaded"], 1)
@@ -827,7 +828,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
              patch.object(app_module, "_requests_get", return_value=fake_response), \
-             patch.object(app_module.downloader, "download_video", return_value=""):
+             patch.object(downloader_module.Downloader, "download_video", return_value=""):
             result = app_module._run_huangguo_short_drama_once(config)
             poster = Path(tmpdir) / "神瞳觉醒" / "poster.jpg"
             self.assertEqual(result["covers_downloaded"], 1)
@@ -853,7 +854,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
              patch.object(app_module, "_resolve_huangguo_series_save_path", return_value=tmpdir), \
-             patch.object(app_module.downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")):
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")):
             Path(tmpdir, "video.mp4").write_bytes(b"ok")
             result = app_module._run_huangguo_short_drama_once(config)
 
@@ -870,7 +871,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(app_module.downloader, "download_video") as download_mock:
+             patch.object(downloader_module.Downloader, "download_video") as download_mock:
             old_path = Path(tmpdir) / "3 [ep-3].mp4"
             old_path.write_bytes(b"ok")
             Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
@@ -895,7 +896,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(app_module.downloader, "download_video", return_value=str(Path(tmpdir) / "retry.mp4")) as download_mock:
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "retry.mp4")) as download_mock:
             missing_path = Path(tmpdir) / "神瞳觉醒" / "神瞳觉醒 - 第04集 [ep-4].mp4"
             Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
                 episode.url: {"path": str(missing_path), "finished_at": "2026-08-31 12:00:00"}
@@ -1021,7 +1022,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "HUANGGUO_AI_HUANLIAN_LOG_FILE", str(Path(tmpdir) / "huanlian.log")), \
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(app_module.downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")) as download_mock:
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")) as download_mock:
             Path(tmpdir, "video.mp4").write_bytes(b"ok")
             result = app_module._run_huangguo_ai_huanlian_once(config)
 
@@ -1053,7 +1054,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
              patch.object(app_module, "HUANGGUO_AI_MOGAI_LOG_FILE", str(Path(tmpdir) / "mogai.log")), \
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(app_module.downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")) as download_mock:
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")) as download_mock:
             Path(tmpdir, "video.mp4").write_bytes(b"ok")
             result = app_module._run_huangguo_ai_mogai_once(config)
 
