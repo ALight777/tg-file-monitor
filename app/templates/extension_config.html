@@ -1537,6 +1537,21 @@
                             <label class="form-label" for="huangguo_short_drama_retry_count">失败重试次数</label>
                             <input class="form-control form-control-sm" type="number" min="0" max="5" id="huangguo_short_drama_retry_count" name="huangguo_short_drama_retry_count" value="{{ hg.get('retry_count', 2) }}">
                         </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="huangguo_short_drama_detail_fetch_workers">抓取并发</label>
+                            <input class="form-control form-control-sm" type="number" min="1" max="16" id="huangguo_short_drama_detail_fetch_workers" name="huangguo_short_drama_detail_fetch_workers" value="{{ hg.get('detail_fetch_workers', 8) }}">
+                            <div class="form-text">详情页并行抓取线程数（1-16），越高全量扫描越快</div>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="huangguo_short_drama_download_workers">下载并发</label>
+                            <input class="form-control form-control-sm" type="number" min="1" max="4" id="huangguo_short_drama_download_workers" name="huangguo_short_drama_download_workers" value="{{ hg.get('download_workers', 2) }}">
+                            <div class="form-text">同时下载的集数（1-4），1 = 串行下载</div>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="huangguo_short_drama_concurrent_fragments">分片并发</label>
+                            <input class="form-control form-control-sm" type="number" min="1" max="16" id="huangguo_short_drama_concurrent_fragments" name="huangguo_short_drama_concurrent_fragments" value="{{ hg.get('concurrent_fragments', 8) }}">
+                            <div class="form-text">单集 m3u8 分片并行连接数（1-16），单集提速的关键</div>
+                        </div>
                     </div>
                     <div class="form-check mt-3">
                         <input class="form-check-input" type="checkbox" id="huangguo_short_drama_run_now" name="huangguo_short_drama_run_now">

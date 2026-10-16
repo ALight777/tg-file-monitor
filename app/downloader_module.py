@@ -733,7 +733,7 @@ class Downloader:
                 return 'BiliBiliBangumi'
         return ''
 
-    def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None, http_headers=None, outtmpl_override=None, progress_callback=None, force_overwrite=False):
+    def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None, http_headers=None, outtmpl_override=None, progress_callback=None, force_overwrite=False, concurrent_fragments_override=None):
         """
         Downloads a video using yt-dlp synchronously. 
         Should be run in a separate thread/executor.
@@ -818,7 +818,7 @@ class Downloader:
             },
             'noplaylist': True,
             'remote_components': {'ejs:github', 'ejs:npm'},
-            'concurrent_fragments': self._get_concurrent_fragments_from_config(),
+            'concurrent_fragments': self._resolve_concurrent_fragments(concurrent_fragments_override),
         }
         if outtmpl_override:
             base_ydl_opts['outtmpl'] = str(outtmpl_override)
@@ -1879,6 +1879,17 @@ class Downloader:
         except Exception:
             pass
         return 8
+
+    def _resolve_concurrent_fragments(self, override=None):
+        # Per-call override (e.g. the Huangguo panel) wins over the global
+        # downloader.concurrent_fragments config.
+        try:
+            value = int(override or 0)
+            if value > 0:
+                return max(1, min(16, value))
+        except (TypeError, ValueError):
+            pass
+        return self._get_concurrent_fragments_from_config()
 
     def _build_format_spec(self, quality_mode):
         if quality_mode == 'super_fast_720p':

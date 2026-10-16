@@ -1016,6 +1016,19 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
         cfg["retry_count"] = max(0, min(5, int(cfg.get("retry_count") or 2)))
     except (TypeError, ValueError):
         cfg["retry_count"] = 2
+    # Parallelism knobs (WebUI-adjustable).
+    try:
+        cfg["detail_fetch_workers"] = max(1, min(16, int(cfg.get("detail_fetch_workers") or 8)))
+    except (TypeError, ValueError):
+        cfg["detail_fetch_workers"] = 8
+    try:
+        cfg["download_workers"] = max(1, min(4, int(cfg.get("download_workers") or 2)))
+    except (TypeError, ValueError):
+        cfg["download_workers"] = 2
+    try:
+        cfg["concurrent_fragments"] = max(1, min(16, int(cfg.get("concurrent_fragments") or 8)))
+    except (TypeError, ValueError):
+        cfg["concurrent_fragments"] = 8
     cfg["category_url"] = cfg["category_urls"][0] if cfg["category_urls"] else HUANGGUO_DEFAULT_CATEGORY_URL
     cfg["save_path"] = str(cfg.get("save_path") or _default_huangguo_short_drama_config()["save_path"]).strip()
     default_paths = _default_huangguo_short_drama_config().get("category_save_paths") or {}
@@ -37094,6 +37107,7 @@ def _run_huangguo_short_drama_once(
                     ),
                     progress_callback=on_progress,
                     force_overwrite=episode.url in force_redownload_urls,
+                    concurrent_fragments_override=cfg.get("concurrent_fragments"),
                     http_headers={
                         "Referer": episode.url,
                         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
@@ -40302,6 +40316,9 @@ def extension_config():
                 'quality_mode': request.form.get('huangguo_short_drama_quality_mode') or current_cfg.get('quality_mode') or 'balanced_hd',
                 'request_timeout_seconds': request.form.get('huangguo_short_drama_timeout_seconds'),
                 'retry_count': request.form.get('huangguo_short_drama_retry_count'),
+                'detail_fetch_workers': request.form.get('huangguo_short_drama_detail_fetch_workers'),
+                'download_workers': request.form.get('huangguo_short_drama_download_workers'),
+                'concurrent_fragments': request.form.get('huangguo_short_drama_concurrent_fragments'),
                 'incremental_only': request.form.get('huangguo_short_drama_incremental_only') == 'on',
                 'emby_compare_enabled': (
                     request.form.get('huangguo_short_drama_emby_compare_enabled') == 'on'
