@@ -36044,6 +36044,8 @@ def _huangguo_video_missing_marker_path(series_save_path: str) -> str:
 
 HUANGGUO_STALE_MARKER_SECONDS = 30 * 60
 
+_HUANGGUO_ORPHAN_FRAG_RE = re.compile(r"^(?P<base>.+)\.part-frag\d+(?:\.part)?$", re.IGNORECASE)
+
 
 def _cleanup_stale_huangguo_markers(cfg: dict, *, max_age_seconds: int = HUANGGUO_STALE_MARKER_SECONDS) -> int:
     """Remove orphaned Huangguo lock markers from an earlier interrupted run.
@@ -36081,6 +36083,17 @@ def _cleanup_stale_huangguo_markers(cfg: dict, *, max_age_seconds: int = HUANGGU
                 # Posters/NFO files are not active downloads.  Only a real
                 # downloader temp file should keep an old marker protected.
                 real_files = [name for name in files if name != ".huangguo-downloading.part"]
+                # Orphaned yt-dlp fragment temps (final file already exists)
+                # are deleted on sight instead of protecting the marker.
+                for name in real_files:
+                    if _HUANGGUO_ORPHAN_FRAG_RE.match(name) and os.path.isfile(
+                        os.path.join(current_root, _HUANGGUO_ORPHAN_FRAG_RE.match(name).group("base"))
+                    ):
+                        try:
+                            os.remove(os.path.join(current_root, name))
+                        except OSError:
+                            pass
+                real_files = [name for name in real_files if os.path.isfile(os.path.join(current_root, name))]
                 if any(name.lower().endswith((".part", ".ytdl", ".download", ".crdownload", ".aria2")) for name in real_files):
                     continue
                 os.remove(marker)

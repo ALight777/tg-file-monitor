@@ -1358,6 +1358,9 @@ def _atomic_publish_directory(
         expected_relative_paths = set()
         for root, dirs, files in os.walk(source_dir):
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in list(files):
+                if _is_incomplete_download_name(name) and _remove_orphan_fragment_file(root, name):
+                    files.remove(name)
             if any(
                 name in {".huangguo-downloading.part", ".huangguo-video-missing"}
                 or _is_incomplete_download_name(name)
@@ -1632,6 +1635,30 @@ def _has_hidden_path_part(rel_path):
     return any(part.startswith(".") for part in re.split(r"[\\/]+", str(rel_path or "")) if part)
 
 
+_ORPHAN_FRAG_RE = re.compile(r"^(?P<base>.+)\.part-frag\d+(?:\.part)?$", re.IGNORECASE)
+
+
+def _remove_orphan_fragment_file(root, name):
+    """Remove a yt-dlp concurrent-fragment temp file whose final file exists.
+
+    Concurrent HLS downloads write `<target>.part-FragNN[.part]` next to the
+    target.  If the download later completed (the final file is present) the
+    leftover fragment is orphaned and must not block the directory from
+    syncing.  Returns True when `name` is an orphan that was deleted.
+    """
+    match = _ORPHAN_FRAG_RE.match(str(name or ""))
+    if not match:
+        return False
+    if not os.path.isfile(os.path.join(root, match.group("base"))):
+        return False
+    try:
+        os.remove(os.path.join(root, name))
+        log_message(f"清理孤儿分片临时文件: {os.path.join(root, name)}", "INFO")
+        return True
+    except OSError:
+        return False
+
+
 def _is_incomplete_download_name(filename):
     lower_name = str(filename or "").lower()
     return bool(re.search(r"(?:\.part(?:-|$)|\.tmp$|\.download$|\.crdownload$|\.ytdl$|\.aria2$|\.!qb$)", lower_name))
@@ -1643,6 +1670,10 @@ def _directory_has_incomplete_download(directory_path):
         for root, _dirs, files in os.walk(directory_path):
             for name in files:
                 if not _is_incomplete_download_name(name):
+                    continue
+                # Orphaned yt-dlp fragment from an attempt that later
+                # completed: delete it instead of blocking the sync.
+                if _remove_orphan_fragment_file(root, name):
                     continue
                 # Huangguo creates a directory lock before fetching a video.
                 # Do not let a lock left by a crashed process block a folder
@@ -1856,6 +1887,8 @@ def _atomic_directory_state(directory_path, extension_whitelist, filter_mode="wh
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
             for name in files:
                 if name.startswith(".") or _is_incomplete_download_name(name):
+                    if _remove_orphan_fragment_file(root, name):
+                        continue
                     if name in {".huangguo-downloading.part", ".huangguo-video-missing"} or _is_incomplete_download_name(name):
                         incomplete = True
                     continue

@@ -1299,3 +1299,30 @@ class FileMonitorExtensionWhitelistTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrphanFragmentCleanupTestCase(unittest.TestCase):
+    def test_orphan_fragment_is_removed_when_final_file_exists(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            final = Path(tmpdir) / "movie.mp4"
+            final.write_bytes(b"video")
+            orphan = Path(tmpdir) / "movie.mp4.part-Frag15.part"
+            orphan.write_bytes(b"frag")
+            self.assertFalse(file_monitor._directory_has_incomplete_download(tmpdir))
+            self.assertFalse(orphan.exists())
+            self.assertTrue(final.exists())
+
+    def test_active_fragment_without_final_file_still_blocks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orphan = Path(tmpdir) / "movie.mp4.part-Frag15.part"
+            orphan.write_bytes(b"frag")
+            self.assertTrue(file_monitor._directory_has_incomplete_download(tmpdir))
+            self.assertTrue(orphan.exists())
+
+    def test_atomic_state_ignores_orphan_fragment(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "movie.mp4").write_bytes(b"video")
+            (Path(tmpdir) / "movie.mp4.part-Frag3.part").write_bytes(b"frag")
+            state = file_monitor._atomic_directory_state(tmpdir, ["mp4"])
+            self.assertIsNotNone(state)
+            self.assertFalse(state["incomplete"])
