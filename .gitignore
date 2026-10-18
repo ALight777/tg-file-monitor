@@ -98,6 +98,8 @@ test_output/
 
 # Local runtime/state files
 config/drama_calendar_state.json
+config/drama_library_tmdb_cache.json
+config/backups/
 config/emby_gap_fill_state.json
 config/emby_duplicate_scan_state.json
 config/emby_role_localization_auto_state.json

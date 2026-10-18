@@ -32,6 +32,18 @@ DOUBAN_DEFAULT_TOP_N = 20
 DEFAULT_STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "drama_calendar_state.json")
 TV_FILTERS_STATE_KEY = "tvchannel_filters.json"
 TV_FILTERS_HISTORY_SOURCE_TAG = "source_history"
+DEFAULT_DRAMA_LIBRARY_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "drama_library.json")
+DRAMA_LIBRARY_TMDB_CACHE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "drama_library_tmdb_cache.json")
+
+# 追剧总名单数据层（app/drama_library.py）
+# 注意：必须 append 而非 insert(0)，否则 app/ 目录会遮蔽 app 包导致 import app.app 失败。
+_APP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app")
+if _APP_DIR not in sys.path:
+    sys.path.append(_APP_DIR)
+try:
+    import drama_library
+except Exception:  # pragma: no cover - 仅在极端部署缺失时兜底
+    drama_library = None
 DEFAULT_TMDB_CACHE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "tmdb_tv_status_cache.json")
 SHORT_DRAMA_ONLINE_MAX_WORKERS = max(1, min(4, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_WORKERS", "1") or 1)))
 SHORT_DRAMA_ONLINE_MAX_TITLES = max(0, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_TITLES", "80") or 80))
@@ -3898,6 +3910,261 @@ def _update_tv_filters_drama_whitelist(
     return regex
 
 
+# ---------------------------------------------------------------------------
+# 追剧总名单（drama_library.json）落点
+# ---------------------------------------------------------------------------
+
+def _load_drama_library_tmdb_cache(path: str) -> Dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_drama_library_tmdb_cache(path: str, cache: Dict[str, Any]) -> None:
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _collect_library_titles(path: str, *, include_finished: bool = False) -> List[str]:
+    """总名单当前标题列表（按添加顺序）。"""
+    if drama_library is None or not path or not os.path.exists(path):
+        return []
+    data = drama_library.load_library(path)
+    titles: List[str] = []
+    seen: Set[str] = set()
+    items = data.get("items") if include_finished else drama_library.active_items(data)
+    for item in items or []:
+        title = str(item.get("title") or "").strip()
+        norm = _normalize_title_for_match(title)
+        if title and norm and norm not in seen:
+            seen.add(norm)
+            titles.append(title)
+    return titles
+
+
+def _collect_library_title_norms(path: str) -> Set[str]:
+    return {
+        norm
+        for norm in (_normalize_title_for_match(t) for t in _collect_library_titles(path))
+        if norm
+    }
+
+
+def _collect_library_source_norms(path: str, source_tags: Sequence[str]) -> Set[str]:
+    """总名单中带有任一指定来源标签的条目（含别名）归一化集合。"""
+    if drama_library is None or not path or not os.path.exists(path):
+        return set()
+    wanted = {str(s or "").strip() for s in (source_tags or []) if str(s or "").strip()}
+    if not wanted:
+        return set()
+    data = drama_library.load_library(path)
+    norms: Set[str] = set()
+    for item in data.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        srcs = {str(s or "").strip() for s in (item.get("sources") or [])}
+        if not (srcs & wanted):
+            continue
+        for term in [item.get("title")] + list(item.get("aliases") or []):
+            norm = _normalize_title_for_match(term)
+            if norm:
+                norms.add(norm)
+    return norms
+
+
+def _resolve_library_identity(
+    title: str,
+    category: str,
+    *,
+    tmdb_api_key: str,
+    tmdb_language: str,
+    tmdb_region: str,
+    tmdb_timeout: int,
+    tmdb_year_tolerance: int,
+    tmdb_min_score: int,
+    identity_cache: Dict[str, Any],
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """按分类解析 TMDB 身份，带 drama_library_tmdb_cache.json 缓存。"""
+    if drama_library is None:
+        return None, "drama_library_unavailable"
+    media_type = drama_library.media_type_for_category(category)
+    cache_key = f"{media_type}|{title}"
+    cached = identity_cache.get(cache_key)
+    if isinstance(cached, dict) and "resolved" in cached:
+        return cached.get("resolved"), f"cache:{cached.get('reason', '')}"
+
+    if not str(tmdb_api_key or "").strip():
+        return None, "tmdb_disabled"
+
+    resolver = (
+        _resolve_tmdb_movie_identity_for_sync
+        if media_type == drama_library.MEDIA_TYPE_MOVIE
+        else _resolve_tmdb_tv_identity_for_sync
+    )
+    resolved, reason = resolver(
+        title,
+        api_key=tmdb_api_key,
+        language=tmdb_language,
+        region=tmdb_region,
+        timeout=tmdb_timeout,
+        year_tolerance=tmdb_year_tolerance,
+        min_confidence_score=tmdb_min_score,
+    )
+    identity_cache[cache_key] = {"resolved": resolved, "reason": reason}
+    return resolved, reason
+
+
+def _update_drama_library_from_sources(
+    library_path: str,
+    write_titles: Sequence[str],
+    source_title_map: Dict[str, Sequence[str]],
+    managed_sources: Sequence[str],
+    *,
+    dry_run: bool,
+    tmdb_api_key: str = "",
+    tmdb_language: str = "zh-CN",
+    tmdb_region: str = "CN",
+    tmdb_timeout: int = 8,
+    tmdb_year_tolerance: int = 2,
+    tmdb_min_score: int = TMDB_MIN_CONFIDENCE_SCORE,
+) -> Dict[str, Any]:
+    """把本次抓取结果 upsert 进总名单。
+
+    语义：来源范围内替换 —— managed_sources 里的来源，本次没抓到的条目
+    摘掉该来源标签；不再有任何来源的条目从名单移除。新条目自动补 tmdbid。
+    """
+    summary: Dict[str, Any] = {"added": [], "removed": [], "updated": 0, "pending": []}
+    if drama_library is None:
+        summary["error"] = "drama_library 模块不可用"
+        return summary
+
+    data = drama_library.load_library(library_path)
+    # 身份缓存跟随总名单所在目录，避免测试/多环境互相污染
+    identity_cache_path = os.path.join(
+        os.path.dirname(os.path.abspath(library_path)) or ".",
+        "drama_library_tmdb_cache.json",
+    )
+
+    # 标题 -> 来源（以 source_title_map 为准）
+    title_sources: Dict[str, List[str]] = {}
+    for src, titles in (source_title_map or {}).items():
+        tag = str(src or "").strip() or "manual"
+        for t in titles or []:
+            norm = _normalize_title_for_match(t)
+            if not norm:
+                continue
+            bucket = title_sources.setdefault(norm, [])
+            if tag not in bucket:
+                bucket.append(tag)
+
+    write_norms: Set[str] = set()
+    write_display: Dict[str, str] = {}
+    for t in write_titles or []:
+        norm = _normalize_title_for_match(t)
+        if norm:
+            write_norms.add(norm)
+            write_display.setdefault(norm, str(t).strip())
+
+    managed = {str(s or "").strip() for s in (managed_sources or []) if str(s or "").strip()}
+
+    def _item_in_write_set(item: Dict[str, Any]) -> bool:
+        if _normalize_title_for_match(item.get("title")) in write_norms:
+            return True
+        return any(_normalize_title_for_match(a) in write_norms for a in (item.get("aliases") or []))
+
+    # 1) 摘掉「受管来源且本次未出现」的来源标签
+    kept_items: List[Dict[str, Any]] = []
+    for item in data.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        srcs = [str(s or "").strip() for s in (item.get("sources") or []) if str(s or "").strip()]
+        hit_managed = [s for s in srcs if s in managed]
+        if hit_managed and not _item_in_write_set(item):
+            remaining = [s for s in srcs if s not in managed]
+            if remaining:
+                item["sources"] = remaining
+                kept_items.append(item)
+            else:
+                summary["removed"].append(str(item.get("title") or ""))
+        else:
+            kept_items.append(item)
+    data["items"] = kept_items
+
+    # 2) upsert 本次写入的剧名
+    identity_cache = _load_drama_library_tmdb_cache(identity_cache_path)
+    identity_cache_dirty = False
+    _write_order = {norm: idx for idx, norm in enumerate(write_display.keys())}
+    for norm in sorted(write_norms, key=lambda n: _write_order.get(n, 0)):
+        title = write_display[norm]
+        # title_sources 里没有的标题是「保留条目」（追加模式下其它来源的旧条目），
+        # 不能打上本次受管来源的标签。
+        sources = title_sources.get(norm)
+        category = drama_library.category_for_sources(sources or sorted(managed))
+        existing = drama_library.find_item_by_title(data, title)
+        if existing is not None:
+            for s in (sources or []):
+                drama_library.upsert_item(data, existing["title"], tmdbid=existing.get("tmdbid"),
+                                          category=existing.get("category"), source=s)
+            if existing.get("status") == drama_library.STATUS_FINISHED:
+                existing["status"] = drama_library.STATUS_ONGOING
+                existing["finished_at"] = None
+            summary["updated"] += 1
+            continue
+
+        resolved, reason = _resolve_library_identity(
+            title,
+            category,
+            tmdb_api_key=tmdb_api_key,
+            tmdb_language=tmdb_language,
+            tmdb_region=tmdb_region,
+            tmdb_timeout=tmdb_timeout,
+            tmdb_year_tolerance=tmdb_year_tolerance,
+            tmdb_min_score=tmdb_min_score,
+            identity_cache=identity_cache,
+        )
+        identity_cache_dirty = identity_cache_dirty or bool(str(tmdb_api_key or "").strip())
+        new_sources = sources if sources else sorted(managed)
+        if resolved:
+            item, _created = drama_library.upsert_item(
+                data,
+                resolved.get("name") or title,
+                tmdbid=resolved.get("tmdbid"),
+                category=category,
+                year=resolved.get("year") or "",
+                status=drama_library.STATUS_ONGOING,
+            )
+            if drama_library.normalize_title(title) != drama_library.normalize_title(item.get("title")):
+                aliases = item.setdefault("aliases", [])
+                if title not in aliases:
+                    aliases.append(title)
+            for s in new_sources:
+                drama_library.upsert_item(data, item["title"], tmdbid=item.get("tmdbid"),
+                                          category=category, source=s)
+            summary["added"].append(f"{title} -> tmdbid={resolved.get('tmdbid')}")
+        else:
+            for s in new_sources:
+                drama_library.upsert_item(data, title, category=category, source=s,
+                                          status=drama_library.STATUS_PENDING)
+            summary["added"].append(title)
+            summary["pending"].append(f"{title} — {reason}")
+
+    if identity_cache_dirty:
+        _save_drama_library_tmdb_cache(identity_cache_path, identity_cache)
+
+    if not dry_run:
+        drama_library.save_library(data, library_path)
+    summary["total"] = len(data.get("items") or [])
+    return summary
+
+
+
 def update_env_content_append(env_content: str, key: str, value: str) -> str:
     lines = env_content.splitlines()
     updated = False
@@ -4204,7 +4471,8 @@ def main() -> int:
     parser.add_argument("--append", action="store_true", help="将结果追加到目标变量（适用于关键词白名单）")
     parser.add_argument("--allow-create-env", action="store_true", help="允许自动创建不存在的 .env 文件（默认禁止）")
     parser.add_argument("--dry-run", action="store_true", help="仅打印结果，不落盘")
-    parser.add_argument("--tv-filters-file", default="", help="将结果写入 tvchannel_filters.json（内部配置文件）")
+    parser.add_argument("--tv-filters-file", default="", help="[已废弃] 旧版写入 tvchannel_filters.json，现名单统一写入 drama_library.json")
+    parser.add_argument("--drama-library-file", default=DEFAULT_DRAMA_LIBRARY_FILE, help="追剧总名单文件路径（默认 config/drama_library.json）")
     parser.add_argument("--moviepilot-sync", action="store_true", help="写入后同步到 MoviePilot 订阅")
     parser.add_argument("--moviepilot-url", default="", help="MoviePilot 地址（如 http://127.0.0.1:3000）")
     parser.add_argument("--moviepilot-token", default="", help="MoviePilot API Token（等同 MP 的 API_TOKEN）")
@@ -4236,15 +4504,14 @@ def main() -> int:
     title_alias_map = _parse_title_alias_map(args.title_alias_map)
 
     tv_filters_file = (args.tv_filters_file or "").strip()
-    env_files = [p.strip() for p in args.env_files.split(",") if p.strip()]
-    if not env_files and not tv_filters_file:
-        print("[ERROR] env-files 不能为空（除非指定 --tv-filters-file）", file=sys.stderr)
-        return 2
+    if tv_filters_file:
+        print("[WARN] --tv-filters-file 已废弃，名单统一写入 drama_library.json", file=sys.stderr)
+    library_path = os.path.abspath((args.drama_library_file or "").strip() or DEFAULT_DRAMA_LIBRARY_FILE)
+    env_files = [p.strip() for p in (args.env_files or "").split(",") if p.strip()]
+    if env_files:
+        print("[WARN] --env-files 名单写入路径已废弃，不再写 .env 正则", file=sys.stderr)
 
-    env_keys = _parse_env_keys(args.env_key)
-    if not env_keys:
-        print("[ERROR] env-key 不能为空", file=sys.stderr)
-        return 2
+    env_keys = _parse_env_keys(args.env_key) or ["DRAMA_CALENDAR_REGEX"]
     remove_finished_after_days = int(args.remove_finished_after_days if args.remove_finished_after_days is not None else -1)
 
     try:
@@ -4822,7 +5089,7 @@ def main() -> int:
             source_titles = source_results[name][0]
             # 猫眼包含电影榜，片名末尾数字可能是续集编号（如“年会不能停2”），
             # 不能套用电视剧的季数后缀清理。
-            if tv_filters_file and name not in {"maoyan", "maoyan_web_movie"}:
+            if name not in {"maoyan", "maoyan_web_movie"}:
                 source_titles, source_season_changes = _normalize_series_season_suffix_titles(source_titles)
                 source_season_suffix_normalized_count += source_season_changes
             source_title_map[name] = dedupe_titles_normalized(source_titles)
@@ -4855,30 +5122,20 @@ def main() -> int:
 
         skipped_existing_titles: List[str] = []
         if bool(args.append):
-            existing_monitored_norm: Set[str] = set()
-            if tv_filters_file:
-                existing_monitored_norm = _collect_existing_tv_filter_titles(tv_filters_file)
-            else:
-                for env_key in env_keys:
-                    existing_monitored_norm |= _collect_existing_monitored_titles(env_files, env_key)
+            existing_monitored_norm: Set[str] = _collect_library_title_norms(library_path)
             if existing_monitored_norm:
                 for title in titles:
                     norm = _normalize_title_for_match(title)
                     if norm and norm in existing_monitored_norm:
                         skipped_existing_titles.append(title)
 
-        before_tv_titles_for_write: List[str] = []
-        if tv_filters_file:
-            before_tv_titles_for_write = _collect_existing_tv_filter_titles_list(tv_filters_file)
+        before_tv_titles_for_write: List[str] = _collect_library_titles(library_path)
 
         write_titles = list(titles)
         write_append_mode = bool(args.append)
-        if tv_filters_file and bool(args.append):
-            replace_norms = _collect_tv_filter_state_source_norms(
-                args.state_file or DEFAULT_STATE_FILE,
-                tv_filters_file,
-                merge_order,
-            )
+        if bool(args.append):
+            # 追加模式：受管来源的旧条目本次会被替换，其余来源条目保留
+            replace_norms = _collect_library_source_norms(library_path, merge_order)
             preserved_titles = []
             for title in before_tv_titles_for_write:
                 norm = _normalize_title_for_match(title)
@@ -4889,7 +5146,7 @@ def main() -> int:
             write_append_mode = False
 
         season_suffix_normalized_count = source_season_suffix_normalized_count
-        if tv_filters_file and write_titles:
+        if write_titles:
             write_titles, write_season_suffix_changes = _normalize_series_season_suffix_titles(
                 write_titles,
                 preserve_titles=movie_source_titles,
@@ -4914,8 +5171,7 @@ def main() -> int:
             )
 
         should_verify_final_short_drama = (
-            tv_filters_file
-            and write_titles
+            write_titles
             and (not bool(args.no_short_drama_online_verify))
             and (include_all_sources or "calendar" in merge_order or "douban_domestic" in merge_order)
         )
@@ -4931,7 +5187,7 @@ def main() -> int:
             )
 
         final_remove_days = remove_finished_after_days
-        if tv_filters_file and write_titles and final_remove_days >= 0 and tmdb_enabled:
+        if write_titles and final_remove_days >= 0 and tmdb_enabled:
             pruned_write_titles, removed_from_final_whitelist, final_prune_cache_dirty = _remove_finished_titles_by_tmdb(
                 write_titles,
                 remove_days=final_remove_days,
@@ -4971,26 +5227,32 @@ def main() -> int:
             except Exception as e:
                 print(f"[WARN] TMDB 缓存写入失败: {e}")
 
-        regex = build_regex_from_titles(write_titles)
+        regex = build_regex_from_titles(write_titles)  # 仅用于日志展示
 
+        library_summary: Dict[str, Any] = {}
         if not args.dry_run:
-            if tv_filters_file:
-                _update_state_source_titles(
-                    args.state_file or DEFAULT_STATE_FILE,
-                    [tv_filters_file],
-                    TV_FILTERS_STATE_KEY,
-                    source_title_map,
-                    retained_titles=write_titles,
-                    replace_sources=merge_order,
-                )
-            else:
-                for env_key in env_keys:
-                    _update_state_source_titles(
-                        args.state_file or DEFAULT_STATE_FILE,
-                        env_files,
-                        env_key,
-                        source_title_map,
-                    )
+            library_summary = _update_drama_library_from_sources(
+                library_path,
+                write_titles,
+                source_title_map,
+                merge_order,
+                dry_run=False,
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                tmdb_region=tmdb_region,
+                tmdb_timeout=tmdb_timeout,
+                tmdb_year_tolerance=tmdb_year_tolerance,
+                tmdb_min_score=tmdb_min_score,
+            )
+            # 同步维护 state.source_titles（供旧视图/回填逻辑读取）
+            _update_state_source_titles(
+                args.state_file or DEFAULT_STATE_FILE,
+                [library_path],
+                "drama_library.json",
+                source_title_map,
+                retained_titles=write_titles,
+                replace_sources=merge_order,
+            )
 
         source_label = ",".join(args.source)
         print(f"[INFO] 数据源: {source_label}")
@@ -5077,28 +5339,9 @@ def main() -> int:
         if not titles:
             # 有些场景并非抓取失败，而是“全部命中去重/剔除规则后无需更新”。
             if titles_before_append > 0 or skipped_existing_titles or removed_finished_titles:
-                if tv_filters_file:
-                    print("[INFO] 本次无新增剧名可写入，已跳过 tvchannel_filters.json 更新")
-                else:
-                    normalized_count = 0
-                    if bool(args.append):
-                        for env_path in env_files:
-                            for env_key in env_keys:
-                                changed = normalize_env_regex_file(
-                                    env_path,
-                                    env_key,
-                                    dry_run=args.dry_run,
-                                    backup=args.backup,
-                                    require_existing=(not bool(args.allow_create_env)),
-                                )
-                                if changed:
-                                    normalized_count += 1
-                    if normalized_count > 0:
-                        print(f"[INFO] 本次无新增剧名可写入，已规范化 {normalized_count} 个 .env")
-                    else:
-                        print("[INFO] 本次无新增剧名可写入，已跳过 .env 更新")
-                if tv_filters_file and args.moviepilot_sync and not args.dry_run:
-                    current_titles = _collect_existing_tv_filter_titles_list(tv_filters_file)
+                print("[INFO] 本次无新增剧名可写入，已跳过 drama_library.json 更新")
+                if args.moviepilot_sync and not args.dry_run:
+                    current_titles = _collect_library_titles(library_path)
                     sync_result = _sync_moviepilot_whitelist_from_args(current_titles, args)
                     print(f"[INFO] MoviePilot 全季复核: added={sync_result.get('added', 0)} "
                           f"existing={sync_result.get('existing', 0)} "
@@ -5117,53 +5360,33 @@ def main() -> int:
                     for failure in sync_result.get("failures", [])[:20]:
                         print(f"[WARN] MoviePilot 同步失败: {failure}")
                 return 0
-            if tv_filters_file:
-                print("[WARN] 未提取到任何剧名，不更新 tvchannel_filters.json", file=sys.stderr)
-            else:
-                print("[WARN] 未提取到任何剧名，不更新 .env", file=sys.stderr)
+            print("[WARN] 未提取到任何剧名，不更新 drama_library.json", file=sys.stderr)
             return 1
 
         for t in write_titles:
             print(f"  - {t}")
 
-        print(f"[INFO] 生成正则: {regex}")
         before_tv_titles_for_mp: List[str] = []
-        if tv_filters_file and bool(args.moviepilot_sync) and (not args.dry_run):
+        if bool(args.moviepilot_sync) and (not args.dry_run):
             before_tv_titles_for_mp = list(before_tv_titles_for_write)
 
-        if tv_filters_file:
-            _update_tv_filters_drama_whitelist(
-                tv_filters_file,
-                write_titles,
-                append_mode=write_append_mode,
-                dry_run=bool(args.dry_run),
-                preserve_titles=movie_source_titles,
-            )
-            if args.dry_run:
-                print(f"[DRY-RUN] 将写入 tvchannel_filters.json: {tv_filters_file}")
-            else:
-                print(f"[INFO] 已写入 tvchannel_filters.json: {tv_filters_file}")
+        if args.dry_run:
+            print(f"[DRY-RUN] 将写入追剧总名单: {library_path}")
         else:
-            for env_path in env_files:
-                for env_key in env_keys:
-                    write_env_file(
-                        env_path,
-                        env_key,
-                        regex,
-                        dry_run=args.dry_run,
-                        backup=args.backup,
-                        append_mode=args.append,
-                        source_tag=source_label,
-                        state_file=(args.state_file or DEFAULT_STATE_FILE),
-                        managed_scope=(args.managed_scope or "source"),
-                        require_existing=(not bool(args.allow_create_env)),
-                    )
+            print(f"[INFO] 已写入追剧总名单: {library_path}"
+                  f"（新增 {len(library_summary.get('added', []))}，"
+                  f"移除 {len(library_summary.get('removed', []))}，"
+                  f"总计 {library_summary.get('total', 0)}）")
+            if library_summary.get("pending"):
+                print(f"[WARN] 以下 {len(library_summary['pending'])} 部 tmdbid 待确认：")
+                for line in library_summary["pending"][:20]:
+                    print(f"  - {line}")
 
         added_titles_for_mp: List[str] = []
         removed_titles_for_mp: List[str] = []
         guard_titles_for_mp: List[str] = list(titles)
-        if tv_filters_file and bool(args.moviepilot_sync) and (not args.dry_run):
-            after_tv_titles_for_mp = _collect_existing_tv_filter_titles_list(tv_filters_file)
+        if bool(args.moviepilot_sync) and (not args.dry_run):
+            after_tv_titles_for_mp = _collect_library_titles(library_path)
             added_titles_for_mp = _collect_added_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
             removed_titles_for_mp = _collect_removed_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
             guard_titles_for_mp = list(after_tv_titles_for_mp)
@@ -5178,18 +5401,14 @@ def main() -> int:
 
         if bool(args.moviepilot_sync):
             if args.dry_run:
-                preview_add_count = len(write_titles)
-                preview_remove_count = 0
-                if tv_filters_file:
-                    preview_add_count = len(_collect_added_titles(before_tv_titles_for_write, write_titles))
-                    preview_remove_count = len(_collect_removed_titles(before_tv_titles_for_write, write_titles))
+                preview_add_count = len(_collect_added_titles(before_tv_titles_for_write, write_titles))
+                preview_remove_count = len(_collect_removed_titles(before_tv_titles_for_write, write_titles))
                 print(f"[DRY-RUN] 将同步 MoviePilot 新增订阅: {preview_add_count}")
-                if tv_filters_file:
-                    print(f"[DRY-RUN] 将同步 MoviePilot 删除订阅: {preview_remove_count}")
+                print(f"[DRY-RUN] 将同步 MoviePilot 删除订阅: {preview_remove_count}")
             else:
                 # Reconcile retained whitelist titles too: a new season or a
                 # previous metadata outage does not necessarily change a title.
-                add_targets = guard_titles_for_mp if tv_filters_file else list(titles)
+                add_targets = guard_titles_for_mp
                 moviepilot_result = _sync_moviepilot_whitelist_from_args(add_targets, args)
                 if moviepilot_result.get("skipped"):
                     print(f"[WARN] MoviePilot 同步已跳过: {moviepilot_result.get('message')}")

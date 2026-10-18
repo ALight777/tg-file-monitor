@@ -1,4 +1,3 @@
-import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -37,16 +36,10 @@ class DramaCalendarCustomMoviePilotSyncTestCase(unittest.TestCase):
         self.assertEqual(sync_mp.call_args.args[0], ["示例剧"])
 
     def test_add_custom_category_syncs_new_titles_to_moviepilot(self):
-        filters = {
-            "global": {"whitelist": [], "blacklist": []},
-            "drama": {"whitelist": []},
-            "channels": {},
-        }
+        library = {"version": 1, "updated_at": "", "items": []}
         with patch("app.app.load_config", return_value=self.config), \
-             patch("app.app._load_tv_channel_filters", return_value=filters), \
-             patch("app.app._save_tv_channel_filters", return_value=True), \
-             patch("app.app._load_drama_calendar_state", return_value={}), \
-             patch("app.app._save_drama_calendar_state"), \
+             patch("app.app.drama_library.load_library", return_value=library), \
+             patch("app.app.drama_library.save_library", return_value=True) as save_lib, \
              patch("app.app._sync_added_titles_to_moviepilot") as sync_mp:
             response = self.client.post("/drama_calendar", data={
                 "action": "add_custom_tv_category",
@@ -55,45 +48,40 @@ class DramaCalendarCustomMoviePilotSyncTestCase(unittest.TestCase):
             })
 
         self.assertEqual(response.status_code, 302)
+        save_lib.assert_called_once()
+        titles = [item["title"] for item in library["items"]]
+        self.assertEqual(titles, ["凡人修仙传", "仙逆"])
+        for item in library["items"]:
+            self.assertIn("custom:补充", item["sources"])
         sync_mp.assert_called_once()
         self.assertEqual(sync_mp.call_args.args[0], ["凡人修仙传", "仙逆"])
         self.assertEqual(sync_mp.call_args.kwargs.get("trigger"), "tv-custom-add")
 
     def test_unchanged_custom_group_is_confirmed_to_moviepilot_on_save(self):
         title = "历史漏同步剧"
-        filters = {
-            "global": {"whitelist": [], "blacklist": []},
-            "drama": {"whitelist": [app_module._build_regex_from_titles([title])]},
-            "channels": {},
-        }
-        tv_abs = os.path.abspath(app_module.TV_CHANNEL_FILTERS_FILE)
-        state = {
-            "source_titles": {
-                tv_abs: {
-                    app_module.TV_FILTERS_STATE_KEY: {"custom:补充": [title]},
-                },
-            },
-        }
+        library = {"version": 1, "updated_at": "", "items": []}
+        app_module.drama_library.upsert_item(library, title, source="custom:补充")
         with patch("app.app.load_config", return_value=self.config), \
-             patch("app.app._load_tv_channel_filters", return_value=filters), \
-             patch("app.app._save_tv_channel_filters", return_value=True), \
-             patch("app.app._load_drama_calendar_state", return_value=state), \
-             patch("app.app._save_drama_calendar_state"), \
+             patch("app.app.drama_library.load_library", return_value=library), \
+             patch("app.app.drama_library.save_library", return_value=True) as save_lib, \
+             patch("app.app._append_drama_calendar_log"), \
              patch("app.app._sync_added_titles_to_moviepilot") as sync_mp, \
-             patch("app.app._sync_removed_titles_to_moviepilot"):
+             patch("app.app._sync_removed_titles_to_moviepilot") as remove_mp:
             response = self.client.post("/drama_calendar", data={
                 "action": "update_drama_env_titles",
                 "env_group_id": "custom-group",
                 "group_tag_custom-group": "custom:补充",
-                "group_env_custom-group": tv_abs,
                 "orig_custom-group[]": title,
                 "title_custom-group[]": title,
             })
 
         self.assertEqual(response.status_code, 302)
+        save_lib.assert_called_once()
+        self.assertEqual([item["title"] for item in library["items"]], [title])
         sync_mp.assert_called_once()
         self.assertEqual(sync_mp.call_args.args[0], [title])
         self.assertEqual(sync_mp.call_args.kwargs.get("trigger"), "tv-edit")
+        remove_mp.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -60,12 +60,12 @@ def test_merge_uses_newer_article_state_regardless_of_input_order(urls):
 @pytest.mark.parametrize("explicit", [False, True])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_main_merges_multiple_pages_for_preview_and_write(tmp_path, explicit, dry_run):
-    target = tmp_path / "filters.json"
-    target.write_text('{"drama":{"whitelist":[]}}', encoding="utf-8")
+    target = tmp_path / "drama_library.json"
+    target.write_text('{"version":1,"items":[]}', encoding="utf-8")
     dump = tmp_path / "sources.json"
     argv = [
         "calendar", "--source", "calendar", "--home-url", HOME,
-        "--tv-filters-file", str(target), "--state-file", str(tmp_path / "state.json"),
+        "--drama-library-file", str(target), "--state-file", str(tmp_path / "state.json"),
         "--tmdb-cache-file", str(tmp_path / "cache.json"),
         "--dump-source-titles", str(dump), "--finish-detect-mode", "keyword",
         "--remove-finished-after-days", "-1", "--no-short-drama-online-verify",
@@ -82,18 +82,19 @@ def test_main_merges_multiple_pages_for_preview_and_write(tmp_path, explicit, dr
     if dry_run:
         assert target.read_bytes() == original
     else:
-        whitelist = json.loads(target.read_text())["drama"]["whitelist"]
-        assert all("|".join(whitelist).count(title) == 1 for title in ("共同剧", "旧页独有剧", "新页独有剧"))
+        items = json.loads(target.read_text())["items"]
+        titles = [item["title"] for item in items]
+        assert all(titles.count(title) == 1 for title in ("共同剧", "旧页独有剧", "新页独有剧"))
 
 
 def test_failed_page_aborts_without_writing_partial_whitelist(tmp_path):
-    target = tmp_path / "filters.json"
-    original = '{"drama":{"whitelist":["原有剧"]}}'
+    target = tmp_path / "drama_library.json"
+    original = '{"version":1,"items":[{"title":"原有剧","tmdbid":null,"media_type":"tv","category":"tv","year":"","sources":["calendar"],"aliases":[],"added_at":"","status":"ongoing","finished_at":null}]}'
     target.write_text(original, encoding="utf-8")
     state = tmp_path / "state.json"
     argv = [
         "calendar", "--source", "calendar", "--post-url", f"{OLD}\n{NEW}",
-        "--tv-filters-file", str(target), "--state-file", str(state),
+        "--drama-library-file", str(target), "--state-file", str(state),
         "--finish-detect-mode", "keyword", "--no-short-drama-online-verify",
     ]
     with patch.object(sys, "argv", argv), patch.object(drama, "fetch_text", side_effect=[PAGES[OLD], RuntimeError("timeout")]):

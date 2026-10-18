@@ -47,17 +47,21 @@ class DramaSubscriptionsTest(unittest.TestCase):
         self.assertTrue(result['poster'].endswith('/movie.jpg'))
 
     def test_empty_moviepilot_list_is_not_replaced_with_local_whitelist(self):
-        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], '')), patch.object(app_module, '_load_tv_channel_filters') as local:
+        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], '')), patch.object(app_module.drama_library, 'load_library') as local:
             result = self.client.get('/api/drama_calendar/subscriptions').get_json()
         self.assertEqual(result['source'], 'moviepilot')
         self.assertEqual(result['items'], [])
         local.assert_not_called()
 
     def test_unavailable_moviepilot_falls_back_to_current_whitelist_only(self):
-        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], 'timeout')), patch.object(app_module, '_load_tv_channel_filters', return_value={}), patch.object(app_module, '_extract_tv_filters_titles', return_value=(['本机订阅'], [], [])):
+        library = {'version': 1, 'updated_at': '', 'items': []}
+        app_module.drama_library.upsert_item(library, '本机订阅', source='manual', media_type='tv', tmdbid=42)
+        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], 'timeout')), patch.object(app_module.drama_library, 'load_library', return_value=library):
             result = self.client.get('/api/drama_calendar/subscriptions').get_json()
         self.assertEqual(result['source'], 'local')
         self.assertEqual(result['items'][0]['title'], '本机订阅')
+        self.assertEqual(result['items'][0]['tmdb_id'], 42)
+        self.assertEqual(result['items'][0]['tmdb_url'], 'https://www.themoviedb.org/tv/42')
         self.assertTrue(result['message'])
 
     def test_read_api_caches_and_refreshes_without_leaking_tokens(self):

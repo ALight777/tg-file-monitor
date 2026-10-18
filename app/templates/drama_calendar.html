@@ -1773,9 +1773,9 @@
             {% set selected_sources = selected_sources.split(',') %}
         {% endif %}
         {% set drama_cfg = config.get('drama_calendar', {}) %}
-        {% set tv_filters_path = 'config/tvchannel_filters.json' %}
+        {% set tv_filters_path = 'config/drama_library.json' %}
         {% set env_files_raw = tv_filters_path %}
-        {% set env_key_value = 'tvchannel_filters.json' %}
+        {% set env_key_value = 'drama_library.json' %}
         {% set finish_mode_value = drama_cfg.get('finish_detect_mode', 'hybrid') %}
         {% set tmdb_api_key_value = (drama_cfg.get('tmdb_api_key', '') or '').strip() %}
         {% set tmdb_language_value = drama_cfg.get('tmdb_language', 'zh-CN') %}
@@ -2091,12 +2091,17 @@
 
                                                         <div class="form-text mb-1">追剧标题</div>
                                                         <div class="env-edit-title-list" data-group-id="{{ group.id }}">
-                                                            {% if group.titles %}
-                                                                {% for title in group.titles %}
+                                                            {% if group['items'] %}
+                                                                {% for item in group['items'] %}
                                                                     <div class="env-edit-item">
-                                                                        <input class="form-check-input" type="checkbox" name="remove_{{ group.id }}[]" value="{{ title }}">
-                                                                        <input type="hidden" name="orig_{{ group.id }}[]" value="{{ title }}">
-                                                                        <input type="text" class="form-control form-control-sm" name="title_{{ group.id }}[]" value="{{ title }}">
+                                                                        <input class="form-check-input" type="checkbox" name="remove_{{ group.id }}[]" value="{{ item.title }}">
+                                                                        <input type="hidden" name="orig_{{ group.id }}[]" value="{{ item.title }}">
+                                                                        <input type="text" class="form-control form-control-sm" name="title_{{ group.id }}[]" value="{{ item.title }}">
+                                                                        <span class="env-edit-item-meta text-muted small ms-1 text-nowrap">
+                                                                            {% if item.tmdbid %}TMDB:{{ item.tmdbid }}{% else %}TMDB 待确认{% endif %}
+                                                                            {% if item.category %} · {{ {'movie':'电影','tv':'电视剧','animation':'动漫','variety':'综艺'}.get(item.category, item.category) }}{% endif %}
+                                                                            {% if item.status == 'finished' %} · 已完结{% endif %}
+                                                                        </span>
                                                                     </div>
                                                                 {% endfor %}
                                                             {% endif %}
@@ -2133,7 +2138,7 @@
                                                         onclick="return confirm('确认删除已勾选的条目吗？');">
                                                         <i class="bi bi-trash me-1"></i>删除已勾选
                                                     </button>
-                                                    <div class="form-text mb-0">勾选删除或直接编辑名称，保存后会写入 tvchannel_filters.json。</div>
+                                                    <div class="form-text mb-0">勾选删除或直接编辑名称，保存后写入追剧总名单 drama_library.json。</div>
                                                 </div>
                                             {% endif %}
                                         </div>

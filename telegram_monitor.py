@@ -551,6 +551,62 @@ def load_channel_filters():
     return data
 
 
+# --- 追剧总名单（drama_library.json） ---
+_DRAMA_LIBRARY_CACHE: Optional[List[str]] = None
+_DRAMA_LIBRARY_MTIME = None
+_DRAMA_LIBRARY_LAST_CHECK = 0.0
+_DRAMA_LIBRARY_CHECK_INTERVAL = 5.0
+
+
+def load_drama_library_terms() -> Optional[List[str]]:
+    """读取追剧总名单的匹配词（标题+别名）。
+
+    返回 None 表示总名单文件不存在（调用方回退到旧的 drama.whitelist 正则）；
+    返回列表（可为空）表示以总名单为准。
+    """
+    global _DRAMA_LIBRARY_CACHE, _DRAMA_LIBRARY_MTIME, _DRAMA_LIBRARY_LAST_CHECK
+    now = time.monotonic()
+    if (now - _DRAMA_LIBRARY_LAST_CHECK) < _DRAMA_LIBRARY_CHECK_INTERVAL:
+        return _DRAMA_LIBRARY_CACHE
+    _DRAMA_LIBRARY_LAST_CHECK = now
+
+    try:
+        import drama_library
+        fp = drama_library.library_file_path(CONFIG_DIR)
+        mtime = os.path.getmtime(fp)
+    except Exception:
+        # 文件不存在或模块不可用：回退旧逻辑
+        if _DRAMA_LIBRARY_CACHE is not None:
+            _DRAMA_LIBRARY_CACHE = None
+            _DRAMA_LIBRARY_MTIME = None
+        return None
+
+    if _DRAMA_LIBRARY_CACHE is not None and mtime == _DRAMA_LIBRARY_MTIME:
+        return _DRAMA_LIBRARY_CACHE
+
+    try:
+        import drama_library
+        data = drama_library.load_library(fp)
+        terms = drama_library.match_terms(data)
+    except Exception as e:
+        debug_log(f"读取 drama_library.json 失败: {e}")
+        return _DRAMA_LIBRARY_CACHE
+
+    _DRAMA_LIBRARY_CACHE = terms
+    _DRAMA_LIBRARY_MTIME = mtime
+    return terms
+
+
+def _drama_whitelist_terms(drama_rule) -> List[str]:
+    """追剧白名单匹配词：优先总名单，缺失时回退旧 drama.whitelist 正则。"""
+    terms = load_drama_library_terms()
+    if terms is not None:
+        return terms
+    if isinstance(drama_rule, dict):
+        return _normalize_keyword_list(drama_rule.get('whitelist'))
+    return []
+
+
 # --- Regex & Types ---
 REAL_URL_RE = re.compile(r"https?://[^\s\"<>']+", re.IGNORECASE)
 ED2K_URL_RE = re.compile(r'ed2k://\|file\|[^\s"<>]+\|/', re.IGNORECASE)
@@ -5173,7 +5229,7 @@ def _build_tv_whitelist_for_channel(channel_id: int, channel_filters_cfg: dict) 
     return (
         _normalize_keyword_list(global_rule.get('whitelist'))
         + _normalize_keyword_list(channel_rule.get('whitelist'))
-        + _normalize_keyword_list(drama_rule.get('whitelist'))
+        + _drama_whitelist_terms(drama_rule)
     )
 
 
@@ -5318,12 +5374,13 @@ async def new_message_handler(event, *, backfill: bool = False):
                     drama_rule = channel_filters_cfg.get('drama', {}) if isinstance(channel_filters_cfg, dict) else {}
 
                     extra_blacklist = _normalize_keyword_list(global_rule.get('blacklist')) + _normalize_keyword_list(channel_rule.get('blacklist'))
+                    drama_terms = _drama_whitelist_terms(drama_rule)
                     extra_whitelist = (
                         _normalize_keyword_list(global_rule.get('whitelist'))
                         + _normalize_keyword_list(channel_rule.get('whitelist'))
-                        + _normalize_keyword_list(drama_rule.get('whitelist'))
+                        + drama_terms
                     )
-                    tv_drama_whitelist = _normalize_keyword_list(drama_rule.get('whitelist'))
+                    tv_drama_whitelist = drama_terms
 
                 # --- Blacklist Check ---
                 blacklist = _normalize_keyword_list(restricted_entry.get('blacklist_keywords')) + extra_blacklist

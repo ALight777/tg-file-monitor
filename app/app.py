@@ -1,5 +1,6 @@
 from app.poster_scan import PosterScan
 from app import drama_subscriptions
+from app import drama_library
 from app.poster_guard import ACTIVE_POSTER_GUARD, PosterGuard, PosterPaused, PosterWait, POLICY_FIELDS, normalize_poster_policy
 # app/app.py
 import os
@@ -247,6 +248,7 @@ DOWNLOAD_RISK_STATS_FILE = os.path.join(CONFIG_DIR, 'download_risk_stats.json')
 DOWNLOAD_QUEUE_STATS_FILE = os.path.join(CONFIG_DIR, 'download_queue_stats.json')
 DRAMA_CALENDAR_LOG_FILE = os.path.join(LOG_DIR, 'drama_calendar.log')
 DRAMA_CALENDAR_STATE_FILE = os.path.join(CONFIG_DIR, 'drama_calendar_state.json')
+DRAMA_LIBRARY_FILE = os.path.join(CONFIG_DIR, 'drama_library.json')
 EMBY_GAP_FILL_LOG_FILE = os.path.join(LOG_DIR, 'emby_gap_fill.log')
 EMBY_MANAGE_LOG_FILE = os.path.join(LOG_DIR, 'emby_manage.log')
 HDHIVE_RELAY_BRIDGE_LOG_FILE = os.path.join(LOG_DIR, 'hdhive_relay_bridge.log')
@@ -3548,90 +3550,22 @@ def _backfill_tv_filters_source_titles_from_map(state: dict, titles: list, raw_e
 
 
 def _build_tv_filters_edit_view() -> tuple:
+    """名单编辑视图：从追剧总名单 drama_library.json 按来源分组。"""
     errors = []
-    data = _load_tv_channel_filters()
-    drama = data.get('drama') if isinstance(data, dict) else {}
-    whitelist = drama.get('whitelist') if isinstance(drama, dict) else []
-    if not isinstance(whitelist, list):
-        whitelist = []
+    data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    items = [it for it in (data.get('items') or []) if isinstance(it, dict)]
 
-    titles = []
-    raw_entries = []
-    seen_norm = set()
-    for entry in whitelist:
-        if not isinstance(entry, str):
+    # 来源 -> 条目标题（含状态标注）
+    source_items_map: dict = {}
+    for item in items:
+        title = str(item.get('title') or '').strip()
+        if not title:
             continue
-        extracted = _extract_titles_from_regex_value(entry)
-        if extracted:
-            for t in extracted:
-                norm = _normalize_title_for_match(t)
-                if not norm or norm in seen_norm:
-                    continue
-                seen_norm.add(norm)
-                titles.append(t)
-        else:
-            raw_entries.append(entry)
-
-    current_norms = set()
-    for t in titles:
-        norm = _normalize_title_for_match(t)
-        if norm:
-            current_norms.add(norm)
-
-    state = _load_drama_calendar_state()
-    source_titles_state = state.get('source_titles') if isinstance(state, dict) else None
-    if not isinstance(source_titles_state, dict):
-        source_titles_state = {}
-    tv_abs = os.path.abspath(TV_CHANNEL_FILTERS_FILE)
-    source_map_for_env = {}
-    env_entry = source_titles_state.get(tv_abs)
-    if isinstance(env_entry, dict):
-        key_entry = env_entry.get(TV_FILTERS_STATE_KEY)
-        if isinstance(key_entry, dict):
-            source_map_for_env = key_entry
-    if not source_map_for_env and titles:
-        source_map_for_env = _backfill_tv_filters_source_titles(state, titles, raw_entries)
-
-    expected_tags = set()
-    if source_map_for_env:
-        for tag in source_map_for_env.keys():
-            normalized = str(tag or '').strip() or 'manual'
-            if normalized:
-                expected_tags.add(normalized)
-
-    grouped_norms = set()
-    source_titles_map = {}
-    if source_map_for_env:
-        for source_tag, source_titles in source_map_for_env.items():
-            if not isinstance(source_titles, list):
-                continue
-            cleaned = []
-            seen_tag = set()
-            for t in source_titles:
-                norm = _normalize_title_for_match(t)
-                if not norm or norm not in current_norms or norm in seen_tag:
-                    continue
-                seen_tag.add(norm)
-                cleaned.append(t)
-                grouped_norms.add(norm)
-            if cleaned:
-                source_titles_map.setdefault(source_tag, []).extend(cleaned)
-
-    if expected_tags:
-        for tag in sorted(expected_tags):
-            if tag == 'manual':
-                continue
-            source_titles_map.setdefault(tag, [])
-
-    untracked = []
-    for t in titles:
-        norm = _normalize_title_for_match(t)
-        if norm and norm not in grouped_norms:
-            untracked.append(t)
-    if untracked:
-        source_titles_map.setdefault('manual', []).extend(untracked)
-    if raw_entries and 'manual' not in source_titles_map:
-        source_titles_map['manual'] = []
+        sources = [str(s or '').strip() for s in (item.get('sources') or []) if str(s or '').strip()]
+        if not sources:
+            sources = ['manual']
+        for tag in sources:
+            source_items_map.setdefault(tag, []).append(item)
 
     sources_map = {}
     group_index = 0
@@ -3645,38 +3579,31 @@ def _build_tv_filters_edit_view() -> tuple:
             }
         return sources_map[tag]
 
-    if source_titles_map:
-        for tag, group_titles in source_titles_map.items():
-            if not group_titles and not (tag == 'manual' and raw_entries):
-                if tag not in expected_tags:
-                    continue
-            group_index += 1
-            source_entry = _ensure_source(tag)
-            group = {
-                'id': f'tv{group_index}',
-                'tag': tag,
-                'env_path': TV_CHANNEL_FILTERS_FILE,
-                'env_display': os.path.basename(TV_CHANNEL_FILTERS_FILE),
-                'titles': group_titles,
-            }
-            group['allow_add'] = (tag == 'manual' or _is_custom_source_tag(tag))
-            if tag == 'manual' and raw_entries:
-                group['raw_entries'] = raw_entries
-            source_entry['env_groups'].append(group)
-    elif raw_entries:
+    for tag, group_items in source_items_map.items():
         group_index += 1
-        source_entry = _ensure_source('manual')
-        source_entry['env_groups'].append(
-            {
-                'id': f'tv{group_index}',
-                'tag': 'manual',
-                'env_path': TV_CHANNEL_FILTERS_FILE,
-                'env_display': os.path.basename(TV_CHANNEL_FILTERS_FILE),
-                'titles': [],
-                'raw_entries': raw_entries,
-                'allow_add': True,
-            }
-        )
+        source_entry = _ensure_source(tag)
+        titles = [str(it.get('title') or '').strip() for it in group_items]
+        group = {
+            'id': f'tv{group_index}',
+            'tag': tag,
+            'env_path': DRAMA_LIBRARY_FILE,
+            'env_display': os.path.basename(DRAMA_LIBRARY_FILE),
+            'titles': titles,
+            'items': [
+                {
+                    'title': str(it.get('title') or '').strip(),
+                    'tmdbid': it.get('tmdbid'),
+                    'category': it.get('category') or '',
+                    'media_type': it.get('media_type') or '',
+                    'year': it.get('year') or '',
+                    'status': it.get('status') or '',
+                    'sources': it.get('sources') or [],
+                }
+                for it in group_items
+            ],
+        }
+        group['allow_add'] = (tag == 'manual' or _is_custom_source_tag(tag))
+        source_entry['env_groups'].append(group)
 
     order = [
         'calendar',
@@ -3872,32 +3799,18 @@ def _watch_calendar_subscription_items(drama_cfg: dict) -> tuple[list, str]:
 
 
 def _watch_calendar_local_titles() -> list:
-    data = _load_tv_channel_filters()
-    titles, _raw_entries, _whitelist = _extract_tv_filters_titles(data)
-    state = _load_drama_calendar_state()
-    source_map = _load_tv_filters_source_map_from_state(state)
+    """本机追剧名单标题（追剧总名单 drama_library.json 的有效条目）。"""
+    data = drama_library.load_library(DRAMA_LIBRARY_FILE)
     fallback_titles = []
     seen = set()
-    for value in titles:
-        title = str(value or "").strip()
+    for item in drama_library.active_items(data):
+        title = str(item.get('title') or "").strip()
         norm = _normalize_title_for_match(title)
         if title and norm and norm not in seen:
             seen.add(norm)
             fallback_titles.append(title)
-    for source_tag, values in source_map.items():
-        if str(source_tag or "").strip() != "calendar" and not _is_custom_source_tag(str(source_tag or "")):
-            continue
-        if not isinstance(values, list):
-            continue
-        for value in values:
-            title = str(value or "").strip()
-            norm = _normalize_title_for_match(title)
-            if not title or not norm or norm in seen:
-                continue
-            seen.add(norm)
-            fallback_titles.append(title)
             if len(fallback_titles) >= 160:
-                return fallback_titles
+                break
     return fallback_titles
 
 
@@ -5843,42 +5756,12 @@ def _sync_removed_titles_to_moviepilot(removed_titles: list, drama_cfg: dict, tr
 
 
 def _ensure_custom_tv_titles_kept() -> None:
-    state = _load_drama_calendar_state()
-    source_map = _load_tv_filters_source_map_from_state(state)
-    if not source_map:
-        return
-    custom_titles = []
-    for tag, values in source_map.items():
-        if not _is_custom_source_tag(tag) or not isinstance(values, list):
-            continue
-        custom_titles.extend([v for v in values if isinstance(v, str) and v.strip()])
-    if not custom_titles:
-        return
-    data = _load_tv_channel_filters()
-    titles, raw_entries, whitelist = _extract_tv_filters_titles(data)
-    current_norms = {_normalize_title_for_match(t) for t in titles if _normalize_title_for_match(t)}
-    added = False
-    for t in custom_titles:
-        norm = _normalize_title_for_match(t)
-        if not norm or norm in current_norms:
-            continue
-        titles.append(t)
-        current_norms.add(norm)
-        added = True
-    if not added:
-        return
-    regex_value = _build_regex_from_titles(titles)
-    new_whitelist = list(raw_entries)
-    if regex_value:
-        new_whitelist.append(regex_value)
-    if new_whitelist == whitelist:
-        return
-    drama = data.get('drama') if isinstance(data, dict) else {}
-    if not isinstance(drama, dict):
-        drama = {}
-    drama['whitelist'] = new_whitelist
-    data['drama'] = drama
-    _save_tv_channel_filters(data)
+    """旧版兜底：正则整体替换会误伤自定义分类，需事后补回。
+
+    总名单（drama_library.json）按来源做作用域替换，自定义来源条目
+    不会被自动抓取覆盖，本函数不再需要做任何事。
+    """
+    return
 
 
 def _clear_drama_calendar_state_records(env_path: str, key: str) -> None:
@@ -5914,84 +5797,20 @@ def _clear_drama_calendar_state_records(env_path: str, key: str) -> None:
         pass
 
 
-def _clear_drama_calendar_env_values(drama_cfg: dict):
-    env_files_list = _parse_env_files(drama_cfg.get('env_files', ''))
-    if not env_files_list:
-        return False, [], ['请先在追剧日历配置中填写至少一个 .env 路径。']
-
-    env_keys = _parse_env_keys(str(drama_cfg.get('env_key') or 'DRAMA_CALENDAR_REGEX')) or ['DRAMA_CALENDAR_REGEX']
-    success_paths = []
-    errors = []
-
-    for env_path in env_files_list:
-        abs_env_path = os.path.abspath(env_path)
-        try:
-            original = ''
-            env_exists = os.path.exists(abs_env_path)
-            if env_exists:
-                with open(abs_env_path, 'r', encoding='utf-8') as f:
-                    original = f.read()
-            updated = original
-            for env_key in env_keys:
-                updated = _update_env_key_value(updated, env_key, '')
-
-            os.makedirs(os.path.dirname(abs_env_path) or '.', exist_ok=True)
-            if env_exists:
-                emergency_backup = f"{abs_env_path}.autosnap_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
-                shutil.copy2(abs_env_path, emergency_backup)
-            if env_exists and bool(drama_cfg.get('backup_before_write', False)):
-                _make_env_backup_if_needed(abs_env_path)
-            with open(abs_env_path, 'w', encoding='utf-8') as f:
-                f.write(updated)
-            for env_key in env_keys:
-                _clear_drama_calendar_state_records(abs_env_path, env_key)
-            success_paths.append(abs_env_path)
-        except Exception as e:
-            errors.append(f'{abs_env_path}: {e}')
-
-    ts = time.strftime('%Y-%m-%d %H:%M:%S')
-    keys_label = ",".join(env_keys)
-    log_lines = [
-        f'[{ts}] [INFO] [DRAMA] 清空环境变量 key={keys_label} success={len(success_paths)} errors={len(errors)}',
-    ]
-    for path in success_paths[:20]:
-        log_lines.append(f'[{ts}] [INFO] [DRAMA][CLEAR] {path}')
-    for item in errors[:20]:
-        log_lines.append(f'[{ts}] [ERROR] [DRAMA][CLEAR] {item}')
-    _append_drama_calendar_log(log_lines)
-    return len(errors) == 0, success_paths, errors
-
-
 def _clear_drama_calendar_tv_filters():
-    tv_path = TV_CHANNEL_FILTERS_FILE
+    """清空追剧总名单（drama_library.json）并同步退订 MoviePilot。"""
     errors = []
-    if not os.path.exists(tv_path):
-        errors.append(f"未找到 {tv_path}")
-        return False, [], errors
-    try:
-        with open(tv_path, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            data = {}
-    except Exception as e:
-        return False, [], [f"读取失败: {e}"]
+    data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    existing_titles = [str(item.get('title') or '').strip() for item in (data.get('items') or []) if isinstance(item, dict)]
+    existing_titles = [t for t in existing_titles if t]
 
-    drama = data.get('drama') if isinstance(data.get('drama'), dict) else {}
-    if not isinstance(drama, dict):
-        drama = {}
-    existing_titles, _raw_entries, _whitelist = _extract_tv_filters_titles(data)
-    drama['whitelist'] = []
-    data['drama'] = drama
-
-    try:
-        with open(tv_path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        return False, [], [f"写入失败: {e}"]
+    data['items'] = []
+    if not drama_library.save_library(data, DRAMA_LIBRARY_FILE):
+        return False, [], [f"写入失败: {DRAMA_LIBRARY_FILE}"]
 
     ts = time.strftime('%Y-%m-%d %H:%M:%S')
     _append_drama_calendar_log([
-        f'[{ts}] [INFO] [DRAMA] 已清空 tvchannel_filters.json 的 drama 白名单',
+        f'[{ts}] [INFO] [DRAMA] 已清空追剧总名单 drama_library.json（{len(existing_titles)} 项）',
     ])
     try:
         config = load_config()
@@ -6002,7 +5821,7 @@ def _clear_drama_calendar_tv_filters():
         )
     except Exception:
         pass
-    return True, [tv_path], []
+    return True, [DRAMA_LIBRARY_FILE], errors
 
 
 def _estimate_drama_run_timeout(drama_cfg: dict) -> int:
@@ -6243,33 +6062,9 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         result["message"] = "tmdb api key missing"
         return result
 
-    data = _load_tv_channel_filters()
-    drama = data.get('drama') if isinstance(data, dict) else {}
-    if not isinstance(drama, dict):
-        drama = {}
-    whitelist = drama.get('whitelist') if isinstance(drama, dict) else []
-    if not isinstance(whitelist, list):
-        whitelist = []
-
-    titles = []
-    raw_entries = []
-    for entry in whitelist:
-        if not isinstance(entry, str):
-            continue
-        extracted = _extract_titles_from_regex_value(entry)
-        if extracted:
-            titles.extend(extracted)
-        else:
-            raw_entries.append(entry)
-
-    seen_norm = set()
-    unique_titles = []
-    for title in titles:
-        norm = _normalize_title_for_match(title)
-        if not norm or norm in seen_norm:
-            continue
-        seen_norm.add(norm)
-        unique_titles.append(title)
+    data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    unique_titles = [str(item.get('title') or '').strip() for item in drama_library.active_items(data)]
+    unique_titles = [t for t in unique_titles if t]
 
     if not unique_titles:
         result["message"] = "no titles"
@@ -6332,53 +6127,15 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         result["status"] = "preview"
         return result
 
-    regex_value = _build_regex_from_titles(kept)
-    new_whitelist = list(raw_entries)
-    if regex_value:
-        new_whitelist.append(regex_value)
-
-    if new_whitelist == whitelist:
+    removed_titles_list = [title for title, _days in removed]
+    removed_items = drama_library.remove_items(data, titles=removed_titles_list)
+    if not removed_items:
         result["status"] = "no_change"
         return result
-
-    drama['whitelist'] = new_whitelist
-    data['drama'] = drama
-    if not _save_tv_channel_filters(data):
+    if not drama_library.save_library(data, DRAMA_LIBRARY_FILE):
         result["status"] = "error"
         result["message"] = "save_failed"
         return result
-
-    removed_norms = set()
-    for title, _days in removed:
-        norm = _normalize_title_for_match(title)
-        if norm:
-            removed_norms.add(norm)
-
-    if removed_norms:
-        state = _load_drama_calendar_state()
-        source_titles_state = state.get('source_titles') if isinstance(state, dict) else None
-        if not isinstance(source_titles_state, dict):
-            source_titles_state = {}
-        tv_abs = os.path.abspath(TV_CHANNEL_FILTERS_FILE)
-        env_entry = source_titles_state.get(tv_abs)
-        if isinstance(env_entry, dict):
-            key_entry = env_entry.get(TV_FILTERS_STATE_KEY)
-            if isinstance(key_entry, dict):
-                updated_map = {}
-                for tag, items in key_entry.items():
-                    if not isinstance(items, list):
-                        continue
-                    filtered = []
-                    for title in items:
-                        norm = _normalize_title_for_match(title)
-                        if norm and norm in removed_norms:
-                            continue
-                        filtered.append(title)
-                    updated_map[tag] = filtered
-                env_entry[TV_FILTERS_STATE_KEY] = updated_map
-                source_titles_state[tv_abs] = env_entry
-                state['source_titles'] = source_titles_state
-                _save_drama_calendar_state(state)
 
     ts = time.strftime('%Y-%m-%d %H:%M:%S')
     log_lines = [
@@ -6388,8 +6145,7 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         log_lines.append(f'[{ts}] [INFO] [DRAMA][AUTO-PRUNE] - {title} (完结已 {days} 天)')
     _append_drama_calendar_log(log_lines)
     try:
-        removed_titles = [title for title, _days in removed]
-        _sync_removed_titles_to_moviepilot(removed_titles, drama_cfg, trigger=f'prune:{trigger}')
+        _sync_removed_titles_to_moviepilot(removed_titles_list, drama_cfg, trigger=f'prune:{trigger}')
     except Exception:
         pass
 
@@ -8649,8 +8405,6 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
     if not os.path.exists(DRAMA_CALENDAR_SCRIPT):
         return False, "", f"脚本不存在: {DRAMA_CALENDAR_SCRIPT}"
 
-    env_files_list = _parse_env_files(drama_cfg.get('env_files', ''))
-
     if not _DRAMA_RUN_LOCK.acquire(blocking=False):
         ts = time.strftime('%Y-%m-%d %H:%M:%S')
         _append_drama_calendar_log([
@@ -8706,9 +8460,7 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         '--finish-detect-mode', (drama_cfg.get('finish_detect_mode') or 'hybrid').strip(),
         '--line-keywords', (drama_cfg.get('line_keywords') or '上线,开播').strip(),
         '--title-alias-map', (drama_cfg.get('title_alias_map') or '').strip(),
-        '--env-files', ','.join(env_files_list),
-        '--env-key', (drama_cfg.get('env_key') or 'DRAMA_CALENDAR_REGEX').strip(),
-        '--tv-filters-file', TV_CHANNEL_FILTERS_FILE,
+        '--drama-library-file', DRAMA_LIBRARY_FILE,
         '--managed-scope', ('source' if bool(drama_cfg.get('managed_scope_source_only', True)) else 'key'),
     ]
 
@@ -8780,7 +8532,7 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
     source = _drama_sources_csv(drama_cfg.get('source'))
     run_label = '预览' if dry_run else '写入'
     _append_drama_calendar_log([
-        f"[{started_at}] [INFO] [DRAMA] 开始执行 ({run_label}) trigger={trigger} source={source} tv_filters={os.path.basename(TV_CHANNEL_FILTERS_FILE)}",
+        f"[{started_at}] [INFO] [DRAMA] 开始执行 ({run_label}) trigger={trigger} source={source} library={os.path.basename(DRAMA_LIBRARY_FILE)}",
     ])
 
     try:
@@ -8832,7 +8584,6 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
     if not os.path.exists(DRAMA_CALENDAR_SCRIPT):
         return False, {}, f"脚本不存在: {DRAMA_CALENDAR_SCRIPT}"
 
-    env_files_list = _parse_env_files(drama_cfg.get('env_files', ''))
     dump_path = os.path.join('/tmp', f"drama_source_map_{uuid.uuid4().hex}.json")
     calendar_blacklist_keywords = _compose_calendar_blacklist_keywords(
         drama_cfg.get('calendar_blacklist_keywords') or '',
@@ -8880,9 +8631,7 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
         '--finish-detect-mode', (drama_cfg.get('finish_detect_mode') or 'hybrid').strip(),
         '--line-keywords', (drama_cfg.get('line_keywords') or '上线,开播').strip(),
         '--title-alias-map', (drama_cfg.get('title_alias_map') or '').strip(),
-        '--env-files', ','.join(env_files_list),
-        '--env-key', (drama_cfg.get('env_key') or 'DRAMA_CALENDAR_REGEX').strip(),
-        '--tv-filters-file', TV_CHANNEL_FILTERS_FILE,
+        '--drama-library-file', DRAMA_LIBRARY_FILE,
         '--managed-scope', ('source' if bool(drama_cfg.get('managed_scope_source_only', True)) else 'key'),
         '--dump-source-titles', dump_path,
         '--dry-run',
@@ -41238,108 +40987,20 @@ def drama_calendar_settings():
                 flash('请至少填写一个关键词。', 'warning')
                 return redirect(url_for('drama_calendar_settings'))
 
-            data = _load_tv_channel_filters()
-            titles, raw_entries, whitelist = _extract_tv_filters_titles(data)
-
-            current_norms = set()
-            for t in titles:
-                norm = _normalize_title_for_match(t)
-                if norm:
-                    current_norms.add(norm)
-
-            state = _load_drama_calendar_state()
-            source_map_for_env = _load_tv_filters_source_map_from_state(state)
-            if not source_map_for_env and titles:
-                source_map_for_env = _backfill_tv_filters_source_titles(state, titles, raw_entries)
-
-            used_norms = set()
-            source_titles_map = {}
-            if source_map_for_env:
-                for source_tag, source_titles in source_map_for_env.items():
-                    if not isinstance(source_titles, list):
-                        continue
-                    cleaned = []
-                    for t in source_titles:
-                        norm = _normalize_title_for_match(t)
-                        if not norm or norm in used_norms:
-                            continue
-                        if current_norms and norm not in current_norms:
-                            continue
-                        used_norms.add(norm)
-                        cleaned.append(t)
-                    if cleaned:
-                        source_titles_map.setdefault(source_tag, []).extend(cleaned)
-
-            untracked = []
-            for t in titles:
-                norm = _normalize_title_for_match(t)
-                if norm and norm not in used_norms:
-                    untracked.append(t)
-            if untracked:
-                source_titles_map.setdefault('manual', []).extend(untracked)
-            if raw_entries and 'manual' not in source_titles_map:
-                source_titles_map['manual'] = []
-
-            existing = source_titles_map.get(tag, [])
-            seen_norm = set()
-            for t in existing:
-                norm = _normalize_title_for_match(t)
-                if norm:
-                    seen_norm.add(norm)
+            library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+            added_custom_titles_for_mp = []
             for kw in keywords:
-                norm = _normalize_title_for_match(kw)
-                if not norm or norm in seen_norm:
-                    continue
-                seen_norm.add(norm)
-                existing.append(kw)
-            source_titles_map[tag] = existing
-
-            merged_titles = []
-            seen_norm = set()
-            for tag_name, tag_titles in source_titles_map.items():
-                if not isinstance(tag_titles, list):
-                    continue
-                for t in tag_titles:
-                    norm = _normalize_title_for_match(t)
-                    if not norm or norm in seen_norm:
-                        continue
-                    seen_norm.add(norm)
-                    merged_titles.append(t)
-
-            regex_value = _build_regex_from_titles(merged_titles)
-            new_whitelist = list(raw_entries)
-            if regex_value:
-                new_whitelist.append(regex_value)
-
-            added_custom_titles_for_mp = _collect_added_titles(titles, merged_titles)
-            custom_save_ok = True
-            if new_whitelist != whitelist:
-                drama = data.get('drama') if isinstance(data, dict) else {}
-                if not isinstance(drama, dict):
-                    drama = {}
-                drama['whitelist'] = new_whitelist
-                data['drama'] = drama
-                if _save_tv_channel_filters(data):
-                    flash(f'已新增自定义分类：{raw_name}（{len(existing)} 条）', 'success')
-                else:
-                    custom_save_ok = False
-                    flash('写入 tvchannel_filters.json 失败。', 'error')
-                    return redirect(url_for('drama_calendar_settings'))
+                existing = drama_library.find_item_by_title(library_data, kw)
+                if existing is None:
+                    added_custom_titles_for_mp.append(kw)
+                drama_library.upsert_item(library_data, kw, source=tag)
+            if drama_library.save_library(library_data, DRAMA_LIBRARY_FILE):
+                flash(f'已新增自定义分类：{raw_name}（{len(keywords)} 条）', 'success')
             else:
-                flash('未检测到需要新增的关键词。', 'info')
+                flash('写入 drama_library.json 失败。', 'error')
+                return redirect(url_for('drama_calendar_settings'))
 
-            tv_abs = os.path.abspath(TV_CHANNEL_FILTERS_FILE)
-            source_titles_state = state.get('source_titles') if isinstance(state, dict) else None
-            if not isinstance(source_titles_state, dict):
-                source_titles_state = {}
-            env_entry = source_titles_state.get(tv_abs)
-            if not isinstance(env_entry, dict):
-                env_entry = {}
-            env_entry[TV_FILTERS_STATE_KEY] = dict(source_titles_map)
-            source_titles_state[tv_abs] = env_entry
-            state['source_titles'] = source_titles_state
-            _save_drama_calendar_state(state)
-            if custom_save_ok and added_custom_titles_for_mp:
+            if added_custom_titles_for_mp:
                 try:
                     _sync_added_titles_to_moviepilot(
                         added_custom_titles_for_mp,
@@ -41354,248 +41015,93 @@ def drama_calendar_settings():
             if not group_ids:
                 flash('没有可更新的条目。', 'warning')
             else:
-                data = _load_tv_channel_filters()
-                drama = data.get('drama') if isinstance(data, dict) else {}
-                if not isinstance(drama, dict):
-                    drama = {}
-                current_whitelist = drama.get('whitelist') if isinstance(drama, dict) else []
-                if not isinstance(current_whitelist, list):
-                    current_whitelist = []
+                library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+                current_titles = [str(it.get('title') or '').strip()
+                                  for it in drama_library.active_items(library_data)]
+                before_count = len(current_titles)
 
-                current_titles = []
-                current_raw_entries = []
-                for entry in current_whitelist:
-                    if not isinstance(entry, str):
-                        continue
-                    extracted = _extract_titles_from_regex_value(entry)
-                    if extracted:
-                        current_titles.extend(extracted)
-                    else:
-                        current_raw_entries.append(entry)
-
-                before_norms = set()
-                for title in current_titles:
-                    norm = _normalize_title_for_match(title)
-                    if norm:
-                        before_norms.add(norm)
-                before_count = len(before_norms)
-
-                tv_abs = os.path.abspath(TV_CHANNEL_FILTERS_FILE)
-                current_norms = set()
-                for title in current_titles:
-                    norm = _normalize_title_for_match(title)
-                    if norm:
-                        current_norms.add(norm)
-
-                state = _load_drama_calendar_state()
-                source_titles_state = state.get('source_titles') if isinstance(state, dict) else None
-                if not isinstance(source_titles_state, dict):
-                    source_titles_state = {}
-                env_entry = source_titles_state.get(tv_abs)
-                if not isinstance(env_entry, dict):
-                    env_entry = {}
-                source_map_for_env = {}
-                key_entry = env_entry.get(TV_FILTERS_STATE_KEY)
-                if isinstance(key_entry, dict):
-                    source_map_for_env = key_entry
-                if not source_map_for_env and current_titles:
-                    source_map_for_env = _backfill_tv_filters_source_titles(state, current_titles, current_raw_entries)
-
-                base_map = {}
-                used_norms = set()
-                if source_map_for_env:
-                    for source_tag, source_titles in source_map_for_env.items():
-                        if not isinstance(source_titles, list):
-                            continue
-                        cleaned = []
-                        for title in source_titles:
-                            norm = _normalize_title_for_match(title)
-                            if not norm or norm in used_norms or norm not in current_norms:
-                                continue
-                            used_norms.add(norm)
-                            cleaned.append(title)
-                        if cleaned:
-                            base_map.setdefault(source_tag, []).extend(cleaned)
-
-                untracked = []
-                for title in current_titles:
-                    norm = _normalize_title_for_match(title)
-                    if norm and norm not in used_norms:
-                        untracked.append(title)
-                if untracked:
-                    base_map.setdefault('manual', []).extend(untracked)
-                if current_raw_entries and 'manual' not in base_map:
-                    base_map['manual'] = []
-
-                edited_titles = {}
-                edited_title_tags = set()
-                edited_raw_entries = None
-                edited_raw_seen = set()
-                edited_title_seen = {}
+                # tag -> 编辑后的标题列表
+                edited_groups: dict = {}
                 has_valid_group = False
-
-                def _push_edited_title(tag: str, value: str) -> None:
-                    tag = tag or 'manual'
-                    cleaned = (value or '').strip()
-                    if not cleaned:
-                        return
-                    norm = _normalize_title_for_match(cleaned)
-                    if not norm:
-                        return
-                    tag_seen = edited_title_seen.setdefault(tag, set())
-                    if norm in tag_seen:
-                        return
-                    tag_seen.add(norm)
-                    edited_titles.setdefault(tag, []).append(cleaned)
-
-                def _push_edited_raw(value: str) -> None:
-                    cleaned = (value or '').strip()
-                    if not cleaned:
-                        return
-                    if cleaned in edited_raw_seen:
-                        return
-                    edited_raw_seen.add(cleaned)
-                    if edited_raw_entries is None:
-                        return
-                    edited_raw_entries.append(cleaned)
-
                 for gid in group_ids:
                     tag = (request.form.get(f'group_tag_{gid}') or '').strip() or 'manual'
-                    env_path = (request.form.get(f'group_env_{gid}') or '').strip()
-                    if env_path and os.path.abspath(env_path) != tv_abs:
-                        continue
-                    has_valid_group = True
-
                     titles_key = f'titles_{gid}'
                     titles_list_key = f'title_{gid}[]'
+                    group_titles = None
                     if titles_key in request.form:
-                        edited_title_tags.add(tag)
-                        raw_titles = request.form.get(titles_key) or ''
-                        for part in re.split(r'[\n,，]+', raw_titles):
-                            _push_edited_title(tag, part)
+                        group_titles = [p.strip() for p in re.split(r'[\n,，]+', request.form.get(titles_key) or '') if p.strip()]
                     elif titles_list_key in request.form:
-                        edited_title_tags.add(tag)
                         orig_list = request.form.getlist(f'orig_{gid}[]')
                         title_list = request.form.getlist(titles_list_key)
                         remove_list = set(request.form.getlist(f'remove_{gid}[]'))
+                        group_titles = []
                         for orig, new in zip(orig_list, title_list):
                             if orig in remove_list:
                                 continue
-                            _push_edited_title(tag, new)
-
-                    raw_text_key = f'raw_{gid}'
-                    raw_list_key = f'raw_{gid}[]'
-                    if raw_text_key in request.form and raw_list_key not in request.form:
-                        if edited_raw_entries is None:
-                            edited_raw_entries = []
-                        raw_text = request.form.get(raw_text_key) or ''
-                        for line in raw_text.splitlines():
-                            _push_edited_raw(line)
-                    elif raw_list_key in request.form:
-                        if edited_raw_entries is None:
-                            edited_raw_entries = []
-                        orig_raw_list = request.form.getlist(f'orig_raw_{gid}[]')
-                        raw_list = request.form.getlist(raw_list_key)
-                        remove_raw_list = set(request.form.getlist(f'remove_raw_{gid}[]'))
-                        for orig, new in zip(orig_raw_list, raw_list):
-                            if orig in remove_raw_list:
-                                continue
-                            _push_edited_raw(new)
+                            value = (new or '').strip()
+                            if value:
+                                group_titles.append(value)
+                    if group_titles is None:
+                        continue
+                    has_valid_group = True
+                    # 组内去重
+                    seen = set()
+                    dedup = []
+                    for t in group_titles:
+                        norm = _normalize_title_for_match(t)
+                        if norm and norm not in seen:
+                            seen.add(norm)
+                            dedup.append(t)
+                    edited_groups[tag] = dedup
 
                 if not has_valid_group:
                     flash('没有可更新的条目。', 'warning')
                 else:
-                    candidate_map = {k: list(v) for k, v in base_map.items()}
-                    for tag in edited_title_tags:
-                        candidate_map[tag] = edited_titles.get(tag, [])
-
-                    if edited_raw_entries is None:
-                        raw_entries = list(current_raw_entries)
-                    else:
-                        raw_entries = list(edited_raw_entries)
-
-                    titles = []
-                    per_source_titles = {}
-                    seen_norm = set()
-
-                    order = [
-                        'calendar',
-                        'maoyan',
-                        'maoyan_web_movie',
-                        'douban',
-                        'douban_asia',
-                        'douban_domestic',
-                        'douban_variety',
-                        'douban_animation',
-                        'all',
-                        TV_FILTERS_HISTORY_SOURCE_TAG,
-                        'manual',
-                        'key',
-                        'unknown',
-                    ]
-
-                    def _tag_sort(tag_name: str) -> tuple:
-                        return (order.index(tag_name) if tag_name in order else len(order), tag_name or '')
-
-                    for tag in sorted(candidate_map.keys(), key=_tag_sort):
-                        tag_titles = candidate_map.get(tag) or []
-                        cleaned = []
-                        tag_seen = set()
-                        for title in tag_titles:
-                            value = (title or '').strip()
-                            if not value:
+                    # 逐组应用：该来源的成员资格以编辑结果为准
+                    for tag, new_titles in edited_groups.items():
+                        new_norms = {_normalize_title_for_match(t) for t in new_titles}
+                        new_norms.discard('')
+                        # 摘掉不再属于该来源的条目
+                        for item in list(library_data.get('items') or []):
+                            if not isinstance(item, dict):
                                 continue
-                            norm = _normalize_title_for_match(value)
-                            if not norm or norm in tag_seen:
+                            srcs = [str(s or '').strip() for s in (item.get('sources') or []) if str(s or '').strip()]
+                            if tag not in srcs:
                                 continue
-                            tag_seen.add(norm)
-                            cleaned.append(value)
-                            if norm not in seen_norm:
-                                seen_norm.add(norm)
-                                titles.append(value)
-                        if cleaned or (tag == 'manual' and raw_entries):
-                            per_source_titles[tag] = cleaned
+                            item_norms = {_normalize_title_for_match(item.get('title'))}
+                            item_norms.update(_normalize_title_for_match(a) for a in (item.get('aliases') or []))
+                            if item_norms & new_norms:
+                                continue
+                            remaining = [s for s in srcs if s != tag]
+                            if remaining:
+                                item['sources'] = remaining
+                            else:
+                                library_data['items'].remove(item)
+                        # 加入新标题
+                        for t in new_titles:
+                            drama_library.upsert_item(library_data, t, source=tag)
 
-                    regex_value = _build_regex_from_titles(titles)
-                    new_whitelist = list(raw_entries)
-                    if regex_value:
-                        new_whitelist.append(regex_value)
-
-                    after_count = len(titles)
-                    save_ok = True
-                    added_titles_for_mp = _collect_added_titles(current_titles, titles)
-                    removed_titles_for_mp = _collect_removed_titles(current_titles, titles)
-                    # Custom groups may have been created before MoviePilot sync
-                    # support was added. Confirm every current custom title on
-                    # each save; MoviePilot's subscribe endpoint is idempotent.
+                    after_titles = [str(it.get('title') or '').strip()
+                                    for it in drama_library.active_items(library_data)]
+                    after_count = len(after_titles)
+                    added_titles_for_mp = _collect_added_titles(current_titles, after_titles)
+                    removed_titles_for_mp = _collect_removed_titles(current_titles, after_titles)
+                    # 自定义来源条目每次保存都确认订阅（MP 订阅接口幂等）
                     custom_titles_for_mp = []
-                    for source_tag, source_titles in per_source_titles.items():
-                        if _is_custom_source_tag(source_tag) and isinstance(source_titles, list):
-                            custom_titles_for_mp.extend(source_titles)
+                    for item in drama_library.active_items(library_data):
+                        if any(_is_custom_source_tag(s) for s in (item.get('sources') or [])):
+                            custom_titles_for_mp.append(str(item.get('title') or '').strip())
                     confirm_titles_for_mp = _collect_added_titles(
                         [],
                         list(added_titles_for_mp) + custom_titles_for_mp,
                     )
-                    if new_whitelist == current_whitelist:
-                        flash('未检测到变更。', 'info')
-                    else:
-                        drama['whitelist'] = new_whitelist
-                        data['drama'] = drama
-                        if _save_tv_channel_filters(data):
-                            flash(f'追剧白名单已更新（{before_count} → {after_count}）。', 'success')
-                            ts = time.strftime('%Y-%m-%d %H:%M:%S')
-                            _append_drama_calendar_log([
-                                f'[{ts}] [INFO] [DRAMA][TV-EDIT] {TV_CHANNEL_FILTERS_FILE} {before_count}->{after_count}',
-                            ])
-                        else:
-                            save_ok = False
-                            flash('写入 tvchannel_filters.json 失败。', 'error')
-                            ts = time.strftime('%Y-%m-%d %H:%M:%S')
-                            _append_drama_calendar_log([
-                                f'[{ts}] [ERROR] [DRAMA][TV-EDIT] 写入失败: {TV_CHANNEL_FILTERS_FILE}',
-                            ])
 
-                    if save_ok:
+                    if drama_library.save_library(library_data, DRAMA_LIBRARY_FILE):
+                        flash(f'追剧名单已更新（{before_count} → {after_count}）。', 'success')
+                        ts = time.strftime('%Y-%m-%d %H:%M:%S')
+                        _append_drama_calendar_log([
+                            f'[{ts}] [INFO] [DRAMA][TV-EDIT] {DRAMA_LIBRARY_FILE} {before_count}->{after_count}',
+                        ])
                         if confirm_titles_for_mp:
                             try:
                                 _sync_added_titles_to_moviepilot(
@@ -41614,17 +41120,12 @@ def drama_calendar_settings():
                                 )
                             except Exception:
                                 pass
-                        state = _load_drama_calendar_state()
-                        source_titles_state = state.get('source_titles') if isinstance(state, dict) else None
-                        if not isinstance(source_titles_state, dict):
-                            source_titles_state = {}
-                        env_entry = source_titles_state.get(tv_abs)
-                        if not isinstance(env_entry, dict):
-                            env_entry = {}
-                        env_entry[TV_FILTERS_STATE_KEY] = dict(per_source_titles)
-                        source_titles_state[tv_abs] = env_entry
-                        state['source_titles'] = source_titles_state
-                        _save_drama_calendar_state(state)
+                    else:
+                        flash('写入 drama_library.json 失败。', 'error')
+                        ts = time.strftime('%Y-%m-%d %H:%M:%S')
+                        _append_drama_calendar_log([
+                            f'[{ts}] [ERROR] [DRAMA][TV-EDIT] 写入失败: {DRAMA_LIBRARY_FILE}',
+                        ])
 
         elif action == 'backfill_tv_filters_sources':
             if not _DRAMA_RUN_LOCK.acquire(blocking=False):
@@ -41641,32 +41142,28 @@ def drama_calendar_settings():
                 elif not source_map:
                     flash('未获取到来源数据，无法回填分类。', 'warning')
                 else:
-                    data = _load_tv_channel_filters()
-                    drama = data.get('drama') if isinstance(data, dict) else {}
-                    whitelist = drama.get('whitelist') if isinstance(drama, dict) else []
-                    if not isinstance(whitelist, list):
-                        whitelist = []
-                    titles = []
-                    raw_entries = []
-                    for entry in whitelist:
-                        if not isinstance(entry, str):
+                    library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+                    tagged = {}
+                    for tag, titles in (source_map or {}).items():
+                        if not isinstance(titles, list):
                             continue
-                        extracted = _extract_titles_from_regex_value(entry)
-                        if extracted:
-                            titles.extend(extracted)
-                        else:
-                            raw_entries.append(entry)
-                    state = _load_drama_calendar_state()
-                    per_source = _backfill_tv_filters_source_titles_from_map(state, titles, raw_entries, source_map)
-                    if not per_source:
+                        tag_name = str(tag or '').strip() or 'manual'
+                        count = 0
+                        for t in titles:
+                            item = drama_library.find_item_by_title(library_data, t)
+                            if item is None:
+                                continue
+                            srcs = item.setdefault('sources', [])
+                            if tag_name not in srcs:
+                                srcs.append(tag_name)
+                                count += 1
+                        if count:
+                            tagged[tag_name] = count
+                    if not tagged:
                         flash('未匹配到可分类的剧名，请稍后重试。', 'warning')
                     else:
-                        summary_parts = []
-                        for tag, items in per_source.items():
-                            if not items:
-                                continue
-                            summary_parts.append(f'{_label_for_source_tag(tag)} {len(items)}')
-                        summary = ' / '.join(summary_parts) if summary_parts else '完成'
+                        drama_library.save_library(library_data, DRAMA_LIBRARY_FILE)
+                        summary = ' / '.join(f'{_label_for_source_tag(tag)} +{n}' for tag, n in tagged.items())
                         flash(f'已回填分类：{summary}', 'success')
                         ts = time.strftime('%Y-%m-%d %H:%M:%S')
                         _append_drama_calendar_log([
@@ -41795,7 +41292,7 @@ def drama_calendar_settings():
         elif action == 'clear_drama_calendar_env':
             ok, success_paths, errors = _clear_drama_calendar_tv_filters()
             if ok:
-                flash('已清空 tvchannel_filters.json 的追剧白名单。', 'success')
+                flash('已清空追剧总名单（drama_library.json）。', 'success')
             else:
                 flash(f'清空失败：{" | ".join(errors[:3])}', 'error')
         else:
@@ -41838,9 +41335,15 @@ def drama_subscription_data():
         if cached is not None:
             items, source = cached, 'moviepilot'
     if items is None:
-        titles, _, _ = _extract_tv_filters_titles(_load_tv_channel_filters())
-        items = [{'title': title, 'media_type': '', 'year': '', 'season': 0,
-                  'tmdb_id': 0, 'tmdb_url': '', 'poster': ''} for title in titles]
+        library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+        items = [{'title': str(it.get('title') or '').strip(),
+                  'media_type': it.get('media_type') or '',
+                  'year': it.get('year') or '',
+                  'season': 0,
+                  'tmdb_id': it.get('tmdbid') or 0,
+                  'tmdb_url': f"https://www.themoviedb.org/{it.get('media_type') or 'tv'}/{it.get('tmdbid')}" if it.get('tmdbid') else '',
+                  'poster': ''}
+                 for it in drama_library.active_items(library_data)]
     return jsonify(success=True, items=items, source=source,
                    source_label='MoviePilot 订阅' if source == 'moviepilot' else '本机追剧白名单',
                    message=message, tmdb_configured=bool(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY')))
