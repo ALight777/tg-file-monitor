@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.11.26",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.26",
+    "changes": [
+      "Emby 入库角标彻底降载：改为全库清单一次拉取本地匹配，只对命中的剧查分集列表，不再每条目全库搜索（修 Emby CPU 被打满）",
+      "海报墙用 MoviePilot 订阅数据富化：海报/TMDB ID/年份直接取 MP（5 分钟缓存），MP 没有的才后台走 TMDB，速度恢复旧版体验",
+      "入库角标显示总集数（N/总集数·已齐），整剧模式也有总数",
+      "修复剧集被误标电影（如《黑岛监狱》）：分类冲突时电视剧优先于电影，存量条目下次抓取自动纠偏"
+    ]
+  },
+  {
     "version": "0.11.25",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.25",
