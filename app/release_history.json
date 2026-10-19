@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.22",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.22",
+    "changes": [
+      "修复海报墙大量海报不显示：TMDB 匹配放宽（年份不符时自动去掉年份重试、同名多部按热度取最优），演员类结果仍排除",
+      "修复打开海报墙后整站卡死（点追剧日志无响应）：海报失败结果现在缓存 10 分钟（成功仍 6 小时），不再每次刷新全量重打 TMDB 占满服务线程"
+    ]
+  },
+  {
     "version": "0.11.21",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.21",
