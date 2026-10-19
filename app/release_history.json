@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.31",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.31",
+    "changes": [
+      "角标后台解析再拆细：剧集整批一次查完立即落缓存，电影逐条定向查且查一条缓存一条，单条卡慢不再拖住整批",
+      "新增角标诊断日志（[EMBY-STATUS] 写入追剧日志），生产排障不再依赖 docker 日志权限",
+      "前端兜底：角标转圈超过 2 分钟显示「查询超时」，不再无限查询中"
+    ]
+  },
+  {
     "version": "0.11.30",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.30",
