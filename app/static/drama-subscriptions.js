@@ -55,6 +55,7 @@
     function queuePoster(item) {
         if (!tmdbConfigured || item.lookupStarted) return;
         item.lookupStarted = true;
+        item.posterRetries = 0;
         posterQueue.push({item, current: generation, signal: controller.signal});
         pumpPosters();
     }
@@ -76,6 +77,16 @@
                 if (poster.year) item.year = poster.year;
                 render();
                 loadLibrary();
+                // 后台正在解析：延迟重试，命中缓存后海报自动补上。
+                if (!poster.poster && poster.pending && (item.posterRetries || 0) < 40) {
+                    item.posterRetries = (item.posterRetries || 0) + 1;
+                    setTimeout(() => {
+                        if (current === generation && !item.poster) {
+                            posterQueue.push({item, current, signal});
+                            pumpPosters();
+                        }
+                    }, 5000);
+                }
             }).catch(() => {}).finally(() => {
                 posterWorkers--;
                 pumpPosters();

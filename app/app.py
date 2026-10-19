@@ -12,6 +12,7 @@ import secrets
 import asyncio
 import subprocess
 import multiprocessing
+import queue
 import threading
 import html # Import for escaping HTML
 import inspect # Import for iscoroutinefunction
@@ -421,6 +422,14 @@ _TMDB_TV_DETAIL_CACHE = {}
 _WATCH_CALENDAR_CACHE = {}
 _DRAMA_SUBSCRIPTIONS_CACHE = {}
 _DRAMA_SUBSCRIPTIONS_CACHE_LOCK = threading.Lock()
+_DRAMA_POSTER_CACHE_FILE = os.path.join(CONFIG_DIR, 'drama_poster_cache.json')
+_DRAMA_POSTER_CACHE_LOADED = False
+_DRAMA_POSTER_CACHE_DIRTY = False
+_DRAMA_POSTER_CACHE_LAST_SAVE = 0.0
+_DRAMA_POSTER_PREFETCH_QUEUE = queue.Queue()
+_DRAMA_POSTER_PREFETCH_PENDING = set()
+_DRAMA_POSTER_PREFETCH_LOCK = threading.Lock()
+_DRAMA_POSTER_PREFETCH_STARTED = False
 _OPEN_API_RESOURCES_CACHE = {}
 _OPEN_API_RESOURCES_NEGATIVE_CACHE = {}
 _HDHIVE_UNLOCK_RESULT_CACHE = {}
@@ -41481,11 +41490,21 @@ def drama_subscription_data():
             'source_labels': it.get('source_labels') or [],
             'status': it.get('status') or '',
         })
+    api_key = str(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip()
+    if api_key and items:
+        # 后台批量预取海报，前端轮询缓存命中即可，不阻塞任何 HTTP 请求。
+        _load_drama_poster_disk_cache()
+        language = str(drama_cfg.get('tmdb_language') or 'zh-CN')
+        key_digest = hashlib.sha256(api_key.encode()).hexdigest()
+        for it in items:
+            key = ('poster', key_digest, language, it['title'], it['media_type'], it['tmdb_id'], it['year'])
+            if _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600) is None:
+                _queue_poster_prefetch(key, api_key, language, it['title'], it['media_type'], it['tmdb_id'], it['year'])
     return jsonify(success=True, items=items, source='local',
                    source_label='追剧总名单',
                    source_tags=merged['source_tags'],
                    message='',
-                   tmdb_configured=bool(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY')))
+                   tmdb_configured=bool(api_key))
 
 
 @app.route('/api/drama_calendar/library_status', methods=['POST'])
@@ -41504,6 +41523,119 @@ def drama_subscription_library_status():
     return jsonify(success=True, states=states)
 
 
+def _poster_cache_key_str(key) -> str:
+    try:
+        return json.dumps(list(key), ensure_ascii=False, separators=(',', ':'))
+    except Exception:
+        return repr(key)
+
+
+def _load_drama_poster_disk_cache():
+    """把磁盘上的海报缓存并入内存缓存（只加载一次）。"""
+    global _DRAMA_POSTER_CACHE_LOADED
+    if _DRAMA_POSTER_CACHE_LOADED:
+        return
+    _DRAMA_POSTER_CACHE_LOADED = True
+    try:
+        with open(_DRAMA_POSTER_CACHE_FILE, 'r', encoding='utf-8') as f:
+            payload = json.load(f)
+    except Exception:
+        return
+    entries = payload.get('entries') if isinstance(payload, dict) else None
+    if not isinstance(entries, dict):
+        return
+    now = time.time()
+    with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
+        for key_str, entry in entries.items():
+            try:
+                key = tuple(json.loads(key_str))
+                ts = float(entry.get('ts') or 0)
+                ttl = int(entry.get('ttl') or 0)
+                if ttl > 0 and now - ts > ttl:
+                    continue
+                if key not in _DRAMA_SUBSCRIPTIONS_CACHE:
+                    _DRAMA_SUBSCRIPTIONS_CACHE[key] = {'ts': ts, 'value': entry.get('value'), **({'ttl': ttl} if ttl > 0 else {})}
+            except Exception:
+                continue
+
+
+def _save_drama_poster_disk_cache(force: bool = False):
+    """把内存里的海报缓存落盘（成功结果 24h，失败 10 分钟），防抖 10 秒。"""
+    global _DRAMA_POSTER_CACHE_DIRTY, _DRAMA_POSTER_CACHE_LAST_SAVE
+    now = time.time()
+    if not force and (not _DRAMA_POSTER_CACHE_DIRTY or now - _DRAMA_POSTER_CACHE_LAST_SAVE < 10):
+        return
+    try:
+        with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
+            entries = {}
+            for key, entry in _DRAMA_SUBSCRIPTIONS_CACHE.items():
+                if not (isinstance(key, tuple) and key and key[0] == 'poster'):
+                    continue
+                ttl = int(entry.get('ttl') or 0)
+                if ttl <= 0:
+                    continue
+                if now - float(entry.get('ts') or 0) > ttl:
+                    continue
+                entries[_poster_cache_key_str(key)] = {'ts': entry.get('ts'), 'ttl': ttl, 'value': entry.get('value')}
+        tmp = _DRAMA_POSTER_CACHE_FILE + '.tmp'
+        os.makedirs(os.path.dirname(_DRAMA_POSTER_CACHE_FILE), exist_ok=True)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'version': 1, 'entries': entries}, f, ensure_ascii=False)
+        os.replace(tmp, _DRAMA_POSTER_CACHE_FILE)
+        _DRAMA_POSTER_CACHE_DIRTY = False
+        _DRAMA_POSTER_CACHE_LAST_SAVE = now
+    except Exception:
+        pass
+
+
+def _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year):
+    """丢进后台队列解析海报，HTTP 请求路径绝不同步打 TMDB。"""
+    global _DRAMA_POSTER_PREFETCH_STARTED
+    if not api_key or (not title and not (kind and tmdb_id)):
+        return False
+    with _DRAMA_POSTER_PREFETCH_LOCK:
+        if key in _DRAMA_POSTER_PREFETCH_PENDING:
+            return True
+        if len(_DRAMA_POSTER_PREFETCH_PENDING) >= 500:
+            return False
+        _DRAMA_POSTER_PREFETCH_PENDING.add(key)
+        if not _DRAMA_POSTER_PREFETCH_STARTED:
+            _DRAMA_POSTER_PREFETCH_STARTED = True
+            threading.Thread(target=_drama_poster_prefetch_worker, name='drama-poster-prefetch', daemon=True).start()
+    _DRAMA_POSTER_PREFETCH_QUEUE.put((key, api_key, language, title, kind, tmdb_id, year))
+    return True
+
+
+def _drama_poster_prefetch_worker():
+    global _DRAMA_POSTER_CACHE_DIRTY
+    while True:
+        try:
+            job = _DRAMA_POSTER_PREFETCH_QUEUE.get()
+        except Exception:
+            continue
+        try:
+            key, api_key, language, title, kind, tmdb_id, year = job
+            with _DRAMA_POSTER_PREFETCH_LOCK:
+                _DRAMA_POSTER_PREFETCH_PENDING.discard(key)
+            cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600)
+            if cached is not None:
+                continue
+            result = drama_subscriptions.resolve_poster(
+                _requests_get, api_key, language, title=title, kind=kind, tmdb_id=tmdb_id, year=year)
+            ok = not result.get('message')
+            ttl = 24 * 3600 if ok else 600
+            _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, result, max_items=2048, ttl=ttl)
+            _DRAMA_POSTER_CACHE_DIRTY = True
+            _save_drama_poster_disk_cache()
+        except Exception:
+            pass
+        finally:
+            try:
+                _DRAMA_POSTER_PREFETCH_QUEUE.task_done()
+            except Exception:
+                pass
+
+
 @app.route('/api/drama_calendar/subscription_poster')
 @login_required
 def drama_subscription_poster():
@@ -41517,15 +41649,17 @@ def drama_subscription_poster():
     year = year if re.fullmatch(r'\d{4}', year) else ''
     if not title and not (kind and tmdb_id):
         return jsonify(success=False, message='缺少订阅名称'), 400
+    if not api_key:
+        return jsonify(success=True, poster='', tmdb_id=0, tmdb_url='', media_type=kind, year=year, message='未配置 TMDB API Key')
+    _load_drama_poster_disk_cache()
     key = ('poster', hashlib.sha256(api_key.encode()).hexdigest(), language, title, kind, tmdb_id, year)
     cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600)
-    if cached is None:
-        cached = drama_subscriptions.resolve_poster(
-            _requests_get, api_key, language, title=title, kind=kind, tmdb_id=tmdb_id, year=year)
-        # 失败结果也短缓存，避免海报墙每次刷新都对 TMDB 全量重试、占满 gunicorn 线程导致整站卡死。
-        ttl = 6 * 3600 if not cached.get('message') else 600
-        _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, cached, max_items=1024, ttl=ttl)
-    return jsonify(success=True, **cached)
+    if cached is not None:
+        return jsonify(success=True, **cached)
+    # 未命中：不在请求里同步打 TMDB，交给后台预取线程，前端稍后重试。
+    queued = _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year)
+    return jsonify(success=True, poster='', tmdb_id=0, tmdb_url='', media_type=kind, year=year,
+                   message='海报加载中' if queued else '暂无匹配海报', pending=bool(queued))
 
 
 @app.route('/watch_calendar')
