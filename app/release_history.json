@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.30",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.30",
+    "changes": [
+      "修复入库角标永远「查询中」的真正根因：电影库超过 Emby 分页上限（几万部）导致全量清单拉取抛错，整批（含剧集）被连坐拖成全 unknown，前端在查询中/未入库间反复横跳",
+      "剧集角标保持全库清单一次拉取本地匹配；电影改逐条目定向查询（有 TMDB ID 精确命中，否则标题召回本地过滤），单条失败不再连坐整批",
+      "实测 131 条订阅：47 秒全灭 → 11 秒全部出结果（未入库/部分入库/已齐即时显示）"
+    ]
+  },
+  {
     "version": "0.11.29",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.29",
