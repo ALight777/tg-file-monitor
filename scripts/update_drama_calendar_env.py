@@ -4101,7 +4101,11 @@ def _update_drama_library_from_sources(
     identity_cache = _load_drama_library_tmdb_cache(identity_cache_path)
     identity_cache_dirty = False
     _write_order = {norm: idx for idx, norm in enumerate(write_display.keys())}
-    for norm in sorted(write_norms, key=lambda n: _write_order.get(n, 0)):
+    ordered_norms = sorted(write_norms, key=lambda n: _write_order.get(n, 0))
+
+    # 2a) 先串行处理已存在条目，收集需要 TMDB 解析的新标题
+    pending_new: List[Dict[str, Any]] = []
+    for norm in ordered_norms:
         title = write_display[norm]
         # title_sources 里没有的标题是「保留条目」（追加模式下其它来源的旧条目），
         # 不能打上本次受管来源的标签。
@@ -4117,19 +4121,55 @@ def _update_drama_library_from_sources(
                 existing["finished_at"] = None
             summary["updated"] += 1
             continue
+        pending_new.append({"title": title, "category": category, "sources": sources})
 
-        resolved, reason = _resolve_library_identity(
-            title,
-            category,
-            tmdb_api_key=tmdb_api_key,
-            tmdb_language=tmdb_language,
-            tmdb_region=tmdb_region,
-            tmdb_timeout=tmdb_timeout,
-            tmdb_year_tolerance=tmdb_year_tolerance,
-            tmdb_min_score=tmdb_min_score,
-            identity_cache=identity_cache,
-        )
-        identity_cache_dirty = identity_cache_dirty or bool(str(tmdb_api_key or "").strip())
+    # 2b) 新条目的 TMDB 身份解析并发执行（从零部署时几百部串行要十几分钟）
+    resolutions: Dict[int, Tuple[Optional[Dict[str, Any]], str]] = {}
+    if pending_new:
+        tmdb_enabled = bool(str(tmdb_api_key or "").strip())
+        workers = min(6, len(pending_new)) if tmdb_enabled else 1
+
+        def _resolve_one(idx_entry):
+            idx, entry = idx_entry
+            return idx, _resolve_library_identity(
+                entry["title"],
+                entry["category"],
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                tmdb_region=tmdb_region,
+                tmdb_timeout=tmdb_timeout,
+                tmdb_year_tolerance=tmdb_year_tolerance,
+                tmdb_min_score=tmdb_min_score,
+                identity_cache=identity_cache,
+            )
+
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for idx, outcome in pool.map(_resolve_one, enumerate(pending_new)):
+                    resolutions[idx] = outcome
+        else:
+            for idx, entry in enumerate(pending_new):
+                resolutions[idx] = _resolve_library_identity(
+                    entry["title"],
+                    entry["category"],
+                    tmdb_api_key=tmdb_api_key,
+                    tmdb_language=tmdb_language,
+                    tmdb_region=tmdb_region,
+                    tmdb_timeout=tmdb_timeout,
+                    tmdb_year_tolerance=tmdb_year_tolerance,
+                    tmdb_min_score=tmdb_min_score,
+                    identity_cache=identity_cache,
+                )
+        identity_cache_dirty = tmdb_enabled
+        if identity_cache_dirty:
+            _save_drama_library_tmdb_cache(identity_cache_path, identity_cache)
+
+    # 2c) 按原顺序串行落库，保证名单顺序稳定
+    for idx, entry in enumerate(pending_new):
+        title = entry["title"]
+        category = entry["category"]
+        sources = entry["sources"]
+        resolved, reason = resolutions.get(idx, (None, "unresolved"))
         new_sources = sources if sources else sorted(managed)
         if resolved:
             item, _created = drama_library.upsert_item(
@@ -4154,9 +4194,6 @@ def _update_drama_library_from_sources(
                                           status=drama_library.STATUS_PENDING)
             summary["added"].append(title)
             summary["pending"].append(f"{title} — {reason}")
-
-    if identity_cache_dirty:
-        _save_drama_library_tmdb_cache(identity_cache_path, identity_cache)
 
     if not dry_run:
         drama_library.save_library(data, library_path)
