@@ -509,6 +509,7 @@ class EmbySubscriptionStateTest(unittest.TestCase):
             session['logged_in'] = True
         self.assertEqual(client.post('/api/drama_calendar/library_status', json={'items': [None]}).status_code, 400)
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
+        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()  # 无缓存时 force 刷新仍回 loading 占位
         with patch.object(app_module, 'load_config', return_value=config), patch.object(app_module, '_queue_emby_status_prefetch', return_value=True) as queue_prefetch:
             result = client.post('/api/drama_calendar/library_status', json={'items': [self.card], 'refresh': True})
             self.assertEqual(result.status_code, 200)
@@ -516,8 +517,61 @@ class EmbySubscriptionStateTest(unittest.TestCase):
             self.assertEqual(data['states']['tv:10:2']['state'], 'loading')
             self.assertEqual(data['pending'], 1)
             self.assertTrue(queue_prefetch.call_args.kwargs['force'])
+        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
 
-    def test_targeted_invalidation_marks_stale_and_keeps_value(self):
+    def test_force_refresh_serves_cached_value_and_requeries(self):
+        """手动强制刷新也走 stale-while-revalidate：先回旧角标，后台重查，不闪「查询中」。"""
+        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_POSTER_CACHE_LOADED = True
+        config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
+        signature = app_module.hashlib.sha256(
+            app_module.json.dumps(['http://emby', 'key', None]).encode()).hexdigest()
+        key = app_module.drama_subscriptions.library_key(self.card)
+        app_module._cache_set(app_module._DRAMA_SUBSCRIPTIONS_CACHE,
+                              app_module._DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
+                              ('emby-library', signature, key),
+                              {'state': 'complete', 'label': 'Emby 4/4 集 · 已齐', 'episodes': [1, 2, 3, 4],
+                               'count': 4, 'total': 4}, ttl=7 * 24 * 3600)
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session['logged_in'] = True
+        with patch.object(app_module, 'load_config', return_value=config), \
+             patch.object(app_module, '_queue_emby_status_prefetch', return_value=True) as queue_prefetch:
+            result = client.post('/api/drama_calendar/library_status', json={'items': [self.card], 'refresh': True})
+        data = result.get_json()
+        self.assertEqual(data['states'][key]['label'], 'Emby 4/4 集 · 已齐')
+        self.assertEqual(data['pending'], 1)
+        self.assertTrue(queue_prefetch.call_args.kwargs['force'])
+        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+
+    def test_list_endpoint_embeds_cached_library_status(self):
+        """海报墙列表接口把已缓存的 Emby 角标随 items 下发：
+        切页回来首次渲染就有旧值，不整屏闪「查询中」。"""
+        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_POSTER_CACHE_LOADED = True
+        config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
+        signature = app_module.hashlib.sha256(
+            app_module.json.dumps(['http://emby', 'key', None]).encode()).hexdigest()
+        app_module._cache_set(app_module._DRAMA_SUBSCRIPTIONS_CACHE,
+                              app_module._DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
+                              ('emby-library', signature, 'tv:10:0'),
+                              {'state': 'partial', 'label': 'Emby 2/12 集', 'episodes': [1, 2],
+                               'count': 2, 'total': 12}, ttl=7 * 24 * 3600)
+        merged = {'items': [{'title': '剧集甲', 'tmdbid': 10, 'media_type': 'tv', 'category': 'tv',
+                             'year': '2024', 'aliases': [], 'sources': ['calendar'],
+                             'source_labels': ['追剧日历'], 'status': 'ongoing'}],
+                  'source_tags': []}
+        client = app_module.app.test_client()
+        with client.session_transaction() as session:
+            session['logged_in'] = True
+        with patch.object(app_module, 'load_config', return_value=config), \
+             patch.object(app_module, '_build_drama_library_merged_view', return_value=merged), \
+             patch.object(app_module, '_moviepilot_subscription_cards_cached', return_value=[]):
+            result = client.get('/api/drama_calendar/subscriptions')
+        self.assertEqual(result.status_code, 200)
+        data = result.get_json()
+        self.assertEqual(data['items'][0]['library']['label'], 'Emby 2/12 集')
+        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
         """stale-while-revalidate：Emby 新入库靶向失效不再删缓存——旧值继续展示，
         条目被打 stale 标记并触发后台重查（在播剧每天来新集也不再闪「查询中」）。"""
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()

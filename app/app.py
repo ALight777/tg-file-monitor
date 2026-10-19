@@ -41598,6 +41598,23 @@ def drama_subscription_data():
             'status': it.get('status') or '',
         })
     api_key = str(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip()
+    # 把已缓存的 Emby 角标随列表一起下发：页面首次渲染直接展示旧值，
+    # 切页回来不再整屏闪「查询中」（随后的 library_status 轮询再补刷新）。
+    try:
+        _emby_cfg = drama_cfg.get('emby_gap_fill') or {}
+        _emby_base = str(_emby_cfg.get('base_url') or '').strip().rstrip('/')
+        _emby_key = str(_emby_cfg.get('api_key') or '').strip()
+        if _emby_base and _emby_key and items:
+            _load_drama_poster_disk_cache()
+            _emby_sig = hashlib.sha256(
+                json.dumps([_emby_base, _emby_key, _emby_cfg.get('user_id')]).encode()).hexdigest()
+            for it in items:
+                _ck = ('emby-library', _emby_sig, drama_subscriptions.library_key(it))
+                _cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, _ck, 300)
+                if _cached is not None:
+                    it['library'] = _cached
+    except Exception:
+        pass
     if api_key and items:
         # 后台批量预取海报（MP 已提供海报的跳过），前端轮询缓存命中即可，不阻塞任何 HTTP 请求。
         _load_drama_poster_disk_cache()
@@ -41784,14 +41801,15 @@ def drama_subscription_library_status():
         key = drama_subscriptions.library_key(item)
         # 不含 total_episode：它只是展示用，海报异步回填后会变化，参与键会导致缓存反复失效、角标永远「查询中」。
         cache_key = ('emby-library', signature, key)
-        cached = None if force_refresh else _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
+        cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
         if cached is not None:
             states[key] = cached
-            # stale-while-revalidate：旧值照常展示，同时补触发后台重查（覆盖新入库后静默更新）。
+            # stale-while-revalidate：旧值照常展示，后台重查后覆盖。
+            # force_refresh 也一样先回旧值——手动刷新只应静默更新，不该整屏闪「查询中」。
             # 老版本缓存的剧集角标可能只有入库数没有总集数（total=0），同样触发重查补分母。
             with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
                 raw_entry = _DRAMA_SUBSCRIPTIONS_CACHE.get(cache_key)
-            needs_refresh = isinstance(raw_entry, dict) and raw_entry.get('stale')
+            needs_refresh = force_refresh or (isinstance(raw_entry, dict) and raw_entry.get('stale'))
             if (not needs_refresh and item.get('media_type') != 'movie'
                     and drama_subscriptions.positive_int(cached.get('count')) > 0
                     and not drama_subscriptions.positive_int(cached.get('total'))
