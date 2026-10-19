@@ -81,12 +81,44 @@ def library_key(item):
     return key
 
 
-def emby_library_status(request_json, base_url, api_key, user_id, item):
-    """Read actual Emby items, preserving unknown on incomplete/failed responses.
+def _emby_fetch_all(request_json, base_url, api_key, path, params, timeout=15):
+    result, seen = [], set()
+    for page in range(100):
+        ok, payload, error = request_json(base_url, api_key, path,
+            params={**params, 'StartIndex': str(page * 200), 'Limit': '200'}, timeout=timeout)
+        if not ok or not isinstance(payload, dict) or not isinstance(payload.get('Items'), list):
+            raise ValueError('Emby response incomplete')
+        entries = payload['Items']
+        if not entries:
+            return result
+        ids = {str(entry.get('Id')) for entry in entries}
+        if not ids - seen:
+            raise ValueError('Repeated Emby page')
+        seen.update(ids)
+        result.extend(entries)
+        total = payload.get('TotalRecordCount')
+        if isinstance(total, int) and len(result) >= total:
+            return result
+        if total is None and len(entries) < 200:
+            return result
+    raise ValueError('Emby pagination limit')
 
-    支持两种身份：TMDB ID 精确匹配；无 ID 时按标题匹配（Name/OriginalTitle 归一化相等）。
-    电视剧 season=0 表示整剧聚合（跨季统计总集数）。
-    """
+
+def _emby_is_real(entry):
+    return entry.get('IsMissing') not in (True, 'true', 'True', 1) and str(entry.get('LocationType') or '').lower() not in ('virtual', 'missing')
+
+
+def _emby_match_entry(entry, emby_type, identity, title_norm):
+    if entry.get('Type') != emby_type or not _emby_is_real(entry):
+        return False
+    if identity:
+        provider = entry.get('ProviderIds') or {}
+        return positive_int(provider.get('Tmdb') or provider.get('TMDB')) == identity
+    return bool(title_norm) and title_norm in {_norm(entry.get('Name')), _norm(entry.get('OriginalTitle'))}
+
+
+def emby_library_status(request_json, base_url, api_key, user_id, item):
+    """单条目版（保留给旧调用方）：新代码请用 emby_library_status_bulk。"""
     unknown = {"state": "unknown", "label": "Emby 状态未知", "episodes": [], "count": 0}
     kind = item.get('media_type')
     identity = positive_int(item.get('tmdb_id'))
@@ -94,97 +126,126 @@ def emby_library_status(request_json, base_url, api_key, user_id, item):
     title = str(item.get('title') or '').strip()
     if kind not in ('movie', 'tv') or (not identity and not title):
         return {**unknown, "label": "Emby 待匹配"}
-
-    def fetch_all(path, params):
-        result, seen = [], set()
-        for page in range(100):
-            ok, payload, error = request_json(base_url, api_key, path,
-                params={**params, 'StartIndex': str(page * 200), 'Limit': '200'}, timeout=15)
-            if not ok or not isinstance(payload, dict) or not isinstance(payload.get('Items'), list):
-                raise ValueError('Emby response incomplete')
-            entries = payload['Items']
-            if not entries:
-                return result
-            ids = {str(entry.get('Id')) for entry in entries}
-            if not ids - seen:
-                raise ValueError('Repeated Emby page')
-            seen.update(ids)
-            result.extend(entries)
-            total = payload.get('TotalRecordCount')
-            if isinstance(total, int) and len(result) >= total:
-                return result
-            if total is None and len(entries) < 200:
-                return result
-        raise ValueError('Emby pagination limit')
-
-    def is_real(entry):
-        return entry.get('IsMissing') not in (True, 'true', 'True', 1) and str(entry.get('LocationType') or '').lower() not in ('virtual', 'missing')
-
     emby_type = 'Movie' if kind == 'movie' else 'Series'
     try:
         if identity:
-            candidates = fetch_all(f'/Users/{user_id}/Items' if user_id else '/Items', {
+            candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
                 'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing',
             })
-            matches = [entry for entry in candidates
-                       if positive_int((entry.get('ProviderIds') or {}).get('Tmdb') or (entry.get('ProviderIds') or {}).get('TMDB')) == identity
-                       and entry.get('Type') == emby_type and is_real(entry)]
         else:
-            candidates = fetch_all(f'/Users/{user_id}/Items' if user_id else '/Items', {
+            candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
                 'SearchTerm': title, 'Fields': 'ProviderIds,LocationType,IsMissing',
             })
-            title_norm = _norm(title)
-            matches = [entry for entry in candidates
-                       if entry.get('Type') == emby_type and is_real(entry)
-                       and title_norm in {_norm(entry.get('Name')), _norm(entry.get('OriginalTitle'))}]
-        if kind == 'movie':
-            return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches))}
-        numbers = set()
-        whole_series = not season
-        for series in matches:
-            params = {
-                **({'UserId': user_id} if user_id else {}),
-                'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing',
-            }
-            if not whole_series:
-                params['Season'] = str(season)
-            episodes = fetch_all(f"/Shows/{series['Id']}/Episodes", params)
-            for episode in episodes:
-                start = positive_int(episode.get('IndexNumber'))
-                end = positive_int(episode.get('IndexNumberEnd')) or start
-                if not (is_real(episode) and start and start <= end <= start + 1000):
-                    continue
-                ep_season = positive_int(episode.get('ParentIndexNumber'))
-                if whole_series:
-                    if ep_season < 1:
-                        continue
-                    for n in range(start, end + 1):
-                        numbers.add((ep_season, n))
-                elif ep_season == season:
-                    numbers.update(range(start, end + 1))
-        total = 0 if whole_series else positive_int(item.get('total_episode'))
-        complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
-        state = 'complete' if complete else 'partial' if numbers else 'none'
-        if whole_series:
-            label = f'Emby 已入库 {len(numbers)} 集' if numbers else 'Emby 未入库'
-        else:
-            label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'
-            if complete:
-                label += ' · 已齐'
-            if not numbers:
-                label = 'Emby 未入库'
-        return {"state": state, "label": label,
-                "episodes": sorted(numbers) if not whole_series else sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
-                "count": len(numbers), "total": total}
+        matches = [entry for entry in candidates if _emby_match_entry(entry, emby_type, identity, _norm(title))]
+        return _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
     except (ValueError, TypeError, KeyError, OSError):
         return unknown
 
 
+def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches):
+    """由已匹配的 Emby 条目构建入库状态。电视剧 season=0 表示整剧聚合。"""
+    season = positive_int(item.get('season'))
+    if kind == 'movie':
+        return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches))}
+    numbers = set()
+    whole_series = not season
+    for series in matches:
+        params = {
+            **({'UserId': user_id} if user_id else {}),
+            'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing',
+        }
+        if not whole_series:
+            params['Season'] = str(season)
+        episodes = _emby_fetch_all(request_json, base_url, api_key, f"/Shows/{series['Id']}/Episodes", params)
+        for episode in episodes:
+            start = positive_int(episode.get('IndexNumber'))
+            end = positive_int(episode.get('IndexNumberEnd')) or start
+            if not (_emby_is_real(episode) and start and start <= end <= start + 1000):
+                continue
+            ep_season = positive_int(episode.get('ParentIndexNumber'))
+            if whole_series:
+                if ep_season < 1:
+                    continue
+                for n in range(start, end + 1):
+                    numbers.add((ep_season, n))
+            elif ep_season == season:
+                numbers.update(range(start, end + 1))
+    total = positive_int(item.get('total_episode'))
+    if whole_series:
+        # 整剧模式也展示总集数（来自 MP 订阅或 TMDB 详情）。
+        complete = total > 0 and len(numbers) >= total
+        state = 'complete' if complete else 'partial' if numbers else 'none'
+        if not numbers:
+            label = 'Emby 未入库'
+        elif total:
+            label = f'Emby {len(numbers)}/{total} 集' + (' · 已齐' if complete else '')
+        else:
+            label = f'Emby 已入库 {len(numbers)} 集'
+        return {"state": state, "label": label,
+                "episodes": sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
+                "count": len(numbers), "total": total}
+    complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
+    state = 'complete' if complete else 'partial' if numbers else 'none'
+    label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'
+    if complete:
+        label += ' · 已齐'
+    if not numbers:
+        label = 'Emby 未入库'
+    return {"state": state, "label": label, "episodes": sorted(numbers), "count": len(numbers), "total": total}
+
+
+def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
+    """批量版：Series/Movie 清单各拉一次，本地匹配，避免每条目一次全库 SearchTerm 搜索打爆 Emby。
+
+    返回 {library_key: status}。清单拉取失败时所有条目回 unknown（调用方短缓存兜底）。
+    """
+    unknown = {"state": "unknown", "label": "Emby 状态未知", "episodes": [], "count": 0}
+    results = {}
+    todo = []
+    for item in items:
+        kind = item.get('media_type')
+        identity = positive_int(item.get('tmdb_id'))
+        title = str(item.get('title') or '').strip()
+        key = library_key(item)
+        if kind not in ('movie', 'tv') or (not identity and not title):
+            results[key] = {**unknown, "label": "Emby 待匹配"}
+        else:
+            todo.append(item)
+    if not todo:
+        return results
+    indexes = {}
+    try:
+        for kind, emby_type in (('movie', 'Movie'), ('tv', 'Series')):
+            if not any(i.get('media_type') == kind for i in todo):
+                continue
+            entries = _emby_fetch_all(request_json, base_url, api_key,
+                f'/Users/{user_id}/Items' if user_id else '/Items',
+                {'Recursive': 'true', 'IncludeItemTypes': emby_type,
+                 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing'}, timeout=20)
+            indexes[kind] = [e for e in entries if isinstance(e, dict)]
+    except (ValueError, TypeError, KeyError, OSError):
+        for item in todo:
+            results[library_key(item)] = dict(unknown)
+        return results
+    for item in todo:
+        kind = item.get('media_type')
+        emby_type = 'Movie' if kind == 'movie' else 'Series'
+        identity = positive_int(item.get('tmdb_id'))
+        title_norm = _norm(item.get('title'))
+        matches = [e for e in indexes.get(kind) or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
+        key = library_key(item)
+        try:
+            results[key] = _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
+        except (ValueError, TypeError, KeyError, OSError):
+            results[key] = dict(unknown)
+    return results
+
+
 def resolve_poster(request_get, api_key, language, *, title, kind="", tmdb_id=0, year=""):
     """Resolve only exact title matches when the subscription has no TMDB ID."""
-    empty = {"poster": "", "tmdb_id": 0, "tmdb_url": "", "media_type": kind, "year": year}
+    empty = {"poster": "", "tmdb_id": 0, "tmdb_url": "", "media_type": kind, "year": year, "total_episode": 0}
     if not api_key:
         return {**empty, "message": "未配置 TMDB API Key"}
     params = {"api_key": api_key, "language": language}
@@ -238,11 +299,23 @@ def resolve_poster(request_get, api_key, language, *, title, kind="", tmdb_id=0,
                 matches.sort(key=lambda pair: float(pair[0].get("popularity") or 0), reverse=True)
             data, kind = matches[0]
         tmdb_id = positive_int(data.get("id"))
-        return {
+        result = {
             "poster": tmdb_poster(data.get("poster_path")), "tmdb_id": tmdb_id,
             "tmdb_url": f"https://www.themoviedb.org/{kind}/{tmdb_id}" if tmdb_id else "",
             "media_type": kind,
             "year": str(data.get("release_date") or data.get("first_air_date") or year)[:4],
+            "total_episode": 0,
         }
+        # 电视剧顺手拿总集数（详情接口很轻，且在后台线程里跑）。
+        if kind == "tv" and tmdb_id:
+            try:
+                detail = request_get(f"https://api.themoviedb.org/3/tv/{tmdb_id}",
+                                     params={"api_key": api_key, "language": language},
+                                     timeout=8, proxy_scope="service")
+                if getattr(detail, "status_code", 0) == 200:
+                    result["total_episode"] = positive_int((detail.json() or {}).get("number_of_episodes"))
+            except (ValueError, TypeError, AttributeError, OSError):
+                pass
+        return result
     except (ValueError, TypeError, AttributeError, OSError):
         return {**empty, "message": "海报暂时无法加载"}

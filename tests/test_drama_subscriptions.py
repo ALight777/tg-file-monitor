@@ -59,13 +59,23 @@ class DramaSubscriptionsTest(unittest.TestCase):
     def test_subscriptions_api_always_serves_local_library(self):
         library = {'version': 1, 'updated_at': '', 'items': []}
         app_module.drama_library.upsert_item(library, '本机订阅', source='manual', media_type='tv', tmdbid=42)
-        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module.drama_library, 'load_library', return_value=library), patch.object(app_module, '_watch_calendar_subscription_items') as mp_fetch:
+        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module.drama_library, 'load_library', return_value=library), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], '')):
             result = self.client.get('/api/drama_calendar/subscriptions').get_json()
         self.assertEqual(result['source'], 'local')
         self.assertEqual(result['items'][0]['title'], '本机订阅')
         self.assertEqual(result['items'][0]['tmdb_id'], 42)
         self.assertEqual(result['items'][0]['tmdb_url'], 'https://www.themoviedb.org/tv/42')
-        mp_fetch.assert_not_called()
+
+    def test_subscriptions_api_enriches_from_moviepilot(self):
+        library = {'version': 1, 'updated_at': '', 'items': []}
+        app_module.drama_library.upsert_item(library, '本机订阅', source='manual', media_type='tv')
+        mp_items = [{'name': '本机订阅', 'type': '电视剧', 'tmdbid': 42, 'poster': '/p.jpg', 'total_episode': 12, 'year': '2024'}]
+        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module.drama_library, 'load_library', return_value=library), patch.object(app_module, '_watch_calendar_subscription_items', return_value=(mp_items, '')):
+            result = self.client.get('/api/drama_calendar/subscriptions').get_json()
+        item = result['items'][0]
+        self.assertEqual(item['tmdb_id'], 42)
+        self.assertEqual(item['poster'], 'https://image.tmdb.org/t/p/w342/p.jpg')
+        self.assertEqual(item['year'], '2024')
 
     def test_read_api_does_not_leak_moviepilot_tokens(self):
         with patch.object(app_module, 'load_config', return_value=self.config):
@@ -105,6 +115,37 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(state['state'], 'partial')
         self.assertEqual(request.call_args_list[0].args[2], '/Items')
         self.assertNotIn('UserId', request.call_args_list[1].kwargs['params'])
+
+    def test_bulk_status_matches_via_single_library_fetch(self):
+        items = [
+            {'media_type': 'tv', 'tmdb_id': 10, 'season': 0, 'total_episode': 8, 'title': '剧集甲'},
+            {'media_type': 'tv', 'tmdb_id': 0, 'season': 0, 'total_episode': 0, 'title': '剧集乙'},
+            {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影丙'},
+        ]
+        series = [
+            {'Id': 's1', 'Type': 'Series', 'Name': '剧集甲', 'ProviderIds': {'Tmdb': '10'}},
+            {'Id': 's2', 'Type': 'Series', 'Name': '剧集乙', 'ProviderIds': {}},
+        ]
+        episodes = [
+            {'Id': 'e1', 'ParentIndexNumber': 1, 'IndexNumber': 1},
+            {'Id': 'e2', 'ParentIndexNumber': 1, 'IndexNumber': 2},
+        ]
+        def fake_request(base, key, path, params=None, timeout=15):
+            if path == '/Items' and params.get('IncludeItemTypes') == 'Series':
+                return True, {'Items': series, 'TotalRecordCount': 2}, ''
+            if path == '/Items' and params.get('IncludeItemTypes') == 'Movie':
+                return True, {'Items': [], 'TotalRecordCount': 0}, ''
+            if path == '/Shows/s1/Episodes':
+                return True, {'Items': episodes, 'TotalRecordCount': 2}, ''
+            if path == '/Shows/s2/Episodes':
+                return True, {'Items': [], 'TotalRecordCount': 0}, ''
+            raise AssertionError(f'unexpected {path}')
+        states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
+        self.assertEqual(states['tv:10:0']['count'], 2)
+        self.assertEqual(states['tv:10:0']['total'], 8)
+        self.assertEqual(states['tv:10:0']['state'], 'partial')
+        self.assertEqual(states['tv:0:0:剧集乙']['state'], 'none')
+        self.assertEqual(states['movie:0:0:电影丙']['state'], 'none')
 
     def test_errors_are_unknown_not_empty(self):
         request = Mock(side_effect=[(True, {'Items': [self.series]}, ''), (False, {}, 'timeout')])

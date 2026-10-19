@@ -41508,38 +41508,81 @@ def drama_calendar_settings():
     )
 
 
+def _moviepilot_subscription_cards_cached(drama_cfg: dict) -> list:
+    """MP 订阅卡片（5 分钟缓存）：给本地大名单富化海报/TMDB ID，避免全量打 TMDB。"""
+    try:
+        runtime = _resolve_moviepilot_sync_runtime(drama_cfg or {})
+    except Exception:
+        return []
+    if not runtime.get('enabled'):
+        return []
+    sig = hashlib.sha256(json.dumps([runtime.get('base_url'), bool(runtime.get('api_token'))]).encode()).hexdigest()
+    cache_key = ('mp-sub-cards', sig)
+    cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
+    if cached is not None:
+        return cached
+    mp_items, _err = _watch_calendar_subscription_items(drama_cfg)
+    cards = drama_subscriptions.subscription_cards(mp_items) if mp_items else []
+    _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, cards, max_items=8, ttl=300)
+    return cards
+
+
 @app.route('/api/drama_calendar/subscriptions')
 @login_required
 def drama_subscription_data():
-    """海报墙数据：始终以本机追剧总名单（drama_library.json）为准，附来源/类型标签供筛选。"""
+    """海报墙数据：以本机追剧总名单为准，MP 订阅数据富化海报/ID，缺的在后台走 TMDB。"""
     drama_cfg = load_config().get('drama_calendar') or {}
     merged = _build_drama_library_merged_view()
+    mp_cards = _moviepilot_subscription_cards_cached(drama_cfg)
+    mp_by_tmdb, mp_by_title = {}, {}
+    for card in mp_cards:
+        if card.get('tmdb_id'):
+            mp_by_tmdb.setdefault((card.get('media_type'), card['tmdb_id']), card)
+        norm = drama_subscriptions._norm(card.get('title'))
+        if norm:
+            mp_by_title.setdefault(norm, card)
     items = []
     for it in merged['items']:
         media_type = it.get('media_type') or ''
         if not media_type:
             media_type = 'movie' if it.get('category') == 'movie' else 'tv'
         tmdb_id = it.get('tmdbid') or 0
+        # MP 订阅匹配：先按 (类型, TMDB ID)，再按任意类型 ID，最后归一化标题。
+        mp = None
+        if tmdb_id:
+            mp = mp_by_tmdb.get((media_type, tmdb_id))
+            if mp is None:
+                for (kind, tid), card in mp_by_tmdb.items():
+                    if tid == tmdb_id:
+                        mp = card
+                        break
+        if mp is None:
+            mp = mp_by_title.get(drama_subscriptions._norm(it['title']))
+        if mp:
+            if not tmdb_id and mp.get('tmdb_id'):
+                tmdb_id = mp['tmdb_id']
         items.append({
             'title': it['title'],
             'media_type': media_type,
             'category': it.get('category') or '',
-            'year': it.get('year') or '',
+            'year': (it.get('year') or (mp.get('year') if mp else '') or ''),
             'season': 0,
             'tmdb_id': tmdb_id,
             'tmdb_url': f"https://www.themoviedb.org/{media_type}/{tmdb_id}" if tmdb_id else '',
-            'poster': '',
+            'poster': (mp.get('poster') or '') if mp else '',
             'sources': it.get('sources') or [],
             'source_labels': it.get('source_labels') or [],
             'status': it.get('status') or '',
         })
     api_key = str(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip()
     if api_key and items:
-        # 后台批量预取海报，前端轮询缓存命中即可，不阻塞任何 HTTP 请求。
+        # 后台批量预取海报（MP 已提供海报的跳过），前端轮询缓存命中即可，不阻塞任何 HTTP 请求。
         _load_drama_poster_disk_cache()
         language = str(drama_cfg.get('tmdb_language') or 'zh-CN')
         key_digest = hashlib.sha256(api_key.encode()).hexdigest()
         for it in items:
+            if it['poster']:
+                continue
             key = ('poster', key_digest, language, it['title'], it['media_type'], it['tmdb_id'], it['year'])
             if _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600) is None:
                 _queue_poster_prefetch(key, api_key, language, it['title'], it['media_type'], it['tmdb_id'], it['year'])
@@ -41564,20 +41607,20 @@ def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=F
         if jobs and not _EMBY_STATUS_PREFETCH_STARTED:
             _EMBY_STATUS_PREFETCH_STARTED = True
             threading.Thread(target=_emby_status_prefetch_worker, name='emby-status-prefetch', daemon=True).start()
-    for entry in jobs:
-        _EMBY_STATUS_PREFETCH_QUEUE.put((base_url, api_key, user_id_cfg, entry, force))
+    if jobs:
+        _EMBY_STATUS_PREFETCH_QUEUE.put((base_url, api_key, user_id_cfg, jobs, force))
     return bool(jobs)
 
 
 def _emby_status_prefetch_worker():
-    """单线程逐个查 Emby：SearchTerm 全库搜索很重，串行 + 结果缓存才能不压垮 Emby。"""
+    """单后台线程成批查 Emby：Series/Movie 清单各拉一次本地匹配，不再每条目全库 SearchTerm。"""
     user_id_cache = {}
     while True:
         try:
-            base_url, api_key, user_id_cfg, entry, force = _EMBY_STATUS_PREFETCH_QUEUE.get()
+            base_url, api_key, user_id_cfg, entries, force = _EMBY_STATUS_PREFETCH_QUEUE.get()
         except Exception:
             continue
-        item, key, cache_key = entry
+        cache_keys = [entry[2] for entry in entries]
         try:
             sig = (base_url, api_key, user_id_cfg)
             user_id = user_id_cache.get(sig)
@@ -41587,20 +41630,25 @@ def _emby_status_prefetch_worker():
                     resolved, _err = _emby_resolve_user_id(base_url, api_key, user_id_cfg, timeout=12)
                     user_id = resolved or ''
                 user_id_cache[sig] = user_id
-            status = drama_subscriptions.emby_library_status(_emby_request_json, base_url, api_key, user_id, item)
-            # 失败/未知也短缓存 60s，避免前端重试滚成搜索风暴打满 Emby CPU。
-            ttl = 300 if status.get('state') != 'unknown' else 60
-            _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=2048, ttl=ttl)
+            items = [entry[0] for entry in entries]
+            statuses = drama_subscriptions.emby_library_status_bulk(_emby_request_json, base_url, api_key, user_id, items)
+            for item, key, cache_key in entries:
+                status = statuses.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
+                # 失败/未知也短缓存 60s，避免前端重试滚成搜索风暴打满 Emby CPU。
+                ttl = 300 if status.get('state') != 'unknown' else 60
+                _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=2048, ttl=ttl)
         except Exception:
-            try:
-                _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
-                           {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0},
-                           max_items=2048, ttl=60)
-            except Exception:
-                pass
+            for _item, _key, cache_key in entries:
+                try:
+                    _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
+                               {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0},
+                               max_items=2048, ttl=60)
+                except Exception:
+                    pass
         finally:
             with _EMBY_STATUS_PREFETCH_LOCK:
-                _EMBY_STATUS_PREFETCH_PENDING.discard(cache_key)
+                for cache_key in cache_keys:
+                    _EMBY_STATUS_PREFETCH_PENDING.discard(cache_key)
             try:
                 _EMBY_STATUS_PREFETCH_QUEUE.task_done()
             except Exception:

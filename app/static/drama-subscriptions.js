@@ -85,6 +85,7 @@
                 if (poster.tmdb_url) item.tmdb_url = poster.tmdb_url;
                 if (poster.tmdb_id) item.tmdb_id = poster.tmdb_id;
                 if (poster.year) item.year = poster.year;
+                if (poster.total_episode) item.total_episode = poster.total_episode;
                 render();
                 loadLibrary();
                 // 后台正在解析：延迟重试，命中缓存后海报自动补上。
