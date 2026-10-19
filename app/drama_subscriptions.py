@@ -69,17 +69,30 @@ def subscription_cards(items):
     return cards
 
 
+def _norm(text):
+    return re.sub(r"[\W_]+", "", str(text or "").casefold())
+
+
 def library_key(item):
-    return f"{item.get('media_type', '')}:{positive_int(item.get('tmdb_id'))}:{positive_int(item.get('season'))}"
+    key = f"{item.get('media_type', '')}:{positive_int(item.get('tmdb_id'))}:{positive_int(item.get('season'))}"
+    if not positive_int(item.get('tmdb_id')):
+        # 无 TMDB ID 的条目用标题区分，避免所有 tv:0:0 共用一个键串数据
+        key += f":{_norm(item.get('title'))}"
+    return key
 
 
 def emby_library_status(request_json, base_url, api_key, user_id, item):
-    """Read actual Emby items, preserving unknown on incomplete/failed responses."""
+    """Read actual Emby items, preserving unknown on incomplete/failed responses.
+
+    支持两种身份：TMDB ID 精确匹配；无 ID 时按标题匹配（Name/OriginalTitle 归一化相等）。
+    电视剧 season=0 表示整剧聚合（跨季统计总集数）。
+    """
     unknown = {"state": "unknown", "label": "Emby 状态未知", "episodes": [], "count": 0}
     kind = item.get('media_type')
     identity = positive_int(item.get('tmdb_id'))
     season = positive_int(item.get('season'))
-    if kind not in ('movie', 'tv') or not identity or (kind == 'tv' and not season):
+    title = str(item.get('title') or '').strip()
+    if kind not in ('movie', 'tv') or (not identity and not title):
         return {**unknown, "label": "Emby 待匹配"}
 
     def fetch_all(path, params):
@@ -107,36 +120,64 @@ def emby_library_status(request_json, base_url, api_key, user_id, item):
     def is_real(entry):
         return entry.get('IsMissing') not in (True, 'true', 'True', 1) and str(entry.get('LocationType') or '').lower() not in ('virtual', 'missing')
 
+    emby_type = 'Movie' if kind == 'movie' else 'Series'
     try:
-        candidates = fetch_all(f'/Users/{user_id}/Items' if user_id else '/Items', {
-            'Recursive': 'true', 'IncludeItemTypes': 'Movie' if kind == 'movie' else 'Series',
-            'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing',
-        })
-        matches = [entry for entry in candidates
-                   if positive_int((entry.get('ProviderIds') or {}).get('Tmdb') or (entry.get('ProviderIds') or {}).get('TMDB')) == identity
-                   and entry.get('Type') == ('Movie' if kind == 'movie' else 'Series') and is_real(entry)]
+        if identity:
+            candidates = fetch_all(f'/Users/{user_id}/Items' if user_id else '/Items', {
+                'Recursive': 'true', 'IncludeItemTypes': emby_type,
+                'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing',
+            })
+            matches = [entry for entry in candidates
+                       if positive_int((entry.get('ProviderIds') or {}).get('Tmdb') or (entry.get('ProviderIds') or {}).get('TMDB')) == identity
+                       and entry.get('Type') == emby_type and is_real(entry)]
+        else:
+            candidates = fetch_all(f'/Users/{user_id}/Items' if user_id else '/Items', {
+                'Recursive': 'true', 'IncludeItemTypes': emby_type,
+                'SearchTerm': title, 'Fields': 'ProviderIds,LocationType,IsMissing',
+            })
+            title_norm = _norm(title)
+            matches = [entry for entry in candidates
+                       if entry.get('Type') == emby_type and is_real(entry)
+                       and title_norm in {_norm(entry.get('Name')), _norm(entry.get('OriginalTitle'))}]
         if kind == 'movie':
             return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches))}
         numbers = set()
+        whole_series = not season
         for series in matches:
-            episodes = fetch_all(f"/Shows/{series['Id']}/Episodes", {
-                **({'UserId': user_id} if user_id else {}), 'Season': str(season),
+            params = {
+                **({'UserId': user_id} if user_id else {}),
                 'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing',
-            })
+            }
+            if not whole_series:
+                params['Season'] = str(season)
+            episodes = fetch_all(f"/Shows/{series['Id']}/Episodes", params)
             for episode in episodes:
                 start = positive_int(episode.get('IndexNumber'))
                 end = positive_int(episode.get('IndexNumberEnd')) or start
-                if is_real(episode) and positive_int(episode.get('ParentIndexNumber')) == season and start and start <= end <= start + 1000:
+                if not (is_real(episode) and start and start <= end <= start + 1000):
+                    continue
+                ep_season = positive_int(episode.get('ParentIndexNumber'))
+                if whole_series:
+                    if ep_season < 1:
+                        continue
+                    for n in range(start, end + 1):
+                        numbers.add((ep_season, n))
+                elif ep_season == season:
                     numbers.update(range(start, end + 1))
-        total = positive_int(item.get('total_episode'))
+        total = 0 if whole_series else positive_int(item.get('total_episode'))
         complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
         state = 'complete' if complete else 'partial' if numbers else 'none'
-        label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'
-        if complete:
-            label += ' · 已齐'
-        if not numbers:
-            label = 'Emby 未入库'
-        return {"state": state, "label": label, "episodes": sorted(numbers), "count": len(numbers), "total": total}
+        if whole_series:
+            label = f'Emby 已入库 {len(numbers)} 集' if numbers else 'Emby 未入库'
+        else:
+            label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'
+            if complete:
+                label += ' · 已齐'
+            if not numbers:
+                label = 'Emby 未入库'
+        return {"state": state, "label": label,
+                "episodes": sorted(numbers) if not whole_series else sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
+                "count": len(numbers), "total": total}
     except (ValueError, TypeError, KeyError, OSError):
         return unknown
 

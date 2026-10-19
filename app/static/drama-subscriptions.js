@@ -15,6 +15,16 @@
         return item.category || item.media_type || '';
     }
 
+    function normTitle(text) {
+        return String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    }
+
+    function libraryKey(item) {
+        let key = `${item.media_type}:${item.tmdb_id || 0}:${item.season || 0}`;
+        if (!item.tmdb_id) key += `:${normTitle(item.title)}`;
+        return key;
+    }
+
     async function loadLibrary(force = false) {
         if (!items.length || document.hidden) return;
         const current = generation;
@@ -26,13 +36,13 @@
                 const response = await fetch(root.dataset.libraryUrl, {
                     method: 'POST', signal: controller.signal,
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({items: chunk.map(({media_type, tmdb_id, season, total_episode}) => ({media_type, tmdb_id, season, total_episode})), refresh: force})
+                    body: JSON.stringify({items: chunk.map(({media_type, tmdb_id, season, total_episode, title}) => ({media_type, tmdb_id, season, total_episode, title})), refresh: force})
                 });
                 if (!response.ok) throw new Error('Emby unavailable');
                 const data = await response.json();
                 if (current !== generation || requestId !== libraryRequest) return;
                 chunk.forEach(item => {
-                    item.library = data.states?.[`${item.media_type}:${item.tmdb_id || 0}:${item.season || 0}`] || {state: 'unknown', label: 'Emby 状态未知'};
+                    item.library = data.states?.[libraryKey(item)] || {state: 'unknown', label: 'Emby 状态未知'};
                 });
             }
         } catch (error) {
@@ -143,7 +153,7 @@
             const library = item.library || {state: 'unknown', label: 'Emby 查询中…'};
             const total = item.media_type === 'movie' ? 1 : (library.total || item.total_episode || '—');
             const count = library.state === 'unknown' ? '—' : (library.count || 0);
-            const badgeText = count === 0 ? '未入库' : `${count}/${total}`;
+            const badgeText = count === 0 ? '未入库' : (count === '—' ? '—' : (total === '—' ? `${count} 集` : `${count}/${total}`));
             const libraryBadge = element('span', `drama-subscription-library is-${library.state}`, badgeText);
             libraryBadge.setAttribute('aria-label', library.label);
             libraryBadge.title = library.episodes?.length

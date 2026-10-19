@@ -41478,7 +41478,8 @@ def drama_subscription_library_status():
     cleaned = [{'media_type': drama_subscriptions.media_type(item.get('media_type')),
                 'tmdb_id': drama_subscriptions.positive_int(item.get('tmdb_id')),
                 'season': drama_subscriptions.positive_int(item.get('season')),
-                'total_episode': min(10000, drama_subscriptions.positive_int(item.get('total_episode')))} for item in items]
+                'total_episode': min(10000, drama_subscriptions.positive_int(item.get('total_episode'))),
+                'title': str(item.get('title') or '').strip()[:200]} for item in items]
     states = _drama_emby_library_states(load_config(), cleaned, force_refresh=payload.get('refresh') is True)
     return jsonify(success=True, states=states)
 
