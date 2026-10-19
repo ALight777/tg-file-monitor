@@ -193,7 +193,17 @@
             const library = item.library || {state: 'loading', label: 'Emby 查询中…'};
             const total = item.media_type === 'movie' ? 1 : (library.total || item.total_episode || '—');
             const count = (library.state === 'unknown' || library.state === 'loading') ? '—' : (library.count || 0);
-            const badgeText = library.state === 'loading' ? '查询中…' : (count === 0 ? '未入库' : (count === '—' ? '—' : (total === '—' ? `${count} 集` : `${count}/${total}`)));
+            // 兜底：loading 超过 2 分钟不再永远转圈，显示「查询超时」（60s 周期刷新仍会重试）。
+            let loadingTimedOut = false;
+            if (library.state === 'loading') {
+                item.libraryLoadingSince = item.libraryLoadingSince || Date.now();
+                loadingTimedOut = Date.now() - item.libraryLoadingSince > 120000;
+            } else {
+                item.libraryLoadingSince = 0;
+            }
+            const badgeText = library.state === 'loading'
+                ? (loadingTimedOut ? '查询超时' : '查询中…')
+                : (count === 0 ? '未入库' : (count === '—' ? '—' : (total === '—' ? `${count} 集` : `${count}/${total}`)));
             const libraryBadge = element('span', `drama-subscription-library is-${library.state}`, badgeText);
             libraryBadge.setAttribute('aria-label', library.label);
             libraryBadge.title = library.episodes?.length

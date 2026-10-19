@@ -41614,14 +41614,24 @@ def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=F
 
 
 def _emby_status_prefetch_worker():
-    """单后台线程成批查 Emby：Series/Movie 清单各拉一次本地匹配，不再每条目全库 SearchTerm。"""
+    """单后台线程成批查 Emby：剧集整批清单匹配，电影逐条定向查，结果随到随缓存。"""
     user_id_cache = {}
+
+    def _cache_status(cache_key, status):
+        ttl = 300 if status.get('state') != 'unknown' else 60
+        try:
+            _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
+                       status, max_items=2048, ttl=ttl)
+        except Exception:
+            pass
+
     while True:
         try:
             base_url, api_key, user_id_cfg, entries, force = _EMBY_STATUS_PREFETCH_QUEUE.get()
         except Exception:
             continue
         cache_keys = [entry[2] for entry in entries]
+        started_at = time.time()
         try:
             sig = (base_url, api_key, user_id_cfg)
             user_id = user_id_cache.get(sig)
@@ -41631,21 +41641,41 @@ def _emby_status_prefetch_worker():
                     resolved, _err = _emby_resolve_user_id(base_url, api_key, user_id_cfg, timeout=12)
                     user_id = resolved or ''
                 user_id_cache[sig] = user_id
-            items = [entry[0] for entry in entries]
-            statuses = drama_subscriptions.emby_library_status_bulk(_emby_request_json, base_url, api_key, user_id, items)
-            for item, key, cache_key in entries:
-                status = statuses.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
-                # 失败/未知也短缓存 60s，避免前端重试滚成搜索风暴打满 Emby CPU。
-                ttl = 300 if status.get('state') != 'unknown' else 60
-                _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=2048, ttl=ttl)
-        except Exception:
-            for _item, _key, cache_key in entries:
+            tv_entries = [e for e in entries if e[0].get('media_type') != 'movie']
+            movie_entries = [e for e in entries if e[0].get('media_type') == 'movie']
+            _append_drama_calendar_log([
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 批量解析开始 tv={len(tv_entries)} movie={len(movie_entries)}"])
+            if tv_entries:
                 try:
-                    _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
-                               {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0},
-                               max_items=2048, ttl=60)
-                except Exception:
-                    pass
+                    statuses = drama_subscriptions.emby_library_status_bulk(
+                        _emby_request_json, base_url, api_key, user_id, [e[0] for e in tv_entries])
+                except Exception as exc:
+                    statuses = {}
+                    _append_drama_calendar_log([
+                        f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [EMBY-STATUS] 剧集批量解析异常: {exc!r}"])
+                for item, key, cache_key in tv_entries:
+                    status = statuses.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
+                    _cache_status(cache_key, status)
+                _append_drama_calendar_log([
+                    f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 剧集批完成 {len(statuses)} 条，耗时 {time.time()-started_at:.1f}s"])
+            # 电影逐条定向查：单条慢/失败不拖整批，且每条立即落缓存，前端部分可见。
+            for item, key, cache_key in movie_entries:
+                try:
+                    st = drama_subscriptions.emby_library_status_bulk(
+                        _emby_request_json, base_url, api_key, user_id, [item])
+                    status = st.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
+                except Exception as exc:
+                    status = {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0}
+                    _append_drama_calendar_log([
+                        f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [WARN] [EMBY-STATUS] 电影条目查询失败 {item.get('title')}: {exc!r}"])
+                _cache_status(cache_key, status)
+            _append_drama_calendar_log([
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 批量解析完成 共{len(entries)}条，总耗时 {time.time()-started_at:.1f}s"])
+        except Exception as exc:
+            _append_drama_calendar_log([
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [EMBY-STATUS] 批量解析失败: {exc!r}"])
+            for _item, _key, cache_key in entries:
+                _cache_status(cache_key, {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0})
         finally:
             with _EMBY_STATUS_PREFETCH_LOCK:
                 for cache_key in cache_keys:
