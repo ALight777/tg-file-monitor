@@ -19,6 +19,7 @@ HOME_URL = "https://blog.922928.de/"
 MAOYAN_BOX_OFFICE_URL = "https://piaofang.maoyan.com/box-office?ver=normal"
 MAOYAN_WEB_HEAT_URL = "https://piaofang.maoyan.com/web-heat"
 MAOYAN_WEB_MOVIE_URL = "https://piaofang.maoyan.com/web-heat#4"
+MAOYAN_DASHBOARD_MOVIE_URL = "https://piaofang.maoyan.com/i/dashboard/movie"
 DOUBAN_AMERICAN_TV_URL = "https://m.douban.com/subject_collection/tv_american"
 DOUBAN_KOREAN_TV_URL = "https://m.douban.com/subject_collection/tv_korean"
 DOUBAN_JAPANESE_TV_URL = "https://m.douban.com/subject_collection/tv_japanese"
@@ -2494,7 +2495,150 @@ def extract_maoyan_movie_names(raw_html: str) -> List[str]:
     return names
 
 
-def _extract_maoyan_web_heat_type_from_url(url: str) -> Optional[int]:
+def _maoyan_days_from_text(text: str) -> Optional[int]:
+    """从 '上线4天' / '上映15天' 之类的文案里提取天数。"""
+    if not text:
+        return None
+    m = re.search(r'(?:上线|上映)\s*(\d+)\s*天', str(text))
+    if not m:
+        return None
+    try:
+        return int(m.group(1))
+    except Exception:
+        return None
+
+
+def _extract_maoyan_appdata(raw_html: str) -> Optional[dict]:
+    """解析猫眼 SSR 页面内嵌的 `var AppData = {...}` JSON。"""
+    if not raw_html:
+        return None
+    idx = raw_html.find('var AppData')
+    if idx < 0:
+        return None
+    start = raw_html.find('{', idx)
+    if start < 0:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(raw_html[start:])
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def extract_maoyan_web_heat_entries(raw_html: str) -> List[Tuple[str, Optional[int], str]]:
+    """解析 /web-heat SSR 内嵌的剧集热度榜。
+
+    返回 [(name, days, platform_desc)]。猫眼专业版网播热度大屏默认 tab
+    为「电视剧+网络剧」，SSR 直出约 30 条，含 releaseInfo（上线N天）。
+    """
+    entries: List[Tuple[str, Optional[int], str]] = []
+    seen: Set[str] = set()
+    data = _extract_maoyan_appdata(raw_html)
+    if not data:
+        return entries
+    page_data = data.get('pageData') or {}
+    items = page_data.get('webHeatData') or []
+    if not isinstance(items, list):
+        return entries
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        info = item.get('seriesInfo') or {}
+        name = _clean_extracted_title(str(info.get('name') or ''))
+        if not name or name in seen:
+            continue
+        if len(name) <= 1 or re.fullmatch(r"\d+", name):
+            continue
+        seen.add(name)
+        days = _maoyan_days_from_text(str(info.get('releaseInfo') or ''))
+        platform = str(info.get('platformDesc') or '').strip()
+        entries.append((name, days, platform))
+    return entries
+
+
+def fetch_maoyan_web_heat_entries(url: str, top_n: int = 0) -> Tuple[List[Tuple[str, Optional[int], str]], str]:
+    """抓取网播热度剧集榜（SSR JSON 优先，旧正则兜底）。"""
+    last_url = url
+    try:
+        html_text = fetch_text(url)
+        entries = extract_maoyan_web_heat_entries(html_text)
+        if entries:
+            if int(top_n or 0) > 0:
+                entries = entries[: int(top_n or 0)]
+            return entries, url
+    except Exception:
+        pass
+    # 兜底：旧版正则提取（只有标题，没有天数/平台）
+    titles, last_url = _fetch_maoyan_web_heat_titles_legacy(url, top_n=top_n)
+    return [(t, None, '') for t in titles], last_url
+
+
+def extract_maoyan_dashboard_box_office(rendered_html: str, top_n: int = 0) -> List[Tuple[str, Optional[int]]]:
+    """解析 FlareSolverr 渲染后的 /i/dashboard/movie 大屏 DOM。
+
+    结构：<p class="moviename-name">片名</p> ... <p class="moviename-info"><span>上映N天</span>...
+    返回 [(name, days)]。
+    """
+    entries: List[Tuple[str, Optional[int]]] = []
+    seen: Set[str] = set()
+    if not rendered_html:
+        return entries
+    blocks = re.findall(
+        r'<p class="moviename-name">([^<]+)</p>(.*?)<p class="moviename-info">(.*?)</p>',
+        rendered_html,
+        flags=re.DOTALL,
+    )
+    if not blocks:
+        # 宽松兜底：仅按名字提取
+        for m in re.findall(r'<p class="moviename-name">([^<]+)</p>', rendered_html):
+            name = _clean_extracted_title(html.unescape(m))
+            if name and name not in seen and len(name) > 1:
+                seen.add(name)
+                entries.append((name, None))
+    for name_raw, _mid, info_raw in blocks:
+        name = _clean_extracted_title(html.unescape(name_raw))
+        if not name or name in seen or len(name) <= 1:
+            continue
+        seen.add(name)
+        info_text = html.unescape(strip_html(info_raw))
+        entries.append((name, _maoyan_days_from_text(info_text)))
+    if int(top_n or 0) > 0:
+        entries = entries[: int(top_n or 0)]
+    return entries
+
+
+def fetch_maoyan_box_office_via_flaresolverr(
+    flaresolverr_url: str,
+    dashboard_url: str = MAOYAN_DASHBOARD_MOVIE_URL,
+    top_n: int = 0,
+    timeout: int = 90,
+) -> Tuple[List[Tuple[str, Optional[int]]], str]:
+    """通过 FlareSolverr 渲染猫眼大屏票房页（encrypt 接口有 H5guard 签名，裸 requests 拿不到）。"""
+    base = (flaresolverr_url or '').strip().rstrip('/')
+    if not base:
+        return [], dashboard_url
+    try:
+        resp = requests.post(
+            f"{base}/v1",
+            json={"cmd": "request.get", "url": dashboard_url, "maxTimeout": min(timeout, 60) * 1000},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as e:
+        print(f"[WARN] FlareSolverr 请求失败: {e}")
+        return [], dashboard_url
+    if str(payload.get('status') or '').lower() != 'ok':
+        print(f"[WARN] FlareSolverr 渲染失败: status={payload.get('status')} message={payload.get('message')}")
+        return [], dashboard_url
+    rendered = (payload.get('solution') or {}).get('response') or ''
+    entries = extract_maoyan_dashboard_box_office(rendered, top_n=top_n)
+    if not entries:
+        print("[WARN] FlareSolverr 渲染成功但未解析到票房条目，页面结构可能变更")
+    return entries, dashboard_url
+
+
+
     try:
         parsed = urlparse(url)
     except Exception:
@@ -2647,7 +2791,7 @@ def extract_maoyan_web_heat_names(raw_html: str, required_type: Optional[int] = 
     return names
 
 
-def fetch_maoyan_web_heat_titles(url: str, top_n: int = 0) -> Tuple[List[str], str]:
+def _fetch_maoyan_web_heat_titles_legacy(url: str, top_n: int = 0) -> Tuple[List[str], str]:
     type_hint = _extract_maoyan_web_heat_type_from_url(url)
     candidates = _build_maoyan_web_heat_candidate_urls(url)
     last_url = url
@@ -4424,6 +4568,8 @@ def main() -> int:
     parser.add_argument("--calendar-blacklist-keywords", default="", help="追剧日历黑名单关键词，逗号或换行分隔")
     parser.add_argument("--maoyan-url", default=MAOYAN_BOX_OFFICE_URL, help="猫眼票房 URL")
     parser.add_argument("--maoyan-top-n", type=int, default=0, help="猫眼票房仅提取前N名，0表示不限制")
+    parser.add_argument("--maoyan-flaresolverr-url", default="", help="FlareSolverr 服务地址（如 http://127.0.0.1:8191），用于渲染猫眼大屏票房页；留空则只用旧票房页解析")
+    parser.add_argument("--maoyan-dashboard-url", default=MAOYAN_DASHBOARD_MOVIE_URL, help="猫眼电影票房大屏页 URL（FlareSolverr 渲染目标）")
     parser.add_argument("--include-maoyan-web-heat", action="store_true", help="猫眼来源时同时抓取网播热度榜")
     parser.add_argument("--maoyan-web-heat-url", default=MAOYAN_WEB_HEAT_URL, help="猫眼网播热度 URL")
     parser.add_argument("--maoyan-web-heat-top-n", type=int, default=0, help="猫眼网播热度仅提取前N名，0表示不限制")
@@ -4709,14 +4855,37 @@ def main() -> int:
 
         if "maoyan" in selected_sources or include_all_sources:
             maoyan_url = (args.maoyan_url or MAOYAN_BOX_OFFICE_URL).strip()
-            maoyan_html = fetch_text(maoyan_url)
-            box_titles = extract_maoyan_movie_names(maoyan_html)
-            box_titles = apply_top_n(box_titles, int(args.maoyan_top_n or 0))
+            # 电影票房：优先 FlareSolverr 渲染大屏页（/i/dashboard/movie，含上映天数）；
+            # 未配置或失败时回退旧票房页 HTML 解析（2026 起该页已无内嵌数据，通常返回空）。
+            box_entries: List[Tuple[str, Optional[int]]] = []
+            flaresolverr_url = (getattr(args, 'maoyan_flaresolverr_url', '') or '').strip()
+            if flaresolverr_url:
+                box_entries, box_used_url = fetch_maoyan_box_office_via_flaresolverr(
+                    flaresolverr_url,
+                    dashboard_url=(getattr(args, 'maoyan_dashboard_url', '') or MAOYAN_DASHBOARD_MOVIE_URL).strip(),
+                    top_n=int(args.maoyan_top_n or 0),
+                )
+                if box_entries:
+                    print(f"[INFO] 猫眼票房(FlareSolverr 大屏): 解析到 {len(box_entries)} 条")
+            if not box_entries:
+                if flaresolverr_url:
+                    print("[WARN] FlareSolverr 票房抓取失败，回退旧票房页解析")
+                maoyan_html = fetch_text(maoyan_url)
+                box_entries = [(t, None) for t in extract_maoyan_movie_names(maoyan_html)]
+                box_entries = [(n, d) for n, d in apply_top_n(box_entries, int(args.maoyan_top_n or 0))]
+                if not box_entries:
+                    print("[WARN] 猫眼票房旧页未解析到数据（页面已改为加密接口），建议配置 FlareSolverr 地址")
+            box_titles = [name for name, _ in box_entries]
 
             web_heat_titles: List[str] = []
+            web_heat_days_map: Dict[str, int] = {}
             if bool(args.include_maoyan_web_heat):
                 web_heat_url = (args.maoyan_web_heat_url or MAOYAN_WEB_HEAT_URL).strip()
-                web_heat_titles, web_heat_url = fetch_maoyan_web_heat_titles(web_heat_url, top_n=int(args.maoyan_web_heat_top_n or 0))
+                web_heat_entries, web_heat_url = fetch_maoyan_web_heat_entries(web_heat_url, top_n=int(args.maoyan_web_heat_top_n or 0))
+                web_heat_titles = [name for name, _, _ in web_heat_entries]
+                web_heat_days_map = {name: days for name, days, _ in web_heat_entries if days is not None}
+                if web_heat_entries:
+                    print(f"[INFO] 猫眼网播剧集榜(SSR): {len(web_heat_entries)} 条，含上线天数 {len(web_heat_days_map)} 条")
 
             remove_days = remove_finished_after_days
             if remove_days >= 0 and web_heat_titles:
@@ -4746,28 +4915,46 @@ def main() -> int:
 
             movie_remove_days = int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365)
             if movie_remove_days >= 0:
-                if tmdb_movie_enabled:
-                    box_titles, removed_old_movies, movie_cache_dirty = _remove_old_movie_titles_by_tmdb(
-                        box_titles,
-                        older_than_days=movie_remove_days,
-                        tmdb_api_key=tmdb_api_key,
-                        tmdb_language=tmdb_language,
-                        tmdb_region=tmdb_region,
-                        tmdb_timeout=tmdb_timeout,
-                        tmdb_cache=tmdb_cache,
-                        tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                        tmdb_year_tolerance=tmdb_year_tolerance,
-                        tmdb_min_score=tmdb_min_score,
-                        tmdb_max_workers=tmdb_max_workers,
-                    )
-                    if movie_cache_dirty:
-                        tmdb_cache_dirty = True
-                    if removed_old_movies:
-                        print(f"[INFO] 已移除超期电影: {len(removed_old_movies)} (阈值={movie_remove_days}天)")
-                        for name, days in removed_old_movies[:30]:
-                            print(f"  - {name} (首映已 {days} 天)")
-                else:
-                    print("[WARN] 猫眼电影首映日期剔除已启用，但未提供 TMDB_API_KEY，已跳过")
+                # 大屏/SSR 自带「上映/上线N天」的条目直接按天数剔除，只有缺天数的才走 TMDB。
+                days_map = {name: days for name, days in box_entries if days is not None}
+                known_days_titles = [t for t in box_titles if t in days_map]
+                unknown_days_titles = [t for t in box_titles if t not in days_map]
+                removed_by_page_days: List[Tuple[str, int]] = []
+                kept_known: List[str] = []
+                for t in known_days_titles:
+                    d = days_map[t]
+                    if d > movie_remove_days:
+                        removed_by_page_days.append((t, d))
+                    else:
+                        kept_known.append(t)
+                if removed_by_page_days:
+                    print(f"[INFO] 已移除超期电影(页面上映天数): {len(removed_by_page_days)} (阈值={movie_remove_days}天)")
+                    for name, days in removed_by_page_days[:30]:
+                        print(f"  - {name} (上映已 {days} 天)")
+                if unknown_days_titles:
+                    if tmdb_movie_enabled:
+                        unknown_days_titles, removed_old_movies, movie_cache_dirty = _remove_old_movie_titles_by_tmdb(
+                            unknown_days_titles,
+                            older_than_days=movie_remove_days,
+                            tmdb_api_key=tmdb_api_key,
+                            tmdb_language=tmdb_language,
+                            tmdb_region=tmdb_region,
+                            tmdb_timeout=tmdb_timeout,
+                            tmdb_cache=tmdb_cache,
+                            tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
+                            tmdb_year_tolerance=tmdb_year_tolerance,
+                            tmdb_min_score=tmdb_min_score,
+                            tmdb_max_workers=tmdb_max_workers,
+                        )
+                        if movie_cache_dirty:
+                            tmdb_cache_dirty = True
+                        if removed_old_movies:
+                            print(f"[INFO] 已移除超期电影(TMDB): {len(removed_old_movies)} (阈值={movie_remove_days}天)")
+                            for name, days in removed_old_movies[:30]:
+                                print(f"  - {name} (首映已 {days} 天)")
+                    else:
+                        print("[WARN] 猫眼电影首映日期剔除已启用，但未提供 TMDB_API_KEY，无页面上映天数的条目已跳过")
+                box_titles = merge_unique(kept_known, unknown_days_titles)
             else:
                 print("[INFO] 已关闭电影首映日期剔除(remove_movie_premiere_after_days=-1)")
 

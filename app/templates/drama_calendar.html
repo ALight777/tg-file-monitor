@@ -2345,6 +2345,22 @@
                                         <input type="text" class="form-control form-control-sm" id="drama_maoyan_url" name="drama_maoyan_url"
                                             value="{{ config.get('drama_calendar', {}).get('maoyan_url', 'https://piaofang.maoyan.com/box-office?ver=normal') }}"
                                             placeholder="https://piaofang.maoyan.com/box-office?ver=normal">
+                                        <div class="form-text">旧票房页（兜底）。注意：该页 2026 年起已无内嵌数据，票房主要靠下方 FlareSolverr 渲染大屏页。</div>
+                                    </div>
+
+                                    <div class="full">
+                                        <label class="form-label small" for="drama_maoyan_flaresolverr_url">FlareSolverr 地址（票房大屏渲染）</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_maoyan_flaresolverr_url" name="drama_maoyan_flaresolverr_url"
+                                            value="{{ config.get('drama_calendar', {}).get('maoyan_flaresolverr_url', '') }}"
+                                            placeholder="如 http://192.168.0.3:8191，留空则票房走旧页解析（大概率 0 条）">
+                                        <div class="form-text">猫眼大屏票房页接口有 H5guard 签名，裸请求 403；配置 FlareSolverr 后由真实浏览器渲染 /i/dashboard/movie 取榜单（含上映天数）。</div>
+                                    </div>
+
+                                    <div class="full">
+                                        <label class="form-label small" for="drama_maoyan_dashboard_url">猫眼票房大屏 URL</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_maoyan_dashboard_url" name="drama_maoyan_dashboard_url"
+                                            value="{{ config.get('drama_calendar', {}).get('maoyan_dashboard_url', 'https://piaofang.maoyan.com/i/dashboard/movie') }}"
+                                            placeholder="https://piaofang.maoyan.com/i/dashboard/movie">
                                     </div>
 
                                     <div>

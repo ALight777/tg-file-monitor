@@ -1300,6 +1300,8 @@ def load_config():
             "exclude_short_drama": True,
             "maoyan_url": "https://piaofang.maoyan.com/box-office?ver=normal",
             "maoyan_top_n": 0,
+            "maoyan_flaresolverr_url": "",
+            "maoyan_dashboard_url": "https://piaofang.maoyan.com/i/dashboard/movie",
             "include_maoyan_web_heat": True,
             "maoyan_web_heat_url": "https://piaofang.maoyan.com/web-heat",
             "maoyan_web_heat_top_n": 0,
@@ -8427,6 +8429,8 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         '--calendar-blacklist-keywords', calendar_blacklist_keywords,
         '--maoyan-url', (drama_cfg.get('maoyan_url') or 'https://piaofang.maoyan.com/box-office?ver=normal').strip(),
         '--maoyan-top-n', str(int(drama_cfg.get('maoyan_top_n', 0) or 0)),
+        '--maoyan-flaresolverr-url', (drama_cfg.get('maoyan_flaresolverr_url') or '').strip(),
+        '--maoyan-dashboard-url', (drama_cfg.get('maoyan_dashboard_url') or 'https://piaofang.maoyan.com/i/dashboard/movie').strip(),
         '--maoyan-web-heat-url', (drama_cfg.get('maoyan_web_heat_url') or 'https://piaofang.maoyan.com/web-heat').strip(),
         '--maoyan-web-heat-top-n', str(int(drama_cfg.get('maoyan_web_heat_top_n', 0) or 0)),
         '--maoyan-whitelist-keywords', (drama_cfg.get('maoyan_whitelist_keywords') or '').strip(),
@@ -8598,6 +8602,8 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
         '--calendar-blacklist-keywords', calendar_blacklist_keywords,
         '--maoyan-url', (drama_cfg.get('maoyan_url') or 'https://piaofang.maoyan.com/box-office?ver=normal').strip(),
         '--maoyan-top-n', str(int(drama_cfg.get('maoyan_top_n', 0) or 0)),
+        '--maoyan-flaresolverr-url', (drama_cfg.get('maoyan_flaresolverr_url') or '').strip(),
+        '--maoyan-dashboard-url', (drama_cfg.get('maoyan_dashboard_url') or 'https://piaofang.maoyan.com/i/dashboard/movie').strip(),
         '--maoyan-web-heat-url', (drama_cfg.get('maoyan_web_heat_url') or 'https://piaofang.maoyan.com/web-heat').strip(),
         '--maoyan-web-heat-top-n', str(int(drama_cfg.get('maoyan_web_heat_top_n', 0) or 0)),
         '--maoyan-whitelist-keywords', (drama_cfg.get('maoyan_whitelist_keywords') or '').strip(),
@@ -40871,6 +40877,8 @@ def drama_calendar_settings():
                 drama['maoyan_top_n'] = max(0, int((request.form.get('drama_maoyan_top_n') or '0').strip() or 0))
             except Exception:
                 drama['maoyan_top_n'] = 0
+            drama['maoyan_flaresolverr_url'] = (request.form.get('drama_maoyan_flaresolverr_url') or '').strip()
+            drama['maoyan_dashboard_url'] = (request.form.get('drama_maoyan_dashboard_url') or '').strip() or 'https://piaofang.maoyan.com/i/dashboard/movie'
             drama['include_maoyan_web_heat'] = request.form.get('drama_include_maoyan_web_heat') == 'on'
             drama['maoyan_web_heat_url'] = (request.form.get('drama_maoyan_web_heat_url') or '').strip() or 'https://piaofang.maoyan.com/web-heat'
             try:
