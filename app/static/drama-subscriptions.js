@@ -129,8 +129,15 @@
                 art.rel = 'noopener noreferrer';
                 art.setAttribute('aria-label', `在 TMDB 查看 ${item.title}`);
             }
-            const fallback = element('div', 'drama-subscription-fallback');
-            fallback.append(element('i', 'bi bi-film'), element('span', '', '暂无海报'));
+            const fallback = element('div', `drama-subscription-fallback fb-${itemCategory(item) || 'unknown'}`);
+            // 首字大字 + 类型小图标，无海报也能一眼认出是哪部
+            const fbIcons = {movie: 'bi-film', tv: 'bi-tv', animation: 'bi-stars', variety: 'bi-collection-play'};
+            const initial = [...(item.title || '')].slice(0, 1).join('') || '·';
+            fallback.append(
+                element('span', 'drama-subscription-initial', initial),
+                element('i', `bi ${fbIcons[itemCategory(item)] || 'bi-film'} drama-subscription-fallback-icon`),
+                element('span', 'drama-subscription-fallback-text', '暂无海报'),
+            );
             art.append(fallback);
             if (item.poster && !item.posterFailed) {
                 const img = element('img');
