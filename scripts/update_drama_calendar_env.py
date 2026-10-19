@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import threading
+import unicodedata
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -1522,7 +1523,9 @@ def parse_date_from_line(line: str, fallback_year: int) -> Optional[datetime.dat
 
 
 def _normalize_title_for_match(title: str) -> str:
-    t = (title or "").strip().lower()
+    # NFKC：全角数字/字母/标点归一为半角（如 坠落２ → 坠落2），
+    # TMDB 中文名常用全角字符，不归一会导致精确匹配漏判。
+    t = unicodedata.normalize("NFKC", (title or "").strip()).lower()
     t = re.sub(r"[\s\-_:：·\.\,，。\(\)\[\]【】]+", "", t)
     return t
 
@@ -1604,31 +1607,29 @@ def _tmdb_pick_best_result(
     year_tol = max(0, int(year_tolerance or 0))
 
     def _score(item: Dict[str, Any]) -> Tuple[int, str]:
-        name = str(
-            item.get("name")
-            or item.get("original_name")
-            or item.get("title")
-            or item.get("original_title")
-            or ""
-        )
-        norm_name = _normalize_title_for_match(name)
-        if not norm_name:
+        # 遍历全部候选名（中文名/原名）取最佳基础分：TMDB 中文名可能是
+        # 译名或全角写法，原名撞上也应视为标题命中。
+        variants = _tmdb_result_title_values(item)
+        if not variants:
             return 0, "empty_name"
 
         score = 0
-        reasons: List[str] = []
-        if norm_name == norm_title:
-            score += 120
-            reasons.append("exact_title")
-        elif norm_title and norm_title in norm_name:
-            score += 80
-            reasons.append("title_contains")
-        elif norm_name and norm_name in norm_title:
-            score += 70
-            reasons.append("title_contained")
-        else:
-            score += 10
-            reasons.append("weak_title")
+        best_reason = "weak_title"
+        for value in variants:
+            norm_name = _normalize_title_for_match(value)
+            if not norm_name:
+                continue
+            if norm_name == norm_title:
+                base, reason = 120, "exact_title"
+            elif norm_title and norm_title in norm_name:
+                base, reason = 80, "title_contains"
+            elif norm_name and norm_name in norm_title:
+                base, reason = 70, "title_contained"
+            else:
+                base, reason = 10, "weak_title"
+            if base > score:
+                score, best_reason = base, reason
+        reasons: List[str] = [best_reason]
 
         origin_countries = item.get("origin_country") if isinstance(item.get("origin_country"), list) else []
         origin_countries = [str(c).upper() for c in origin_countries if str(c).strip()]
@@ -4389,7 +4390,18 @@ def _resolve_library_identity(
     cache_key = f"{media_type}|{title}"
     cached = identity_cache.get(cache_key)
     if isinstance(cached, dict) and "resolved" in cached:
-        return cached.get("resolved"), f"cache:{cached.get('reason', '')}"
+        resolved_cached = cached.get("resolved")
+        if resolved_cached:
+            # 成功结果永久缓存
+            return resolved_cached, f"cache:{cached.get('reason', '')}"
+        # 失败结果只缓存 24h：TMDB 会持续上新，历史失败不能永久卡死；
+        # 旧格式缓存没有 ts，一律视为过期立即重试。
+        try:
+            cached_ts = float(cached.get("ts") or 0)
+        except Exception:
+            cached_ts = 0.0
+        if cached_ts > 0 and (time.time() - cached_ts) < 24 * 3600:
+            return None, f"cache:{cached.get('reason', '')}"
 
     if not str(tmdb_api_key or "").strip():
         return None, "tmdb_disabled"
@@ -4408,7 +4420,7 @@ def _resolve_library_identity(
         year_tolerance=tmdb_year_tolerance,
         min_confidence_score=tmdb_min_score,
     )
-    identity_cache[cache_key] = {"resolved": resolved, "reason": reason}
+    identity_cache[cache_key] = {"resolved": resolved, "reason": reason, "ts": time.time()}
     return resolved, reason
 
 
@@ -4514,6 +4526,7 @@ def _update_drama_library_from_sources(
     ordered_norms = sorted(write_norms, key=lambda n: _write_order.get(n, 0))
 
     # 2a) 先串行处理已存在条目，收集需要 TMDB 解析的新标题
+    tmdb_enabled = bool(str(tmdb_api_key or "").strip())
     pending_new: List[Dict[str, Any]] = []
     for norm in ordered_norms:
         title = write_display[norm]
@@ -4532,13 +4545,22 @@ def _update_drama_library_from_sources(
                     existing["status"] = drama_library.STATUS_ONGOING
                     existing["finished_at"] = None
             summary["updated"] += 1
+            # 历史解析失败/未解析的存量条目（tmdbid 缺失）随本轮重试身份解析，
+            # 否则一次失败（如全角字符漏判）会让条目永远拿不到海报/身份。
+            if (tmdb_enabled and not existing.get("tmdbid")
+                    and existing.get("status") != drama_library.STATUS_FINISHED):
+                pending_new.append({
+                    "title": title,
+                    "category": existing.get("category") or category,
+                    "sources": sources,
+                    "existing_title": existing.get("title") or title,
+                })
             continue
         pending_new.append({"title": title, "category": category, "sources": sources})
 
     # 2b) 新条目的 TMDB 身份解析并发执行（从零部署时几百部串行要十几分钟）
     resolutions: Dict[int, Tuple[Optional[Dict[str, Any]], str]] = {}
     if pending_new:
-        tmdb_enabled = bool(str(tmdb_api_key or "").strip())
         workers = min(6, len(pending_new)) if tmdb_enabled else 1
 
         def _resolve_one(idx_entry):
@@ -4583,6 +4605,30 @@ def _update_drama_library_from_sources(
         sources = entry["sources"]
         resolved, reason = resolutions.get(idx, (None, "unresolved"))
         new_sources = sources if sources else sorted(managed)
+        existing_title = str(entry.get("existing_title") or "").strip()
+        if existing_title:
+            # 存量条目身份重试：原地补 tmdbid/年份/状态，标题不动，
+            # 解析出的规范名补进 aliases（避免海报墙/Emby 匹配抖动）。
+            target = drama_library.find_item_by_title(data, existing_title)
+            if target is None:
+                continue
+            if resolved:
+                target["tmdbid"] = resolved.get("tmdbid")
+                if not str(target.get("year") or "").strip():
+                    target["year"] = str(resolved.get("year") or "")
+                if target.get("status") == drama_library.STATUS_PENDING:
+                    target["status"] = drama_library.STATUS_ONGOING
+                resolved_name = str(resolved.get("name") or "").strip()
+                if resolved_name and drama_library.normalize_title(resolved_name) != drama_library.normalize_title(target.get("title")):
+                    aliases = target.setdefault("aliases", [])
+                    if resolved_name not in aliases:
+                        aliases.append(resolved_name)
+                summary.setdefault("resolved_existing", []).append(
+                    f"{existing_title} -> tmdbid={resolved.get('tmdbid')}")
+                print(f"[INFO] 存量条目身份补全: {existing_title} -> tmdbid={resolved.get('tmdbid')}")
+            else:
+                summary["pending"].append(f"{existing_title} — {reason}")
+            continue
         if resolved:
             item, _created = drama_library.upsert_item(
                 data,

@@ -21,6 +21,7 @@ import logging
 import uuid
 import time
 import re
+import unicodedata
 import datetime
 import shutil
 import requests
@@ -2545,7 +2546,9 @@ def _extract_env_value_by_key(env_content: str, key: str) -> str:
 
 
 def _normalize_title_for_match(title: str) -> str:
-    t = (title or '').strip().lower()
+    # NFKC：全角数字/字母/标点归一为半角（如 坠落２ → 坠落2），
+    # TMDB/Emby 中文名常用全角字符，不归一会导致精确匹配漏判。
+    t = unicodedata.normalize('NFKC', (title or '').strip()).lower()
     t = re.sub(r'[\s\-_:：·\.\,，。\(\)\[\]【】]+', '', t)
     return t
 
