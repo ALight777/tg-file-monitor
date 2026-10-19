@@ -4339,6 +4339,20 @@ def _update_drama_library_from_sources(
             summary["added"].append(title)
             summary["pending"].append(f"{title} — {reason}")
 
+    # 2d) 分类纠偏：纯受管来源的条目按最新来源集合重算分类。
+    # 猫眼电影榜误收剧集时条目会被错标成 movie，来源集合更新后这里自动纠正。
+    for item in data.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        item_sources = [s for s in (item.get("sources") or []) if str(s or "").strip()]
+        if not item_sources or "manual" in item_sources:
+            continue
+        corrected = drama_library.category_for_sources(item_sources)
+        if corrected != item.get("category"):
+            print(f"[INFO] 分类纠偏: {item.get('title')} {item.get('category')} -> {corrected} sources={item_sources}")
+            item["category"] = corrected
+            item["media_type"] = drama_library.media_type_for_category(corrected)
+
     if not dry_run:
         drama_library.save_library(data, library_path)
     summary["total"] = len(data.get("items") or [])

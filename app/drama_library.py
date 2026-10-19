@@ -165,12 +165,18 @@ def category_for_source(source_tag: Any) -> str:
 
 
 def category_for_sources(sources: Iterable[Any]) -> str:
-    """多来源时优先级：动漫 > 综艺 > 电影 > 电视剧。"""
+    """多来源时优先级：动漫 > 综艺 > 电视剧 > 电影。
+
+    电视剧压过电影：猫眼票房/网播电影榜偶尔误收网络剧（如《黑岛监狱》），
+    而豆瓣/猫眼剧集榜几乎不会误收院线电影，冲突时信剧集侧更准。
+    """
     cats = [category_for_source(s) for s in (sources or [])]
-    for preferred in (CATEGORY_ANIMATION, CATEGORY_VARIETY, CATEGORY_MOVIE):
+    if not cats:
+        return CATEGORY_TV
+    for preferred in (CATEGORY_ANIMATION, CATEGORY_VARIETY, CATEGORY_TV):
         if preferred in cats:
             return preferred
-    return CATEGORY_TV
+    return CATEGORY_MOVIE
 
 
 def media_type_for_category(category: Any) -> str:
