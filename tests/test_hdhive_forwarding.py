@@ -193,7 +193,8 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         fake_client = SimpleNamespace(get_entity=AsyncMock(return_value="bot"),
                                       send_file=AsyncMock(), forward_messages=AsyncMock())
         cfg = {"restricted_channels": [{"channel_id": -100123, "channel_name": "测试频道",
-               "monitor_types": ["all"], "forward_only": True, "target_user_ids": ["bot"]}]}
+               "monitor_types": ["all"], "forward_only": True, "target_user_ids": ["bot"],
+               "use_drama_library": False}]}
         with patch.object(telegram_monitor, "current_config", cfg), \
              patch.object(telegram_monitor, "client", fake_client), \
              patch.object(telegram_monitor, "convert_message_hdhive_links",

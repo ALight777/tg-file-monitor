@@ -5244,8 +5244,6 @@ async def _startup_scan_tv_whitelist(limit: int = STARTUP_TV_WHITELIST_SCAN_LIMI
     for restricted_entry in restricted_channels:
         if restricted_entry.get('enabled', True) is False:
             continue
-        if not restricted_entry.get('use_tvchannel_filters'):
-            continue
         restricted_channel_id = restricted_entry.get('channel_id')
         try:
             restricted_channel_id = int(restricted_channel_id)
@@ -5364,27 +5362,26 @@ async def new_message_handler(event, *, backfill: bool = False):
             message_text_lower = message_text_for_filter.lower() if message_text_for_filter else ""
 
             if not force_forward_all:
-                use_tv_filters = bool(restricted_entry.get('use_tvchannel_filters'))
+                # tvchannel_filters.json 的全局/频道规则始终生效（无需旧开关）；
+                # 追剧大名单有独立开关：关掉后该频道只用自定义黑白名单
                 extra_blacklist = []
                 extra_whitelist = []
                 tv_drama_whitelist = []
-                if use_tv_filters:
-                    channel_filters_cfg = load_channel_filters()
-                    channel_filters = channel_filters_cfg.get('channels', {}) if isinstance(channel_filters_cfg, dict) else {}
-                    channel_rule = channel_filters.get(str(restricted_channel_id), {}) if isinstance(channel_filters, dict) else {}
-                    global_rule = channel_filters_cfg.get('global', {}) if isinstance(channel_filters_cfg, dict) else {}
-                    drama_rule = channel_filters_cfg.get('drama', {}) if isinstance(channel_filters_cfg, dict) else {}
+                channel_filters_cfg = load_channel_filters()
+                channel_filters = channel_filters_cfg.get('channels', {}) if isinstance(channel_filters_cfg, dict) else {}
+                channel_rule = channel_filters.get(str(restricted_channel_id), {}) if isinstance(channel_filters, dict) else {}
+                global_rule = channel_filters_cfg.get('global', {}) if isinstance(channel_filters_cfg, dict) else {}
+                drama_rule = channel_filters_cfg.get('drama', {}) if isinstance(channel_filters_cfg, dict) else {}
 
-                    extra_blacklist = _normalize_keyword_list(global_rule.get('blacklist')) + _normalize_keyword_list(channel_rule.get('blacklist'))
-                    # 追剧大名单有独立开关：关掉后该频道只用自定义黑白名单
-                    use_drama_library = restricted_entry.get('use_drama_library', True) is not False
-                    drama_terms = _drama_whitelist_terms(drama_rule) if use_drama_library else []
-                    extra_whitelist = (
-                        _normalize_keyword_list(global_rule.get('whitelist'))
-                        + _normalize_keyword_list(channel_rule.get('whitelist'))
-                        + drama_terms
-                    )
-                    tv_drama_whitelist = drama_terms
+                extra_blacklist = _normalize_keyword_list(global_rule.get('blacklist')) + _normalize_keyword_list(channel_rule.get('blacklist'))
+                use_drama_library = restricted_entry.get('use_drama_library', True) is not False
+                drama_terms = _drama_whitelist_terms(drama_rule) if use_drama_library else []
+                extra_whitelist = (
+                    _normalize_keyword_list(global_rule.get('whitelist'))
+                    + _normalize_keyword_list(channel_rule.get('whitelist'))
+                    + drama_terms
+                )
+                tv_drama_whitelist = drama_terms
 
                 # --- Blacklist Check ---
                 blacklist = _normalize_keyword_list(restricted_entry.get('blacklist_keywords')) + extra_blacklist
