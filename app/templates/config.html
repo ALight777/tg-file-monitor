@@ -1459,11 +1459,6 @@
 	                                                    <span class="channel-item-chip {% if not entry.get('guangya_use_message_title', true) %}is-positive{% endif %}">
 	                                                        <i class="bi bi-folder2-open"></i>{% if entry.get('guangya_use_message_title', true) %}光鸭标题命名{% else %}光鸭保留原名{% endif %}
 	                                                    </span>
-	                                                    {% if entry.hdhive_include_keywords or entry.hdhive_exclude_keywords %}
-	                                                    <span class="channel-item-chip">
-	                                                        <i class="bi bi-funnel"></i>HDHive 筛选
-	                                                    </span>
-	                                                    {% endif %}
 	                                                </div>
 	                                            </div>
                                             <div class="channel-item-actions">
@@ -1622,21 +1617,6 @@
 	                                                                style="font-size: 0.65rem;">支持正则</span>:</label>
 	                                                        <input type="text" class="form-control form-control-sm" id="whitelist_keywords"
 	                                                            name="whitelist_keywords" placeholder="太平年,^重要.*$ (逗号分隔)">
-	                                                    </div>
-	                                                    <div class="col-md-12 mb-2">
-	                                                        <label for="hdhive_include_keywords" class="form-label small">HDHive 资源类型筛选（包含） <span
-	                                                                class="badge bg-light text-dark fw-normal border"
-	                                                                style="font-size: 0.65rem;">支持正则</span>:</label>
-	                                                        <input type="text" class="form-control form-control-sm" id="hdhive_include_keywords"
-	                                                            name="hdhive_include_keywords" placeholder="DV,HDR,60FPS (逗号分隔，留空不过滤)">
-	                                                        <div class="form-text small">仅对含 HDHive 链接的消息生效；填写后，只有文案/标题命中任一关键词才会执行解锁/转发。</div>
-	                                                    </div>
-	                                                    <div class="col-md-12 mb-2">
-	                                                        <label for="hdhive_exclude_keywords" class="form-label small">HDHive 资源类型筛选（排除） <span
-	                                                                class="badge bg-light text-dark fw-normal border"
-	                                                                style="font-size: 0.65rem;">支持正则</span>:</label>
-	                                                        <input type="text" class="form-control form-control-sm" id="hdhive_exclude_keywords"
-	                                                            name="hdhive_exclude_keywords" placeholder="CAM,TS,试看 (逗号分隔，留空不过滤)">
 	                                                    </div>
                                                     <div class="col-md-12 mb-2">
                                                         <div class="form-check">
@@ -2617,8 +2597,6 @@
         safeSetValue('download_directory', data.download_directory);
 	        safeSetValue('blacklist_keywords', (data.blacklist_keywords || []).join(', '));
 	        safeSetValue('whitelist_keywords', (data.whitelist_keywords || []).join(', '));
-	        safeSetValue('hdhive_include_keywords', (data.hdhive_include_keywords || []).join(', '));
-	        safeSetValue('hdhive_exclude_keywords', (data.hdhive_exclude_keywords || []).join(', '));
 	        safeSetValue('target_user_ids_restricted', (data.target_user_ids || []).join(', '));
         safeSetChecked('use_drama_library', data.use_drama_library !== false);
         safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
@@ -2744,8 +2722,6 @@
         safeReset('channel_name');
 	        safeReset('blacklist_keywords');
 	        safeReset('whitelist_keywords');
-	        safeReset('hdhive_include_keywords');
-	        safeReset('hdhive_exclude_keywords');
 	        safeReset('target_user_ids_restricted');
         safeReset('use_drama_library');
         safeSetChecked('use_drama_library', true);

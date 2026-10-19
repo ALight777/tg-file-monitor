@@ -5443,40 +5443,7 @@ async def new_message_handler(event, *, backfill: bool = False):
             except Exception:
                 has_hdhive_hit = False
 
-            # --- HDHive Resource Variant Filter (optional) ---
-            # Some movies/series have multiple HDHive resources (DV/HDR/60FPS/etc). When enabled, we only
-            # treat messages as eligible if their text hits the variant filter, so we don't unlock everything.
-            if has_hdhive_hit:
-                hdhive_include_keywords = _normalize_keyword_list(restricted_entry.get('hdhive_include_keywords'))
-                hdhive_exclude_keywords = _normalize_keyword_list(restricted_entry.get('hdhive_exclude_keywords'))
-                if hdhive_include_keywords or hdhive_exclude_keywords:
-                    if not message_text_for_filter:
-                        if hdhive_include_keywords:
-                            if getattr(msg, 'media', None):
-                                trace_log(
-                                    f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} reason=hdhive_variant_include_miss_empty_text | {media_trace}",
-                                )
-                            debug_log("HDHive 资源类型筛选已启用，但消息无可用于匹配的文案，跳过。")
-                            return
-                    else:
-                        if hdhive_exclude_keywords:
-                            for keyword in hdhive_exclude_keywords:
-                                if match_keyword(keyword, message_text_for_filter, message_text_lower):
-                                    if getattr(msg, 'media', None):
-                                        trace_log(
-                                            f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} reason=hdhive_variant_exclude_hit keyword='{keyword}' | {media_trace}",
-                                        )
-                                    debug_log(f"HDHive 资源类型筛选：命中排除关键词 '{keyword}'，跳过。")
-                                    return
-                        if hdhive_include_keywords:
-                            if not any(match_keyword(keyword, message_text_for_filter, message_text_lower) for keyword in hdhive_include_keywords):
-                                if getattr(msg, 'media', None):
-                                    trace_log(
-                                        f"[TRACE_SKIP] ch={restricted_channel_id} msg={msg.id} reason=hdhive_variant_include_miss | {media_trace}",
-                                    )
-                                debug_log("HDHive 资源类型筛选：未命中包含关键词，跳过。")
-                                return
-            
+
             # --- Check Monitor Type ---
             monitor_types = restricted_entry.get('monitor_types')
             if isinstance(monitor_types, list) and monitor_types:
