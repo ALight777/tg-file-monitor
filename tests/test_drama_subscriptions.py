@@ -153,6 +153,11 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         with client.session_transaction() as session:
             session['logged_in'] = True
         self.assertEqual(client.post('/api/drama_calendar/library_status', json={'items': [None]}).status_code, 400)
-        with patch.object(app_module, '_drama_emby_library_states', return_value={}) as lookup:
-            self.assertEqual(client.post('/api/drama_calendar/library_status', json={'items': [self.card], 'refresh': True}).status_code, 200)
-            self.assertTrue(lookup.call_args.kwargs['force_refresh'])
+        config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
+        with patch.object(app_module, 'load_config', return_value=config), patch.object(app_module, '_queue_emby_status_prefetch', return_value=True) as queue_prefetch:
+            result = client.post('/api/drama_calendar/library_status', json={'items': [self.card], 'refresh': True})
+            self.assertEqual(result.status_code, 200)
+            data = result.get_json()
+            self.assertEqual(data['states']['tv:10:2']['state'], 'loading')
+            self.assertEqual(data['pending'], 1)
+            self.assertTrue(queue_prefetch.call_args.kwargs['force'])

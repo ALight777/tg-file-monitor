@@ -430,6 +430,10 @@ _DRAMA_POSTER_PREFETCH_QUEUE = queue.Queue()
 _DRAMA_POSTER_PREFETCH_PENDING = set()
 _DRAMA_POSTER_PREFETCH_LOCK = threading.Lock()
 _DRAMA_POSTER_PREFETCH_STARTED = False
+_EMBY_STATUS_PREFETCH_QUEUE = queue.Queue()
+_EMBY_STATUS_PREFETCH_PENDING = set()
+_EMBY_STATUS_PREFETCH_LOCK = threading.Lock()
+_EMBY_STATUS_PREFETCH_STARTED = False
 _OPEN_API_RESOURCES_CACHE = {}
 _OPEN_API_RESOURCES_NEGATIVE_CACHE = {}
 _HDHIVE_UNLOCK_RESULT_CACHE = {}
@@ -41507,6 +41511,63 @@ def drama_subscription_data():
                    tmdb_configured=bool(api_key))
 
 
+def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=False):
+    """Emby 入库状态后台解析队列：条目入队后立即返回，绝不让 HTTP 请求等 Emby 全库搜索。"""
+    global _EMBY_STATUS_PREFETCH_STARTED
+    jobs = []
+    with _EMBY_STATUS_PREFETCH_LOCK:
+        for entry in entries:
+            cache_key = entry[2]
+            if not force and cache_key in _EMBY_STATUS_PREFETCH_PENDING:
+                continue
+            _EMBY_STATUS_PREFETCH_PENDING.add(cache_key)
+            jobs.append(entry)
+        if jobs and not _EMBY_STATUS_PREFETCH_STARTED:
+            _EMBY_STATUS_PREFETCH_STARTED = True
+            threading.Thread(target=_emby_status_prefetch_worker, name='emby-status-prefetch', daemon=True).start()
+    for entry in jobs:
+        _EMBY_STATUS_PREFETCH_QUEUE.put((base_url, api_key, user_id_cfg, entry, force))
+    return bool(jobs)
+
+
+def _emby_status_prefetch_worker():
+    """单线程逐个查 Emby：SearchTerm 全库搜索很重，串行 + 结果缓存才能不压垮 Emby。"""
+    user_id_cache = {}
+    while True:
+        try:
+            base_url, api_key, user_id_cfg, entry, force = _EMBY_STATUS_PREFETCH_QUEUE.get()
+        except Exception:
+            continue
+        item, key, cache_key = entry
+        try:
+            sig = (base_url, api_key, user_id_cfg)
+            user_id = user_id_cache.get(sig)
+            if user_id is None:
+                user_id = ''
+                if user_id_cfg:
+                    resolved, _err = _emby_resolve_user_id(base_url, api_key, user_id_cfg, timeout=12)
+                    user_id = resolved or ''
+                user_id_cache[sig] = user_id
+            status = drama_subscriptions.emby_library_status(_emby_request_json, base_url, api_key, user_id, item)
+            # 失败/未知也短缓存 60s，避免前端重试滚成搜索风暴打满 Emby CPU。
+            ttl = 300 if status.get('state') != 'unknown' else 60
+            _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=2048, ttl=ttl)
+        except Exception:
+            try:
+                _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
+                           {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0},
+                           max_items=2048, ttl=60)
+            except Exception:
+                pass
+        finally:
+            with _EMBY_STATUS_PREFETCH_LOCK:
+                _EMBY_STATUS_PREFETCH_PENDING.discard(cache_key)
+            try:
+                _EMBY_STATUS_PREFETCH_QUEUE.task_done()
+            except Exception:
+                pass
+
+
 @app.route('/api/drama_calendar/library_status', methods=['POST'])
 @login_required
 def drama_subscription_library_status():
@@ -41519,8 +41580,31 @@ def drama_subscription_library_status():
                 'season': drama_subscriptions.positive_int(item.get('season')),
                 'total_episode': min(10000, drama_subscriptions.positive_int(item.get('total_episode'))),
                 'title': str(item.get('title') or '').strip()[:200]} for item in items]
-    states = _drama_emby_library_states(load_config(), cleaned, force_refresh=payload.get('refresh') is True)
-    return jsonify(success=True, states=states)
+    config = load_config()
+    emby_cfg = (config.get('drama_calendar') or {}).get('emby_gap_fill') or {}
+    base_url = str(emby_cfg.get('base_url') or '').strip().rstrip('/')
+    api_key = str(emby_cfg.get('api_key') or '').strip()
+    force_refresh = payload.get('refresh') is True
+    states = {}
+    pending = []
+    if not base_url or not api_key:
+        for item in cleaned:
+            states[drama_subscriptions.library_key(item)] = {'state': 'unknown', 'label': 'Emby 未配置', 'episodes': [], 'count': 0}
+        return jsonify(success=True, states=states)
+    signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+    for item in cleaned:
+        key = drama_subscriptions.library_key(item)
+        cache_key = ('emby-library', signature, key, item.get('total_episode', 0))
+        cached = None if force_refresh else _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
+        if cached is not None:
+            states[key] = cached
+        else:
+            # 未命中：回「查询中」占位，后台线程补查，前端稍后重试。
+            states[key] = {'state': 'loading', 'label': 'Emby 查询中', 'episodes': [], 'count': 0}
+            pending.append((item, key, cache_key))
+    if pending:
+        _queue_emby_status_prefetch(base_url, api_key, str(emby_cfg.get('user_id') or ''), pending, force=force_refresh)
+    return jsonify(success=True, states=states, pending=len(pending))
 
 
 def _poster_cache_key_str(key) -> str:

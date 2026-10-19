@@ -44,7 +44,16 @@
                 chunk.forEach(item => {
                     item.library = data.states?.[libraryKey(item)] || {state: 'unknown', label: 'Emby 状态未知'};
                 });
-            }
+                // 后台仍在查 Emby：8 秒后再拉一次，避免前端高频重试压垮 Emby。
+                if (data.pending > 0) {
+                    const retries = (loadLibrary.pendingRetries || 0) + 1;
+                    if (retries <= 40) {
+                        loadLibrary.pendingRetries = retries;
+                        setTimeout(() => { if (current === generation) loadLibrary(); }, 8000);
+                    }
+                } else {
+                    loadLibrary.pendingRetries = 0;
+                }
         } catch (error) {
             if (current !== generation || requestId !== libraryRequest) return;
             items.forEach(item => { item.library = {state: 'unknown', label: 'Emby 暂时无法连接'}; });
@@ -168,10 +177,10 @@
             const type = catLabels[itemCategory(item)] || '待匹配';
             const typeClass = itemCategory(item) === 'movie' ? 'is-movie' : ['tv', 'animation', 'variety'].includes(itemCategory(item)) ? 'is-tv' : 'is-unknown';
             art.append(element('span', `drama-subscription-badge ${typeClass}`, type));
-            const library = item.library || {state: 'unknown', label: 'Emby 查询中…'};
+            const library = item.library || {state: 'loading', label: 'Emby 查询中…'};
             const total = item.media_type === 'movie' ? 1 : (library.total || item.total_episode || '—');
-            const count = library.state === 'unknown' ? '—' : (library.count || 0);
-            const badgeText = count === 0 ? '未入库' : (count === '—' ? '—' : (total === '—' ? `${count} 集` : `${count}/${total}`));
+            const count = (library.state === 'unknown' || library.state === 'loading') ? '—' : (library.count || 0);
+            const badgeText = library.state === 'loading' ? '查询中…' : (count === 0 ? '未入库' : (count === '—' ? '—' : (total === '—' ? `${count} 集` : `${count}/${total}`)));
             const libraryBadge = element('span', `drama-subscription-library is-${library.state}`, badgeText);
             libraryBadge.setAttribute('aria-label', library.label);
             libraryBadge.title = library.episodes?.length

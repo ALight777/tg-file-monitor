@@ -40,6 +40,8 @@
 .drama-subscription-library.is-complete,
 .drama-subscription-library.is-partial { background: #4ade80; color: #052e16; box-shadow: 0 1px 5px rgba(0, 0, 0, .3); }
 .drama-subscription-library.is-none { background: rgba(71, 85, 105, .94); }
+.drama-subscription-library.is-loading { background: rgba(100, 116, 139, .75); animation: drama-library-pulse 1.6s ease-in-out infinite; }
+@keyframes drama-library-pulse { 50% { opacity: .55; } }
 .drama-subscription h3 { font-size: .85rem; line-height: 1.45; font-weight: 700; margin: .55rem 0 .15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mp-ink); }
 .drama-subscription-meta { font-size: .73rem; color: var(--mp-muted); }
 .drama-subscriptions-empty { grid-column: 1 / -1; padding: 3rem 1rem; text-align: center; background: var(--mp-surface); border: 1px dashed var(--mp-border); border-radius: .65rem; color: var(--mp-muted); }
