@@ -41617,7 +41617,38 @@ def drama_subscription_data():
                    tmdb_configured=bool(api_key))
 
 
-def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=False):
+def _drama_series_total_resolver(tmdb_api_key, language):
+    """整剧总集数解析器：按 TMDB number_of_episodes（全季合计）补角标分母，批内去重。"""
+    resolved_cache = {}
+
+    def _resolve(item):
+        if not tmdb_api_key:
+            return 0
+        tid = drama_subscriptions.positive_int(item.get('tmdb_id'))
+        title = str(item.get('title') or '').strip()
+        cache_key = tid or title
+        if not cache_key:
+            return 0
+        if cache_key in resolved_cache:
+            return resolved_cache[cache_key]
+        total = 0
+        if tid:
+            try:
+                resp = _requests_get(f"https://api.themoviedb.org/3/tv/{tid}",
+                                     params={"api_key": tmdb_api_key, "language": language},
+                                     timeout=8, proxy_scope="service")
+                if getattr(resp, 'status_code', 0) == 200:
+                    total = drama_subscriptions.positive_int((resp.json() or {}).get('number_of_episodes'))
+            except Exception:
+                total = 0
+        resolved_cache[cache_key] = total
+        return total
+
+    return _resolve
+
+
+def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=False,
+                                tmdb_api_key='', tmdb_language='zh-CN'):
     """Emby 入库状态后台解析队列：条目入队后立即返回，绝不让 HTTP 请求等 Emby 全库搜索。"""
     global _EMBY_STATUS_PREFETCH_STARTED
     jobs = []
@@ -41635,7 +41666,8 @@ def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=F
             _EMBY_STATUS_PREFETCH_STARTED = True
             threading.Thread(target=_emby_status_prefetch_worker, name='emby-status-prefetch', daemon=True).start()
     if jobs:
-        _EMBY_STATUS_PREFETCH_QUEUE.put((base_url, api_key, user_id_cfg, jobs, force))
+        _EMBY_STATUS_PREFETCH_QUEUE.put((base_url, api_key, user_id_cfg, jobs, force,
+                                         tmdb_api_key, tmdb_language))
     return bool(jobs)
 
 
@@ -41656,9 +41688,13 @@ def _emby_status_prefetch_worker():
 
     while True:
         try:
-            base_url, api_key, user_id_cfg, entries, force = _EMBY_STATUS_PREFETCH_QUEUE.get()
+            job = _EMBY_STATUS_PREFETCH_QUEUE.get()
         except Exception:
             continue
+        # 兼容旧版五元组（无 TMDB 配置则不补总集数）
+        base_url, api_key, user_id_cfg, entries, force = job[:5]
+        tmdb_api_key, tmdb_language = (job[5:7] + ('', 'zh-CN'))[:2] if len(job) > 5 else ('', 'zh-CN')
+        series_total_resolver = _drama_series_total_resolver(tmdb_api_key, tmdb_language)
         cache_keys = [entry[2] for entry in entries]
         started_at = time.time()
         try:
@@ -41677,7 +41713,8 @@ def _emby_status_prefetch_worker():
             if tv_entries:
                 try:
                     statuses = drama_subscriptions.emby_library_status_bulk(
-                        _emby_request_json, base_url, api_key, user_id, [e[0] for e in tv_entries])
+                        _emby_request_json, base_url, api_key, user_id, [e[0] for e in tv_entries],
+                        series_total_resolver=series_total_resolver)
                 except Exception as exc:
                     statuses = {}
                     _append_drama_calendar_log([
@@ -41750,17 +41787,28 @@ def drama_subscription_library_status():
         cached = None if force_refresh else _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
         if cached is not None:
             states[key] = cached
-            # stale-while-revalidate：旧值照常展示，同时补触发后台重查（覆盖新入库后静默更新）
+            # stale-while-revalidate：旧值照常展示，同时补触发后台重查（覆盖新入库后静默更新）。
+            # 老版本缓存的剧集角标可能只有入库数没有总集数（total=0），同样触发重查补分母。
             with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
                 raw_entry = _DRAMA_SUBSCRIPTIONS_CACHE.get(cache_key)
-            if isinstance(raw_entry, dict) and raw_entry.get('stale'):
+            needs_refresh = isinstance(raw_entry, dict) and raw_entry.get('stale')
+            if (not needs_refresh and item.get('media_type') != 'movie'
+                    and drama_subscriptions.positive_int(cached.get('count')) > 0
+                    and not drama_subscriptions.positive_int(cached.get('total'))
+                    and not cached.get('total_missing')):
+                needs_refresh = True
+            if needs_refresh:
                 pending.append((item, key, cache_key))
         else:
             # 未命中：回「查询中」占位，后台线程补查，前端稍后重试。
             states[key] = {'state': 'loading', 'label': 'Emby 查询中', 'episodes': [], 'count': 0}
             pending.append((item, key, cache_key))
     if pending:
-        _queue_emby_status_prefetch(base_url, api_key, str(emby_cfg.get('user_id') or ''), pending, force=force_refresh)
+        _drama_cfg = config.get('drama_calendar') or {}
+        _queue_emby_status_prefetch(
+            base_url, api_key, str(emby_cfg.get('user_id') or ''), pending, force=force_refresh,
+            tmdb_api_key=str(_drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip(),
+            tmdb_language=str(_drama_cfg.get('tmdb_language') or 'zh-CN'))
     return jsonify(success=True, states=states, pending=len(pending))
 
 
@@ -41968,7 +42016,11 @@ def _invalidate_emby_library_status_cache(new_emby_items=None):
                 if item:
                     refresh_entries.append((item, k[2], k))
             if refresh_entries:
-                _queue_emby_status_prefetch(base_url, api_key, str(emby_cfg.get('user_id') or ''), refresh_entries)
+                _drama_cfg = config.get('drama_calendar') or {}
+                _queue_emby_status_prefetch(
+                    base_url, api_key, str(emby_cfg.get('user_id') or ''), refresh_entries,
+                    tmdb_api_key=str(_drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip(),
+                    tmdb_language=str(_drama_cfg.get('tmdb_language') or 'zh-CN'))
         except Exception:
             pass
     except Exception:

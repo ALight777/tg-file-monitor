@@ -303,6 +303,59 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(state['total'], 4)
         self.assertEqual(state['label'], 'Emby 4/4 集 · 已齐')
 
+    def test_bulk_whole_series_total_filled_by_resolver(self):
+        """多季整剧缺总集数时由 series_total_resolver 补 TMDB 全季总数：
+        角标必须展示「入库/总集数」，不能只显示入库数；解析失败打 total_missing 防重查死循环。"""
+        items = [
+            {'media_type': 'tv', 'tmdb_id': 10, 'season': 0, 'total_episode': 0, 'title': '剧集甲'},
+            {'media_type': 'tv', 'tmdb_id': 20, 'season': 0, 'total_episode': 0, 'title': '剧集乙'},
+        ]
+        series = [
+            {'Id': 's1', 'Type': 'Series', 'Name': '剧集甲', 'ProviderIds': {'Tmdb': '10'}},
+            {'Id': 's2', 'Type': 'Series', 'Name': '剧集乙', 'ProviderIds': {'Tmdb': '20'}},
+        ]
+        episodes = [
+            {'Id': f'e{s}-{n}', 'ParentIndexNumber': s, 'IndexNumber': n}
+            for s in (1, 2) for n in (1, 2)
+        ]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            if path == '/Items' and (params or {}).get('IncludeItemTypes') == 'Series':
+                return True, {'Items': series, 'TotalRecordCount': 2}, ''
+            if path in ('/Shows/s1/Episodes', '/Shows/s2/Episodes'):
+                return True, {'Items': episodes, 'TotalRecordCount': 4}, ''
+            raise AssertionError(f'unexpected {path}')
+
+        resolver = Mock(side_effect=lambda item: 48 if item.get('tmdb_id') == 10 else 0)
+        states = subscriptions.emby_library_status_bulk(
+            fake_request, 'http://emby', 'key', '', items, series_total_resolver=resolver)
+        self.assertEqual(resolver.call_count, 2)
+        self.assertEqual(states['tv:10:0']['label'], 'Emby 4/48 集')
+        self.assertEqual(states['tv:10:0']['total'], 48)
+        self.assertFalse(states['tv:10:0'].get('total_missing'))
+        # resolver 查不到：保持旧展示但打 total_missing，端点据此不再反复重查
+        self.assertEqual(states['tv:20:0']['label'], 'Emby 已入库 4 集')
+        self.assertTrue(states['tv:20:0']['total_missing'])
+
+    def test_bulk_season_card_not_touched_by_resolver(self):
+        """单季卡片的季级总集数不被 resolver 覆盖。"""
+        items = [{'media_type': 'tv', 'tmdb_id': 10, 'season': 2, 'total_episode': 22, 'title': '剧集甲'}]
+        series = [{'Id': 's1', 'Type': 'Series', 'Name': '剧集甲', 'ProviderIds': {'Tmdb': '10'}}]
+        episodes = [{'Id': 'e1', 'ParentIndexNumber': 2, 'IndexNumber': 1}]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            if path == '/Items' and (params or {}).get('IncludeItemTypes') == 'Series':
+                return True, {'Items': series, 'TotalRecordCount': 1}, ''
+            if path == '/Shows/s1/Episodes':
+                return True, {'Items': episodes, 'TotalRecordCount': 1}, ''
+            raise AssertionError(f'unexpected {path}')
+
+        resolver = Mock(return_value=48)
+        states = subscriptions.emby_library_status_bulk(
+            fake_request, 'http://emby', 'key', '', items, series_total_resolver=resolver)
+        resolver.assert_not_called()
+        self.assertEqual(states['tv:10:2']['total'], 22)
+
     def test_bulk_movie_matches_via_full_library_sweep(self):
         """电影整批（>3 条）：大页全量扫一次本地匹配，全程不逐条 SearchTerm/按 ID 定向查。"""
         items = [

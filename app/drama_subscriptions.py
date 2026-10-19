@@ -225,7 +225,8 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
             label = f'Emby 已入库 {count} 集'
         return {"state": state, "label": label,
                 "episodes": sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
-                "count": count, "total": total}
+                "count": count, "total": total,
+                "total_missing": bool(item.get('_series_total_missing')) and not total}
     complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
     state = 'complete' if complete else 'partial' if numbers else 'none'
     label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'
@@ -236,10 +237,12 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
     return {"state": state, "label": label, "episodes": sorted(numbers), "count": len(numbers), "total": total}
 
 
-def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
+def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, series_total_resolver=None):
     """批量版：Series/Movie 清单各拉一次，本地匹配，避免每条目一次全库 SearchTerm 搜索打爆 Emby。
 
     返回 {library_key: status}。清单拉取失败时所有条目回 unknown（调用方短缓存兜底）。
+    series_total_resolver：可选回调 item->int，给整剧聚合（season=0）且缺 total_episode 的
+    条目补 TMDB 全季总集数——多季剧角标必须展示「入库/总集数」，不能只显示入库数。
     """
     unknown = {"state": "unknown", "label": "Emby 状态未知", "episodes": [], "count": 0}
     results = {}
@@ -255,6 +258,19 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
             todo.append(item)
     if not todo:
         return results
+    if series_total_resolver:
+        for item in todo:
+            if (item.get('media_type') == 'tv' and not positive_int(item.get('season'))
+                    and not positive_int(item.get('total_episode'))):
+                try:
+                    resolved_total = positive_int(series_total_resolver(item))
+                except Exception:
+                    resolved_total = 0
+                if resolved_total:
+                    item['total_episode'] = resolved_total
+                else:
+                    # 解析失败也打标记，避免前端每次刷新都触发重查死循环
+                    item['_series_total_missing'] = True
     indexes = {}
     # 剧集库规模可控，全量清单一次拉取本地匹配。
     if any(i.get('media_type') == 'tv' for i in todo):
