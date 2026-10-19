@@ -22565,8 +22565,8 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         notification_groups = _emby_library_notify_group_items(immediate_items) + ready_pending_groups
         summary["new"] = len(new_items)
         if new_items:
-            # Emby 出现新入库条目：追剧海报墙角标缓存立即失效，下次查询后台增量重扫
-            _invalidate_emby_library_status_cache()
+            # Emby 出现新入库条目：只失效命中的那几部剧/电影的角标缓存，后台增量重扫
+            _invalidate_emby_library_status_cache(new_items)
         summary["pending_groups"] = len(remaining_pending_groups)
         summary["pending_items"] = len(_emby_library_notify_pending_item_ids(remaining_pending_groups))
         summary["notifications"] = len(notification_groups)
@@ -41831,21 +41831,80 @@ def _mark_drama_status_cache_dirty():
     _save_drama_poster_disk_cache()
 
 
-def _invalidate_emby_library_status_cache():
-    """Emby 侦测到新入库条目时调用：清掉全部角标缓存，下次页面查询由后台重扫一次即可。
+def _drama_library_keys_for_emby_items(emby_items):
+    """把 Emby 新入库条目映射到追剧名单条目的角标缓存键（library_key）。
 
-    订阅列表每天变化极少，角标长缓存 6 小时；只有真正有新入库才失效，属于增量刷新。
+    电影/剧集级条目可按自身 TMDB ID 精确匹配；单集（Episode）的 ProviderIds.Tmdb 是集级 ID，
+    只能用 SeriesName 归一化后对名单标题/别名。匹配不到说明新入库不在追剧名单，无需动角标。
     """
     try:
+        library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+        entries = drama_library.active_items(library_data)
+    except Exception:
+        return set()
+    by_tmdb = {}
+    by_norm = {'tv': {}, 'movie': {}}
+    for it in entries:
+        kind = it.get('media_type') or ('movie' if it.get('category') == 'movie' else 'tv')
+        if kind not in ('tv', 'movie'):
+            continue
+        key = drama_subscriptions.library_key({
+            'media_type': kind, 'tmdb_id': it.get('tmdbid') or 0, 'season': 0, 'title': it.get('title')})
+        tid = drama_subscriptions.positive_int(it.get('tmdbid'))
+        if tid:
+            by_tmdb[(kind, tid)] = key
+        for name in [it.get('title')] + list(it.get('aliases') or []):
+            norm = drama_subscriptions._norm(name)
+            if norm:
+                by_norm[kind][norm] = key
+    targets = set()
+    for item in emby_items:
+        if not isinstance(item, dict):
+            continue
+        etype = str(item.get('Type') or '')
+        providers = item.get('ProviderIds') or {}
+        if etype == 'Movie':
+            kind, title = 'movie', item.get('Name')
+            tid = drama_subscriptions.positive_int(providers.get('Tmdb') or providers.get('TMDB'))
+        elif etype == 'Series':
+            kind, title = 'tv', item.get('Name')
+            tid = drama_subscriptions.positive_int(providers.get('Tmdb') or providers.get('TMDB'))
+        elif etype == 'Episode':
+            kind, title, tid = 'tv', item.get('SeriesName') or item.get('Name'), 0
+        else:
+            continue
+        if tid and (kind, tid) in by_tmdb:
+            targets.add(by_tmdb[(kind, tid)])
+            continue
+        norm = drama_subscriptions._norm(title)
+        if norm and norm in by_norm[kind]:
+            targets.add(by_norm[kind][norm])
+    return targets
+
+
+def _invalidate_emby_library_status_cache(new_emby_items=None):
+    """Emby 侦测到新入库条目时调用：只失效命中的那几部剧/电影的角标缓存（靶向）。
+
+    新入库不在追剧名单则完全不动；传 None 表示无条件全量失效（保留给手动场景）。
+    下次页面查询时后台只重扫被失效的条目，属于增量刷新。
+    """
+    try:
+        target_keys = None
+        if new_emby_items is not None:
+            target_keys = _drama_library_keys_for_emby_items(new_emby_items)
+            if not target_keys:
+                return  # 新入库条目均不在追剧名单
         with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
             stale = [k for k in _DRAMA_SUBSCRIPTIONS_CACHE
-                     if isinstance(k, tuple) and k and k[0] == 'emby-library']
+                     if isinstance(k, tuple) and len(k) >= 3 and k[0] == 'emby-library'
+                     and (target_keys is None or k[2] in target_keys)]
             for k in stale:
                 _DRAMA_SUBSCRIPTIONS_CACHE.pop(k, None)
         if stale:
             _mark_drama_status_cache_dirty()
+            scope = '靶向' if target_keys is not None else '全量'
             _append_drama_calendar_log([
-                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 检测到 Emby 新入库，已失效 {len(stale)} 条角标缓存"])
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 检测到 Emby 新入库，{scope}失效 {len(stale)} 条角标缓存"])
     except Exception:
         pass
 

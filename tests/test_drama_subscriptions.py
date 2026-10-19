@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import app.app as app_module
+from app import drama_library
 from app import drama_subscriptions as subscriptions
 
 
@@ -150,10 +151,12 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(states['movie:0:0:电影丙']['state'], 'none')
 
     def test_bulk_movie_matches_via_full_library_sweep(self):
-        """电影库几万部：大页全量扫一次本地匹配，全程不逐条 SearchTerm/按 ID 定向查。"""
+        """电影整批（>3 条）：大页全量扫一次本地匹配，全程不逐条 SearchTerm/按 ID 定向查。"""
         items = [
             {'media_type': 'movie', 'tmdb_id': 77, 'title': '电影甲'},
             {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影乙'},
+            {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影丙'},
+            {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影丁'},
         ]
         movies = [
             {'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲', 'ProviderIds': {'Tmdb': '77'}},
@@ -176,15 +179,40 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         # 大页扫描：Limit=500
         self.assertTrue(any(params.get('Limit') == '500' for _path, params in calls))
 
+    def test_bulk_movie_small_batch_uses_targeted_lookup_not_sweep(self):
+        """少量电影（≤3 条，如增量失效重查）直接逐条定向查，不为一部片扫全库。"""
+        items = [{'media_type': 'movie', 'tmdb_id': 77, 'title': '电影甲'}]
+        calls = []
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            calls.append(dict(params or {}))
+            params = params or {}
+            if params.get('AnyProviderIdEquals') == 'tmdb.77':
+                return True, {'Items': [{'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲',
+                                         'ProviderIds': {'Tmdb': '77'}}]}, ''
+            return True, {'Items': [], 'TotalRecordCount': 0}, ''
+
+        states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
+        self.assertEqual(states['movie:77:0']['state'], 'complete')
+        # 没有发起 500/页的全量扫
+        self.assertFalse(any(params.get('Limit') == '500' for params in calls))
+
     def test_bulk_movie_falls_back_to_targeted_lookup_when_sweep_fails(self):
         """电影全量扫失败时退回逐条定向查询，而不是整批 unknown。"""
-        items = [{'media_type': 'movie', 'tmdb_id': 77, 'title': '电影甲'}]
+        items = [
+            {'media_type': 'movie', 'tmdb_id': 77, 'title': '电影甲'},
+            {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影乙'},
+            {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影丙'},
+            {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影丁'},
+        ]
 
         def fake_request(base, key, path, params=None, timeout=15):
             params = params or {}
             if params.get('AnyProviderIdEquals') == 'tmdb.77':
                 return True, {'Items': [{'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲',
                                          'ProviderIds': {'Tmdb': '77'}}]}, ''
+            if params.get('SearchTerm'):
+                return True, {'Items': []}, ''
             # 全量扫（带 StartIndex/Limit=500）失败
             return False, None, 'boom'
 
@@ -212,6 +240,20 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
         self.assertEqual(states['tv:10:0']['state'], 'partial')
         self.assertEqual(states['movie:88:0']['state'], 'none')
+
+    def test_targeted_invalidation_maps_emby_items_to_library_keys(self):
+        """新入库条目映射角标键：单集按 SeriesName 归一化命中名单（集级 TMDB ID 不可用），
+        不在名单的条目不产生失效目标。"""
+        library = {'version': 1, 'updated_at': '', 'items': []}
+        drama_library.upsert_item(library, '青之芦苇', source='manual', media_type='tv', tmdbid=100)
+        drama_library.upsert_item(library, '某电影', source='manual', media_type='movie')
+        with patch.object(app_module.drama_library, 'load_library', return_value=library):
+            keys = app_module._drama_library_keys_for_emby_items([
+                {'Type': 'Episode', 'SeriesName': '青之芦苇', 'ProviderIds': {'Tmdb': '99999'}},
+                {'Type': 'Movie', 'Name': '不在名单的电影', 'ProviderIds': {'Tmdb': '555'}},
+                {'Type': 'Movie', 'Name': '某电影', 'ProviderIds': {}},
+            ])
+        self.assertEqual(keys, {'tv:100:0', 'movie:0:0:某电影'})
 
     def test_errors_are_unknown_not_empty(self):
         request = Mock(side_effect=[(True, {'Items': [self.series]}, ''), (False, {}, 'timeout')])

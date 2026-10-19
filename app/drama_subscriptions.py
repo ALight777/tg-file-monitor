@@ -263,19 +263,23 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
             for item in todo:
                 if item.get('media_type') == 'tv':
                     results[library_key(item)] = dict(unknown)
-    # 电影库几万部：逐条 SearchTerm 在远程大库上每条要数秒~十几秒，53 条串行要十几分钟。
-    # 改为大页全量扫一次（Limit=500、上限 400 页=20 万条）本地匹配；扫失败再退回逐条定向查询兜底：
-    # 有 TMDB ID 走 AnyProviderIdEquals 精确命中，否则 SearchTerm 标题召回后本地归一化过滤。
+    # 电影库几万部：整批（如海报墙全量 50+ 条）走大页全量扫一次（Limit=500、上限 400 页=20 万条）
+    # 本地匹配；少量条目（如增量失效只重查一两部）直接逐条定向查，不为一部片扫全库；
+    # 扫失败也退回逐条定向兜底：有 TMDB ID 走 AnyProviderIdEquals 精确命中，否则 SearchTerm 标题召回后本地归一化过滤。
     items_path = f'/Users/{user_id}/Items' if user_id else '/Items'
-    if any(i.get('media_type') == 'movie' for i in todo):
-        try:
-            movie_entries = _emby_fetch_all(request_json, base_url, api_key, items_path,
-                {'Recursive': 'true', 'IncludeItemTypes': 'Movie',
-                 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing'},
-                timeout=20, page_size=500, max_pages=400)
-            indexes['movie'] = [e for e in movie_entries if isinstance(e, dict)]
-        except (ValueError, TypeError, KeyError, OSError):
-            indexes['movie'] = None  # 全量扫失败：_resolve_one 退回逐条定向查询
+    movie_todo = [i for i in todo if i.get('media_type') == 'movie']
+    if movie_todo:
+        if len(movie_todo) <= 3:
+            indexes['movie'] = None  # 少量条目直接走 _lookup_movie 定向查询
+        else:
+            try:
+                movie_entries = _emby_fetch_all(request_json, base_url, api_key, items_path,
+                    {'Recursive': 'true', 'IncludeItemTypes': 'Movie',
+                     'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing'},
+                    timeout=20, page_size=500, max_pages=400)
+                indexes['movie'] = [e for e in movie_entries if isinstance(e, dict)]
+            except (ValueError, TypeError, KeyError, OSError):
+                indexes['movie'] = None  # 全量扫失败：_resolve_one 退回逐条定向查询
 
     def _lookup_movie(item):
         identity = positive_int(item.get('tmdb_id'))
