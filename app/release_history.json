@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.19",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.19",
+    "changes": [
+      "追剧配置改版为「合并大名单」：白名单编辑不再按来源分组（消除同剧多源重复），全部条目按标题去重平铺，顶部用类型（电影/电视剧/动漫/综艺）、来源、状态标签 + 搜索组合筛选，编辑/删除直接作用于条目本身",
+      "海报墙改读本地追剧总名单（drama_library.json），不再连 MoviePilot 订阅：看到的海报即大名单真实内容，支持类型/来源标签筛选，卡片展示来源标签与完结状态，Emby 入库角标保留"
+    ]
+  },
+  {
     "version": "0.11.18",
     "date": "2026-10-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.18",
