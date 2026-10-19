@@ -725,6 +725,82 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
 
     @patch("scripts.update_drama_calendar_env.requests.delete")
     @patch("scripts.update_drama_calendar_env.requests.get")
+    def test_guard_keeps_fresh_unenumerated_subscription(self, mock_get, mock_delete):
+        # 新添加/未开播的季 MP 尚未枚举（total=0、lack=0），绝不能当成“已完结”删除，
+        # 否则下一轮同步会重新添加，形成“添加→删除→再添加”死循环。
+        mock_get.return_value = _mock_json_response(
+            200,
+            {"data": [
+                {"id": 401, "name": "新季未枚举剧", "type": "电视剧", "state": "R", "total_episode": 0, "lack_episode": 0, "best_version": 0},
+            ]},
+        )
+
+        result = _guard_moviepilot_tv_subscription_states(
+            ["新季未枚举剧"],
+            enabled=True,
+            base_url="127.0.0.1:3000",
+            api_token="abc123",
+            timeout=12,
+        )
+
+        self.assertEqual(result.get("deleted"), 0)
+        self.assertEqual(mock_delete.call_count, 0)
+
+    @patch("scripts.update_drama_calendar_env.requests.delete")
+    @patch("scripts.update_drama_calendar_env.requests.get")
+    def test_guard_keeps_airing_show_when_finish_checker_says_no(self, mock_get, mock_delete):
+        # 在播剧已播集全入库（total>0、lack=0），完结判定为否 → 保留订阅等后续新集。
+        mock_get.return_value = _mock_json_response(
+            200,
+            {"data": [
+                {"id": 402, "name": "在播剧", "type": "电视剧", "state": "R", "total_episode": 13, "lack_episode": 0, "best_version": 0},
+            ]},
+        )
+
+        result = _guard_moviepilot_tv_subscription_states(
+            ["在播剧"],
+            enabled=True,
+            base_url="127.0.0.1:3000",
+            api_token="abc123",
+            timeout=12,
+            finish_checker=lambda title, item=None: False,
+        )
+
+        self.assertEqual(result.get("deleted"), 0)
+        self.assertEqual(mock_delete.call_count, 0)
+
+    @patch("scripts.update_drama_calendar_env.requests.delete")
+    @patch("scripts.update_drama_calendar_env.requests.get")
+    def test_guard_deletes_when_finish_checker_confirms_finished(self, mock_get, mock_delete):
+        # 完结判定为是 + lack=0 + 非洗版 → 删除（异常安全：checker 抛错视为未完结，不删）。
+        mock_get.return_value = _mock_json_response(
+            200,
+            {"data": [
+                {"id": 403, "name": "真完结剧", "type": "电视剧", "state": "R", "total_episode": 16, "lack_episode": 0, "best_version": 0},
+                {"id": 404, "name": "判定异常剧", "type": "电视剧", "state": "R", "total_episode": 16, "lack_episode": 0, "best_version": 0},
+            ]},
+        )
+        mock_delete.return_value = _mock_json_response(200, {"success": True, "message": "ok"})
+
+        def checker(title, item=None):
+            if title == "判定异常剧":
+                raise RuntimeError("tmdb down")
+            return True
+
+        result = _guard_moviepilot_tv_subscription_states(
+            ["真完结剧", "判定异常剧"],
+            enabled=True,
+            base_url="127.0.0.1:3000",
+            api_token="abc123",
+            timeout=12,
+            finish_checker=checker,
+        )
+
+        self.assertEqual(result.get("deleted"), 1)
+        self.assertEqual(mock_delete.call_count, 1)
+
+    @patch("scripts.update_drama_calendar_env.requests.delete")
+    @patch("scripts.update_drama_calendar_env.requests.get")
     def test_remove_moviepilot_subscriptions_deletes_tv_and_movie(self, mock_get, mock_delete):
         mock_get.return_value = _mock_json_response(
             200,

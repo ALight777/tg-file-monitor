@@ -1114,6 +1114,7 @@ def _guard_moviepilot_tv_subscription_states(
     timeout: int = 15,
     pending_total_episode_le: int = 1,
     resume_total_episode_gt: int = 1,
+    finish_checker=None,
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "enabled": bool(enabled),
@@ -1238,6 +1239,21 @@ def _guard_moviepilot_tv_subscription_states(
             wash_enabled = item.get("best_version") in (True, 1, "1", "true", "True", "on")
 
             if lack_episode == 0 and not wash_enabled:
+                if total_episode <= 0:
+                    # MP 尚未枚举到该季（刚添加/季未开播）时 total=lack=0。这不是
+                    # “已完结”，删掉只会让下一轮同步重新添加，形成“添加→删除→
+                    # 再添加”的死循环（MP 每轮都推送「已添加订阅」通知）。
+                    continue
+                if finish_checker is not None:
+                    try:
+                        title_finished = bool(finish_checker(title, item))
+                    except Exception:
+                        title_finished = False
+                    if not title_finished:
+                        # 在播剧“已播集全部入库”时 MP 同样报 lack=0，但后续还会
+                        # 出新集。删订阅既丢更新，又会被下一轮同步重新添加（同样
+                        # 的死循环）。只有确认整剧完结才允许删除。
+                        continue
                 delete_url = f"{normalized_base_url}/api/v1/subscribe/{sid}"
                 try:
                     delete_resp = requests.delete(delete_url, params=params, timeout=timeout_seconds)
@@ -6071,6 +6087,30 @@ def main() -> int:
                     for item in failures[:20]:
                         print(f"[WARN] MoviePilot 删除同步失败: {item}")
 
+                guard_finish_checker = None
+                if tmdb_enabled:
+                    # 守卫删除“已完结”订阅前先用 TMDB 完结状态兜底：在播剧已播集
+                    # 全入库时 MP 也报 lack=0，误删会被同步重新添加（死循环通知）。
+                    # 名单内标题本轮存量清理已热过缓存，这里基本是纯缓存命中。
+                    def guard_finish_checker(title, _item=None):
+                        try:
+                            finished, _finished_date, _note = _resolve_tmdb_finish_state(
+                                title,
+                                api_key=tmdb_api_key,
+                                language=tmdb_language,
+                                region=tmdb_region,
+                                timeout=tmdb_timeout,
+                                cache=tmdb_cache,
+                                cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
+                                reference_year=None,
+                                year_tolerance=tmdb_year_tolerance,
+                                min_confidence_score=tmdb_min_score,
+                                stale_finished_days=stale_finished_days,
+                            )
+                        except Exception:
+                            return False
+                        return bool(finished)
+
                 moviepilot_guard_result = _guard_moviepilot_tv_subscription_states(
                     guard_titles_for_mp,
                     enabled=True,
@@ -6079,6 +6119,7 @@ def main() -> int:
                     timeout=int(args.moviepilot_timeout or 15),
                     pending_total_episode_le=1,
                     resume_total_episode_gt=1,
+                    finish_checker=guard_finish_checker,
                 )
                 if moviepilot_guard_result.get("skipped"):
                     print(f"[INFO] MoviePilot 状态保护已跳过: {moviepilot_guard_result.get('message')}")

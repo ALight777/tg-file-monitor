@@ -5668,6 +5668,36 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
     # keep wash items running for higher-quality replacements, and resume
     # incomplete items when a previous run left them paused.
     try:
+        # 删除“已完结”订阅（lack=0）前用 TMDB 完结状态兜底：在播剧已播集全入库
+        # 时 MP 同样报 lack=0，误删会被后续同步重新添加，形成重复通知死循环。
+        guard_finish_checker = None
+        guard_tmdb_key = (drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip()
+        guard_finish_mode = str(drama_cfg.get('finish_detect_mode') or 'hybrid').strip().lower()
+        if guard_tmdb_key and guard_finish_mode in ('tmdb', 'hybrid'):
+            guard_cache_file = getattr(drama_env, 'DEFAULT_TMDB_CACHE_FILE',
+                                       os.path.join(CONFIG_DIR, 'tmdb_tv_status_cache.json'))
+            guard_tmdb_cache = drama_env._load_tmdb_cache(guard_cache_file)
+            guard_stale_days = int(drama_cfg.get('stale_finished_days', 14) or 14)
+
+            def guard_finish_checker(title, _item=None):
+                try:
+                    finished, _finished_date, _note = drama_env._resolve_tmdb_finish_state(
+                        title,
+                        api_key=guard_tmdb_key,
+                        language=(drama_cfg.get('tmdb_language') or 'zh-CN').strip() or 'zh-CN',
+                        region=(drama_cfg.get('tmdb_region') or 'CN').strip() or 'CN',
+                        timeout=15,
+                        cache=guard_tmdb_cache,
+                        cache_ttl_hours=24,
+                        reference_year=None,
+                        year_tolerance=max(0, int(drama_cfg.get('tmdb_year_tolerance', 2) or 2)),
+                        min_confidence_score=max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70)),
+                        stale_finished_days=max(0, guard_stale_days),
+                    )
+                except Exception:
+                    return False
+                return bool(finished)
+
         guard_result = drama_env._guard_moviepilot_tv_subscription_states(
             dedup_titles,
             enabled=True,
@@ -5676,6 +5706,7 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
             timeout=timeout,
             pending_total_episode_le=1,
             resume_total_episode_gt=1,
+            finish_checker=guard_finish_checker,
         )
         if not guard_result.get("skipped"):
             _append_drama_calendar_log([
