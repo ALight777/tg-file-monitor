@@ -2887,6 +2887,23 @@ def fetch_douban_collection_titles(douban_url: str, *, count: int, timeout: int 
     return names
 
 
+def _guarded_source_fetch(label: str, fallback, func, *args, fail_key: str = "", failed: Optional[Set[str]] = None, **kwargs):
+    """单源抓取护栏：任何网络/解析异常只跳过该来源，不中断整轮写入。
+
+    历史上 m.douban.com 一次 Read timeout 就会冒泡到 main() 顶层
+    except requests.RequestException → return 1，导致其它来源全部白抓。
+    失败来源会记入 failed 集合，写入时移出受管范围，
+    避免「抓空 → 摘标签 → 删条目」误清存量。
+    """
+    try:
+        return func(*args, **kwargs)
+    except Exception as exc:
+        print(f"[WARN] 来源[{label}]抓取失败，本次跳过该来源: {exc}", file=sys.stderr)
+        if failed is not None and fail_key:
+            failed.add(fail_key)
+        return fallback
+
+
 def fetch_douban_collection_items(douban_url: str, *, count: int, timeout: int = 20) -> List[dict]:
     douban_url = _normalize_douban_collection_url(douban_url or "", fallback_url=DOUBAN_AMERICAN_TV_URL)
     m = re.search(r"/subject_collection/([^,\s/?#]+)", douban_url or "")
@@ -4766,17 +4783,23 @@ def main() -> int:
 
         selected_sources = set(args.source)
         include_all_sources = "all" in selected_sources
+        failed_sources: Set[str] = set()
 
         if "calendar" in selected_sources or include_all_sources:
             post_urls = parse_calendar_post_urls(args.post_url)
             if not post_urls:
-                home_html = fetch_text(args.home_url)
-                post_urls = find_calendar_post_urls(home_html, args.home_url)
-            titles, target_lines, title_states, calendar_short_drama_titles = fetch_calendar_posts(
+                home_html = _guarded_source_fetch("追剧日历-首页", "", fetch_text, args.home_url, fail_key="calendar", failed=failed_sources)
+                post_urls = find_calendar_post_urls(home_html, args.home_url) if home_html else []
+            titles, target_lines, title_states, calendar_short_drama_titles = _guarded_source_fetch(
+                "追剧日历",
+                ([], [], {}, []),
+                fetch_calendar_posts,
                 post_urls,
                 include_keywords,
                 finish_keywords,
                 finish_exclude_keywords,
+                fail_key="calendar",
+                failed=failed_sources,
             )
 
             remove_days = remove_finished_after_days
@@ -4875,7 +4898,10 @@ def main() -> int:
             box_entries: List[Tuple[str, Optional[int]]] = []
             flaresolverr_url = (getattr(args, 'maoyan_flaresolverr_url', '') or '').strip()
             if flaresolverr_url:
-                box_entries, box_used_url = fetch_maoyan_box_office_via_flaresolverr(
+                box_entries, box_used_url = _guarded_source_fetch(
+                    "猫眼票房(FlareSolverr)",
+                    ([], ""),
+                    fetch_maoyan_box_office_via_flaresolverr,
                     flaresolverr_url,
                     dashboard_url=(getattr(args, 'maoyan_dashboard_url', '') or MAOYAN_DASHBOARD_MOVIE_URL).strip(),
                     top_n=int(args.maoyan_top_n or 0),
@@ -4885,18 +4911,29 @@ def main() -> int:
             if not box_entries:
                 if flaresolverr_url:
                     print("[WARN] FlareSolverr 票房抓取失败，回退旧票房页解析")
-                maoyan_html = fetch_text(maoyan_url)
+                maoyan_html = _guarded_source_fetch("猫眼票房页", "", fetch_text, maoyan_url, fail_key="maoyan", failed=failed_sources)
                 box_entries = [(t, None) for t in extract_maoyan_movie_names(maoyan_html)]
                 box_entries = [(n, d) for n, d in apply_top_n(box_entries, int(args.maoyan_top_n or 0))]
                 if not box_entries:
                     print("[WARN] 猫眼票房旧页未解析到数据（页面已改为加密接口），建议配置 FlareSolverr 地址")
+                    if flaresolverr_url:
+                        # 两路票房都失败：保护 maoyan 存量条目，本次移出受管范围
+                        failed_sources.add("maoyan")
             box_titles = [name for name, _ in box_entries]
 
             maoyan_web_heat_titles: List[str] = []
             web_heat_days_map: Dict[str, int] = {}
             if bool(args.include_maoyan_web_heat):
                 web_heat_url = (args.maoyan_web_heat_url or MAOYAN_WEB_HEAT_URL).strip()
-                web_heat_entries, web_heat_url = fetch_maoyan_web_heat_entries(web_heat_url, top_n=int(args.maoyan_web_heat_top_n or 0))
+                web_heat_entries, web_heat_url = _guarded_source_fetch(
+                    "猫眼网播剧集榜",
+                    ([], web_heat_url),
+                    fetch_maoyan_web_heat_entries,
+                    web_heat_url,
+                    top_n=int(args.maoyan_web_heat_top_n or 0),
+                    fail_key="maoyan_web_heat",
+                    failed=failed_sources,
+                )
                 maoyan_web_heat_titles = [name for name, _, _ in web_heat_entries]
                 web_heat_days_map = {name: days for name, days, _ in web_heat_entries if days is not None}
                 if web_heat_entries:
@@ -4998,9 +5035,14 @@ def main() -> int:
 
         if "maoyan_web_movie" in selected_sources or include_all_sources:
             web_movie_url = (args.maoyan_web_movie_url or MAOYAN_WEB_MOVIE_URL).strip()
-            web_movie_entries, web_movie_used_url = fetch_maoyan_web_movie_entries(
+            web_movie_entries, web_movie_used_url = _guarded_source_fetch(
+                "猫眼网播-网络电影",
+                ([], web_movie_url),
+                fetch_maoyan_web_movie_entries,
                 web_movie_url,
                 top_n=int(args.maoyan_web_movie_top_n or 0),
+                fail_key="maoyan_web_movie",
+                failed=failed_sources,
             )
             if not web_movie_entries:
                 print("[WARN] 未获取到网络电影数据，可能是接口变更或网络受限")
@@ -5067,7 +5109,7 @@ def main() -> int:
         if "douban" in selected_sources or include_all_sources:
             douban_url = _normalize_douban_collection_url((args.douban_url or DOUBAN_AMERICAN_TV_URL).strip(), fallback_url=DOUBAN_AMERICAN_TV_URL)
             req_count = _resolve_douban_fetch_count(args.douban_top_n)
-            titles = fetch_douban_collection_titles(douban_url, count=req_count, timeout=20)
+            titles = _guarded_source_fetch("豆瓣美剧", [], fetch_douban_collection_titles, douban_url, count=req_count, timeout=20, fail_key="douban", failed=failed_sources)
             titles = apply_top_n(titles, int(args.douban_top_n or 0))
 
             remove_days = remove_finished_after_days
@@ -5112,8 +5154,8 @@ def main() -> int:
         if "douban_asia" in selected_sources or include_all_sources:
             top_n_asia = args.douban_asia_top_n if args.douban_asia_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_asia)
-            korean_titles = fetch_douban_collection_titles(DOUBAN_KOREAN_TV_URL, count=req_count, timeout=20)
-            japanese_titles = fetch_douban_collection_titles(DOUBAN_JAPANESE_TV_URL, count=req_count, timeout=20)
+            korean_titles = _guarded_source_fetch("豆瓣韩剧", [], fetch_douban_collection_titles, DOUBAN_KOREAN_TV_URL, count=req_count, timeout=20, fail_key="douban_asia", failed=failed_sources)
+            japanese_titles = _guarded_source_fetch("豆瓣日剧", [], fetch_douban_collection_titles, DOUBAN_JAPANESE_TV_URL, count=req_count, timeout=20, fail_key="douban_asia", failed=failed_sources)
             titles = merge_unique(korean_titles, japanese_titles)
             titles = apply_top_n(titles, int(top_n_asia or 0))
 
@@ -5160,7 +5202,7 @@ def main() -> int:
             top_n_domestic = args.douban_domestic_top_n if args.douban_domestic_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_domestic)
             verify_req_count = max(req_count, 50) if not bool(args.no_short_drama_online_verify) else req_count
-            domestic_items = fetch_douban_collection_items(DOUBAN_DOMESTIC_TV_URL, count=verify_req_count, timeout=20)
+            domestic_items = _guarded_source_fetch("豆瓣国产剧", [], fetch_douban_collection_items, DOUBAN_DOMESTIC_TV_URL, count=verify_req_count, timeout=20, fail_key="douban_domestic", failed=failed_sources)
             douban_domestic_subject_hints = _index_douban_subject_hints(domestic_items)
             titles = []
             seen_domestic_titles: Set[str] = set()
@@ -5214,7 +5256,7 @@ def main() -> int:
         if "douban_variety" in selected_sources or include_all_sources:
             top_n_variety = args.douban_variety_top_n if args.douban_variety_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_variety)
-            titles = fetch_douban_collection_titles(DOUBAN_VARIETY_SHOW_URL, count=req_count, timeout=20)
+            titles = _guarded_source_fetch("豆瓣综艺", [], fetch_douban_collection_titles, DOUBAN_VARIETY_SHOW_URL, count=req_count, timeout=20, fail_key="douban_variety", failed=failed_sources)
             titles = apply_top_n(titles, int(top_n_variety or 0))
 
             remove_days = remove_finished_after_days
@@ -5259,7 +5301,7 @@ def main() -> int:
         if "douban_animation" in selected_sources or include_all_sources:
             top_n_animation = args.douban_animation_top_n if args.douban_animation_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_animation)
-            titles = fetch_douban_collection_titles(DOUBAN_ANIMATION_URL, count=req_count, timeout=20)
+            titles = _guarded_source_fetch("豆瓣动漫", [], fetch_douban_collection_titles, DOUBAN_ANIMATION_URL, count=req_count, timeout=20, fail_key="douban_animation", failed=failed_sources)
             titles = apply_top_n(titles, int(top_n_animation or 0))
 
             remove_days = remove_finished_after_days
@@ -5385,11 +5427,16 @@ def main() -> int:
 
         before_tv_titles_for_write: List[str] = _collect_library_titles(library_path)
 
+        # 抓取失败的来源本次移出受管范围：既不摘其旧条目标签，也不替换
+        effective_managed_sources = [n for n in merge_order if n not in failed_sources]
+        if failed_sources:
+            print(f"[WARN] 以下来源本次抓取失败，其存量条目原样保留（不受本轮写入影响）: {', '.join(sorted(failed_sources))}")
+
         write_titles = list(titles)
         write_append_mode = bool(args.append)
         if bool(args.append):
             # 追加模式：受管来源的旧条目本次会被替换，其余来源条目保留
-            replace_norms = _collect_library_source_norms(library_path, merge_order)
+            replace_norms = _collect_library_source_norms(library_path, effective_managed_sources)
             preserved_titles = []
             for title in before_tv_titles_for_write:
                 norm = _normalize_title_for_match(title)
@@ -5483,13 +5530,40 @@ def main() -> int:
 
         regex = build_regex_from_titles(write_titles)  # 仅用于日志展示
 
+        if not titles:
+            # 有些场景并非抓取失败，而是“全部命中去重/剔除规则后无需更新”。
+            if titles_before_append > 0 or skipped_existing_titles or removed_finished_titles:
+                print("[INFO] 本次无新增剧名可写入，已跳过 drama_library.json 更新")
+                if args.moviepilot_sync and not args.dry_run:
+                    current_titles = _collect_library_titles(library_path)
+                    sync_result = _sync_moviepilot_whitelist_from_args(current_titles, args)
+                    print(f"[INFO] MoviePilot 全季复核: added={sync_result.get('added', 0)} "
+                          f"existing={sync_result.get('existing', 0)} "
+                          f"library_complete={sync_result.get('library_complete', 0)} "
+                          f"deferred={sync_result.get('deferred', 0)} "
+                          f"failed={sync_result.get('failed', 0)}")
+                    if sync_result.get("history_error") or (
+                            int(sync_result.get("history_items") or 0) > 0
+                            and int(sync_result.get("history_keyed") or 0) == 0):
+                        print(f"[WARN] MoviePilot 订阅历史不可用"
+                              f"（{sync_result.get('history_error') or '条目无法识别身份字段'}；"
+                              f"条目 {sync_result.get('history_items', 0)}/可识别 {sync_result.get('history_keyed', 0)}），"
+                              f"已暂缓 {sync_result.get('history_unavailable', 0)} 个无法确认的季，避免重复建订阅")
+                    if sync_result.get("skipped"):
+                        print(f"[WARN] MoviePilot 全季复核暂缓: {sync_result.get('message', '')}")
+                    for failure in sync_result.get("failures", [])[:20]:
+                        print(f"[WARN] MoviePilot 同步失败: {failure}")
+                return 0
+            print("[WARN] 未提取到任何剧名，不更新 drama_library.json", file=sys.stderr)
+            return 1
+
         library_summary: Dict[str, Any] = {}
         if not args.dry_run:
             library_summary = _update_drama_library_from_sources(
                 library_path,
                 write_titles,
                 source_title_map,
-                merge_order,
+                effective_managed_sources,
                 dry_run=False,
                 tmdb_api_key=tmdb_api_key,
                 tmdb_language=tmdb_language,
@@ -5589,33 +5663,6 @@ def main() -> int:
             print(f"[INFO] TMDB 补充判定为完结: {len(tmdb_marked_finished_titles)}")
             for item in tmdb_marked_finished_titles[:20]:
                 print(f"  - {item}")
-
-        if not titles:
-            # 有些场景并非抓取失败，而是“全部命中去重/剔除规则后无需更新”。
-            if titles_before_append > 0 or skipped_existing_titles or removed_finished_titles:
-                print("[INFO] 本次无新增剧名可写入，已跳过 drama_library.json 更新")
-                if args.moviepilot_sync and not args.dry_run:
-                    current_titles = _collect_library_titles(library_path)
-                    sync_result = _sync_moviepilot_whitelist_from_args(current_titles, args)
-                    print(f"[INFO] MoviePilot 全季复核: added={sync_result.get('added', 0)} "
-                          f"existing={sync_result.get('existing', 0)} "
-                          f"library_complete={sync_result.get('library_complete', 0)} "
-                          f"deferred={sync_result.get('deferred', 0)} "
-                          f"failed={sync_result.get('failed', 0)}")
-                    if sync_result.get("history_error") or (
-                            int(sync_result.get("history_items") or 0) > 0
-                            and int(sync_result.get("history_keyed") or 0) == 0):
-                        print(f"[WARN] MoviePilot 订阅历史不可用"
-                              f"（{sync_result.get('history_error') or '条目无法识别身份字段'}；"
-                              f"条目 {sync_result.get('history_items', 0)}/可识别 {sync_result.get('history_keyed', 0)}），"
-                              f"已暂缓 {sync_result.get('history_unavailable', 0)} 个无法确认的季，避免重复建订阅")
-                    if sync_result.get("skipped"):
-                        print(f"[WARN] MoviePilot 全季复核暂缓: {sync_result.get('message', '')}")
-                    for failure in sync_result.get("failures", [])[:20]:
-                        print(f"[WARN] MoviePilot 同步失败: {failure}")
-                return 0
-            print("[WARN] 未提取到任何剧名，不更新 drama_library.json", file=sys.stderr)
-            return 1
 
         for t in write_titles:
             print(f"  - {t}")

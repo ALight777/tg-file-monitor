@@ -99,7 +99,11 @@ def test_failed_page_aborts_without_writing_partial_whitelist(tmp_path):
     ]
     with patch.object(sys, "argv", argv), patch.object(drama, "fetch_text", side_effect=[PAGES[OLD], RuntimeError("timeout")]):
         assert drama.main() == 1
-    assert target.read_text() == original
+    # 抓取护栏生效后脚本可能重新落盘（格式化），但必须不写任何部分结果：
+    # 原有条目及其来源标签原样保留，失败页的新剧名绝不入库。
+    items = json.loads(target.read_text())["items"]
+    assert [item["title"] for item in items] == ["原有剧"]
+    assert items[0]["sources"] == ["calendar"]
     assert not state.exists()
 
 
