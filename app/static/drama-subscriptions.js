@@ -217,8 +217,8 @@
                 pruneBadge.title = `完结后保留 ${item.prune_in_days} 天，到期自动移出名单`;
                 art.append(pruneBadge);
             }
-            // 右下角移除按钮：拉黑该条目（加入黑名单并从名单移除，来源刷新不再带回）
-            const removeBtn = element('button', 'drama-subscription-remove', '✕');
+            // 海报右下角固定「移除」标签：拉黑该条目（加入黑名单并从名单移除，来源刷新不再带回）
+            const removeBtn = element('button', 'drama-subscription-remove', '移除');
             removeBtn.type = 'button';
             removeBtn.title = `移除「${item.title}」并加入黑名单`;
             removeBtn.setAttribute('aria-label', `移除 ${item.title}`);
@@ -242,7 +242,7 @@
                     showMessage(error.message || '移除失败，请重试。');
                 });
             });
-            card.append(removeBtn);
+            art.append(removeBtn);
             const title = element('h3', '', item.title);
             title.title = item.title;
             const metaParts = [item.year, item.season ? `第 ${item.season} 季` : ''].filter(Boolean);
@@ -354,6 +354,9 @@
             row.append(poster, meta);
             row.addEventListener('click', () => {
                 row.disabled = true;
+                row.classList.add('is-adding');
+                const addingTag = element('span', 'drama-add-candidate-adding', '添加中…');
+                row.append(addingTag);
                 fetch(root.dataset.manualAddUrl, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
@@ -363,9 +366,12 @@
                     if (!data.success) throw new Error(data.message || '添加失败');
                     closeAddModal();
                     showMessage(data.message || '已加入名单');
-                    load(true);
+                    // 不带 force：存量条目走长期缓存零重查，只有新加的这条会真实查询
+                    load(false);
                 }).catch(error => {
                     row.disabled = false;
+                    row.classList.remove('is-adding');
+                    addingTag.remove();
                     showMessage(error.message || '添加失败，请重试。');
                 });
             });

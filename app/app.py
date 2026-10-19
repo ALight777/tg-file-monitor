@@ -42121,9 +42121,15 @@ def drama_subscription_manual_add():
     _append_drama_calendar_log([
         f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][MANUAL-ADD] {'新增' if created else '更新'}「{item.get('title')}」tmdbid={item.get('tmdbid')}"])
     if created:
+        # MP 同步（TMDB 身份解析 + MP/Emby 往返）首次冷缓存可达十几秒，
+        # 同步阻塞会让弹窗看起来「卡死」，放后台线程执行、接口立即返回。
         try:
-            _sync_added_titles_to_moviepilot([str(item.get('title') or '')],
-                                             (load_config().get('drama_calendar') or {}), trigger='manual-add')
+            threading.Thread(
+                target=_sync_added_titles_to_moviepilot,
+                args=([str(item.get('title') or '')], (load_config().get('drama_calendar') or {})),
+                kwargs={'trigger': 'manual-add'},
+                daemon=True, name='drama-manual-add-mp-sync',
+            ).start()
         except Exception:
             pass
     return jsonify(success=True, created=bool(created), item={
