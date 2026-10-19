@@ -6,9 +6,14 @@
     const search = document.getElementById('dramaSubscriptionsSearch');
     const refresh = document.getElementById('dramaSubscriptionsRefresh');
     const filters = [...root.querySelectorAll('[data-subscription-filter]')];
-    let items = [], filter = 'all', generation = 0, controller;
+    const sourceFilters = document.getElementById('dramaSubscriptionsSourceFilters');
+    let items = [], filter = 'all', sourceFilter = '', generation = 0, controller;
     let tmdbConfigured = false, posterWorkers = 0, posterQueue = [];
     let libraryRequest = 0;
+
+    function itemCategory(item) {
+        return item.category || item.media_type || '';
+    }
 
     async function loadLibrary(force = false) {
         if (!items.length || document.hidden) return;
@@ -84,14 +89,25 @@
         const query = search.value.trim().toLocaleLowerCase();
         filters.forEach(button => {
             const kind = button.dataset.subscriptionFilter;
-            button.querySelector('span').textContent = items.filter(item => kind === 'all' || item.media_type === kind).length;
+            button.querySelector('span').textContent = items.filter(item => kind === 'all' || itemCategory(item) === kind).length;
             button.classList.toggle('active', kind === filter);
             button.setAttribute('aria-pressed', String(kind === filter));
         });
-        const visible = items.filter(item => (filter === 'all' || item.media_type === filter) && item.title.toLocaleLowerCase().includes(query));
+        if (sourceFilters) {
+            [...sourceFilters.querySelectorAll('button')].forEach(button => {
+                const tag = button.dataset.sourceFilter;
+                button.querySelector('span').textContent = items.filter(item => !tag || (item.sources || []).includes(tag)).length;
+                button.classList.toggle('active', tag === sourceFilter);
+                button.setAttribute('aria-pressed', String(tag === sourceFilter));
+            });
+        }
+        const visible = items.filter(item =>
+            (filter === 'all' || itemCategory(item) === filter) &&
+            (!sourceFilter || (item.sources || []).includes(sourceFilter)) &&
+            item.title.toLocaleLowerCase().includes(query));
         grid.replaceChildren();
         if (!visible.length) {
-            grid.append(element('p', 'drama-subscriptions-empty', items.length ? '没有符合条件的订阅' : '暂无订阅，可在 MoviePilot 添加订阅或在白名单中添加剧名。'));
+            grid.append(element('p', 'drama-subscriptions-empty', items.length ? '没有符合条件的条目' : '大名单为空，可在下方添加关键词或执行来源抓取。'));
             return;
         }
         visible.forEach(item => {
@@ -120,8 +136,9 @@
                 img.src = item.poster;
                 art.append(img);
             }
-            const type = item.media_type === 'movie' ? '电影' : item.media_type === 'tv' ? '电视剧' : '待匹配';
-            const typeClass = item.media_type === 'movie' ? 'is-movie' : item.media_type === 'tv' ? 'is-tv' : 'is-unknown';
+            const catLabels = {movie: '电影', tv: '电视剧', animation: '动漫', variety: '综艺'};
+            const type = catLabels[itemCategory(item)] || '待匹配';
+            const typeClass = itemCategory(item) === 'movie' ? 'is-movie' : ['tv', 'animation', 'variety'].includes(itemCategory(item)) ? 'is-tv' : 'is-unknown';
             art.append(element('span', `drama-subscription-badge ${typeClass}`, type));
             const library = item.library || {state: 'unknown', label: 'Emby 查询中…'};
             const total = item.media_type === 'movie' ? 1 : (library.total || item.total_episode || '—');
@@ -135,7 +152,14 @@
             art.append(libraryBadge);
             const title = element('h3', '', item.title);
             title.title = item.title;
-            card.append(art, title, element('div', 'drama-subscription-meta', [item.year, item.season ? `第 ${item.season} 季` : ''].filter(Boolean).join(' · ') || type));
+            const metaParts = [item.year, item.season ? `第 ${item.season} 季` : ''].filter(Boolean);
+            if (item.status === 'finished') metaParts.push('已完结');
+            card.append(art, title, element('div', 'drama-subscription-meta', metaParts.join(' · ') || type));
+            if ((item.source_labels || []).length) {
+                const tagRow = element('div', 'drama-subscription-tags');
+                item.source_labels.forEach(label => tagRow.append(element('span', 'drama-subscription-tag', label)));
+                card.append(tagRow);
+            }
             grid.append(card);
         });
     }
@@ -163,6 +187,19 @@
             items = data.items;
             tmdbConfigured = data.tmdb_configured;
             document.getElementById('dramaSubscriptionsSource').textContent = data.source_label;
+            if (sourceFilters) {
+                sourceFilters.replaceChildren();
+                const tags = [{tag: '', label: '全部来源'}].concat(data.source_tags || []);
+                tags.forEach(({tag, label}) => {
+                    const button = element('button', tag === sourceFilter ? 'active' : '');
+                    button.type = 'button';
+                    button.dataset.sourceFilter = tag;
+                    button.setAttribute('aria-pressed', String(tag === sourceFilter));
+                    button.append(document.createTextNode(label + ' '), element('span', '', '0'));
+                    button.addEventListener('click', () => { sourceFilter = tag; render(); });
+                    sourceFilters.append(button);
+                });
+            }
             showMessage(data.message || '');
             render();
             loadLibrary(force);

@@ -804,6 +804,82 @@
         margin-top: 0.6rem;
     }
 
+    .lib-filter-bar {
+        border: 1px solid var(--ui-border-soft, #d9dcea);
+        border-radius: 10px;
+        padding: 0.55rem 0.7rem;
+        margin: 0.6rem 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        background: var(--ui-surface-soft, rgba(255,255,255,0.6));
+    }
+
+    .lib-filter-row {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    .lib-filter-name {
+        font-size: 0.75rem;
+        font-weight: 700;
+        color: var(--ui-text-muted, #6b7280);
+        min-width: 2.2rem;
+    }
+
+    .lib-filter-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+    }
+
+    .lib-chip {
+        border: 1px solid var(--ui-border-soft, #d9dcea);
+        background: transparent;
+        border-radius: 999px;
+        padding: 0.1rem 0.65rem;
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: var(--ui-text, #1f2430);
+        cursor: pointer;
+        line-height: 1.6;
+    }
+
+    .lib-chip:hover {
+        border-color: var(--ui-primary, #8b5cf6);
+        color: var(--ui-primary, #8b5cf6);
+    }
+
+    .lib-chip.active {
+        background: var(--ui-primary, #8b5cf6);
+        border-color: var(--ui-primary, #8b5cf6);
+        color: #fff;
+    }
+
+    .lib-search {
+        max-width: 220px;
+    }
+
+    .lib-count {
+        font-size: 0.75rem;
+        color: var(--ui-text-muted, #6b7280);
+        margin-left: auto;
+    }
+
+    .lib-merged-list {
+        max-height: 60vh;
+        overflow-y: auto;
+    }
+
+    .lib-badge-cat,
+    .lib-badge-src {
+        font-size: 0.68rem;
+        font-weight: 600;
+        margin-right: 2px;
+    }
+
     .env-edit-empty {
         font-size: 0.78rem;
         color: #9ca3af;
@@ -1962,19 +2038,22 @@
             data-list-url="{{ url_for('drama_subscription_data') }}" data-poster-url="{{ url_for('drama_subscription_poster') }}" data-library-url="{{ url_for('drama_subscription_library_status') }}" data-help-keep>
             <div class="drama-subscriptions-toolbar">
                 <div class="drama-subscriptions-heading">
-                    <h2 id="dramaSubscriptionsTitle">🎬 我的订阅</h2>
+                    <h2 id="dramaSubscriptionsTitle">🎬 追剧大名单</h2>
                     <span id="dramaSubscriptionsSource"></span>
                 </div>
                 <div class="drama-subscriptions-controls">
-                    <div class="drama-subscriptions-filters" role="group" aria-label="订阅类型">
+                    <div class="drama-subscriptions-filters" role="group" aria-label="类型筛选">
                         <button type="button" data-subscription-filter="all" class="active" aria-pressed="true">全部 <span>0</span></button>
                         <button type="button" data-subscription-filter="movie" aria-pressed="false">电影 <span>0</span></button>
                         <button type="button" data-subscription-filter="tv" aria-pressed="false">电视剧 <span>0</span></button>
+                        <button type="button" data-subscription-filter="animation" aria-pressed="false">动漫 <span>0</span></button>
+                        <button type="button" data-subscription-filter="variety" aria-pressed="false">综艺 <span>0</span></button>
                     </div>
-                    <input type="search" id="dramaSubscriptionsSearch" placeholder="搜索订阅名称" aria-label="搜索订阅名称" class="form-control form-control-sm">
+                    <input type="search" id="dramaSubscriptionsSearch" placeholder="搜索名称" aria-label="搜索名称" class="form-control form-control-sm">
                     <button type="button" id="dramaSubscriptionsRefresh" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> 刷新</button>
                 </div>
             </div>
+            <div class="drama-subscriptions-source-filters" id="dramaSubscriptionsSourceFilters" role="group" aria-label="来源筛选"></div>
             <p id="dramaSubscriptionsMessage" role="status" hidden></p>
             <div class="drama-subscriptions-grid" id="dramaSubscriptionsGrid" aria-busy="true">
                 <p class="drama-subscriptions-empty">正在读取订阅…</p>
@@ -2034,7 +2113,7 @@
                         </div>
                     </form>
 
-                    {% if env_edit_sources and env_edit_sources|length %}
+                    {% if drama_library_merged and drama_library_merged.items %}
                         {% if env_edit_errors and env_edit_errors|length %}
                             <div class="form-text text-danger mb-2">
                                 {% for item in env_edit_errors %}
@@ -2049,103 +2128,136 @@
                                 onclick="return confirm('确认联网抓取当前来源并回填分类吗？不会改动白名单内容。');">
                                 <i class="bi bi-cloud-arrow-down me-1"></i>联网回填分类
                             </button>
-                            <div class="form-text mb-0">用于把现有白名单按最新来源数据自动分组。</div>
+                            <div class="form-text mb-0">用于把现有白名单按最新来源数据自动补齐来源标签。</div>
                         </form>
 
-                        {% for source in env_edit_sources %}
-                            <form action="{{ url_for('drama_calendar_settings') }}" method="POST" class="mb-2">
-                                <input type="hidden" name="action" value="update_drama_env_titles">
-                                {% set total_titles = namespace(value=0) %}
-                                {% set total_raw = namespace(value=0) %}
-                                {% for group in source.env_groups %}
-                                    {% set total_titles.value = total_titles.value + (group.titles|length) %}
-                                    {% set total_raw.value = total_raw.value + (group.raw_entries|length) %}
-                                {% endfor %}
+                        <form action="{{ url_for('drama_calendar_settings') }}" method="POST" id="drama_merged_form">
+                            <input type="hidden" name="action" value="update_drama_library_items">
 
-                                <div class="source-filter-block">
-                                    <button class="source-filter-toggle" type="button" data-bs-toggle="collapse"
-                                        data-bs-target="#env_source_panel_{{ loop.index0 }}" aria-expanded="false"
-                                        aria-controls="env_source_panel_{{ loop.index0 }}">
-                                        <span>
-                                            <div class="source-filter-block-title">{{ source.label }}</div>
-                                            <div class="source-filter-block-meta">{{ source.env_groups|length }} 个条目 · {{ total_titles.value }} 条标题{% if total_raw.value %} · {{ total_raw.value }} 条自定义正则{% endif %}</div>
-                                        </span>
-                                        <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                    </button>
-                                    <div id="env_source_panel_{{ loop.index0 }}" class="collapse">
-                                        <div class="source-filter-body">
-                                            {% if not source.env_groups %}
-                                                <div class="env-edit-empty">暂无条目。</div>
-                                            {% else %}
-                                                {% for group in source.env_groups %}
-                                                    <div class="env-edit-group">
-                                                        <div class="env-edit-group-head">
-                                                            <span>{{ group.env_display }}</span>
-                                                            <span class="env-edit-group-meta">
-                                                                {{ group.titles|length }} 条标题{% if group.raw_entries %} · {{ group.raw_entries|length }} 条自定义正则{% endif %}
-                                                            </span>
-                                                        </div>
-                                                        <input type="hidden" name="env_group_id" value="{{ group.id }}">
-                                                        <input type="hidden" name="group_tag_{{ group.id }}" value="{{ group.tag }}">
-                                                        <input type="hidden" name="group_env_{{ group.id }}" value="{{ group.env_path }}">
-
-                                                        <div class="form-text mb-1">追剧标题</div>
-                                                        <div class="env-edit-title-list" data-group-id="{{ group.id }}">
-                                                            {% if group['items'] %}
-                                                                {% for item in group['items'] %}
-                                                                    <div class="env-edit-item">
-                                                                        <input class="form-check-input" type="checkbox" name="remove_{{ group.id }}[]" value="{{ item.title }}">
-                                                                        <input type="hidden" name="orig_{{ group.id }}[]" value="{{ item.title }}">
-                                                                        <input type="text" class="form-control form-control-sm" name="title_{{ group.id }}[]" value="{{ item.title }}">
-                                                                        <span class="env-edit-item-meta text-muted small ms-1 text-nowrap">
-                                                                            {% if item.tmdbid %}TMDB:{{ item.tmdbid }}{% else %}TMDB 待确认{% endif %}
-                                                                            {% if item.category %} · {{ {'movie':'电影','tv':'电视剧','animation':'动漫','variety':'综艺'}.get(item.category, item.category) }}{% endif %}
-                                                                            {% if item.status == 'finished' %} · 已完结{% endif %}
-                                                                        </span>
-                                                                    </div>
-                                                                {% endfor %}
-                                                            {% endif %}
-                                                        </div>
-                                                        <div class="env-edit-empty env-edit-empty-title{% if group.titles %} d-none{% endif %}" data-group-id="{{ group.id }}">暂无标题。</div>
-                                                        {% if group.allow_add %}
-                                                        <div class="env-edit-add" data-group-id="{{ group.id }}">
-                                                            <div class="input-group input-group-sm">
-                                                                <input type="text" class="form-control" data-role="env-add-input"
-                                                                    placeholder="新增关键词，逗号分隔，可回车添加">
-                                                                <button class="btn btn-outline-primary" type="button" data-role="env-add-btn">添加关键词</button>
-                                                            </div>
-                                                            <div class="form-text mb-0">支持多个关键词：用逗号分隔。</div>
-                                                        </div>
-                                                        {% endif %}
-
-                                                        {% if group.raw_entries %}
-                                                            <div class="form-text mt-2">自定义正则</div>
-                                                            {% for raw in group.raw_entries %}
-                                                                <div class="env-edit-item">
-                                                                    <input class="form-check-input" type="checkbox" name="remove_raw_{{ group.id }}[]" value="{{ raw }}">
-                                                                    <input type="hidden" name="orig_raw_{{ group.id }}[]" value="{{ raw }}">
-                                                                    <input type="text" class="form-control form-control-sm" name="raw_{{ group.id }}[]" value="{{ raw }}">
-                                                                </div>
-                                                            {% endfor %}
-                                                        {% endif %}
-                                                    </div>
-                                                {% endfor %}
-                                                <div class="env-edit-actions">
-                                                    <button type="submit" class="btn btn-outline-secondary btn-sm">
-                                                        <i class="bi bi-save me-1"></i>保存此分类
-                                                    </button>
-                                                    <button type="submit" class="btn btn-outline-danger btn-sm"
-                                                        onclick="return confirm('确认删除已勾选的条目吗？');">
-                                                        <i class="bi bi-trash me-1"></i>删除已勾选
-                                                    </button>
-                                                    <div class="form-text mb-0">勾选删除或直接编辑名称，保存后写入追剧总名单 drama_library.json。</div>
-                                                </div>
-                                            {% endif %}
-                                        </div>
+                            <div class="lib-filter-bar">
+                                <div class="lib-filter-row">
+                                    <span class="lib-filter-name">类型</span>
+                                    <div class="lib-filter-chips" data-filter-group="category">
+                                        <button type="button" class="lib-chip active" data-value="">全部</button>
+                                        <button type="button" class="lib-chip" data-value="movie">电影</button>
+                                        <button type="button" class="lib-chip" data-value="tv">电视剧</button>
+                                        <button type="button" class="lib-chip" data-value="animation">动漫</button>
+                                        <button type="button" class="lib-chip" data-value="variety">综艺</button>
                                     </div>
                                 </div>
-                            </form>
-                        {% endfor %}
+                                <div class="lib-filter-row">
+                                    <span class="lib-filter-name">来源</span>
+                                    <div class="lib-filter-chips" data-filter-group="source">
+                                        <button type="button" class="lib-chip active" data-value="">全部</button>
+                                        {% for src in drama_library_merged.source_tags %}
+                                        <button type="button" class="lib-chip" data-value="{{ src.tag }}">{{ src.label }}</button>
+                                        {% endfor %}
+                                    </div>
+                                </div>
+                                <div class="lib-filter-row">
+                                    <span class="lib-filter-name">状态</span>
+                                    <div class="lib-filter-chips" data-filter-group="status">
+                                        <button type="button" class="lib-chip active" data-value="">全部</button>
+                                        <button type="button" class="lib-chip" data-value="ongoing">在追</button>
+                                        <button type="button" class="lib-chip" data-value="finished">已完结</button>
+                                    </div>
+                                    <input type="text" class="form-control form-control-sm lib-search" id="lib_search_input" placeholder="搜索标题…">
+                                    <span class="lib-count" id="lib_count_label"></span>
+                                </div>
+                            </div>
+
+                            <div class="env-edit-title-list lib-merged-list" id="lib_merged_list">
+                                {% for item in drama_library_merged.items %}
+                                <div class="env-edit-item lib-merged-item"
+                                     data-category="{{ item.category }}"
+                                     data-sources="{{ item.sources | join(' ') }}"
+                                     data-status="{{ item.status }}"
+                                     data-title="{{ item.title | lower }}">
+                                    <input class="form-check-input" type="checkbox" name="remove[]" value="{{ item.title }}">
+                                    <input type="hidden" name="orig[]" value="{{ item.title }}">
+                                    <input type="text" class="form-control form-control-sm" name="title[]" value="{{ item.title }}">
+                                    <span class="env-edit-item-meta text-muted small ms-1 text-nowrap">
+                                        {% if item.category %}<span class="badge bg-secondary lib-badge-cat">{{ {'movie':'电影','tv':'电视剧','animation':'动漫','variety':'综艺'}.get(item.category, item.category) }}</span>{% endif %}
+                                        {% for label in item.source_labels %}<span class="badge bg-primary lib-badge-src">{{ label }}</span>{% endfor %}
+                                        {% if item.tmdbid %}TMDB:{{ item.tmdbid }}{% else %}TMDB 待确认{% endif %}
+                                        {% if item.year %} · {{ item.year }}{% endif %}
+                                        {% if item.status == 'finished' %} · 已完结{% endif %}
+                                    </span>
+                                </div>
+                                {% endfor %}
+                            </div>
+                            <div class="env-edit-empty d-none" id="lib_empty_hint">没有匹配筛选条件的条目。</div>
+
+                            <div class="env-edit-add mt-2">
+                                <div class="input-group input-group-sm">
+                                    <input type="text" class="form-control" name="add_titles"
+                                        placeholder="新增关键词，逗号分隔（加入 手动/未归档 来源）">
+                                </div>
+                            </div>
+
+                            <div class="env-edit-actions">
+                                <button type="submit" class="btn btn-outline-secondary btn-sm">
+                                    <i class="bi bi-save me-1"></i>保存大名单
+                                </button>
+                                <button type="submit" class="btn btn-outline-danger btn-sm"
+                                    onclick="return confirm('确认删除已勾选的条目吗？会从所有来源中移除。');">
+                                    <i class="bi bi-trash me-1"></i>删除已勾选
+                                </button>
+                                <div class="form-text mb-0">共 {{ drama_library_merged.items|length }} 条（已合并全部来源、按标题去重）。勾选删除或直接改名，保存后写入 drama_library.json。</div>
+                            </div>
+                        </form>
+
+                        <script>
+                        (function () {
+                            var state = { category: '', source: '', status: '', q: '' };
+                            var list = document.getElementById('lib_merged_list');
+                            if (!list) return;
+                            var items = Array.prototype.slice.call(list.querySelectorAll('.lib-merged-item'));
+                            var countLabel = document.getElementById('lib_count_label');
+                            var emptyHint = document.getElementById('lib_empty_hint');
+
+                            function applyFilter() {
+                                var shown = 0;
+                                items.forEach(function (el) {
+                                    var ok = true;
+                                    if (state.category && el.getAttribute('data-category') !== state.category) ok = false;
+                                    if (ok && state.status && el.getAttribute('data-status') !== state.status) ok = false;
+                                    if (ok && state.source) {
+                                        var srcs = (el.getAttribute('data-sources') || '').split(/\s+/);
+                                        if (srcs.indexOf(state.source) === -1) ok = false;
+                                    }
+                                    if (ok && state.q) {
+                                        if ((el.getAttribute('data-title') || '').indexOf(state.q) === -1) ok = false;
+                                    }
+                                    el.style.display = ok ? '' : 'none';
+                                    if (ok) shown++;
+                                });
+                                if (countLabel) countLabel.textContent = '显示 ' + shown + ' / ' + items.length + ' 条';
+                                if (emptyHint) emptyHint.classList.toggle('d-none', shown !== 0);
+                            }
+
+                            document.querySelectorAll('.lib-filter-chips').forEach(function (group) {
+                                var key = group.getAttribute('data-filter-group');
+                                group.querySelectorAll('.lib-chip').forEach(function (chip) {
+                                    chip.addEventListener('click', function () {
+                                        group.querySelectorAll('.lib-chip').forEach(function (c) { c.classList.remove('active'); });
+                                        chip.classList.add('active');
+                                        state[key] = chip.getAttribute('data-value') || '';
+                                        applyFilter();
+                                    });
+                                });
+                            });
+
+                            var searchInput = document.getElementById('lib_search_input');
+                            if (searchInput) {
+                                searchInput.addEventListener('input', function () {
+                                    state.q = (searchInput.value || '').trim().toLowerCase();
+                                    applyFilter();
+                                });
+                            }
+                            applyFilter();
+                        })();
+                        </script>
                     {% else %}
                         <div class="form-text text-muted">暂无可编辑条目。</div>
                     {% endif %}

@@ -12,6 +12,12 @@
 .drama-subscriptions-filters button { border: 1px solid var(--mp-border); border-radius: 999px; background: var(--mp-surface); color: var(--mp-muted); padding: .35rem .7rem; font-size: .78rem; white-space: nowrap; }
 .drama-subscriptions-filters button.active { color: var(--mp-primary-strong); background: var(--mp-primary-soft); border-color: var(--mp-primary); }
 .drama-subscriptions-filters button span { margin-left: .2rem; }
+.drama-subscriptions-source-filters { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin: -.4rem 0 .9rem; }
+.drama-subscriptions-source-filters button { border: 1px dashed var(--mp-border); border-radius: 999px; background: transparent; color: var(--mp-muted); padding: .22rem .65rem; font-size: .72rem; white-space: nowrap; }
+.drama-subscriptions-source-filters button.active { color: var(--mp-primary-strong); background: var(--mp-primary-soft); border-color: var(--mp-primary); border-style: solid; }
+.drama-subscriptions-source-filters button span { margin-left: .2rem; opacity: .75; }
+.drama-subscription-tags { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .25rem; }
+.drama-subscription-tag { font-size: .64rem; line-height: 1.5; padding: 0 .45rem; border-radius: 999px; background: var(--mp-primary-soft); color: var(--mp-primary-strong); white-space: nowrap; }
 .drama-subscriptions-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1.2rem 1rem; }
 .drama-subscription { min-width: 0; }
 .drama-subscription-art { display: block; position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: .65rem; background: var(--mp-surface); box-shadow: var(--mp-shadow); text-decoration: none; }

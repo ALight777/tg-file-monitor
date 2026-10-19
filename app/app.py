@@ -3631,6 +3631,48 @@ def _build_tv_filters_edit_view() -> tuple:
     return sources, errors
 
 
+def _build_drama_library_merged_view() -> dict:
+    """合并大名单视图：drama_library.json 全部条目按标题去重后平铺，附来源/类型标签供前端筛选。"""
+    data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    items = []
+    source_tags = []
+    seen_tags = set()
+    for it in (data.get('items') or []):
+        if not isinstance(it, dict):
+            continue
+        title = str(it.get('title') or '').strip()
+        if not title:
+            continue
+        sources = [str(s or '').strip() for s in (it.get('sources') or []) if str(s or '').strip()]
+        if not sources:
+            sources = ['manual']
+        for tag in sources:
+            if tag not in seen_tags:
+                seen_tags.add(tag)
+                source_tags.append(tag)
+        items.append({
+            'title': title,
+            'tmdbid': it.get('tmdbid'),
+            'category': it.get('category') or '',
+            'media_type': it.get('media_type') or '',
+            'year': it.get('year') or '',
+            'status': it.get('status') or '',
+            'sources': sources,
+            'source_labels': [_label_for_source_tag(t) for t in sources],
+        })
+    items.sort(key=lambda x: x['title'].lower())
+    tag_order = [
+        'calendar', 'maoyan', 'maoyan_web_movie', 'douban', 'douban_asia',
+        'douban_domestic', 'douban_variety', 'douban_animation', 'all',
+        TV_FILTERS_HISTORY_SOURCE_TAG, 'manual', 'key', 'unknown',
+    ]
+    source_tags.sort(key=lambda t: (tag_order.index(t) if t in tag_order else len(tag_order), t))
+    return {
+        'items': items,
+        'source_tags': [{'tag': t, 'label': _label_for_source_tag(t)} for t in source_tags],
+    }
+
+
 def _extract_tv_filters_titles(data: dict) -> tuple:
     drama = data.get('drama') if isinstance(data, dict) else {}
     if not isinstance(drama, dict):
@@ -41135,6 +41177,77 @@ def drama_calendar_settings():
                             f'[{ts}] [ERROR] [DRAMA][TV-EDIT] 写入失败: {DRAMA_LIBRARY_FILE}',
                         ])
 
+        elif action == 'update_drama_library_items':
+            # 合并大名单：按条目直接编辑/删除/新增（不按来源作用域替换）
+            orig_list = request.form.getlist('orig[]')
+            title_list = request.form.getlist('title[]')
+            remove_set = set(request.form.getlist('remove[]'))
+            add_raw = request.form.get('add_titles') or ''
+            add_titles = [p.strip() for p in re.split(r'[\n,，]+', add_raw) if p.strip()]
+
+            library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+            before_titles = [str(it.get('title') or '').strip()
+                             for it in drama_library.active_items(library_data)]
+            before_count = len(before_titles)
+
+            removed_titles = []
+            renamed = 0
+            for orig, new in zip(orig_list, title_list):
+                orig = (orig or '').strip()
+                new = (new or '').strip()
+                if not orig:
+                    continue
+                item = drama_library.find_item_by_title(library_data, orig)
+                if not item:
+                    continue
+                if orig in remove_set:
+                    removed_titles.append(str(item.get('title') or orig))
+                    drama_library.remove_items(library_data, titles=[orig])
+                elif new and new != orig:
+                    item['title'] = new
+                    renamed += 1
+
+            for t in add_titles:
+                drama_library.upsert_item(library_data, t, source='manual')
+
+            after_titles = [str(it.get('title') or '').strip()
+                            for it in drama_library.active_items(library_data)]
+            after_count = len(after_titles)
+            added_for_mp = _collect_added_titles(before_titles, after_titles)
+            removed_for_mp = _collect_removed_titles(before_titles, after_titles)
+            custom_titles_for_mp = []
+            for item in drama_library.active_items(library_data):
+                if any(_is_custom_source_tag(s) for s in (item.get('sources') or [])):
+                    custom_titles_for_mp.append(str(item.get('title') or '').strip())
+            confirm_for_mp = _collect_added_titles([], list(added_for_mp) + custom_titles_for_mp)
+
+            if drama_library.save_library(library_data, DRAMA_LIBRARY_FILE):
+                flash(f'追剧大名单已更新（{before_count} → {after_count}，改名 {renamed} 条）。', 'success')
+                ts = time.strftime('%Y-%m-%d %H:%M:%S')
+                _append_drama_calendar_log([
+                    f'[{ts}] [INFO] [DRAMA][LIB-EDIT] {DRAMA_LIBRARY_FILE} {before_count}->{after_count} renamed={renamed}',
+                ])
+                if confirm_for_mp:
+                    try:
+                        _sync_added_titles_to_moviepilot(
+                            confirm_for_mp,
+                            config.get('drama_calendar', {}) if isinstance(config, dict) else {},
+                            trigger='lib-edit',
+                        )
+                    except Exception:
+                        pass
+                if removed_for_mp:
+                    try:
+                        _sync_removed_titles_to_moviepilot(
+                            removed_for_mp,
+                            config.get('drama_calendar', {}) if isinstance(config, dict) else {},
+                            trigger='lib-edit',
+                        )
+                    except Exception:
+                        pass
+            else:
+                flash('写入 drama_library.json 失败。', 'error')
+
         elif action == 'backfill_tv_filters_sources':
             if not _DRAMA_RUN_LOCK.acquire(blocking=False):
                 flash(DRAMA_RUN_BUSY_MESSAGE, 'warning')
@@ -41312,49 +41425,47 @@ def drama_calendar_settings():
         return redirect(dest)
 
     env_edit_sources, env_edit_errors = _build_tv_filters_edit_view()
+    drama_library_merged = _build_drama_library_merged_view()
     return render_template(
         'drama_calendar.html',
         config=config,
         scheduler_state=get_drama_scheduler_state(),
         env_edit_sources=env_edit_sources,
         env_edit_errors=env_edit_errors,
+        drama_library_merged=drama_library_merged,
     )
 
 
 @app.route('/api/drama_calendar/subscriptions')
 @login_required
 def drama_subscription_data():
+    """海报墙数据：始终以本机追剧总名单（drama_library.json）为准，附来源/类型标签供筛选。"""
     drama_cfg = load_config().get('drama_calendar') or {}
-    runtime = _resolve_moviepilot_sync_runtime(drama_cfg)
-    signature = hashlib.sha256(json.dumps(runtime, sort_keys=True).encode()).hexdigest()
-    refresh = request.args.get('refresh') == '1'
-    source, message, items = 'local', '', None
-    if runtime.get('enabled'):
-        cached = None if refresh else _cache_get(
-            _DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, ('list', signature), 60)
-        if cached is None:
-            subscriptions, error = _watch_calendar_subscription_items(drama_cfg)
-            if not error:
-                cached = drama_subscriptions.subscription_cards(subscriptions)
-                _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
-                           ('list', signature), cached, max_items=1024)
-            else:
-                message = 'MoviePilot 订阅暂时无法读取，当前显示本机追剧白名单。'
-        if cached is not None:
-            items, source = cached, 'moviepilot'
-    if items is None:
-        library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
-        items = [{'title': str(it.get('title') or '').strip(),
-                  'media_type': it.get('media_type') or '',
-                  'year': it.get('year') or '',
-                  'season': 0,
-                  'tmdb_id': it.get('tmdbid') or 0,
-                  'tmdb_url': f"https://www.themoviedb.org/{it.get('media_type') or 'tv'}/{it.get('tmdbid')}" if it.get('tmdbid') else '',
-                  'poster': ''}
-                 for it in drama_library.active_items(library_data)]
-    return jsonify(success=True, items=items, source=source,
-                   source_label='MoviePilot 订阅' if source == 'moviepilot' else '本机追剧白名单',
-                   message=message, tmdb_configured=bool(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY')))
+    merged = _build_drama_library_merged_view()
+    items = []
+    for it in merged['items']:
+        media_type = it.get('media_type') or ''
+        if not media_type:
+            media_type = 'movie' if it.get('category') == 'movie' else 'tv'
+        tmdb_id = it.get('tmdbid') or 0
+        items.append({
+            'title': it['title'],
+            'media_type': media_type,
+            'category': it.get('category') or '',
+            'year': it.get('year') or '',
+            'season': 0,
+            'tmdb_id': tmdb_id,
+            'tmdb_url': f"https://www.themoviedb.org/{media_type}/{tmdb_id}" if tmdb_id else '',
+            'poster': '',
+            'sources': it.get('sources') or [],
+            'source_labels': it.get('source_labels') or [],
+            'status': it.get('status') or '',
+        })
+    return jsonify(success=True, items=items, source='local',
+                   source_label='追剧总名单',
+                   source_tags=merged['source_tags'],
+                   message='',
+                   tmdb_configured=bool(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY')))
 
 
 @app.route('/api/drama_calendar/library_status', methods=['POST'])
