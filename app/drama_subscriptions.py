@@ -82,9 +82,9 @@ def library_key(item):
 
 
 def _emby_fetch_all(request_json, base_url, api_key, path, params, timeout=15):
-    """分页拉全量：首页拿到 TotalRecordCount 后，剩余页并发拉取（6 路）。
+    """分页拉全量：首页拿到 TotalRecordCount 后，剩余页并发拉取（3 路）。
 
-    远程 Emby（1s+ RTT）下串行 19 页要 30s，并发后 5s 内。
+    远程 Emby（1s+ RTT）下串行 19 页要 30s，并发后 10s 内，又不打满 Emby CPU。
     """
 
     def _fetch_page(page):

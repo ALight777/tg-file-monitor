@@ -41571,6 +41571,8 @@ def drama_subscription_data():
             'tmdb_id': tmdb_id,
             'tmdb_url': f"https://www.themoviedb.org/{media_type}/{tmdb_id}" if tmdb_id else '',
             'poster': (mp.get('poster') or '') if mp else '',
+            # MP 订阅卡片自带总集数，合并视图必须带上，否则角标只能显示「N 集」没有总数。
+            'total_episode': drama_subscriptions.positive_int((mp or {}).get('total_episode')),
             'sources': it.get('sources') or [],
             'source_labels': it.get('source_labels') or [],
             'status': it.get('status') or '',
@@ -41663,17 +41665,33 @@ def _emby_status_prefetch_worker():
                     _cache_status(cache_key, status)
                 _append_drama_calendar_log([
                     f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 剧集批完成 {len(statuses)} 条，耗时 {time.time()-started_at:.1f}s"])
-            # 电影逐条定向查：单条慢/失败不拖整批，且每条立即落缓存，前端部分可见。
-            for item, key, cache_key in movie_entries:
-                try:
-                    st = drama_subscriptions.emby_library_status_bulk(
-                        _emby_request_json, base_url, api_key, user_id, [item])
-                    status = st.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
-                except Exception as exc:
-                    status = {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0}
-                    _append_drama_calendar_log([
-                        f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [WARN] [EMBY-STATUS] 电影条目查询失败 {item.get('title')}: {exc!r}"])
-                _cache_status(cache_key, status)
+            # 电影逐条定向查：单条慢/失败不拖整批，每条立即落缓存，前端部分可见。
+            # 远程 Emby 高延迟下串行 53 条要几分钟，3 路并发压到一分钟级。
+            movie_done = 0
+            if movie_entries:
+                from concurrent.futures import ThreadPoolExecutor, as_completed
+
+                def _resolve_movie(entry):
+                    item, key, cache_key = entry
+                    try:
+                        st = drama_subscriptions.emby_library_status_bulk(
+                            _emby_request_json, base_url, api_key, user_id, [item])
+                        return entry, st.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}, None
+                    except Exception as exc:
+                        return entry, {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0}, exc
+
+                with ThreadPoolExecutor(max_workers=3, thread_name_prefix='emby-status-movie') as pool:
+                    futures = [pool.submit(_resolve_movie, entry) for entry in movie_entries]
+                    for fut in as_completed(futures):
+                        (item, key, cache_key), status, exc = fut.result()
+                        if exc is not None:
+                            _append_drama_calendar_log([
+                                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [WARN] [EMBY-STATUS] 电影条目查询失败 {item.get('title')}: {exc!r}"])
+                        _cache_status(cache_key, status)
+                        movie_done += 1
+                        if movie_done % 10 == 0 or movie_done == len(movie_entries):
+                            _append_drama_calendar_log([
+                                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 电影批进度 {movie_done}/{len(movie_entries)}，已耗时 {time.time()-started_at:.1f}s"])
             _append_drama_calendar_log([
                 f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 批量解析完成 共{len(entries)}条，总耗时 {time.time()-started_at:.1f}s"])
         except Exception as exc:

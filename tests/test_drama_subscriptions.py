@@ -76,6 +76,8 @@ class DramaSubscriptionsTest(unittest.TestCase):
         self.assertEqual(item['tmdb_id'], 42)
         self.assertEqual(item['poster'], 'https://image.tmdb.org/t/p/w342/p.jpg')
         self.assertEqual(item['year'], '2024')
+        # MP 订阅卡片自带的总集数必须透传到海报墙条目，否则角标只显示「N 集」没有总数
+        self.assertEqual(item['total_episode'], 12)
 
     def test_read_api_does_not_leak_moviepilot_tokens(self):
         with patch.object(app_module, 'load_config', return_value=self.config):
