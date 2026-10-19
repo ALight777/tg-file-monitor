@@ -2714,6 +2714,14 @@
                 }
             }
         };
+        // safeSetChecked 是 editRestricted 的局部函数，这里必须用自己的，
+        // 否则 ReferenceError 会中断 openRestrictedEditorModal，新增频道弹窗打不开。
+        const safeSetChecked = (id, checked) => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.checked = checked || false;
+            }
+        };
 
         // 重置所有表单字段
         safeReset('old_restricted_channel_id');
