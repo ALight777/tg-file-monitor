@@ -182,6 +182,42 @@ class DramaBlacklistTest(unittest.TestCase):
             self.assertTrue(resp.get_json()['success'])
             self.assertEqual(self.library['blacklist'], [])
 
+    def test_tmdb_search_returns_candidates_and_caches(self):
+        config = {'drama_calendar': {'tmdb_api_key': 'k', 'tmdb_language': 'zh-CN'}}
+        resp = Mock(status_code=200)
+        resp.json.return_value = {'results': [
+            {'id': 120911, 'name': '终极名单', 'original_name': 'The Terminal List', 'media_type': 'tv',
+             'first_air_date': '2022-07-01', 'poster_path': '/p.jpg', 'popularity': 88},
+            {'id': 9, 'name': '某演员', 'media_type': 'person'},
+        ]}
+        with patch.object(app_module, 'load_config', return_value=config), \
+             patch.object(app_module, '_requests_get', return_value=resp) as get:
+            result = self.client.get('/api/drama_calendar/tmdb_search?query=终极名单').get_json()
+        self.assertTrue(result['success'])
+        self.assertEqual(result['results'][0]['tmdb_id'], 120911)
+        self.assertEqual(len(result['results']), 1)  # person 被过滤
+        self.assertTrue(result['results'][0]['poster'].endswith('/p.jpg'))
+
+    def test_manual_add_creates_item_and_respects_blacklist(self):
+        config = {'drama_calendar': {}}
+        with patch.object(app_module, 'load_config', return_value=config), \
+             patch.object(app_module.drama_library, 'load_library', return_value=self.library), \
+             patch.object(app_module.drama_library, 'save_library', return_value=True), \
+             patch.object(app_module, '_sync_added_titles_to_moviepilot'):
+            resp = self.client.post('/api/drama_calendar/manual_add',
+                                    json={'title': '终极名单', 'tmdb_id': 120911, 'media_type': 'tv', 'year': '2022'})
+            data = resp.get_json()
+            self.assertTrue(data['success'])
+            self.assertTrue(data['created'])
+            self.assertEqual(self.library['items'][0]['tmdbid'], 120911)
+            self.assertEqual(self.library['items'][0]['status'], 'ongoing')
+            # 黑名单拦截
+            drama_library.add_to_blacklist(self.library, '烂剧', tmdbid=999)
+            resp = self.client.post('/api/drama_calendar/manual_add',
+                                    json={'title': '烂剧', 'tmdb_id': 999, 'media_type': 'tv'})
+            self.assertEqual(resp.status_code, 409)
+            self.assertFalse(resp.get_json()['success'])
+
     def test_subscriptions_api_exposes_prune_in_days_for_finished_items(self):
         config = {'drama_calendar': {'remove_finished_after_days': 10}}
         drama_library.upsert_item(self.library, '老剧', source='manual', media_type='tv', status='finished')

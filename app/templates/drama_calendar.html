@@ -2035,7 +2035,7 @@
         </div>
 
         <section class="drama-subscriptions" id="dramaSubscriptions" aria-labelledby="dramaSubscriptionsTitle"
-            data-list-url="{{ url_for('drama_subscription_data') }}" data-poster-url="{{ url_for('drama_subscription_poster') }}" data-library-url="{{ url_for('drama_subscription_library_status') }}" data-blacklist-url="{{ url_for('drama_subscription_blacklist') }}" data-help-keep>
+            data-list-url="{{ url_for('drama_subscription_data') }}" data-poster-url="{{ url_for('drama_subscription_poster') }}" data-library-url="{{ url_for('drama_subscription_library_status') }}" data-blacklist-url="{{ url_for('drama_subscription_blacklist') }}" data-tmdb-search-url="{{ url_for('drama_subscription_tmdb_search') }}" data-manual-add-url="{{ url_for('drama_subscription_manual_add') }}" data-help-keep>
             <div class="drama-subscriptions-toolbar">
                 <div class="drama-subscriptions-heading">
                     <h2 id="dramaSubscriptionsTitle">🎬 追剧大名单</h2>
@@ -2051,6 +2051,7 @@
                     </div>
                     <input type="search" id="dramaSubscriptionsSearch" placeholder="搜索名称" aria-label="搜索名称" class="form-control form-control-sm">
                     <button type="button" id="dramaSubscriptionsRefresh" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> 刷新</button>
+                    <button type="button" id="dramaSubscriptionsAdd" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle" aria-hidden="true"></i> 添加订阅</button>
                     <button type="button" id="dramaSubscriptionsBlacklistToggle" class="btn btn-outline-secondary btn-sm"><i class="bi bi-slash-circle" aria-hidden="true"></i> 黑名单 <span id="dramaSubscriptionsBlacklistCount">0</span></button>
                 </div>
             </div>
@@ -2064,6 +2065,25 @@
                 <p class="drama-subscriptions-empty">正在读取订阅…</p>
             </div>
             <p class="drama-subscriptions-credit">海报来源 TMDB</p>
+            <div class="drama-add-modal" id="dramaSubscriptionsAddModal" hidden role="dialog" aria-modal="true" aria-labelledby="dramaSubscriptionsAddTitle">
+                <div class="drama-add-dialog">
+                    <div class="drama-add-head">
+                        <h3 id="dramaSubscriptionsAddTitle">手动添加订阅</h3>
+                        <button type="button" class="drama-add-close" id="dramaSubscriptionsAddClose" aria-label="关闭">✕</button>
+                    </div>
+                    <div class="drama-add-controls">
+                        <input type="search" id="dramaSubscriptionsAddInput" placeholder="输入剧名 / 电影名，实时搜索 TMDB" class="form-control form-control-sm" autocomplete="off">
+                        <select id="dramaSubscriptionsAddKind" class="form-select form-select-sm" aria-label="类型">
+                            <option value="">全部类型</option>
+                            <option value="tv">电视剧</option>
+                            <option value="movie">电影</option>
+                        </select>
+                    </div>
+                    <div class="drama-add-results" id="dramaSubscriptionsAddResults">
+                        <p class="drama-subscriptions-empty">输入名称后显示 TMDB 候选</p>
+                    </div>
+                </div>
+            </div>
         </section>
 
         <div class="drama-note-grid" data-help-target="#dramaQuickNavTitle">

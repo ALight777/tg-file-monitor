@@ -309,6 +309,108 @@
         loadBlacklist();
     }
 
+    // 手动添加订阅弹窗：输入名称实时出 TMDB 候选，点选即入名单
+    const addBtn = document.getElementById('dramaSubscriptionsAdd');
+    const addModal = document.getElementById('dramaSubscriptionsAddModal');
+    const addInput = document.getElementById('dramaSubscriptionsAddInput');
+    const addKind = document.getElementById('dramaSubscriptionsAddKind');
+    const addResults = document.getElementById('dramaSubscriptionsAddResults');
+    const addClose = document.getElementById('dramaSubscriptionsAddClose');
+    let addSearchTimer = null, addSearchGen = 0;
+
+    function closeAddModal() {
+        if (addModal) addModal.hidden = true;
+    }
+
+    function renderAddCandidates(list, query) {
+        addResults.replaceChildren();
+        if (!query) {
+            addResults.append(element('p', 'drama-subscriptions-empty', '输入名称后显示 TMDB 候选'));
+            return;
+        }
+        if (!list.length) {
+            addResults.append(element('p', 'drama-subscriptions-empty', `TMDB 没有找到「${query}」，换个名字或原名试试`));
+            return;
+        }
+        list.forEach(candidate => {
+            const row = element('button', 'drama-add-candidate');
+            row.type = 'button';
+            const poster = element('span', 'drama-add-candidate-poster');
+            if (candidate.poster) {
+                const img = element('img');
+                img.src = candidate.poster;
+                img.alt = '';
+                img.loading = 'lazy';
+                poster.append(img);
+            } else {
+                poster.append(element('i', `bi ${candidate.media_type === 'movie' ? 'bi-film' : 'bi-tv'}`));
+            }
+            const meta = element('span', 'drama-add-candidate-meta');
+            meta.append(element('strong', '', candidate.title));
+            const sub = [candidate.original_title && candidate.original_title !== candidate.title ? candidate.original_title : '',
+                candidate.year, candidate.media_type === 'movie' ? '电影' : '电视剧'].filter(Boolean).join(' · ');
+            meta.append(element('small', '', sub));
+            if (candidate.overview) meta.append(element('small', 'drama-add-candidate-overview', candidate.overview));
+            row.append(poster, meta);
+            row.addEventListener('click', () => {
+                row.disabled = true;
+                fetch(root.dataset.manualAddUrl, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({title: candidate.title, tmdb_id: candidate.tmdb_id,
+                        media_type: candidate.media_type, year: candidate.year}),
+                }).then(resp => resp.json()).then(data => {
+                    if (!data.success) throw new Error(data.message || '添加失败');
+                    closeAddModal();
+                    showMessage(data.message || '已加入名单');
+                    load(true);
+                }).catch(error => {
+                    row.disabled = false;
+                    showMessage(error.message || '添加失败，请重试。');
+                });
+            });
+            addResults.append(row);
+        });
+    }
+
+    function runAddSearch() {
+        const query = addInput.value.trim();
+        const gen = ++addSearchGen;
+        if (!query) {
+            renderAddCandidates([], '');
+            return;
+        }
+        const params = new URLSearchParams({query, media_type: addKind.value});
+        readJson(`${root.dataset.tmdbSearchUrl}?${params}`).then(data => {
+            if (gen !== addSearchGen) return;
+            renderAddCandidates(data.results || [], query);
+        }).catch(() => {
+            if (gen !== addSearchGen) return;
+            addResults.replaceChildren(element('p', 'drama-subscriptions-empty', 'TMDB 暂时不可用，稍后重试'));
+        });
+    }
+
+    if (addBtn && addModal) {
+        addBtn.addEventListener('click', () => {
+            addModal.hidden = false;
+            addInput.value = '';
+            renderAddCandidates([], '');
+            setTimeout(() => addInput.focus(), 30);
+        });
+        addClose.addEventListener('click', closeAddModal);
+        addModal.addEventListener('click', event => {
+            if (event.target === addModal) closeAddModal();
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !addModal.hidden) closeAddModal();
+        });
+        addInput.addEventListener('input', () => {
+            clearTimeout(addSearchTimer);
+            addSearchTimer = setTimeout(runAddSearch, 350);
+        });
+        addKind.addEventListener('change', runAddSearch);
+    }
+
     async function readJson(url, signal) {        const response = await fetch(url, {signal, headers: {'Accept': 'application/json'}});
         if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('读取失败');
         const data = await response.json();

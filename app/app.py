@@ -42036,6 +42036,96 @@ def drama_subscription_blacklist():
     return jsonify(success=False, message='不支持的 action'), 400
 
 
+@app.route('/api/drama_calendar/tmdb_search')
+@login_required
+def drama_subscription_tmdb_search():
+    """手动添加订阅的 TMDB 候选搜索：同步请求但结果集小（top 8），只在弹窗输入时触发。"""
+    drama_cfg = load_config().get('drama_calendar') or {}
+    api_key = str(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip()
+    language = str(drama_cfg.get('tmdb_language') or 'zh-CN')
+    query = str(request.args.get('query') or '').strip()[:100]
+    kind = drama_subscriptions.media_type(request.args.get('media_type'))
+    if not query:
+        return jsonify(success=False, message='缺少搜索词'), 400
+    if not api_key:
+        return jsonify(success=False, message='未配置 TMDB API Key'), 400
+    cache_key = ('tmdb-search', hashlib.sha256(api_key.encode()).hexdigest(), language, query, kind or 'multi')
+    cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 3600)
+    if cached is not None:
+        return jsonify(success=True, results=cached)
+    candidates = []
+    try:
+        path = f"search/{kind or 'multi'}"
+        resp = _requests_get(f"https://api.themoviedb.org/3/{path}",
+                             params={"api_key": api_key, "language": language, "query": query,
+                                     "include_adult": "false"},
+                             timeout=10, proxy_scope="service")
+        if resp.status_code != 200:
+            return jsonify(success=False, message='TMDB 暂时不可用'), 502
+        for item in (resp.json() or {}).get('results') or []:
+            if not isinstance(item, dict):
+                continue
+            item_kind = kind or drama_subscriptions.media_type(item.get('media_type'))
+            if item_kind not in ('movie', 'tv'):
+                continue
+            title = str(item.get('name') or item.get('title') or '').strip()
+            if not title:
+                continue
+            candidates.append({
+                'tmdb_id': drama_subscriptions.positive_int(item.get('id')),
+                'media_type': item_kind,
+                'title': title,
+                'original_title': str(item.get('original_name') or item.get('original_title') or '').strip(),
+                'year': str(item.get('first_air_date') or item.get('release_date') or '')[:4],
+                'poster': drama_subscriptions.tmdb_poster(item.get('poster_path')),
+                'overview': str(item.get('overview') or '').strip()[:120],
+            })
+            if len(candidates) >= 8:
+                break
+    except (ValueError, TypeError, AttributeError, OSError):
+        return jsonify(success=False, message='TMDB 暂时不可用'), 502
+    _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, candidates, max_items=256, ttl=3600)
+    return jsonify(success=True, results=candidates)
+
+
+@app.route('/api/drama_calendar/manual_add', methods=['POST'])
+@login_required
+def drama_subscription_manual_add():
+    """手动添加订阅：选定 TMDB 候选后入名单（source=manual）。黑名单条目会被拦截。"""
+    payload = request.get_json(silent=True) or {}
+    title = str(payload.get('title') or '').strip()[:200]
+    tmdb_id = drama_subscriptions.positive_int(payload.get('tmdb_id'))
+    media_type = drama_subscriptions.media_type(payload.get('media_type'))
+    year = str(payload.get('year') or '').strip()
+    year = year if re.fullmatch(r'\d{4}', year) else ''
+    category = str(payload.get('category') or '').strip()
+    if not title:
+        return jsonify(success=False, message='缺少名称'), 400
+    data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    if drama_library.is_blacklisted(data, title, tmdb_id):
+        return jsonify(success=False, message=f'「{title}」在黑名单里，请先在黑名单面板恢复后再添加'), 409
+    item, created = drama_library.upsert_item(
+        data, title, tmdbid=tmdb_id or None, media_type=media_type or None,
+        category=category or None, year=year, source='manual',
+        status=drama_library.STATUS_ONGOING if tmdb_id else drama_library.STATUS_PENDING)
+    if item is None:
+        return jsonify(success=False, message=f'「{title}」在黑名单里，请先在黑名单面板恢复后再添加'), 409
+    if not drama_library.save_library(data, DRAMA_LIBRARY_FILE):
+        return jsonify(success=False, message='写入 drama_library.json 失败'), 500
+    _append_drama_calendar_log([
+        f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][MANUAL-ADD] {'新增' if created else '更新'}「{item.get('title')}」tmdbid={item.get('tmdbid')}"])
+    if created:
+        try:
+            _sync_added_titles_to_moviepilot([str(item.get('title') or '')],
+                                             (load_config().get('drama_calendar') or {}), trigger='manual-add')
+        except Exception:
+            pass
+    return jsonify(success=True, created=bool(created), item={
+        'title': item.get('title'), 'tmdb_id': item.get('tmdbid') or 0,
+        'media_type': item.get('media_type') or '', 'year': item.get('year') or '',
+    }, message=f'「{item.get("title")}」已加入名单' if created else f'「{item.get("title")}」已在名单，已补充信息')
+
+
 @app.route('/watch_calendar')
 @login_required
 def watch_calendar():
