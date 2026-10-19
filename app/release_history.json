@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.29",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.29",
+    "changes": [
+      "修复豆瓣单点超时拖垮整轮追剧更新：任一来源（日历/猫眼/豆瓣各榜）网络异常只跳过该源并打 WARN，其余来源照常写入，不再 exit=1 全部白抓",
+      "抓取失败的来源本次自动移出受管范围，其存量条目与来源标签原样保留，杜绝「抓空 → 摘标签 → 误删条目」",
+      "什么都没抓到时不再写总名单和状态文件（恢复旧语义），猫眼票房两路都失败时同样保护存量"
+    ]
+  },
+  {
     "version": "0.11.28",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.28",
