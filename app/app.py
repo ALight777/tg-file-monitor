@@ -6196,7 +6196,7 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
     tmdb_cache_file = getattr(drama_env, 'DEFAULT_TMDB_CACHE_FILE', os.path.join(CONFIG_DIR, 'tmdb_tv_status_cache.json'))
     tmdb_cache = drama_env._load_tmdb_cache(tmdb_cache_file)
     tmdb_marked = []
-    kept, removed, cache_dirty = drama_env._remove_finished_titles_by_tmdb(
+    kept, removed, cache_dirty, _finished_map = drama_env._remove_finished_titles_by_tmdb(
         unique_titles,
         remove_days=remove_days,
         tmdb_enabled=True,
@@ -34488,47 +34488,63 @@ def _drama_scheduler_loop():
             continue
 
         _set_drama_scheduler_state(enabled=True, running=True)
-        ok, out, err = _run_drama_calendar_update(cfg, dry_run=False, trigger='scheduler')
-        output_lines = [ln for ln in (out or '').splitlines() if ln.strip()]
-        err_lines = [ln for ln in (err or '').splitlines() if ln.strip()]
-        summary_items = _build_drama_summary_items(output_lines, err_lines, ok=ok, dry_run=False)
-        prune_items = []
-        prune_count = 0
-        prune_mode = ''
-        prune_status = ''
-        prune_message = ''
-        prune_at = ''
-        if ok:
-            summary = _summarize_drama_output_lines(output_lines, prefer_write=True, max_parts=4) or '自动执行成功'
-            status = 'success'
-            prune_info = _prune_tv_filters_finished_titles(cfg, trigger='scheduler')
-            removed_auto = int(prune_info.get('removed') or 0)
-            prune_items = prune_info.get('items') or []
-            prune_count = removed_auto
-            prune_status = prune_info.get('status') or ''
-            prune_message = prune_info.get('message') or ''
-            if prune_status == 'skipped':
-                prune_mode = 'skipped'
-            else:
-                prune_mode = 'apply'
-                prune_at = _format_scheduler_ts(time.time())
-            if removed_auto > 0:
-                prune_text = f"自动清理 {removed_auto}"
-                current_removed = summary_items.get('removed') if isinstance(summary_items, dict) else ''
-                if current_removed and current_removed != '无':
-                    summary_items['removed'] = f"{current_removed} / {prune_text}"
+        try:
+            ok, out, err = _run_drama_calendar_update(cfg, dry_run=False, trigger='scheduler')
+            output_lines = [ln for ln in (out or '').splitlines() if ln.strip()]
+            err_lines = [ln for ln in (err or '').splitlines() if ln.strip()]
+            summary_items = _build_drama_summary_items(output_lines, err_lines, ok=ok, dry_run=False)
+            prune_items = []
+            prune_count = 0
+            prune_mode = ''
+            prune_status = ''
+            prune_message = ''
+            prune_at = ''
+            if ok:
+                summary = _summarize_drama_output_lines(output_lines, prefer_write=True, max_parts=4) or '自动执行成功'
+                status = 'success'
+                prune_info = _prune_tv_filters_finished_titles(cfg, trigger='scheduler')
+                removed_auto = int(prune_info.get('removed') or 0)
+                prune_items = prune_info.get('items') or []
+                prune_count = removed_auto
+                prune_status = prune_info.get('status') or ''
+                prune_message = prune_info.get('message') or ''
+                if prune_status == 'skipped':
+                    prune_mode = 'skipped'
                 else:
-                    summary_items['removed'] = prune_text
-                summary = f"{summary} / {prune_text}"
-        elif (err or '').strip() == DRAMA_RUN_BUSY_MESSAGE:
-            summary = '已有任务在运行，已跳过本次自动调度'
-            status = 'success'
-            summary_items = {'extract': '', 'removed': '', 'result': '已有任务运行，已跳过'}
-        else:
-            summary_out = ' | '.join(output_lines[:3]) if output_lines else ''
-            summary_err = ' | '.join(err_lines[:3]) if err_lines else '未知错误'
-            summary = (summary_out + ' ' + summary_err).strip()
+                    prune_mode = 'apply'
+                    prune_at = _format_scheduler_ts(time.time())
+                if removed_auto > 0:
+                    prune_text = f"自动清理 {removed_auto}"
+                    current_removed = summary_items.get('removed') if isinstance(summary_items, dict) else ''
+                    if current_removed and current_removed != '无':
+                        summary_items['removed'] = f"{current_removed} / {prune_text}"
+                    else:
+                        summary_items['removed'] = prune_text
+                    summary = f"{summary} / {prune_text}"
+            elif (err or '').strip() == DRAMA_RUN_BUSY_MESSAGE:
+                summary = '已有任务在运行，已跳过本次自动调度'
+                status = 'success'
+                summary_items = {'extract': '', 'removed': '', 'result': '已有任务运行，已跳过'}
+            else:
+                summary_out = ' | '.join(output_lines[:3]) if output_lines else ''
+                summary_err = ' | '.join(err_lines[:3]) if err_lines else '未知错误'
+                summary = (summary_out + ' ' + summary_err).strip()
+                status = 'error'
+        except Exception as exc:
+            # 收尾段异常不能杀死线程：否则 running 卡 True，页面每次打开都会重启线程并立即再跑一轮。
+            ts = time.strftime('%Y-%m-%d %H:%M:%S')
+            _append_drama_calendar_log([
+                f'[{ts}] [ERROR] [DRAMA] 调度收尾异常: {exc}',
+            ])
+            summary = f'调度收尾异常: {exc}'
             status = 'error'
+            summary_items = {'extract': '', 'removed': '', 'result': '收尾异常'}
+            prune_items = []
+            prune_count = 0
+            prune_mode = ''
+            prune_status = ''
+            prune_message = str(exc)
+            prune_at = ''
 
         if use_cron:
             next_run_ts = _next_run_by_cron(cron_expr, time.time())
