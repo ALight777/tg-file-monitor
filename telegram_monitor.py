@@ -5219,7 +5219,7 @@ async def _extract_message_text_for_filter(msg, chat_id: int) -> str:
     return ""
 
 
-def _build_tv_whitelist_for_channel(channel_id: int, channel_filters_cfg: dict) -> List[str]:
+def _build_tv_whitelist_for_channel(channel_id: int, channel_filters_cfg: dict, use_drama_library: bool = True) -> List[str]:
     if not isinstance(channel_filters_cfg, dict):
         return []
     channel_filters = channel_filters_cfg.get('channels', {}) if isinstance(channel_filters_cfg, dict) else {}
@@ -5229,7 +5229,7 @@ def _build_tv_whitelist_for_channel(channel_id: int, channel_filters_cfg: dict) 
     return (
         _normalize_keyword_list(global_rule.get('whitelist'))
         + _normalize_keyword_list(channel_rule.get('whitelist'))
-        + _drama_whitelist_terms(drama_rule)
+        + (_drama_whitelist_terms(drama_rule) if use_drama_library else [])
     )
 
 
@@ -5252,7 +5252,9 @@ async def _startup_scan_tv_whitelist(limit: int = STARTUP_TV_WHITELIST_SCAN_LIMI
         except (ValueError, TypeError):
             continue
 
-        tv_whitelist = _build_tv_whitelist_for_channel(restricted_channel_id, channel_filters_cfg)
+        tv_whitelist = _build_tv_whitelist_for_channel(
+            restricted_channel_id, channel_filters_cfg,
+            use_drama_library=restricted_entry.get('use_drama_library', True) is not False)
         if not tv_whitelist:
             continue
 
@@ -5374,7 +5376,9 @@ async def new_message_handler(event, *, backfill: bool = False):
                     drama_rule = channel_filters_cfg.get('drama', {}) if isinstance(channel_filters_cfg, dict) else {}
 
                     extra_blacklist = _normalize_keyword_list(global_rule.get('blacklist')) + _normalize_keyword_list(channel_rule.get('blacklist'))
-                    drama_terms = _drama_whitelist_terms(drama_rule)
+                    # 追剧大名单有独立开关：关掉后该频道只用自定义黑白名单
+                    use_drama_library = restricted_entry.get('use_drama_library', True) is not False
+                    drama_terms = _drama_whitelist_terms(drama_rule) if use_drama_library else []
                     extra_whitelist = (
                         _normalize_keyword_list(global_rule.get('whitelist'))
                         + _normalize_keyword_list(channel_rule.get('whitelist'))

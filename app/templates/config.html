@@ -1453,6 +1453,11 @@
                                                     <span class="channel-item-chip">
                                                         <i class="bi bi-tv"></i>TV 过滤
                                                     </span>
+                                                    {% if entry.get('use_drama_library', true) %}
+                                                    <span class="channel-item-chip is-positive">
+                                                        <i class="bi bi-collection-play"></i>追剧大名单
+                                                    </span>
+                                                    {% endif %}
                                                     {% endif %}
 	                                                    {% if entry.convert_hdhive %}
 	                                                    <span class="channel-item-chip">
@@ -1641,13 +1646,23 @@
 	                                                        <input type="text" class="form-control form-control-sm" id="hdhive_exclude_keywords"
 	                                                            name="hdhive_exclude_keywords" placeholder="CAM,TS,试看 (逗号分隔，留空不过滤)">
 	                                                    </div>
-	                                                    <div class="col-md-12 mb-2">
-	                                                        <div class="form-check">
-	                                                            <input class="form-check-input" type="checkbox" id="use_tvchannel_filters"
-	                                                                name="use_tvchannel_filters">
-	                                                            <label class="form-check-label small" for="use_tvchannel_filters">
+                                                    <div class="col-md-12 mb-2">
+                                                        <div class="form-check">
+                                                            <input class="form-check-input" type="checkbox" id="use_tvchannel_filters"
+                                                                name="use_tvchannel_filters">
+                                                            <label class="form-check-label small" for="use_tvchannel_filters">
                                                                 使用 TV 频道正则配置（`tvchannel_filters.json`）
                                                             </label>
+                                                        </div>
+                                                    </div>
+                                                    <div class="col-md-12 mb-2">
+                                                        <div class="form-check">
+                                                            <input class="form-check-input" type="checkbox" id="use_drama_library"
+                                                                name="use_drama_library" checked>
+                                                            <label class="form-check-label small" for="use_drama_library">
+                                                                套用追剧大名单（`drama_library.json`）
+                                                            </label>
+                                                            <div class="form-text small">关闭后，该频道只使用自定义黑白名单，不套追剧总名单（需同时勾选上方 TV 频道正则配置才生效）。</div>
                                                         </div>
                                                     </div>
 	                                                    <div class="col-md-12 mb-2">
@@ -2623,6 +2638,7 @@
 	        safeSetValue('hdhive_exclude_keywords', (data.hdhive_exclude_keywords || []).join(', '));
 	        safeSetValue('target_user_ids_restricted', (data.target_user_ids || []).join(', '));
 	        safeSetChecked('use_tvchannel_filters', data.use_tvchannel_filters);
+        safeSetChecked('use_drama_library', data.use_drama_library !== false);
         safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
 
         safeSetChecked('download_video', data.download_video);
@@ -2750,6 +2766,8 @@
 	        safeReset('hdhive_exclude_keywords');
 	        safeReset('target_user_ids_restricted');
 	        safeReset('use_tvchannel_filters');
+        safeReset('use_drama_library');
+        safeSetChecked('use_drama_library', true);
         safeReset('guangya_use_message_title_channel');
         safeSetChecked('guangya_use_message_title_channel', true);
         safeReset('download_video');

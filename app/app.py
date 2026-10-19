@@ -39233,6 +39233,7 @@ def manage_config():
             hdhive_include_keywords = [k.strip() for k in request.form.get('hdhive_include_keywords', '').split(',') if k.strip()]
             hdhive_exclude_keywords = [k.strip() for k in request.form.get('hdhive_exclude_keywords', '').split(',') if k.strip()]
             use_tvchannel_filters = request.form.get('use_tvchannel_filters') == 'on'
+            use_drama_library = request.form.get('use_drama_library') == 'on'
             guangya_use_message_title_channel = request.form.get('guangya_use_message_title_channel') == 'on'
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
@@ -39287,6 +39288,7 @@ def manage_config():
                             entry['hdhive_include_keywords'] = hdhive_include_keywords
                             entry['hdhive_exclude_keywords'] = hdhive_exclude_keywords
                             entry['use_tvchannel_filters'] = use_tvchannel_filters
+                            entry['use_drama_library'] = use_drama_library
                             entry['guangya_use_message_title'] = guangya_use_message_title_channel
                             entry['monitor_types'] = monitor_types
                             entry['forward_only'] = forward_only
@@ -39327,6 +39329,7 @@ def manage_config():
                         "hdhive_include_keywords": hdhive_include_keywords,
                         "hdhive_exclude_keywords": hdhive_exclude_keywords,
                         "use_tvchannel_filters": use_tvchannel_filters,
+                        "use_drama_library": use_drama_library,
                         "guangya_use_message_title": guangya_use_message_title_channel,
                         "monitor_types": monitor_types,
                         "forward_only": forward_only,
