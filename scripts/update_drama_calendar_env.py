@@ -3619,6 +3619,170 @@ def _remove_old_movie_titles_by_tmdb(
     return kept, removed, cache_dirty
 
 
+def _prune_library_stock_by_tmdb(
+    library_path: str,
+    *,
+    remove_finished_days: int,
+    movie_older_than_days: int,
+    finish_detect_mode: str,
+    tmdb_enabled: bool,
+    tmdb_api_key: str,
+    tmdb_language: str,
+    tmdb_region: str,
+    tmdb_timeout: int,
+    tmdb_cache: Dict[str, Any],
+    tmdb_cache_ttl_hours: int,
+    tmdb_year_tolerance: int,
+    tmdb_min_score: int,
+    tmdb_max_workers: int,
+    dry_run: bool,
+) -> Tuple[List[Tuple[str, int]], Dict[str, str], bool]:
+    """名单级存量清理：对名单里既有条目复检 TMDB，不依赖本次是否抓到。
+
+    - 剧集：完结且完结已满 remove_finished_days 天 → 移除；完结未到期 → 记入完结映射
+      （由后续 sink 统一标 status=finished，海报墙展示「完结保留 N 天」角标）。
+    - 电影：TMDB 首映日期距今超 movie_older_than_days 天 → 移除。
+    返回 (移除清单[(标题, 天数)], 完结映射{标题: 完结日期ISO}, 缓存脏标记)。
+    """
+    removed: List[Tuple[str, int]] = []
+    finished_map: Dict[str, str] = {}
+    if drama_library is None or not tmdb_enabled:
+        return removed, finished_map, False
+    if remove_finished_days < 0 and movie_older_than_days < 0:
+        return removed, finished_map, False
+
+    try:
+        data = drama_library.load_library(library_path)
+    except Exception:
+        return removed, finished_map, False
+    items = [it for it in (data.get("items") or []) if isinstance(it, dict)]
+    if not items:
+        return removed, finished_map, False
+
+    today = datetime.date.today()
+    cache_dirty = False
+    tv_items = [it for it in items
+                if (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) != "movie"]
+    movie_items = [it for it in items
+                   if (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) == "movie"]
+
+    expired_tv_norms: Set[str] = set()
+    expired_movie_norms: Set[str] = set()
+
+    # 剧集完结复检（hybrid/tmdb 模式才查 TMDB）
+    if tv_items and remove_finished_days >= 0 and finish_detect_mode in ("tmdb", "hybrid"):
+        specs = [(str(it.get("title") or "").strip(), None) for it in tv_items if str(it.get("title") or "").strip()]
+        if specs:
+            results, errors, dirty = _resolve_tmdb_finish_state_batch(
+                specs,
+                api_key=tmdb_api_key,
+                language=tmdb_language,
+                region=tmdb_region,
+                timeout=tmdb_timeout,
+                cache=tmdb_cache,
+                cache_ttl_hours=tmdb_cache_ttl_hours,
+                year_tolerance=tmdb_year_tolerance,
+                min_confidence_score=tmdb_min_score,
+                max_workers=tmdb_max_workers,
+            )
+            cache_dirty = cache_dirty or dirty
+            for title, _ref_year in specs:
+                if (title, 0) in errors:
+                    continue
+                tmdb_finished, finish_date, _note = results.get((title, 0), (None, None, ""))
+                if tmdb_finished is not True or not isinstance(finish_date, datetime.date):
+                    continue
+                age_days = (today - finish_date).days
+                if age_days >= remove_finished_days:
+                    removed.append((title, age_days))
+                    expired_tv_norms.add(_normalize_title_for_match(title))
+                    print(f"[INFO] 存量完结剧超期移除: {title} (完结已 {age_days} 天)")
+                else:
+                    finished_map[title] = finish_date.isoformat()
+
+    # 电影首映超期复检
+    if movie_items and movie_older_than_days >= 0:
+        movie_titles = [str(it.get("title") or "").strip() for it in movie_items if str(it.get("title") or "").strip()]
+        if movie_titles:
+            release_results, release_errors, dirty = _resolve_tmdb_movie_release_date_batch(
+                movie_titles,
+                api_key=tmdb_api_key,
+                language=tmdb_language,
+                region=tmdb_region,
+                timeout=tmdb_timeout,
+                cache=tmdb_cache,
+                cache_ttl_hours=tmdb_cache_ttl_hours,
+                year_tolerance=tmdb_year_tolerance,
+                min_confidence_score=tmdb_min_score,
+                max_workers=tmdb_max_workers,
+            )
+            cache_dirty = cache_dirty or dirty
+            for title in movie_titles:
+                if title in release_errors:
+                    continue
+                release_date, note = release_results.get(title, (None, ""))
+                if not isinstance(release_date, datetime.date):
+                    continue
+                age_days = (today - release_date).days
+                if age_days >= movie_older_than_days:
+                    removed.append((title, age_days))
+                    expired_movie_norms.add(_normalize_title_for_match(title))
+                    print(f"[INFO] 存量电影首映超期移除: {title} ({note}, age_days={age_days})")
+
+    expired_norms = expired_tv_norms | expired_movie_norms
+    finished_norms: Dict[str, str] = {}
+    for _t, _d in finished_map.items():
+        _norm = _normalize_title_for_match(_t)
+        if _norm and _d:
+            finished_norms[_norm] = _d
+
+    def _finished_date_for(item: Dict[str, Any]) -> str:
+        norm = _normalize_title_for_match(item.get("title"))
+        if norm in finished_norms:
+            return finished_norms[norm]
+        for alias in (item.get("aliases") or []):
+            anorm = _normalize_title_for_match(alias)
+            if anorm in finished_norms:
+                return finished_norms[anorm]
+        return ""
+
+    changed = False
+    if expired_norms:
+        def _expired(item: Dict[str, Any]) -> bool:
+            if _normalize_title_for_match(item.get("title")) in expired_norms:
+                return True
+            return any(_normalize_title_for_match(a) in expired_norms for a in (item.get("aliases") or []))
+
+        data["items"] = [it for it in (data.get("items") or [])
+                         if isinstance(it, dict) and not _expired(it)]
+        changed = True
+        print(f"[INFO] 存量清理: 移除 {len(expired_norms)} 个过期条目（完结超期/首映超期）")
+
+    # 完结未到期条目直接在此落 finished 标记：即使本次抓取为空（早退分支不跑 sink）
+    # 海报墙也能展示「完结保留 N 天」角标。
+    marked = 0
+    if finished_norms:
+        for item in data.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            fin_date = _finished_date_for(item)
+            if not fin_date:
+                continue
+            finished_at = f"{fin_date} 00:00:00"
+            if item.get("status") != drama_library.STATUS_FINISHED or item.get("finished_at") != finished_at:
+                item["status"] = drama_library.STATUS_FINISHED
+                item["finished_at"] = finished_at
+                marked += 1
+        if marked:
+            changed = True
+            print(f"[INFO] 存量清理: {marked} 个完结未到期条目标记 status=finished")
+
+    if changed and not dry_run:
+        drama_library.save_library(data, library_path)
+
+    return removed, finished_map, cache_dirty
+
+
 def _escape_title_for_regex(title: str) -> str:
     # Escape regex meta characters, but keep spaces readable.
     return re.sub(r"([.^$*+?{}\\[\\]\\\\|()])", r"\\\\\\1", title)
@@ -5580,6 +5744,51 @@ def main() -> int:
                     if norm:
                         existing_removed_norms.add(norm)
             write_titles = pruned_write_titles
+
+        # 名单级存量清理：既有条目不因掉出榜单而免于复检——
+        # 完结超期剧集/首映超期电影直接移出名单，完结未到期补 finished 标记（角标展示）。
+        stock_movie_days = int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365)
+        if tmdb_enabled and (remove_finished_after_days >= 0 or stock_movie_days >= 0):
+            stock_removed, stock_finished_map, stock_cache_dirty = _prune_library_stock_by_tmdb(
+                library_path,
+                remove_finished_days=remove_finished_after_days,
+                movie_older_than_days=stock_movie_days,
+                finish_detect_mode=finish_detect_mode,
+                tmdb_enabled=tmdb_enabled,
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                tmdb_region=tmdb_region,
+                tmdb_timeout=tmdb_timeout,
+                tmdb_cache=tmdb_cache,
+                tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
+                tmdb_year_tolerance=tmdb_year_tolerance,
+                tmdb_min_score=tmdb_min_score,
+                tmdb_max_workers=tmdb_max_workers,
+                dry_run=bool(args.dry_run),
+            )
+            if stock_cache_dirty:
+                tmdb_cache_dirty = True
+            if stock_finished_map:
+                finished_map.update(stock_finished_map)
+            if stock_removed:
+                existing_removed_norms = {
+                    _normalize_title_for_match(name)
+                    for name, _days in removed_finished_titles
+                    if _normalize_title_for_match(name)
+                }
+                for name, days in stock_removed:
+                    norm = _normalize_title_for_match(name)
+                    if norm and norm in existing_removed_norms:
+                        continue
+                    removed_finished_titles.append((name, days))
+                    if norm:
+                        existing_removed_norms.add(norm)
+                # 被存量清理移除的标题若本次又抓到，不再回名单
+                write_titles = [t for t in write_titles
+                                if _normalize_title_for_match(t) not in existing_removed_norms]
+                for src in list(source_title_map.keys()):
+                    source_title_map[src] = [t for t in (source_title_map.get(src) or [])
+                                             if _normalize_title_for_match(t) not in existing_removed_norms]
 
         if tmdb_cache_dirty:
             try:

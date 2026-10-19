@@ -124,6 +124,107 @@ class DramaLibraryFinishedMarkTestCase(unittest.TestCase):
             ["在播剧", "完结保留剧"])
 
 
+class DramaLibraryStockPruneTestCase(unittest.TestCase):
+    """存量清理：名单既有条目即使掉出榜单也按期复检——完结超期/首映超期移除，
+    完结未到期补 finished 标记（海报墙「完结保留 N 天」角标）。"""
+
+    def _write_library(self, items):
+        tmp = tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False)
+        json.dump({"version": 1, "items": items, "blacklist": []}, tmp, ensure_ascii=False)
+        tmp.close()
+        return tmp.name
+
+    def _run_prune(self, path, finish_results=None, release_results=None):
+        import datetime as _dt
+        finish_results = finish_results or {}
+        release_results = release_results or {}
+        with patch.object(drama_env, "_resolve_tmdb_finish_state_batch",
+                          return_value=(finish_results, {}, False)) as m_finish, \
+             patch.object(drama_env, "_resolve_tmdb_movie_release_date_batch",
+                          return_value=(release_results, {}, False)) as m_release:
+            return drama_env._prune_library_stock_by_tmdb(
+                path,
+                remove_finished_days=7,
+                movie_older_than_days=365,
+                finish_detect_mode="hybrid",
+                tmdb_enabled=True,
+                tmdb_api_key="k",
+                tmdb_language="zh-CN",
+                tmdb_region="CN",
+                tmdb_timeout=8,
+                tmdb_cache={},
+                tmdb_cache_ttl_hours=24,
+                tmdb_year_tolerance=2,
+                tmdb_min_score=0,
+                tmdb_max_workers=4,
+                dry_run=False,
+            )
+
+    def test_stock_prune_removes_expired_and_marks_retained(self):
+        import datetime as _dt
+        today = _dt.date.today()
+        expired_date = today - _dt.timedelta(days=30)
+        recent_date = today - _dt.timedelta(days=3)
+        old_movie_date = today - _dt.timedelta(days=400)
+        path = self._write_library([
+            {"title": "完结超期剧", "tmdbid": 1, "media_type": "tv", "category": "tv",
+             "sources": ["calendar"], "aliases": [], "status": "finished",
+             "finished_at": f"{expired_date.isoformat()} 00:00:00"},
+            {"title": "完结保留剧", "tmdbid": 2, "media_type": "tv", "category": "tv",
+             "sources": ["manual"], "aliases": [], "status": "ongoing", "finished_at": None},
+            {"title": "在播剧", "tmdbid": 3, "media_type": "tv", "category": "tv",
+             "sources": ["calendar"], "aliases": [], "status": "ongoing", "finished_at": None},
+            {"title": "老电影", "tmdbid": 4, "media_type": "movie", "category": "movie",
+             "sources": ["maoyan_web_movie"], "aliases": [], "status": "ongoing", "finished_at": None},
+        ])
+        removed, finished_map, _dirty = self._run_prune(
+            path,
+            finish_results={
+                ("完结超期剧", 0): (True, expired_date, "ended"),
+                ("完结保留剧", 0): (True, recent_date, "ended"),
+                ("在播剧", 0): (False, None, "returning"),
+            },
+            release_results={"老电影": (old_movie_date, "release")},
+        )
+        self.assertEqual([t for t, _d in removed], ["完结超期剧", "老电影"])
+        self.assertEqual(finished_map, {"完结保留剧": recent_date.isoformat()})
+        data = _read_json(path)
+        items = {i["title"]: i for i in data["items"]}
+        self.assertNotIn("完结超期剧", items)
+        self.assertNotIn("老电影", items)
+        self.assertEqual(items["完结保留剧"]["status"], "finished")
+        self.assertEqual(items["完结保留剧"]["finished_at"], f"{recent_date.isoformat()} 00:00:00")
+        self.assertEqual(items["在播剧"]["status"], "ongoing")
+
+    def test_stock_prune_disabled_when_both_thresholds_off(self):
+        path = self._write_library([
+            {"title": "老电影", "tmdbid": 4, "media_type": "movie", "category": "movie",
+             "sources": ["manual"], "aliases": [], "status": "ongoing", "finished_at": None},
+        ])
+        with patch.object(drama_env, "_resolve_tmdb_finish_state_batch") as m_finish, \
+             patch.object(drama_env, "_resolve_tmdb_movie_release_date_batch") as m_release:
+            removed, finished_map, dirty = drama_env._prune_library_stock_by_tmdb(
+                path,
+                remove_finished_days=-1,
+                movie_older_than_days=-1,
+                finish_detect_mode="hybrid",
+                tmdb_enabled=True,
+                tmdb_api_key="k",
+                tmdb_language="zh-CN",
+                tmdb_region="CN",
+                tmdb_timeout=8,
+                tmdb_cache={},
+                tmdb_cache_ttl_hours=24,
+                tmdb_year_tolerance=2,
+                tmdb_min_score=0,
+                tmdb_max_workers=4,
+                dry_run=False,
+            )
+        self.assertEqual((removed, finished_map, dirty), ([], {}, False))
+        m_finish.assert_not_called()
+        m_release.assert_not_called()
+
+
 class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
     def test_collect_added_titles_returns_only_new_items(self):
         added = _collect_added_titles(

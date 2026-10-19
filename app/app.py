@@ -41750,6 +41750,11 @@ def drama_subscription_library_status():
         cached = None if force_refresh else _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
         if cached is not None:
             states[key] = cached
+            # stale-while-revalidate：旧值照常展示，同时补触发后台重查（覆盖新入库后静默更新）
+            with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
+                raw_entry = _DRAMA_SUBSCRIPTIONS_CACHE.get(cache_key)
+            if isinstance(raw_entry, dict) and raw_entry.get('stale'):
+                pending.append((item, key, cache_key))
         else:
             # 未命中：回「查询中」占位，后台线程补查，前端稍后重试。
             states[key] = {'state': 'loading', 'label': 'Emby 查询中', 'episodes': [], 'count': 0}
@@ -41900,11 +41905,30 @@ def _drama_library_keys_for_emby_items(emby_items):
     return targets
 
 
-def _invalidate_emby_library_status_cache(new_emby_items=None):
-    """Emby 侦测到新入库条目时调用：只失效命中的那几部剧/电影的角标缓存（靶向）。
+def _drama_library_items_by_library_key():
+    """追剧名单条目按角标缓存键（library_key）索引，供靶向重查还原查询参数。"""
+    try:
+        library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+        entries = drama_library.active_items(library_data)
+    except Exception:
+        return {}
+    items_by_key = {}
+    for it in entries:
+        kind = it.get('media_type') or ('movie' if it.get('category') == 'movie' else 'tv')
+        if kind not in ('tv', 'movie'):
+            continue
+        key = drama_subscriptions.library_key({
+            'media_type': kind, 'tmdb_id': it.get('tmdbid') or 0, 'season': 0, 'title': it.get('title')})
+        items_by_key[key] = {'media_type': kind, 'tmdb_id': drama_subscriptions.positive_int(it.get('tmdbid')),
+                             'season': 0, 'total_episode': 0, 'title': it.get('title') or ''}
+    return items_by_key
 
-    新入库不在追剧名单则完全不动；传 None 表示无条件全量失效（保留给手动场景）。
-    下次页面查询时后台只重扫被失效的条目，属于增量刷新。
+
+def _invalidate_emby_library_status_cache(new_emby_items=None):
+    """Emby 侦测到新入库条目时调用：靶向把命中的角标缓存标记为过期（stale）并后台重查。
+
+     stale-while-revalidate：旧值继续展示（页面不再闪「查询中」），后台批查到新结果后覆盖。
+    新入库不在追剧名单则完全不动；传 None 表示全量标记（保留给手动场景）。
     """
     try:
         target_keys = None
@@ -41917,12 +41941,36 @@ def _invalidate_emby_library_status_cache(new_emby_items=None):
                      if isinstance(k, tuple) and len(k) >= 3 and k[0] == 'emby-library'
                      and (target_keys is None or k[2] in target_keys)]
             for k in stale:
-                _DRAMA_SUBSCRIPTIONS_CACHE.pop(k, None)
-        if stale:
-            _mark_drama_status_cache_dirty()
-            scope = '靶向' if target_keys is not None else '全量'
-            _append_drama_calendar_log([
-                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 检测到 Emby 新入库，{scope}失效 {len(stale)} 条角标缓存"])
+                entry = _DRAMA_SUBSCRIPTIONS_CACHE.get(k)
+                if isinstance(entry, dict):
+                    entry['stale'] = True
+        if not stale:
+            return
+        _mark_drama_status_cache_dirty()
+        scope = '靶向' if target_keys is not None else '全量'
+        _append_drama_calendar_log([
+            f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 检测到 Emby 新入库，{scope}标记 {len(stale)} 条角标缓存待重查（旧值继续展示）"])
+        # 立即后台重查：在播剧每天来新集时角标静默更新，不再出现「查询中」空窗
+        try:
+            config = load_config()
+            emby_cfg = (config.get('drama_calendar') or {}).get('emby_gap_fill') or {}
+            base_url = str(emby_cfg.get('base_url') or '').strip().rstrip('/')
+            api_key = str(emby_cfg.get('api_key') or '').strip()
+            if not base_url or not api_key:
+                return
+            signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+            items_by_key = _drama_library_items_by_library_key()
+            refresh_entries = []
+            for k in stale:
+                if k[1] != signature:
+                    continue
+                item = items_by_key.get(k[2])
+                if item:
+                    refresh_entries.append((item, k[2], k))
+            if refresh_entries:
+                _queue_emby_status_prefetch(base_url, api_key, str(emby_cfg.get('user_id') or ''), refresh_entries)
+        except Exception:
+            pass
     except Exception:
         pass
 
