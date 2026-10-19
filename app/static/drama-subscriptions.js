@@ -84,7 +84,7 @@
         while (posterWorkers < 4 && posterQueue.length) {
             const {item, current, signal} = posterQueue.shift();
             posterWorkers++;
-            const params = new URLSearchParams({title: item.title, media_type: item.media_type, tmdb_id: item.tmdb_id, year: item.year});
+            const params = new URLSearchParams({title: item.title, media_type: item.media_type, tmdb_id: item.tmdb_id, year: item.year, aliases: JSON.stringify((item.aliases || []).slice(0, 5))});
             readJson(`${root.dataset.posterUrl}?${params}`, signal).then(poster => {
                 if (current !== generation) return;
                 if (poster.poster && poster.poster !== item.poster) {
@@ -210,6 +210,39 @@
                 ? `${library.label}；已入库集号：${library.episodes.join('、')}`
                 : library.label;
             art.append(libraryBadge);
+            // 完结且配置了自动清理：角标下方展示剩余保留天数
+            if (item.status === 'finished' && item.prune_in_days !== null && item.prune_in_days !== undefined) {
+                const pruneBadge = element('span', 'drama-subscription-prune',
+                    item.prune_in_days > 0 ? `完结保留 ${item.prune_in_days} 天` : '已完结 · 待清理');
+                pruneBadge.title = `完结后保留 ${item.prune_in_days} 天，到期自动移出名单`;
+                art.append(pruneBadge);
+            }
+            // 右下角移除按钮：拉黑该条目（加入黑名单并从名单移除，来源刷新不再带回）
+            const removeBtn = element('button', 'drama-subscription-remove', '✕');
+            removeBtn.type = 'button';
+            removeBtn.title = `移除「${item.title}」并加入黑名单`;
+            removeBtn.setAttribute('aria-label', `移除 ${item.title}`);
+            removeBtn.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!window.confirm(`确定移除「${item.title}」？\n将加入黑名单，后续各来源刷新不会再把它带回名单。`)) return;
+                removeBtn.disabled = true;
+                fetch(root.dataset.blacklistUrl, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({action: 'add', title: item.title, tmdb_id: item.tmdb_id || 0, media_type: item.media_type || ''}),
+                }).then(resp => resp.json()).then(data => {
+                    if (!data.success) throw new Error(data.message || '移除失败');
+                    items = items.filter(entry => entry !== item);
+                    showMessage(data.message || '已加入黑名单');
+                    render();
+                    loadBlacklist();
+                }).catch(error => {
+                    removeBtn.disabled = false;
+                    showMessage(error.message || '移除失败，请重试。');
+                });
+            });
+            card.append(removeBtn);
             const title = element('h3', '', item.title);
             title.title = item.title;
             const metaParts = [item.year, item.season ? `第 ${item.season} 季` : ''].filter(Boolean);
@@ -224,8 +257,59 @@
         });
     }
 
-    async function readJson(url, signal) {
-        const response = await fetch(url, {signal, headers: {'Accept': 'application/json'}});
+    // 黑名单面板：列出拉黑条目，支持恢复（移出黑名单）
+    const blacklistToggle = document.getElementById('dramaSubscriptionsBlacklistToggle');
+    const blacklistPanel = document.getElementById('dramaSubscriptionsBlacklistPanel');
+    const blacklistItems = document.getElementById('dramaSubscriptionsBlacklistItems');
+    const blacklistCount = document.getElementById('dramaSubscriptionsBlacklistCount');
+
+    async function loadBlacklist() {
+        if (!blacklistItems) return;
+        try {
+            const data = await readJson(root.dataset.blacklistUrl);
+            const list = data.items || [];
+            if (blacklistCount) blacklistCount.textContent = list.length;
+            blacklistItems.replaceChildren();
+            if (!list.length) {
+                blacklistItems.append(element('p', 'drama-subscriptions-empty', '黑名单为空'));
+                return;
+            }
+            list.forEach(entry => {
+                const row = element('div', 'drama-subscriptions-blacklist-row');
+                row.append(element('span', 'drama-subscriptions-blacklist-title', entry.title),
+                    element('span', 'drama-subscriptions-blacklist-time', entry.added_at || ''));
+                const restore = element('button', 'btn btn-outline-secondary btn-sm', '恢复');
+                restore.type = 'button';
+                restore.addEventListener('click', () => {
+                    restore.disabled = true;
+                    fetch(root.dataset.blacklistUrl, {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({action: 'remove', title: entry.title, tmdb_id: entry.tmdb_id || 0}),
+                    }).then(resp => resp.json()).then(data => {
+                        if (!data.success) throw new Error(data.message || '恢复失败');
+                        showMessage(data.message || '已移出黑名单');
+                        loadBlacklist();
+                    }).catch(error => {
+                        restore.disabled = false;
+                        showMessage(error.message || '恢复失败，请重试。');
+                    });
+                });
+                row.append(restore);
+                blacklistItems.append(row);
+            });
+        } catch (error) { /* 黑名单读取失败不打扰主流程 */ }
+    }
+
+    if (blacklistToggle && blacklistPanel) {
+        blacklistToggle.addEventListener('click', () => {
+            blacklistPanel.hidden = !blacklistPanel.hidden;
+            if (!blacklistPanel.hidden) loadBlacklist();
+        });
+        loadBlacklist();
+    }
+
+    async function readJson(url, signal) {        const response = await fetch(url, {signal, headers: {'Accept': 'application/json'}});
         if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) throw new Error('读取失败');
         const data = await response.json();
         if (!data.success) throw new Error(data.message || '读取失败');

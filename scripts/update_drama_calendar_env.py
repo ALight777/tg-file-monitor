@@ -4341,6 +4341,10 @@ def _update_drama_library_from_sources(
                 year=resolved.get("year") or "",
                 status=drama_library.STATUS_ONGOING,
             )
+            if item is None:
+                # 黑名单条目：刷新跳过，不再回名单
+                summary["pending"].append(f"{title} — 黑名单已拉黑")
+                continue
             if drama_library.normalize_title(title) != drama_library.normalize_title(item.get("title")):
                 aliases = item.setdefault("aliases", [])
                 if title not in aliases:

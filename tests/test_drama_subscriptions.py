@@ -98,6 +98,101 @@ class DramaSubscriptionsTest(unittest.TestCase):
         self.assertEqual(result['poster'], '')
         self.assertTrue(result['message'])
 
+    def test_poster_lookup_matches_chinese_translation_via_translations_fallback(self):
+        """「终极名单」场景：搜索只返回原文名 The Terminal List，靠 translations 里的中文译名命中。"""
+        def fake_get(url, params=None, timeout=10, proxy_scope=None):
+            resp = Mock(status_code=200)
+            if '/translations' in url:
+                resp.json.return_value = {'translations': [
+                    {'iso_639_1': 'zh', 'iso_3166_1': 'SG', 'data': {'name': '终极名单'}},
+                ]}
+            else:
+                resp.json.return_value = {'results': [
+                    {'id': 120911, 'name': 'The Terminal List', 'original_name': 'The Terminal List',
+                     'media_type': 'tv', 'poster_path': '/tl.jpg', 'first_air_date': '2022-07-01', 'popularity': 88},
+                ]}
+            return resp
+        result = subscriptions.resolve_poster(fake_get, 'key', 'zh-CN', title='终极名单', kind='tv', year='2022')
+        self.assertEqual(result['tmdb_id'], 120911)
+        self.assertTrue(result['poster'].endswith('/tl.jpg'))
+
+    def test_poster_lookup_tries_aliases_when_title_has_no_results(self):
+        """「伊甸园之东」场景：中文名零结果时，用别名（原名/英文名）再搜。"""
+        queries = []
+
+        def fake_get(url, params=None, timeout=10, proxy_scope=None):
+            params = params or {}
+            queries.append(params.get('query'))
+            resp = Mock(status_code=200)
+            if params.get('query') == '伊甸园之东':
+                resp.json.return_value = {'results': []}
+            elif params.get('query') == 'East of Eden':
+                resp.json.return_value = {'results': [
+                    {'id': 11315, 'name': 'East of Eden', 'original_name': '에덴의 동쪽',
+                     'media_type': 'tv', 'poster_path': '/ede.jpg', 'first_air_date': '2008-08-25', 'popularity': 20},
+                ]}
+            else:
+                resp.json.return_value = {'id': 11315, 'number_of_episodes': 56}
+            return resp
+
+        result = subscriptions.resolve_poster(fake_get, 'key', 'zh-CN', title='伊甸园之东', kind='tv', year='2008',
+                                              aliases=['East of Eden'])
+        self.assertEqual(result['tmdb_id'], 11315)
+        self.assertEqual(result['total_episode'], 56)
+        self.assertIn('East of Eden', queries)
+
+
+class DramaBlacklistTest(unittest.TestCase):
+    def setUp(self):
+        self.client = app_module.app.test_client()
+        with self.client.session_transaction() as session:
+            session['logged_in'] = True
+        self.library = {'version': 1, 'updated_at': '', 'items': [], 'blacklist': []}
+
+    def test_blacklist_blocks_upsert_and_api_add_removes_item(self):
+        drama_library.upsert_item(self.library, '烂剧', source='manual', media_type='tv', tmdbid=55)
+        entry, created = drama_library.add_to_blacklist(self.library, '烂剧', tmdbid=55)
+        self.assertTrue(created)
+        self.assertTrue(drama_library.is_blacklisted(self.library, '烂剧'))
+        self.assertTrue(drama_library.is_blacklisted(self.library, '任意名', tmdbid=55))
+        # upsert 被拦截
+        item, created = drama_library.upsert_item(self.library, '烂剧', source='douban')
+        self.assertIsNone(item)
+        self.assertFalse(created)
+        # 移出黑名单后可重新入库（先从名单删掉模拟已被清除）
+        drama_library.remove_from_blacklist(self.library, title='烂剧')
+        drama_library.remove_items(self.library, titles=['烂剧'])
+        item, created = drama_library.upsert_item(self.library, '烂剧', source='douban')
+        self.assertIsNotNone(item)
+        self.assertTrue(created)
+
+    def test_blacklist_api_add_and_remove(self):
+        drama_library.upsert_item(self.library, '烂片', source='manual', media_type='movie')
+        with patch.object(app_module.drama_library, 'load_library', return_value=self.library), \
+             patch.object(app_module.drama_library, 'save_library', return_value=True), \
+             patch.object(app_module, 'load_config', return_value={}), \
+             patch.object(app_module, '_sync_removed_titles_to_moviepilot'):
+            resp = self.client.post('/api/drama_calendar/blacklist', json={'action': 'add', 'title': '烂片'})
+            self.assertTrue(resp.get_json()['success'])
+            self.assertEqual(self.library['items'], [])
+            self.assertEqual(len(self.library['blacklist']), 1)
+            resp = self.client.get('/api/drama_calendar/blacklist')
+            self.assertEqual(resp.get_json()['items'][0]['title'], '烂片')
+            resp = self.client.post('/api/drama_calendar/blacklist', json={'action': 'remove', 'title': '烂片'})
+            self.assertTrue(resp.get_json()['success'])
+            self.assertEqual(self.library['blacklist'], [])
+
+    def test_subscriptions_api_exposes_prune_in_days_for_finished_items(self):
+        config = {'drama_calendar': {'remove_finished_after_days': 10}}
+        drama_library.upsert_item(self.library, '老剧', source='manual', media_type='tv', status='finished')
+        self.library['items'][0]['finished_at'] = '2026-10-15 12:00:00'  # 4 天前
+        with patch.object(app_module, 'load_config', return_value=config), \
+             patch.object(app_module.drama_library, 'load_library', return_value=self.library), \
+             patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], '')):
+            result = self.client.get('/api/drama_calendar/subscriptions').get_json()
+        item = result['items'][0]
+        self.assertEqual(item['prune_in_days'], 6)
+
 
 class EmbySubscriptionStateTest(unittest.TestCase):
     def setUp(self):

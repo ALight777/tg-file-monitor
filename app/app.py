@@ -3675,6 +3675,8 @@ def _build_drama_library_merged_view() -> dict:
             'media_type': it.get('media_type') or '',
             'year': it.get('year') or '',
             'status': it.get('status') or '',
+            'aliases': [str(a or '').strip() for a in (it.get('aliases') or []) if str(a or '').strip()],
+            'finished_at': it.get('finished_at') or '',
             'sources': sources,
             'source_labels': [_label_for_source_tag(t) for t in sources],
         })
@@ -41546,6 +41548,11 @@ def drama_subscription_data():
         if norm:
             mp_by_title.setdefault(norm, card)
     items = []
+    try:
+        remove_days = int(drama_cfg.get('remove_finished_after_days', -1) or -1)
+    except Exception:
+        remove_days = -1
+    now_ts = time.time()
     for it in merged['items']:
         media_type = it.get('media_type') or ''
         if not media_type:
@@ -41565,6 +41572,14 @@ def drama_subscription_data():
         if mp:
             if not tmdb_id and mp.get('tmdb_id'):
                 tmdb_id = mp['tmdb_id']
+        # 完结条目：配置了 remove_finished_after_days 时算出剩余保留天数，角标下展示「完结保留 N 天」。
+        prune_in_days = None
+        if it.get('status') == 'finished' and remove_days >= 0 and it.get('finished_at'):
+            try:
+                finished_ts = time.mktime(time.strptime(str(it['finished_at'])[:19], '%Y-%m-%d %H:%M:%S'))
+                prune_in_days = max(0, remove_days - int((now_ts - finished_ts) // 86400))
+            except Exception:
+                prune_in_days = None
         items.append({
             'title': it['title'],
             'media_type': media_type,
@@ -41576,6 +41591,8 @@ def drama_subscription_data():
             'poster': (mp.get('poster') or '') if mp else '',
             # MP 订阅卡片自带总集数，合并视图必须带上，否则角标只能显示「N 集」没有总数。
             'total_episode': drama_subscriptions.positive_int((mp or {}).get('total_episode')),
+            'aliases': it.get('aliases') or [],
+            'prune_in_days': prune_in_days,
             'sources': it.get('sources') or [],
             'source_labels': it.get('source_labels') or [],
             'status': it.get('status') or '',
@@ -41589,9 +41606,10 @@ def drama_subscription_data():
         for it in items:
             if it['poster']:
                 continue
-            key = ('poster', key_digest, language, it['title'], it['media_type'], it['tmdb_id'], it['year'])
+            aliases = tuple(a for a in (it.get('aliases') or []) if a)[:5]
+            key = ('poster', key_digest, language, it['title'], it['media_type'], it['tmdb_id'], it['year'], aliases)
             if _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600) is None:
-                _queue_poster_prefetch(key, api_key, language, it['title'], it['media_type'], it['tmdb_id'], it['year'])
+                _queue_poster_prefetch(key, api_key, language, it['title'], it['media_type'], it['tmdb_id'], it['year'], aliases)
     return jsonify(success=True, items=items, source='local',
                    source_label='追剧总名单',
                    source_tags=merged['source_tags'],
@@ -41806,7 +41824,7 @@ def _save_drama_poster_disk_cache(force: bool = False):
         pass
 
 
-def _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year):
+def _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year, aliases=()):
     """丢进后台队列解析海报，HTTP 请求路径绝不同步打 TMDB。"""
     global _DRAMA_POSTER_PREFETCH_STARTED
     if not api_key or (not title and not (kind and tmdb_id)):
@@ -41820,7 +41838,7 @@ def _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year):
         if not _DRAMA_POSTER_PREFETCH_STARTED:
             _DRAMA_POSTER_PREFETCH_STARTED = True
             threading.Thread(target=_drama_poster_prefetch_worker, name='drama-poster-prefetch', daemon=True).start()
-    _DRAMA_POSTER_PREFETCH_QUEUE.put((key, api_key, language, title, kind, tmdb_id, year))
+    _DRAMA_POSTER_PREFETCH_QUEUE.put((key, api_key, language, title, kind, tmdb_id, year, tuple(aliases or ())))
     return True
 
 
@@ -41917,14 +41935,15 @@ def _drama_poster_prefetch_worker():
         except Exception:
             continue
         try:
-            key, api_key, language, title, kind, tmdb_id, year = job
+            key, api_key, language, title, kind, tmdb_id, year, aliases = job
             with _DRAMA_POSTER_PREFETCH_LOCK:
                 _DRAMA_POSTER_PREFETCH_PENDING.discard(key)
             cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600)
             if cached is not None:
                 continue
             result = drama_subscriptions.resolve_poster(
-                _requests_get, api_key, language, title=title, kind=kind, tmdb_id=tmdb_id, year=year)
+                _requests_get, api_key, language, title=title, kind=kind, tmdb_id=tmdb_id, year=year,
+                aliases=list(aliases or ()))
             ok = not result.get('message')
             ttl = 24 * 3600 if ok else 600
             _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, result, max_items=2048, ttl=ttl)
@@ -41950,19 +41969,71 @@ def drama_subscription_poster():
     tmdb_id = drama_subscriptions.positive_int(request.args.get('tmdb_id'))
     year = str(request.args.get('year') or '').strip()
     year = year if re.fullmatch(r'\d{4}', year) else ''
+    try:
+        aliases = [str(a or '').strip()[:200] for a in (json.loads(request.args.get('aliases') or '[]') or [])]
+        aliases = tuple(a for a in aliases if a)[:5]
+    except Exception:
+        aliases = ()
     if not title and not (kind and tmdb_id):
         return jsonify(success=False, message='缺少订阅名称'), 400
     if not api_key:
         return jsonify(success=True, poster='', tmdb_id=0, tmdb_url='', media_type=kind, year=year, message='未配置 TMDB API Key')
     _load_drama_poster_disk_cache()
-    key = ('poster', hashlib.sha256(api_key.encode()).hexdigest(), language, title, kind, tmdb_id, year)
+    key = ('poster', hashlib.sha256(api_key.encode()).hexdigest(), language, title, kind, tmdb_id, year, aliases)
     cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600)
     if cached is not None:
         return jsonify(success=True, **cached)
     # 未命中：不在请求里同步打 TMDB，交给后台预取线程，前端稍后重试。
-    queued = _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year)
+    queued = _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year, aliases)
     return jsonify(success=True, poster='', tmdb_id=0, tmdb_url='', media_type=kind, year=year,
                    message='海报加载中' if queued else '暂无匹配海报', pending=bool(queued))
+
+
+@app.route('/api/drama_calendar/blacklist', methods=['GET', 'POST'])
+@login_required
+def drama_subscription_blacklist():
+    """追剧黑名单：拉黑的标题/tmdbid 不再被任何来源刷新回名单，直到移出黑名单。"""
+    data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    if request.method == 'GET':
+        entries = [e for e in (data.get('blacklist') or []) if isinstance(e, dict)]
+        return jsonify(success=True, items=[{
+            'title': str(e.get('title') or ''),
+            'tmdb_id': e.get('tmdbid') or 0,
+            'media_type': e.get('media_type') or '',
+            'added_at': e.get('added_at') or '',
+        } for e in entries])
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get('action') or '').strip().lower()
+    title = str(payload.get('title') or '').strip()[:200]
+    tmdb_id = drama_subscriptions.positive_int(payload.get('tmdb_id'))
+    media_type = drama_subscriptions.media_type(payload.get('media_type'))
+    if not title:
+        return jsonify(success=False, message='缺少标题'), 400
+    if action == 'add':
+        drama_library.add_to_blacklist(data, title, tmdbid=tmdb_id, media_type=media_type)
+        removed = drama_library.remove_items(data, titles=[title], tmdbids=[tmdb_id] if tmdb_id else None)
+        if not drama_library.save_library(data, DRAMA_LIBRARY_FILE):
+            return jsonify(success=False, message='写入 drama_library.json 失败'), 500
+        if removed:
+            try:
+                _sync_removed_titles_to_moviepilot([str(it.get('title') or '') for it in removed],
+                                                   (load_config().get('drama_calendar') or {}), trigger='blacklist')
+            except Exception:
+                pass
+        _append_drama_calendar_log([
+            f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][BLACKLIST] 拉黑「{title}」，同步移除名单 {len(removed)} 项"])
+        return jsonify(success=True, removed=len(removed),
+                       message=f'已将「{title}」加入黑名单' + (f'，并从名单移除' if removed else ''))
+    if action == 'remove':
+        removed = drama_library.remove_from_blacklist(data, title=title, tmdbid=tmdb_id or None)
+        if not removed:
+            return jsonify(success=False, message='黑名单里找不到该条目'), 404
+        if not drama_library.save_library(data, DRAMA_LIBRARY_FILE):
+            return jsonify(success=False, message='写入 drama_library.json 失败'), 500
+        _append_drama_calendar_log([
+            f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][BLACKLIST] 「{title}」移出黑名单"])
+        return jsonify(success=True, message=f'「{title}」已移出黑名单，后续来源刷新可重新入库')
+    return jsonify(success=False, message='不支持的 action'), 400
 
 
 @app.route('/watch_calendar')

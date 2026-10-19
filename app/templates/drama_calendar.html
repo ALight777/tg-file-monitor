@@ -2035,7 +2035,7 @@
         </div>
 
         <section class="drama-subscriptions" id="dramaSubscriptions" aria-labelledby="dramaSubscriptionsTitle"
-            data-list-url="{{ url_for('drama_subscription_data') }}" data-poster-url="{{ url_for('drama_subscription_poster') }}" data-library-url="{{ url_for('drama_subscription_library_status') }}" data-help-keep>
+            data-list-url="{{ url_for('drama_subscription_data') }}" data-poster-url="{{ url_for('drama_subscription_poster') }}" data-library-url="{{ url_for('drama_subscription_library_status') }}" data-blacklist-url="{{ url_for('drama_subscription_blacklist') }}" data-help-keep>
             <div class="drama-subscriptions-toolbar">
                 <div class="drama-subscriptions-heading">
                     <h2 id="dramaSubscriptionsTitle">🎬 追剧大名单</h2>
@@ -2051,7 +2051,12 @@
                     </div>
                     <input type="search" id="dramaSubscriptionsSearch" placeholder="搜索名称" aria-label="搜索名称" class="form-control form-control-sm">
                     <button type="button" id="dramaSubscriptionsRefresh" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> 刷新</button>
+                    <button type="button" id="dramaSubscriptionsBlacklistToggle" class="btn btn-outline-secondary btn-sm"><i class="bi bi-slash-circle" aria-hidden="true"></i> 黑名单 <span id="dramaSubscriptionsBlacklistCount">0</span></button>
                 </div>
+            </div>
+            <div class="drama-subscriptions-blacklist" id="dramaSubscriptionsBlacklistPanel" hidden>
+                <p class="drama-subscriptions-blacklist-tip">拉黑后的条目不会再被任何来源刷新回名单；点「恢复」移出黑名单后可重新入库。</p>
+                <div class="drama-subscriptions-blacklist-items" id="dramaSubscriptionsBlacklistItems"></div>
             </div>
             <div class="drama-subscriptions-source-filters" id="dramaSubscriptionsSourceFilters" role="group" aria-label="来源筛选"></div>
             <p id="dramaSubscriptionsMessage" role="status" hidden></p>

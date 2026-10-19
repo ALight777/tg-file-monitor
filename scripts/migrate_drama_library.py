@@ -208,6 +208,9 @@ def main() -> int:
                 year=resolved.get("year") or "",
                 status=drama_library.STATUS_ONGOING,
             )
+            if item is None:
+                pending.append((title, "黑名单已拉黑"))
+                continue
             if drama_library.normalize_title(title) != drama_library.normalize_title(item.get("title")):
                 item.setdefault("aliases", [])
                 if title not in item["aliases"]:

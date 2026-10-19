@@ -97,7 +97,7 @@ def _now_str() -> str:
 
 
 def _empty_library() -> Dict[str, Any]:
-    return {"version": LIBRARY_VERSION, "updated_at": "", "items": []}
+    return {"version": LIBRARY_VERSION, "updated_at": "", "items": [], "blacklist": []}
 
 
 def load_library(path: Optional[str] = None) -> Dict[str, Any]:
@@ -115,6 +115,8 @@ def load_library(path: Optional[str] = None) -> Dict[str, Any]:
     items = data.get("items")
     if not isinstance(items, list):
         data["items"] = []
+    if not isinstance(data.get("blacklist"), list):
+        data["blacklist"] = []
     data.setdefault("version", LIBRARY_VERSION)
     data.setdefault("updated_at", "")
     return data
@@ -219,6 +221,83 @@ def find_item_by_title(data: Dict[str, Any], title: Any, media_type: Any = None)
     return None
 
 
+def _as_int(value: Any) -> Optional[int]:
+    try:
+        if value in (None, "", 0):
+            return None
+        return int(value)
+    except Exception:
+        return None
+
+
+def is_blacklisted(data: Dict[str, Any], title: Any, tmdbid: Any = None) -> bool:
+    """标题归一化或 tmdbid 命中黑名单即视为拉黑。"""
+    norm = normalize_title(title)
+    tid = _as_int(tmdbid)
+    for entry in data.get("blacklist") or []:
+        if not isinstance(entry, dict):
+            continue
+        if tid and _as_int(entry.get("tmdbid")) == tid:
+            return True
+        entry_norm = normalize_title(entry.get("title"))
+        if norm and entry_norm and norm == entry_norm:
+            return True
+    return False
+
+
+def add_to_blacklist(
+    data: Dict[str, Any],
+    title: Any,
+    *,
+    tmdbid: Any = None,
+    media_type: Any = "",
+) -> Tuple[Dict[str, Any], bool]:
+    """加入黑名单，返回 (entry, created)。已存在则补 tmdbid 不重复加。"""
+    title = str(title or "").strip()
+    if not title:
+        raise ValueError("title required")
+    norm = normalize_title(title)
+    tid = _as_int(tmdbid)
+    entries = data.setdefault("blacklist", [])
+    for entry in entries:
+        if isinstance(entry, dict) and normalize_title(entry.get("title")) == norm:
+            if tid and not entry.get("tmdbid"):
+                entry["tmdbid"] = tid
+            return entry, False
+    entry = {
+        "title": title,
+        "tmdbid": tid,
+        "media_type": str(media_type or "").strip(),
+        "added_at": _now_str(),
+    }
+    entries.append(entry)
+    return entry, True
+
+
+def remove_from_blacklist(
+    data: Dict[str, Any],
+    *,
+    title: Any = None,
+    tmdbid: Any = None,
+) -> List[Dict[str, Any]]:
+    """按标题或 tmdbid 移出黑名单，返回被移除的条目。"""
+    norm = normalize_title(title)
+    tid = _as_int(tmdbid)
+    removed: List[Dict[str, Any]] = []
+    kept: List[Dict[str, Any]] = []
+    for entry in data.get("blacklist") or []:
+        if not isinstance(entry, dict):
+            continue
+        hit = False
+        if tid and _as_int(entry.get("tmdbid")) == tid:
+            hit = True
+        elif norm and normalize_title(entry.get("title")) == norm:
+            hit = True
+        (removed if hit else kept).append(entry)
+    data["blacklist"] = kept
+    return removed
+
+
 def upsert_item(
     data: Dict[str, Any],
     title: Any,
@@ -231,7 +310,11 @@ def upsert_item(
     aliases: Optional[Iterable[str]] = None,
     status: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], bool]:
-    """插入或更新条目。返回 (item, created)。已有条目只补充字段，不覆盖已有 tmdbid。"""
+    """插入或更新条目。返回 (item, created)。已有条目只补充字段，不覆盖已有 tmdbid。
+
+    命中黑名单时返回 (None, False)：榜单/订阅刷新不会把拉黑的条目重新加回名单，
+    直到主人把标题从黑名单移除。调用方使用返回值前需判 None。
+    """
     items = data.setdefault("items", [])
     title = str(title or "").strip()
     if not title:
@@ -243,6 +326,9 @@ def upsert_item(
             tid = int(tmdbid)
     except Exception:
         tid = None
+
+    if is_blacklisted(data, title, tid):
+        return None, False
 
     cat = str(category or "").strip() or CATEGORY_TV
     if cat not in VALID_CATEGORIES:

@@ -335,31 +335,64 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
     return results
 
 
-def resolve_poster(request_get, api_key, language, *, title, kind="", tmdb_id=0, year=""):
-    """Resolve only exact title matches when the subscription has no TMDB ID."""
+def resolve_poster(request_get, api_key, language, *, title, kind="", tmdb_id=0, year="", aliases=None):
+    """Resolve only exact title matches when the subscription has no TMDB ID.
+
+    匹配增强：
+    - aliases 参与搜索与比对（名单别名通常是原名/英文名，解决中文名在 TMDB 零结果，如「伊甸园之东」）。
+    - 严格匹配全灭时对热度前 5 的候选拉 translations 比对各地译名（解决 TMDB 搜索不返回中文名，
+      如「终极名单」搜出来是 The Terminal List）。
+    """
     empty = {"poster": "", "tmdb_id": 0, "tmdb_url": "", "media_type": kind, "year": year, "total_episode": 0}
     if not api_key:
         return {**empty, "message": "未配置 TMDB API Key"}
-    params = {"api_key": api_key, "language": language}
+    queries = []
+    for q in [title] + list(aliases or []):
+        q = str(q or "").strip()
+        if q and q not in queries:
+            queries.append(q)
     if kind in ("movie", "tv") and tmdb_id:
-        path = f"{kind}/{tmdb_id}"
+        paths = [f"{kind}/{tmdb_id}"]
     else:
-        path = f"search/{kind if kind in ('movie', 'tv') else 'multi'}"
-        params["query"] = title
-        params["include_adult"] = "false"
-        if year and kind:
-            params["year" if kind == "movie" else "first_air_date_year"] = year
+        base = f"search/{kind if kind in ('movie', 'tv') else 'multi'}"
+        paths = [f"{base}?query={q}" for q in queries] or [f"{base}?query="]
     try:
-        response = request_get(f"https://api.themoviedb.org/3/{path}", params=params,
-                               timeout=10, proxy_scope="service")
-        if response.status_code != 200:
-            return {**empty, "message": "TMDB 暂时不可用"}
-        data = response.json()
-        if not isinstance(data, dict):
-            return {**empty, "message": "TMDB 暂时不可用"}
+        data = None
+        path = paths[0]
+        for candidate_path in paths:
+            if '?' in candidate_path:
+                # 搜索路径：逐查询词尝试，直到有结果
+                query = candidate_path.split('query=', 1)[1]
+                params = {"api_key": api_key, "language": language, "query": query, "include_adult": "false"}
+                if year and kind:
+                    params["year" if kind == "movie" else "first_air_date_year"] = year
+                response = request_get(f"https://api.themoviedb.org/3/search/{kind if kind in ('movie', 'tv') else 'multi'}",
+                                       params=params, timeout=10, proxy_scope="service")
+                if response.status_code != 200:
+                    return {**empty, "message": "TMDB 暂时不可用"}
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    return {**empty, "message": "TMDB 暂时不可用"}
+                path = f"search/{kind if kind in ('movie', 'tv') else 'multi'}"
+                if payload.get("results"):
+                    data = payload
+                    break
+                data = payload  # 保留最后一次空结果
+            else:
+                path = candidate_path
+                response = request_get(f"https://api.themoviedb.org/3/{candidate_path}",
+                                       params={"api_key": api_key, "language": language},
+                                       timeout=10, proxy_scope="service")
+                if response.status_code != 200:
+                    return {**empty, "message": "TMDB 暂时不可用"}
+                data = response.json()
+                if not isinstance(data, dict):
+                    return {**empty, "message": "TMDB 暂时不可用"}
+        if data is None:
+            return {**empty, "message": "暂无匹配海报"}
         if path.startswith("search/"):
             normalize = lambda text: re.sub(r"[\W_]+", "", str(text or "").casefold())
-            target = normalize(title)
+            targets = {normalize(q) for q in queries if normalize(q)}
 
             def _collect(items, check_year):
                 found = []
@@ -370,7 +403,7 @@ def resolve_poster(request_get, api_key, language, *, title, kind="", tmdb_id=0,
                     if not item_kind:
                         continue
                     names = [item.get(k) for k in ("name", "original_name", "title", "original_title")]
-                    if target not in [normalize(name) for name in names]:
+                    if not targets & {normalize(name) for name in names}:
                         continue
                     if check_year and year:
                         date = str(item.get("release_date") or item.get("first_air_date") or "")
@@ -384,6 +417,32 @@ def resolve_poster(request_get, api_key, language, *, title, kind="", tmdb_id=0,
             if not matches and year:
                 # 名单年份常与 TMDB 差一年，年份过滤把结果全杀掉时放宽重试。
                 matches = _collect(results, check_year=False)
+            if not matches and results:
+                # 译名兜底：TMDB 搜索的 name 常是原文（如 The Terminal List），
+                # 拉热度前 5 候选的 translations 比对各地中文/原文译名。
+                ranked = sorted(
+                    [r for r in results if isinstance(r, dict)],
+                    key=lambda r: float(r.get("popularity") or 0), reverse=True)[:5]
+                for candidate in ranked:
+                    cand_kind = kind or media_type(candidate.get("media_type"))
+                    cand_id = positive_int(candidate.get("id"))
+                    if cand_kind not in ("movie", "tv") or not cand_id:
+                        continue
+                    try:
+                        tr_resp = request_get(
+                            f"https://api.themoviedb.org/3/{cand_kind}/{cand_id}/translations",
+                            params={"api_key": api_key}, timeout=8, proxy_scope="service")
+                        if getattr(tr_resp, "status_code", 0) != 200:
+                            continue
+                        names = []
+                        for tr in (tr_resp.json() or {}).get("translations") or []:
+                            tr_data = tr.get("data") or {}
+                            names.extend([tr_data.get("name"), tr_data.get("title")])
+                        if targets & {normalize(n) for n in names}:
+                            matches = [(candidate, cand_kind)]
+                            break
+                    except (ValueError, TypeError, AttributeError, OSError):
+                        continue
             if not matches:
                 return {**empty, "message": "暂无匹配海报"}
             if len(matches) > 1:
