@@ -6167,7 +6167,13 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         return result
 
     data = drama_library.load_library(DRAMA_LIBRARY_FILE)
-    unique_titles = [str(item.get('title') or '').strip() for item in drama_library.active_items(data)]
+    # 电影不参与剧集完结判定：TMDB search/tv 撞完结剧集会误判「完结 N 天」，
+    # 电影的生命周期由首映/上线超期规则负责。
+    unique_titles = [
+        str(item.get('title') or '').strip()
+        for item in drama_library.active_items(data)
+        if (item.get('media_type') or ('movie' if item.get('category') == 'movie' else 'tv')) != 'movie'
+    ]
     unique_titles = [t for t in unique_titles if t]
 
     if not unique_titles:

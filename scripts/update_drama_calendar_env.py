@@ -3788,22 +3788,29 @@ def _prune_library_stock_by_tmdb(
         if _norm and _d:
             finished_norms[_norm] = _d
 
+    def _is_movie_item(item: Dict[str, Any]) -> bool:
+        return (item.get("media_type") or ("movie" if item.get("category") == "movie" else "tv")) == "movie"
+
+    def _item_norms(item: Dict[str, Any]) -> List[str]:
+        norms = [_normalize_title_for_match(item.get("title"))]
+        norms.extend(_normalize_title_for_match(a) for a in (item.get("aliases") or []))
+        return [n for n in norms if n]
+
     def _finished_date_for(item: Dict[str, Any]) -> str:
-        norm = _normalize_title_for_match(item.get("title"))
-        if norm in finished_norms:
-            return finished_norms[norm]
-        for alias in (item.get("aliases") or []):
-            anorm = _normalize_title_for_match(alias)
-            if anorm in finished_norms:
-                return finished_norms[anorm]
+        # 完结映射只来自剧集检测：电影条目永不标 finished（片名撞剧集也不能沾）
+        if _is_movie_item(item):
+            return ""
+        for norm in _item_norms(item):
+            if norm in finished_norms:
+                return finished_norms[norm]
         return ""
 
     changed = False
     if expired_norms:
         def _expired(item: Dict[str, Any]) -> bool:
-            if _normalize_title_for_match(item.get("title")) in expired_norms:
-                return True
-            return any(_normalize_title_for_match(a) in expired_norms for a in (item.get("aliases") or []))
+            # 分类型匹配：剧集完结超期名单不波及同名电影，电影首映超期名单同理不波及剧集
+            pool = expired_movie_norms if _is_movie_item(item) else expired_tv_norms
+            return any(norm in pool for norm in _item_norms(item))
 
         data["items"] = [it for it in (data.get("items") or [])
                          if isinstance(it, dict) and not _expired(it)]
@@ -4620,10 +4627,13 @@ def _update_drama_library_from_sources(
 
     # 2e) 完结标记：本次检出完结的条目（含新入库与已存在）统一落 finished_at，
     # 海报墙「完结保留 N 天」角标依赖这两个字段；到期条目已在来源侧剔除不进名单。
+    # 电影条目不参与：完结映射只来自剧集 TMDB 检测，片名撞剧集也不许沾。
     if finished_norms:
         marked = 0
         for item in data.get("items") or []:
             if not isinstance(item, dict):
+                continue
+            if (item.get("media_type") or ("movie" if item.get("category") == "movie" else "tv")) == "movie":
                 continue
             fin_date = _finished_date_for(item.get("title"), item.get("aliases"))
             if fin_date:
@@ -5340,33 +5350,9 @@ def main() -> int:
 
             web_movie_titles = [name for name, _ in web_movie_entries]
 
-            remove_days = remove_finished_after_days
-            if remove_days >= 0 and web_movie_titles:
-                web_movie_titles, removed_from_web_movie, maoyan_web_movie_cache_dirty, web_movie_fm = _remove_finished_titles_by_tmdb(
-                    web_movie_titles,
-                    remove_days=remove_days,
-                    tmdb_enabled=tmdb_enabled,
-                    finish_detect_mode=finish_detect_mode,
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_cache=tmdb_cache,
-                    tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    tmdb_marked_finished_titles=tmdb_marked_finished_titles,
-                    tmdb_max_workers=tmdb_max_workers,
-                    tmdb_stale_finished_days=stale_finished_days,
-                )
-                if maoyan_web_movie_cache_dirty:
-                    tmdb_cache_dirty = True
-                if removed_from_web_movie:
-                    removed_finished_titles.extend(removed_from_web_movie)
-                finished_map.update(web_movie_fm)
-            else:
-                if finish_detect_mode in ("tmdb", "hybrid") and web_movie_titles:
-                    print("[INFO] 猫眼网播-网络电影未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
+            # 网络电影是电影，不参与剧集完结判定（_remove_finished_titles_by_tmdb 走的是
+            # TMDB search/tv，电影名撞完结剧集会被误判「完结 N 天」）；其生命周期由上方的
+            # 上线超期移除(remove_web_movie_after_days)规则负责。
 
             maoyan_web_movie_titles, _, _ = _apply_source_keyword_filters(
                 web_movie_titles,
@@ -5773,8 +5759,14 @@ def main() -> int:
 
         final_remove_days = remove_finished_after_days
         if write_titles and final_remove_days >= 0 and tmdb_enabled:
+            # 电影不参与剧集完结判定（_remove_finished_titles_by_tmdb 走 TMDB search/tv，
+            # 片名撞完结剧集会被误判「完结 N 天」）：先拆出电影来源标题，完结清理只跑剧集部分。
+            final_movie_norms = {_normalize_title_for_match(t) for t in movie_source_titles}
+            final_movie_norms.discard('')
+            final_tv_titles = [t for t in write_titles
+                               if _normalize_title_for_match(t) not in final_movie_norms]
             pruned_write_titles, removed_from_final_whitelist, final_prune_cache_dirty, final_finished_map = _remove_finished_titles_by_tmdb(
-                write_titles,
+                final_tv_titles,
                 remove_days=final_remove_days,
                 tmdb_enabled=tmdb_enabled,
                 finish_detect_mode=finish_detect_mode,
@@ -5806,7 +5798,13 @@ def main() -> int:
                     removed_finished_titles.append((name, days))
                     if norm:
                         existing_removed_norms.add(norm)
-            write_titles = pruned_write_titles
+            # 合并回电影标题并保留原顺序：剧集保留白名单结果，电影原样保留。
+            kept_tv_norms = {_normalize_title_for_match(t) for t in pruned_write_titles}
+            write_titles = [
+                t for t in write_titles
+                if _normalize_title_for_match(t) in final_movie_norms
+                or _normalize_title_for_match(t) in kept_tv_norms
+            ]
 
         # 名单级存量清理：既有条目不因掉出榜单而免于复检——
         # 完结超期剧集/首映超期电影直接移出名单，完结未到期补 finished 标记（角标展示）。
