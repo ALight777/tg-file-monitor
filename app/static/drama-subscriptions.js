@@ -54,6 +54,7 @@
                 } else {
                     loadLibrary.pendingRetries = 0;
                 }
+            }
         } catch (error) {
             if (current !== generation || requestId !== libraryRequest) return;
             items.forEach(item => { item.library = {state: 'unknown', label: 'Emby 暂时无法连接'}; });
