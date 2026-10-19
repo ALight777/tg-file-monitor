@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.25",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.25",
+    "changes": [
+      "修复追剧大名单卡在「正在读取订阅」：上一版前端脚本少了个大括号导致整体不执行，已补上并接入 JS 语法校验自查",
+      "追剧日志改实时滚动：抓取子进程逐行流式输出，每个源抓到什么立刻可见，不再整轮静默像卡死"
+    ]
+  },
+  {
     "version": "0.11.23",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.23",
