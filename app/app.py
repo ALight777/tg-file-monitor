@@ -3940,7 +3940,8 @@ def _drama_emby_library_states(config: dict, items: list, *, force_refresh=False
     results, pending = {}, []
     for item in items:
         key = drama_subscriptions.library_key(item)
-        cache_key = ('emby-library', signature, key, item.get('total_episode', 0))
+        # 不含 total_episode：它只是展示用，海报异步回填后会变化，参与键会导致缓存反复失效、角标永远「查询中」。
+        cache_key = ('emby-library', signature, key)
         cached = None if force_refresh else _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 60)
         if cached is not None:
             results[key] = cached
@@ -41681,7 +41682,8 @@ def drama_subscription_library_status():
     signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
     for item in cleaned:
         key = drama_subscriptions.library_key(item)
-        cache_key = ('emby-library', signature, key, item.get('total_episode', 0))
+        # 不含 total_episode：它只是展示用，海报异步回填后会变化，参与键会导致缓存反复失效、角标永远「查询中」。
+        cache_key = ('emby-library', signature, key)
         cached = None if force_refresh else _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
         if cached is not None:
             states[key] = cached

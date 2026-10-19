@@ -44,12 +44,15 @@
                 chunk.forEach(item => {
                     item.library = data.states?.[libraryKey(item)] || {state: 'unknown', label: 'Emby 状态未知'};
                 });
-                // 后台仍在查 Emby：8 秒后再拉一次，避免前端高频重试压垮 Emby。
+                // 后台仍在查 Emby：8 秒后再拉一次（单链，避免多触发源叠出重试风暴）。
                 if (data.pending > 0) {
                     const retries = (loadLibrary.pendingRetries || 0) + 1;
-                    if (retries <= 40) {
+                    if (retries <= 40 && !loadLibrary.pendingTimer) {
                         loadLibrary.pendingRetries = retries;
-                        setTimeout(() => { if (current === generation) loadLibrary(); }, 8000);
+                        loadLibrary.pendingTimer = setTimeout(() => {
+                            loadLibrary.pendingTimer = null;
+                            if (current === generation) loadLibrary();
+                        }, 8000);
                     }
                 } else {
                     loadLibrary.pendingRetries = 0;
@@ -60,6 +63,13 @@
             items.forEach(item => { item.library = {state: 'unknown', label: 'Emby 暂时无法连接'}; });
         }
         if (current === generation) render();
+    }
+
+    let libraryRefreshTimer = null;
+    function scheduleLibraryRefresh() {
+        // 海报陆续回填 tmdb_id/总集数时不必每张都重查角标，合并成一次。
+        if (libraryRefreshTimer) return;
+        libraryRefreshTimer = setTimeout(() => { libraryRefreshTimer = null; loadLibrary(); }, 2000);
     }
 
     function queuePoster(item) {
@@ -83,11 +93,12 @@
                 }
                 if (poster.media_type) item.media_type = poster.media_type;
                 if (poster.tmdb_url) item.tmdb_url = poster.tmdb_url;
+                const identityChanged = (poster.tmdb_id && poster.tmdb_id !== item.tmdb_id) || (poster.total_episode && poster.total_episode !== item.total_episode);
                 if (poster.tmdb_id) item.tmdb_id = poster.tmdb_id;
                 if (poster.year) item.year = poster.year;
                 if (poster.total_episode) item.total_episode = poster.total_episode;
                 render();
-                loadLibrary();
+                if (identityChanged) scheduleLibraryRefresh();
                 // 后台正在解析：延迟重试，命中缓存后海报自动补上。
                 if (!poster.poster && poster.pending && (item.posterRetries || 0) < 40) {
                     item.posterRetries = (item.posterRetries || 0) + 1;
