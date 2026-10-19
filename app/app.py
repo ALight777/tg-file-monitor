@@ -3159,6 +3159,7 @@ def _label_for_source_tag(source_tag: str) -> str:
     base_labels = {
         'calendar': '追剧日历',
         'maoyan': '猫眼',
+        'maoyan_web_heat': '猫眼网播·剧集',
         'maoyan_web_movie': '猫眼网播·网络电影',
         'douban': '豆瓣美剧',
         'douban_asia': '豆瓣日韩',
@@ -3186,6 +3187,7 @@ def _is_builtin_source_tag(tag: str) -> bool:
     return tag in {
         'calendar',
         'maoyan',
+        'maoyan_web_heat',
         'maoyan_web_movie',
         'douban',
         'douban_asia',
@@ -3363,6 +3365,7 @@ def _build_env_edit_source_view(drama_cfg: dict) -> tuple:
     order = [
         'calendar',
         'maoyan',
+        'maoyan_web_heat',
         'maoyan_web_movie',
         'douban',
         'douban_asia',
@@ -3456,6 +3459,7 @@ def _apply_tv_filters_source_norms(
     base_order = [
         'calendar',
         'maoyan',
+        'maoyan_web_heat',
         'maoyan_web_movie',
         'douban',
         'douban_asia',
@@ -3610,6 +3614,7 @@ def _build_tv_filters_edit_view() -> tuple:
     order = [
         'calendar',
         'maoyan',
+        'maoyan_web_heat',
         'maoyan_web_movie',
         'douban',
         'douban_asia',
@@ -3662,7 +3667,7 @@ def _build_drama_library_merged_view() -> dict:
         })
     items.sort(key=lambda x: x['title'].lower())
     tag_order = [
-        'calendar', 'maoyan', 'maoyan_web_movie', 'douban', 'douban_asia',
+        'calendar', 'maoyan', 'maoyan_web_heat', 'maoyan_web_movie', 'douban', 'douban_asia',
         'douban_domestic', 'douban_variety', 'douban_animation', 'all',
         TV_FILTERS_HISTORY_SOURCE_TAG, 'manual', 'key', 'unknown',
     ]

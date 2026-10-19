@@ -4705,6 +4705,7 @@ def main() -> int:
         calendar_titles: List[str] = []
         calendar_short_drama_titles: List[str] = []
         maoyan_titles: List[str] = []
+        maoyan_web_heat_titles: List[str] = []
         maoyan_web_movie_titles: List[str] = []
         douban_titles: List[str] = []
         douban_asia_titles: List[str] = []
@@ -4877,20 +4878,20 @@ def main() -> int:
                     print("[WARN] 猫眼票房旧页未解析到数据（页面已改为加密接口），建议配置 FlareSolverr 地址")
             box_titles = [name for name, _ in box_entries]
 
-            web_heat_titles: List[str] = []
+            maoyan_web_heat_titles: List[str] = []
             web_heat_days_map: Dict[str, int] = {}
             if bool(args.include_maoyan_web_heat):
                 web_heat_url = (args.maoyan_web_heat_url or MAOYAN_WEB_HEAT_URL).strip()
                 web_heat_entries, web_heat_url = fetch_maoyan_web_heat_entries(web_heat_url, top_n=int(args.maoyan_web_heat_top_n or 0))
-                web_heat_titles = [name for name, _, _ in web_heat_entries]
+                maoyan_web_heat_titles = [name for name, _, _ in web_heat_entries]
                 web_heat_days_map = {name: days for name, days, _ in web_heat_entries if days is not None}
                 if web_heat_entries:
                     print(f"[INFO] 猫眼网播剧集榜(SSR): {len(web_heat_entries)} 条，含上线天数 {len(web_heat_days_map)} 条")
 
             remove_days = remove_finished_after_days
-            if remove_days >= 0 and web_heat_titles:
-                web_heat_titles, removed_from_web_heat, maoyan_tv_cache_dirty = _remove_finished_titles_by_tmdb(
-                    web_heat_titles,
+            if remove_days >= 0 and maoyan_web_heat_titles:
+                maoyan_web_heat_titles, removed_from_web_heat, maoyan_tv_cache_dirty = _remove_finished_titles_by_tmdb(
+                    maoyan_web_heat_titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
                     finish_detect_mode=finish_detect_mode,
@@ -4910,7 +4911,7 @@ def main() -> int:
                 if removed_from_web_heat:
                     removed_finished_titles.extend(removed_from_web_heat)
             else:
-                if finish_detect_mode in ("tmdb", "hybrid") and web_heat_titles:
+                if finish_detect_mode in ("tmdb", "hybrid") and maoyan_web_heat_titles:
                     print("[INFO] 猫眼网播热度未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
 
             movie_remove_days = int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365)
@@ -4959,8 +4960,16 @@ def main() -> int:
                 print("[INFO] 已关闭电影首映日期剔除(remove_movie_premiere_after_days=-1)")
 
             maoyan_titles, _, _ = _apply_source_keyword_filters(
-                merge_unique(box_titles, web_heat_titles),
-                source_name="猫眼来源",
+                box_titles,
+                source_name="猫眼票房",
+                whitelist_keywords=_parse_keyword_filters(args.maoyan_whitelist_keywords),
+                blacklist_keywords=_parse_keyword_filters(args.maoyan_blacklist_keywords),
+            )
+            # 网播热度是剧集榜，与票房(电影)拆成独立来源标签 maoyan_web_heat，
+            # 避免剧集被打上 maoyan(电影) 分类。
+            maoyan_web_heat_titles, _, _ = _apply_source_keyword_filters(
+                maoyan_web_heat_titles,
+                source_name="猫眼网播剧集",
                 whitelist_keywords=_parse_keyword_filters(args.maoyan_whitelist_keywords),
                 blacklist_keywords=_parse_keyword_filters(args.maoyan_blacklist_keywords),
             )
@@ -4968,6 +4977,9 @@ def main() -> int:
                 maoyan_titles, alias_count = _apply_title_aliases(maoyan_titles, title_alias_map)
                 if alias_count:
                     print(f"[INFO] 识别词替换(猫眼): {alias_count}")
+                maoyan_web_heat_titles, alias_count = _apply_title_aliases(maoyan_web_heat_titles, title_alias_map)
+                if alias_count:
+                    print(f"[INFO] 识别词替换(猫眼网播剧集): {alias_count}")
             maoyan_source_url = maoyan_url
 
         if "maoyan_web_movie" in selected_sources or include_all_sources:
@@ -5284,6 +5296,7 @@ def main() -> int:
         source_results = {
             "calendar": (calendar_titles, calendar_source_url),
             "maoyan": (maoyan_titles, maoyan_source_url),
+            "maoyan_web_heat": (maoyan_web_heat_titles, (args.maoyan_web_heat_url or MAOYAN_WEB_HEAT_URL).strip()),
             "maoyan_web_movie": (maoyan_web_movie_titles, maoyan_web_movie_source_url),
             "douban": (douban_titles, douban_source_url),
             "douban_asia": (douban_asia_titles, douban_asia_source_url),
@@ -5296,6 +5309,9 @@ def main() -> int:
             merge_order = [args.source[0]]
         else:
             merge_order = [name for name in SOURCE_CHOICES if name != "all" and (include_all_sources or name in selected_sources)]
+        # 猫眼网播剧集榜作为独立来源标签跟随 maoyan 受管（剧集分类，不再混进票房）
+        if "maoyan" in merge_order and bool(args.include_maoyan_web_heat):
+            merge_order.insert(merge_order.index("maoyan") + 1, "maoyan_web_heat")
 
         source_url_parts: List[str] = []
         if len(merge_order) == 1:
