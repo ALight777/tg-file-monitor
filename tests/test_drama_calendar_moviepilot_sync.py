@@ -86,6 +86,22 @@ class DramaLibraryFinishedMarkTestCase(unittest.TestCase):
         self.assertEqual(data["items"][0]["finished_at"], "2026-10-01 00:00:00")
 
 
+    def test_collect_library_titles_excludes_finished_no_mp_readd_loop(self):
+        """完结保留期内的条目不得再进 MP 同步名单，否则 MP 删订阅->调度又加回形成循环。"""
+        path = self._write_library([
+            {"title": "完结保留剧", "tmdbid": 101, "media_type": "tv", "category": "tv", "year": "2020",
+             "sources": ["calendar"], "aliases": [], "added_at": "2026-01-01 00:00:00",
+             "status": "finished", "finished_at": "2026-10-18 00:00:00"},
+            {"title": "在播剧", "tmdbid": 102, "media_type": "tv", "category": "tv", "year": "2026",
+             "sources": ["calendar"], "aliases": [], "added_at": "2026-01-01 00:00:00",
+             "status": "ongoing", "finished_at": None},
+        ])
+        self.assertEqual(drama_env._collect_library_titles(path), ["在播剧"])
+        self.assertEqual(
+            sorted(drama_env._collect_library_titles(path, include_finished=True)),
+            ["在播剧", "完结保留剧"])
+
+
 class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
     def test_collect_added_titles_returns_only_new_items(self):
         added = _collect_added_titles(
