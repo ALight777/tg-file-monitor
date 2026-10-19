@@ -210,17 +210,22 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
     total = positive_int(item.get('total_episode'))
     if whole_series:
         # 整剧模式也展示总集数（来自 MP 订阅或 TMDB 详情）。
-        complete = total > 0 and len(numbers) >= total
+        # MP 单季订阅的 total_episode 是季级数字，整剧聚合跨季合计后会出现
+        # 「入库 35/22 集」倒挂：此时以实际入库数为准，避免角标自相矛盾。
+        count = len(numbers)
+        if total > 0 and count > total:
+            total = count
+        complete = total > 0 and count >= total
         state = 'complete' if complete else 'partial' if numbers else 'none'
         if not numbers:
             label = 'Emby 未入库'
         elif total:
-            label = f'Emby {len(numbers)}/{total} 集' + (' · 已齐' if complete else '')
+            label = f'Emby {count}/{total} 集' + (' · 已齐' if complete else '')
         else:
-            label = f'Emby 已入库 {len(numbers)} 集'
+            label = f'Emby 已入库 {count} 集'
         return {"state": state, "label": label,
                 "episodes": sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
-                "count": len(numbers), "total": total}
+                "count": count, "total": total}
     complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
     state = 'complete' if complete else 'partial' if numbers else 'none'
     label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'

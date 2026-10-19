@@ -41590,7 +41590,13 @@ def drama_subscription_data():
             'tmdb_url': f"https://www.themoviedb.org/{media_type}/{tmdb_id}" if tmdb_id else '',
             'poster': (mp.get('poster') or '') if mp else '',
             # MP 订阅卡片自带总集数，合并视图必须带上，否则角标只能显示「N 集」没有总数。
-            'total_episode': drama_subscriptions.positive_int((mp or {}).get('total_episode')),
+            # 但 MP 第 2 季及以上订阅的 total_episode 是季级数字，不能当作整剧总集数
+            # （会出现「入库 35/22 集」倒挂）；season≤1 时按整剧总数透传，倒挂再由
+            # _build_tv_status 的 count>total 兜底纠正。
+            'total_episode': (
+                0 if mp and media_type == 'tv' and drama_subscriptions.positive_int(mp.get('season')) >= 2
+                else drama_subscriptions.positive_int((mp or {}).get('total_episode'))
+            ),
             'aliases': it.get('aliases') or [],
             'prune_in_days': prune_in_days,
             'sources': it.get('sources') or [],

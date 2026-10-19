@@ -31,6 +31,61 @@ def _mock_json_response(status_code, payload=None, text=""):
     return resp
 
 
+class DramaLibraryFinishedMarkTestCase(unittest.TestCase):
+    """完结检出回写总名单：海报墙「完结保留 N 天」角标依赖 status/finished_at。"""
+
+    def _write_library(self, items):
+        tmp = tempfile.NamedTemporaryFile("w+", suffix=".json", delete=False)
+        json.dump({"version": 1, "items": items, "blacklist": []}, tmp, ensure_ascii=False)
+        tmp.close()
+        return tmp.name
+
+    def test_sink_marks_finished_and_keeps_detected_finished(self):
+        path = self._write_library([
+            {"title": "完结剧", "tmdbid": 101, "media_type": "tv", "category": "tv", "year": "2020",
+             "sources": ["calendar"], "aliases": [], "added_at": "2026-01-01 00:00:00",
+             "status": "ongoing", "finished_at": None},
+            {"title": "复播剧", "tmdbid": 102, "media_type": "tv", "category": "tv", "year": "2019",
+             "sources": ["calendar"], "aliases": [], "added_at": "2026-01-01 00:00:00",
+             "status": "finished", "finished_at": "2026-02-01 00:00:00"},
+        ])
+        summary = drama_env._update_drama_library_from_sources(
+            path,
+            ["完结剧", "复播剧"],
+            {"calendar": ["完结剧", "复播剧"]},
+            ["calendar"],
+            dry_run=False,
+            finished_map={"完结剧": "2026-10-15"},
+        )
+        self.assertEqual(summary.get("marked_finished"), 1)
+        data = _read_json(path)
+        items = {i["title"]: i for i in data["items"]}
+        # 检出完结：标记 finished + finished_at 用 TMDB 完结日期（保留天数从该日期倒计）
+        self.assertEqual(items["完结剧"]["status"], "finished")
+        self.assertEqual(items["完结剧"]["finished_at"], "2026-10-15 00:00:00")
+        # 本次完结检查未命中的旧 finished 条目：复活 ongoing（复播/续订场景）
+        self.assertEqual(items["复播剧"]["status"], "ongoing")
+        self.assertIsNone(items["复播剧"]["finished_at"])
+
+    def test_sink_finished_map_matches_alias(self):
+        path = self._write_library([
+            {"title": "伊甸之东", "tmdbid": 20960, "media_type": "tv", "category": "tv", "year": "2008",
+             "sources": ["calendar"], "aliases": ["伊甸园之东"], "added_at": "2026-01-01 00:00:00",
+             "status": "ongoing", "finished_at": None},
+        ])
+        drama_env._update_drama_library_from_sources(
+            path,
+            ["伊甸园之东"],
+            {"calendar": ["伊甸园之东"]},
+            ["calendar"],
+            dry_run=False,
+            finished_map={"伊甸园之东": "2026-10-01"},
+        )
+        data = _read_json(path)
+        self.assertEqual(data["items"][0]["status"], "finished")
+        self.assertEqual(data["items"][0]["finished_at"], "2026-10-01 00:00:00")
+
+
 class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
     def test_collect_added_titles_returns_only_new_items(self):
         added = _collect_added_titles(
@@ -639,7 +694,7 @@ class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
             def fake_prune(titles, **_kwargs):
                 kept = [title for title in titles if title != "钟馗"]
                 removed = [(title, 5056) for title in titles if title == "钟馗"]
-                return kept, removed, False
+                return kept, removed, False, {}
 
             argv = [
                 "update_drama_calendar_env.py",

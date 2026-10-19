@@ -3499,13 +3499,19 @@ def _remove_finished_titles_by_tmdb(
     tmdb_min_score: int,
     tmdb_marked_finished_titles: List[str],
     tmdb_max_workers: int,
-) -> Tuple[List[str], List[Tuple[str, int]], bool]:
+) -> Tuple[List[str], List[Tuple[str, int]], bool, Dict[str, str]]:
+    """返回 (保留标题, 移除标题, 缓存脏标记, 完结映射{标题: 完结日期ISO})。
+
+    完结映射包含所有检出完结的条目（含未到期保留的），调用方据此把
+    drama_library 条目标记为 finished，供海报墙角标展示「完结保留 N 天」。
+    """
     if remove_days < 0:
-        return list(titles), [], False
+        return list(titles), [], False, {}
 
     today = datetime.date.today()
     kept: List[str] = []
     removed: List[Tuple[str, int]] = []
+    finished_map: Dict[str, str] = {}
     cache_dirty = False
     batch_results: Dict[Tuple[str, int], Tuple[Optional[bool], Optional[datetime.date], str]] = {}
     batch_errors: Dict[Tuple[str, int], Exception] = {}
@@ -3546,13 +3552,14 @@ def _remove_finished_titles_by_tmdb(
             kept.append(title)
             continue
 
+        finished_map[title] = finish_date.isoformat()
         age_days = (today - finish_date).days
         if age_days >= remove_days:
             removed.append((title, age_days))
             continue
         kept.append(title)
 
-    return kept, removed, cache_dirty
+    return kept, removed, cache_dirty, finished_map
 
 
 def _remove_old_movie_titles_by_tmdb(
@@ -4195,11 +4202,14 @@ def _update_drama_library_from_sources(
     tmdb_timeout: int = 8,
     tmdb_year_tolerance: int = 2,
     tmdb_min_score: int = TMDB_MIN_CONFIDENCE_SCORE,
+    finished_map: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """把本次抓取结果 upsert 进总名单。
 
     语义：来源范围内替换 —— managed_sources 里的来源，本次没抓到的条目
     摘掉该来源标签；不再有任何来源的条目从名单移除。新条目自动补 tmdbid。
+    finished_map（标题 -> 完结日期 ISO）里的条目落库时标记 status=finished，
+    海报墙据此展示「完结保留 N 天」角标。
     """
     summary: Dict[str, Any] = {"added": [], "removed": [], "updated": 0, "pending": []}
     if drama_library is None:
@@ -4207,6 +4217,22 @@ def _update_drama_library_from_sources(
         return summary
 
     data = drama_library.load_library(library_path)
+    # 完结检出表（归一化标题 -> 完结日期 ISO），命中即标 finished 不再复活 ongoing
+    finished_norms: Dict[str, str] = {}
+    for _t, _d in (finished_map or {}).items():
+        _norm = _normalize_title_for_match(_t)
+        if _norm and _d:
+            finished_norms[_norm] = str(_d)
+
+    def _finished_date_for(item_title: Any, item_aliases: Any = None) -> str:
+        norm = _normalize_title_for_match(item_title)
+        if norm in finished_norms:
+            return finished_norms[norm]
+        for alias in (item_aliases or []):
+            anorm = _normalize_title_for_match(alias)
+            if anorm in finished_norms:
+                return finished_norms[anorm]
+        return ""
     # 身份缓存跟随总名单所在目录，避免测试/多环境互相污染
     identity_cache_path = os.path.join(
         os.path.dirname(os.path.abspath(library_path)) or ".",
@@ -4278,8 +4304,10 @@ def _update_drama_library_from_sources(
                 drama_library.upsert_item(data, existing["title"], tmdbid=existing.get("tmdbid"),
                                           category=existing.get("category"), source=s)
             if existing.get("status") == drama_library.STATUS_FINISHED:
-                existing["status"] = drama_library.STATUS_ONGOING
-                existing["finished_at"] = None
+                if not _finished_date_for(existing.get("title"), existing.get("aliases")):
+                    # 本次完结检查未命中（如复播/续订），才复活为 ongoing
+                    existing["status"] = drama_library.STATUS_ONGOING
+                    existing["finished_at"] = None
             summary["updated"] += 1
             continue
         pending_new.append({"title": title, "category": category, "sources": sources})
@@ -4373,6 +4401,22 @@ def _update_drama_library_from_sources(
             print(f"[INFO] 分类纠偏: {item.get('title')} {item.get('category')} -> {corrected} sources={item_sources}")
             item["category"] = corrected
             item["media_type"] = drama_library.media_type_for_category(corrected)
+
+    # 2e) 完结标记：本次检出完结的条目（含新入库与已存在）统一落 finished_at，
+    # 海报墙「完结保留 N 天」角标依赖这两个字段；到期条目已在来源侧剔除不进名单。
+    if finished_norms:
+        marked = 0
+        for item in data.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            fin_date = _finished_date_for(item.get("title"), item.get("aliases"))
+            if fin_date:
+                item["status"] = drama_library.STATUS_FINISHED
+                item["finished_at"] = f"{fin_date} 00:00:00"
+                marked += 1
+        if marked:
+            summary["marked_finished"] = marked
+            print(f"[INFO] 完结标记: {marked} 条目标记 status=finished（海报墙展示保留天数）")
 
     if not dry_run:
         drama_library.save_library(data, library_path)
@@ -4737,6 +4781,8 @@ def main() -> int:
         target_lines: List[str] = []
         removed_finished_titles: List[Tuple[str, int]] = []
         tmdb_marked_finished_titles: List[str] = []
+        # 检出完结（含未到期保留）的标题 -> 完结日期 ISO，落库时标记 status=finished
+        finished_map: Dict[str, str] = {}
         calendar_titles: List[str] = []
         calendar_short_drama_titles: List[str] = []
         maoyan_titles: List[str] = []
@@ -4866,6 +4912,7 @@ def main() -> int:
                         kept_titles.append(title)
                         continue
 
+                    finished_map[title] = finish_date.isoformat()
                     age_days = (today - finish_date).days
                     if age_days >= remove_days:
                         removed_finished_titles.append((title, age_days))
@@ -4945,7 +4992,7 @@ def main() -> int:
 
             remove_days = remove_finished_after_days
             if remove_days >= 0 and maoyan_web_heat_titles:
-                maoyan_web_heat_titles, removed_from_web_heat, maoyan_tv_cache_dirty = _remove_finished_titles_by_tmdb(
+                maoyan_web_heat_titles, removed_from_web_heat, maoyan_tv_cache_dirty, web_heat_finished_map = _remove_finished_titles_by_tmdb(
                     maoyan_web_heat_titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
@@ -4965,6 +5012,7 @@ def main() -> int:
                     tmdb_cache_dirty = True
                 if removed_from_web_heat:
                     removed_finished_titles.extend(removed_from_web_heat)
+                finished_map.update(web_heat_finished_map)
             else:
                 if finish_detect_mode in ("tmdb", "hybrid") and maoyan_web_heat_titles:
                     print("[INFO] 猫眼网播热度未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
@@ -5074,7 +5122,7 @@ def main() -> int:
 
             remove_days = remove_finished_after_days
             if remove_days >= 0 and web_movie_titles:
-                web_movie_titles, removed_from_web_movie, maoyan_web_movie_cache_dirty = _remove_finished_titles_by_tmdb(
+                web_movie_titles, removed_from_web_movie, maoyan_web_movie_cache_dirty, web_movie_fm = _remove_finished_titles_by_tmdb(
                     web_movie_titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
@@ -5094,6 +5142,7 @@ def main() -> int:
                     tmdb_cache_dirty = True
                 if removed_from_web_movie:
                     removed_finished_titles.extend(removed_from_web_movie)
+                finished_map.update(web_movie_fm)
             else:
                 if finish_detect_mode in ("tmdb", "hybrid") and web_movie_titles:
                     print("[INFO] 猫眼网播-网络电影未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
@@ -5118,7 +5167,7 @@ def main() -> int:
 
             remove_days = remove_finished_after_days
             if remove_days >= 0:
-                douban_titles, removed_from_douban, douban_cache_dirty = _remove_finished_titles_by_tmdb(
+                douban_titles, removed_from_douban, douban_cache_dirty, douban_fm = _remove_finished_titles_by_tmdb(
                     titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
@@ -5138,6 +5187,7 @@ def main() -> int:
                     tmdb_cache_dirty = True
                 if removed_from_douban:
                     removed_finished_titles.extend(removed_from_douban)
+                finished_map.update(douban_fm)
             else:
                 douban_titles = titles
                 if finish_detect_mode in ("tmdb", "hybrid"):
@@ -5165,7 +5215,7 @@ def main() -> int:
 
             remove_days = remove_finished_after_days
             if remove_days >= 0:
-                douban_asia_titles, removed_from_douban_asia, douban_asia_cache_dirty = _remove_finished_titles_by_tmdb(
+                douban_asia_titles, removed_from_douban_asia, douban_asia_cache_dirty, douban_asia_fm = _remove_finished_titles_by_tmdb(
                     titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
@@ -5185,6 +5235,7 @@ def main() -> int:
                     tmdb_cache_dirty = True
                 if removed_from_douban_asia:
                     removed_finished_titles.extend(removed_from_douban_asia)
+                finished_map.update(douban_asia_fm)
             else:
                 douban_asia_titles = titles
                 if finish_detect_mode in ("tmdb", "hybrid"):
@@ -5220,7 +5271,7 @@ def main() -> int:
 
             remove_days = remove_finished_after_days
             if remove_days >= 0:
-                douban_domestic_titles, removed_from_douban_domestic, douban_domestic_cache_dirty = _remove_finished_titles_by_tmdb(
+                douban_domestic_titles, removed_from_douban_domestic, douban_domestic_cache_dirty, douban_domestic_fm = _remove_finished_titles_by_tmdb(
                     titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
@@ -5240,6 +5291,7 @@ def main() -> int:
                     tmdb_cache_dirty = True
                 if removed_from_douban_domestic:
                     removed_finished_titles.extend(removed_from_douban_domestic)
+                finished_map.update(douban_domestic_fm)
             else:
                 douban_domestic_titles = titles
                 if finish_detect_mode in ("tmdb", "hybrid"):
@@ -5265,7 +5317,7 @@ def main() -> int:
 
             remove_days = remove_finished_after_days
             if remove_days >= 0:
-                douban_variety_titles, removed_from_douban_variety, douban_variety_cache_dirty = _remove_finished_titles_by_tmdb(
+                douban_variety_titles, removed_from_douban_variety, douban_variety_cache_dirty, douban_variety_fm = _remove_finished_titles_by_tmdb(
                     titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
@@ -5285,6 +5337,7 @@ def main() -> int:
                     tmdb_cache_dirty = True
                 if removed_from_douban_variety:
                     removed_finished_titles.extend(removed_from_douban_variety)
+                finished_map.update(douban_variety_fm)
             else:
                 douban_variety_titles = titles
                 if finish_detect_mode in ("tmdb", "hybrid"):
@@ -5310,7 +5363,7 @@ def main() -> int:
 
             remove_days = remove_finished_after_days
             if remove_days >= 0:
-                douban_animation_titles, removed_from_douban_animation, douban_animation_cache_dirty = _remove_finished_titles_by_tmdb(
+                douban_animation_titles, removed_from_douban_animation, douban_animation_cache_dirty, douban_animation_fm = _remove_finished_titles_by_tmdb(
                     titles,
                     remove_days=remove_days,
                     tmdb_enabled=tmdb_enabled,
@@ -5330,6 +5383,7 @@ def main() -> int:
                     tmdb_cache_dirty = True
                 if removed_from_douban_animation:
                     removed_finished_titles.extend(removed_from_douban_animation)
+                finished_map.update(douban_animation_fm)
             else:
                 douban_animation_titles = titles
                 if finish_detect_mode in ("tmdb", "hybrid"):
@@ -5493,7 +5547,7 @@ def main() -> int:
 
         final_remove_days = remove_finished_after_days
         if write_titles and final_remove_days >= 0 and tmdb_enabled:
-            pruned_write_titles, removed_from_final_whitelist, final_prune_cache_dirty = _remove_finished_titles_by_tmdb(
+            pruned_write_titles, removed_from_final_whitelist, final_prune_cache_dirty, final_finished_map = _remove_finished_titles_by_tmdb(
                 write_titles,
                 remove_days=final_remove_days,
                 tmdb_enabled=tmdb_enabled,
@@ -5511,6 +5565,7 @@ def main() -> int:
             )
             if final_prune_cache_dirty:
                 tmdb_cache_dirty = True
+            finished_map.update(final_finished_map)
             if removed_from_final_whitelist:
                 existing_removed_norms = {
                     _normalize_title_for_match(name)
@@ -5575,6 +5630,7 @@ def main() -> int:
                 tmdb_timeout=tmdb_timeout,
                 tmdb_year_tolerance=tmdb_year_tolerance,
                 tmdb_min_score=tmdb_min_score,
+                finished_map=finished_map,
             )
             # 同步维护 state.source_titles（供旧视图/回填逻辑读取）
             _update_state_source_titles(

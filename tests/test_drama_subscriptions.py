@@ -281,6 +281,28 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(states['tv:0:0:剧集乙']['state'], 'none')
         self.assertEqual(states['movie:0:0:电影丙']['state'], 'none')
 
+    def test_bulk_whole_series_count_over_total_uses_actual_count(self):
+        """整剧模式：MP 单季订阅的季级总集数导致入库数>总数时，以实际入库数为准。"""
+        items = [{'media_type': 'tv', 'tmdb_id': 10, 'season': 0, 'total_episode': 2, 'title': '剧集甲'}]
+        series = [{'Id': 's1', 'Type': 'Series', 'Name': '剧集甲', 'ProviderIds': {'Tmdb': '10'}}]
+        episodes = [
+            {'Id': f'e{s}-{n}', 'ParentIndexNumber': s, 'IndexNumber': n}
+            for s in (1, 2) for n in (1, 2)
+        ]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            if path == '/Items' and (params or {}).get('IncludeItemTypes') == 'Series':
+                return True, {'Items': series, 'TotalRecordCount': 1}, ''
+            if path == '/Shows/s1/Episodes':
+                return True, {'Items': episodes, 'TotalRecordCount': 4}, ''
+            raise AssertionError(f'unexpected {path}')
+
+        states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
+        state = states['tv:10:0']
+        self.assertEqual(state['count'], 4)
+        self.assertEqual(state['total'], 4)
+        self.assertEqual(state['label'], 'Emby 4/4 集 · 已齐')
+
     def test_bulk_movie_matches_via_full_library_sweep(self):
         """电影整批（>3 条）：大页全量扫一次本地匹配，全程不逐条 SearchTerm/按 ID 定向查。"""
         items = [
