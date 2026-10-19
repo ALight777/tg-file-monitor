@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.11.20",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.20",
+    "changes": [
+      "修复 0.11.19 追剧配置页 500：模板误用 dict 的 .items 属性访问合并大名单数据，已改为键访问"
+    ]
+  },
+  {
     "version": "0.11.19",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.19",
