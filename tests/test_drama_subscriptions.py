@@ -147,6 +147,53 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(states['tv:0:0:剧集乙']['state'], 'none')
         self.assertEqual(states['movie:0:0:电影丙']['state'], 'none')
 
+    def test_bulk_movie_uses_targeted_lookup_not_full_library_fetch(self):
+        """电影库超过分页上限时（几万部），不能全量拉清单——逐条目定向查询。"""
+        items = [
+            {'media_type': 'movie', 'tmdb_id': 77, 'title': '电影甲'},
+            {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影乙'},
+        ]
+        calls = []
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            calls.append((path, dict(params or {})))
+            params = params or {}
+            if params.get('AnyProviderIdEquals') == 'tmdb.77':
+                return True, {'Items': [{'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲',
+                                         'ProviderIds': {'Tmdb': '77'}}]}, ''
+            if params.get('SearchTerm') == '电影乙':
+                return True, {'Items': [{'Id': 'm2', 'Type': 'Movie', 'Name': '电影乙2',
+                                         'ProviderIds': {}}]}, ''
+            raise AssertionError(f'unexpected {params}')
+
+        states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
+        self.assertEqual(states['movie:77:0']['state'], 'complete')
+        self.assertEqual(states['movie:0:0:电影乙']['state'], 'none')  # 标题归一化不等，不算命中
+        # 全程没有尝试分页全量拉电影清单（没有 StartIndex 参数）
+        self.assertFalse(any('StartIndex' in params for _path, params in calls))
+
+    def test_bulk_movie_lookup_failure_does_not_poison_tv(self):
+        """电影定向查询失败只影响电影条目，剧集走独立的全量清单不受影响。"""
+        items = [
+            {'media_type': 'tv', 'tmdb_id': 10, 'season': 0, 'total_episode': 0, 'title': '剧集甲'},
+            {'media_type': 'movie', 'tmdb_id': 88, 'title': '电影丙'},
+        ]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            params = params or {}
+            if path == '/Items' and params.get('IncludeItemTypes') == 'Series':
+                return True, {'Items': [{'Id': 's1', 'Type': 'Series', 'Name': '剧集甲',
+                                         'ProviderIds': {'Tmdb': '10'}}]}, ''
+            if path == '/Shows/s1/Episodes':
+                return True, {'Items': [{'ParentIndexNumber': 1, 'IndexNumber': 1}]}, ''
+            if path == '/Items' and params.get('IncludeItemTypes') == 'Movie':
+                return False, None, 'timeout'
+            raise AssertionError(f'unexpected {path} {params}')
+
+        states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
+        self.assertEqual(states['tv:10:0']['state'], 'partial')
+        self.assertEqual(states['movie:88:0']['state'], 'none')
+
     def test_errors_are_unknown_not_empty(self):
         request = Mock(side_effect=[(True, {'Items': [self.series]}, ''), (False, {}, 'timeout')])
         state = subscriptions.emby_library_status(request, 'http://emby', 'key', 'user', self.card)

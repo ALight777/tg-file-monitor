@@ -216,26 +216,63 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
     if not todo:
         return results
     indexes = {}
-    try:
-        for kind, emby_type in (('movie', 'Movie'), ('tv', 'Series')):
-            if not any(i.get('media_type') == kind for i in todo):
-                continue
+    # 剧集库规模可控，全量清单一次拉取本地匹配。
+    if any(i.get('media_type') == 'tv' for i in todo):
+        try:
             entries = _emby_fetch_all(request_json, base_url, api_key,
                 f'/Users/{user_id}/Items' if user_id else '/Items',
-                {'Recursive': 'true', 'IncludeItemTypes': emby_type,
+                {'Recursive': 'true', 'IncludeItemTypes': 'Series',
                  'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing'}, timeout=20)
-            indexes[kind] = [e for e in entries if isinstance(e, dict)]
-    except (ValueError, TypeError, KeyError, OSError):
-        for item in todo:
-            results[library_key(item)] = dict(unknown)
-        return results
+            indexes['tv'] = [e for e in entries if isinstance(e, dict)]
+        except (ValueError, TypeError, KeyError, OSError):
+            for item in todo:
+                if item.get('media_type') == 'tv':
+                    results[library_key(item)] = dict(unknown)
+    # 电影库动辄几万部（超过 100 页 × 200 分页上限会直接抛 Emby pagination limit，
+    # 把整批拖成全 unknown），改为逐条目定向查询：
+    # 有 TMDB ID 走 AnyProviderIdEquals 精确命中，否则 SearchTerm 标题召回后本地归一化过滤。
+    movie_todo = [i for i in todo if i.get('media_type') == 'movie']
+    movie_matches = {}
+    if movie_todo:
+        items_path = f'/Users/{user_id}/Items' if user_id else '/Items'
+        for item in movie_todo:
+            identity = positive_int(item.get('tmdb_id'))
+            title = str(item.get('title') or '').strip()
+            title_norm = _norm(title)
+            candidates = []
+            try:
+                if identity:
+                    ok, payload, _err = request_json(base_url, api_key, items_path, params={
+                        'Recursive': 'true', 'IncludeItemTypes': 'Movie',
+                        'AnyProviderIdEquals': f'tmdb.{identity}',
+                        'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '10',
+                    }, timeout=15)
+                    if ok and isinstance(payload, dict):
+                        candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
+                if not candidates and title_norm:
+                    ok, payload, _err = request_json(base_url, api_key, items_path, params={
+                        'Recursive': 'true', 'IncludeItemTypes': 'Movie',
+                        'SearchTerm': title,
+                        'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '20',
+                    }, timeout=15)
+                    if ok and isinstance(payload, dict):
+                        candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
+            except (ValueError, TypeError, KeyError, OSError):
+                candidates = []
+            movie_matches[library_key(item)] = [
+                e for e in candidates if _emby_match_entry(e, 'Movie', identity, title_norm)]
     for item in todo:
         kind = item.get('media_type')
         emby_type = 'Movie' if kind == 'movie' else 'Series'
         identity = positive_int(item.get('tmdb_id'))
         title_norm = _norm(item.get('title'))
-        matches = [e for e in indexes.get(kind) or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
         key = library_key(item)
+        if key in results:
+            continue
+        if kind == 'movie':
+            matches = movie_matches.get(key) or []
+        else:
+            matches = [e for e in indexes.get(kind) or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
         try:
             results[key] = _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
         except (ValueError, TypeError, KeyError, OSError):
