@@ -8482,6 +8482,7 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
 
     cmd = [
         sys.executable,
+        '-u',  # 无缓冲：stdout 逐行实时流出，追剧日志页能看到进度
         DRAMA_CALENDAR_SCRIPT,
         '--source', _drama_sources_csv(drama_cfg.get('source')),
         '--home-url', (drama_cfg.get('home_url') or 'https://blog.922928.de/').strip(),
@@ -8601,24 +8602,68 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
 
     try:
         timeout_seconds = _estimate_drama_run_timeout(drama_cfg)
-        proc = subprocess.run(
+        # 流式执行：子进程 stdout 逐行实时写入追剧日志，不再整轮静默到最后。
+        proc = subprocess.Popen(
             cmd,
             cwd=ROOT_DIR,
-            capture_output=True,
-            timeout=timeout_seconds,
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=_build_tmdb_proxy_env(),
         )
+        stdout_chunks, stderr_chunks = [], []
+        out_count = [0]
+
+        def _stream(stream, collector, is_out):
+            while True:
+                try:
+                    raw = stream.readline()
+                except Exception:
+                    break
+                if not raw:
+                    break
+                text = _decode_subprocess_output(raw)
+                if text:
+                    collector.append(text)
+                line = (text or '').rstrip('\r\n').strip()
+                if not line:
+                    continue
+                if is_out:
+                    out_count[0] += 1
+                    if out_count[0] <= 600:
+                        ts_now = time.strftime('%Y-%m-%d %H:%M:%S')
+                        _append_drama_calendar_log([f"[{ts_now}] [INFO] [DRAMA][OUT] {line}"])
+
+        t_out = threading.Thread(target=_stream, args=(proc.stdout, stdout_chunks, True), daemon=True)
+        t_err = threading.Thread(target=_stream, args=(proc.stderr, stderr_chunks, False), daemon=True)
+        t_out.start()
+        t_err.start()
+        try:
+            proc.wait(timeout=timeout_seconds)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            proc.wait()
+        t_out.join(timeout=5)
+        t_err.join(timeout=5)
+
+        if timed_out:
+            ts = time.strftime('%Y-%m-%d %H:%M:%S')
+            _append_drama_calendar_log([
+                f"[{ts}] [ERROR] [DRAMA] 执行超时 ({timeout_seconds}s) trigger={trigger} mode={run_label}",
+            ])
+            return False, ''.join(stdout_chunks), f'执行超时（{timeout_seconds}秒），请检查网络连通性后重试。'
+
         finished_at = time.strftime('%Y-%m-%d %H:%M:%S')
         level = 'INFO' if proc.returncode == 0 else 'ERROR'
         summary = f"[{finished_at}] [{level}] [DRAMA] 执行结束 exit={proc.returncode} trigger={trigger} mode={run_label}"
         log_lines = [summary]
-        stdout_text = _decode_subprocess_output(proc.stdout)
-        stderr_text = _decode_subprocess_output(proc.stderr)
-        out_lines = [ln for ln in (stdout_text or '').splitlines() if ln.strip()]
+        stdout_text = ''.join(stdout_chunks)
+        stderr_text = ''.join(stderr_chunks)
         err_lines = [ln for ln in (stderr_text or '').splitlines() if ln.strip()]
-        for ln in _select_drama_log_lines(out_lines, max_lines=120):
-            log_lines.append(f"[{finished_at}] [INFO] [DRAMA][OUT] {ln}")
         for ln in err_lines[:120]:
             log_lines.append(f"[{finished_at}] [ERROR] [DRAMA][ERR] {ln}")
         _append_drama_calendar_log(log_lines)
@@ -8628,12 +8673,6 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
             except Exception:
                 pass
         return proc.returncode == 0, stdout_text, stderr_text
-    except subprocess.TimeoutExpired:
-        ts = time.strftime('%Y-%m-%d %H:%M:%S')
-        _append_drama_calendar_log([
-            f"[{ts}] [ERROR] [DRAMA] 执行超时 ({timeout_seconds}s) trigger={trigger} mode={run_label}",
-        ])
-        return False, '', f'执行超时（{timeout_seconds}秒），请检查网络连通性后重试。'
     except Exception as e:
         ts = time.strftime('%Y-%m-%d %H:%M:%S')
         _append_drama_calendar_log([
