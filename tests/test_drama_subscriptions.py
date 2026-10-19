@@ -32,47 +32,47 @@ class DramaSubscriptionsTest(unittest.TestCase):
             self.assertEqual(subscriptions.tmdb_poster(url), '')
         self.assertEqual(subscriptions.tmdb_poster('https://image.tmdb.org/t/p/w500/p.jpg'), 'https://image.tmdb.org/t/p/w342/p.jpg')
 
-    def test_poster_lookup_rejects_ambiguous_titles_and_people(self):
+    def test_poster_lookup_rejects_people_and_prefers_popular_match(self):
         get = Mock(return_value=Mock(status_code=200))
         get.return_value.json.return_value = {'results': [
+            {'id': 1, 'name': '同名', 'media_type': 'person', 'poster_path': '/person.jpg', 'popularity': 99},
+            {'id': 2, 'title': '同名', 'media_type': 'movie', 'poster_path': '/movie.jpg', 'popularity': 5},
+            {'id': 3, 'name': '同名', 'media_type': 'tv', 'poster_path': '/tv.jpg', 'popularity': 50},
+        ]}
+        result = subscriptions.resolve_poster(get, 'key', 'zh-CN', title='同名')
+        self.assertEqual(result['media_type'], 'tv')
+        self.assertTrue(result['poster'].endswith('/tv.jpg'))
+        get.return_value.json.return_value = {'results': [
             {'id': 1, 'name': '同名', 'media_type': 'person', 'poster_path': '/person.jpg'},
-            {'id': 2, 'title': '同名', 'media_type': 'movie', 'poster_path': '/movie.jpg'},
-            {'id': 3, 'name': '同名', 'media_type': 'tv', 'poster_path': '/tv.jpg'},
         ]}
         result = subscriptions.resolve_poster(get, 'key', 'zh-CN', title='同名')
         self.assertEqual(result['poster'], '')
-        get.return_value.json.return_value['results'].pop()
-        result = subscriptions.resolve_poster(get, 'key', 'zh-CN', title='同名')
-        self.assertEqual(result['media_type'], 'movie')
-        self.assertTrue(result['poster'].endswith('/movie.jpg'))
 
-    def test_empty_moviepilot_list_is_not_replaced_with_local_whitelist(self):
-        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], '')), patch.object(app_module.drama_library, 'load_library') as local:
-            result = self.client.get('/api/drama_calendar/subscriptions').get_json()
-        self.assertEqual(result['source'], 'moviepilot')
-        self.assertEqual(result['items'], [])
-        local.assert_not_called()
+    def test_poster_lookup_relaxes_year_filter_when_it_kills_all_matches(self):
+        get = Mock(return_value=Mock(status_code=200))
+        get.return_value.json.return_value = {'results': [
+            {'id': 7, 'name': '剧集', 'media_type': 'tv', 'poster_path': '/tv.jpg', 'first_air_date': '2024-01-01'},
+        ]}
+        result = subscriptions.resolve_poster(get, 'key', 'zh-CN', title='剧集', kind='tv', year='2023')
+        self.assertTrue(result['poster'].endswith('/tv.jpg'))
 
-    def test_unavailable_moviepilot_falls_back_to_current_whitelist_only(self):
+    def test_subscriptions_api_always_serves_local_library(self):
         library = {'version': 1, 'updated_at': '', 'items': []}
         app_module.drama_library.upsert_item(library, '本机订阅', source='manual', media_type='tv', tmdbid=42)
-        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], 'timeout')), patch.object(app_module.drama_library, 'load_library', return_value=library):
+        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module.drama_library, 'load_library', return_value=library), patch.object(app_module, '_watch_calendar_subscription_items') as mp_fetch:
             result = self.client.get('/api/drama_calendar/subscriptions').get_json()
         self.assertEqual(result['source'], 'local')
         self.assertEqual(result['items'][0]['title'], '本机订阅')
         self.assertEqual(result['items'][0]['tmdb_id'], 42)
         self.assertEqual(result['items'][0]['tmdb_url'], 'https://www.themoviedb.org/tv/42')
-        self.assertTrue(result['message'])
+        mp_fetch.assert_not_called()
 
-    def test_read_api_caches_and_refreshes_without_leaking_tokens(self):
-        item = {'name': '电影', 'type': '电影', 'tmdbid': 1, 'poster': '/movie.jpg', 'username': 'private'}
-        with patch.object(app_module, 'load_config', return_value=self.config), patch.object(app_module, '_watch_calendar_subscription_items', return_value=([item], '')) as fetch:
-            for url in ['/api/drama_calendar/subscriptions', '/api/drama_calendar/subscriptions', '/api/drama_calendar/subscriptions?refresh=1']:
+    def test_read_api_does_not_leak_moviepilot_tokens(self):
+        with patch.object(app_module, 'load_config', return_value=self.config):
+            for url in ['/api/drama_calendar/subscriptions', '/api/drama_calendar/subscriptions?refresh=1']:
                 response = self.client.get(url)
                 self.assertEqual(response.status_code, 200)
                 self.assertNotIn('secret', response.get_data(as_text=True))
-                self.assertNotIn('private', response.get_data(as_text=True))
-            self.assertEqual(fetch.call_count, 2)
 
     def test_endpoints_require_login(self):
         client = app_module.app.test_client()

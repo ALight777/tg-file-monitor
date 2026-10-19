@@ -9179,7 +9179,13 @@ def _cache_get(cache: dict, lock: threading.Lock, key, ttl_seconds: int):
         if not isinstance(entry, dict):
             return None
         ts = float(entry.get("ts") or 0)
-        if ttl_seconds > 0 and now - ts > ttl_seconds:
+        entry_ttl = entry.get("ttl")
+        try:
+            entry_ttl = float(entry_ttl) if entry_ttl else 0
+        except Exception:
+            entry_ttl = 0
+        effective_ttl = entry_ttl if entry_ttl > 0 else ttl_seconds
+        if effective_ttl > 0 and now - ts > effective_ttl:
             cache.pop(key, None)
             return None
         try:
@@ -9188,9 +9194,15 @@ def _cache_get(cache: dict, lock: threading.Lock, key, ttl_seconds: int):
             return entry.get("value")
 
 
-def _cache_set(cache: dict, lock: threading.Lock, key, value, max_items: int = 1024) -> None:
+def _cache_set(cache: dict, lock: threading.Lock, key, value, max_items: int = 1024, ttl: int = 0) -> None:
     with lock:
-        cache[key] = {"ts": time.time(), "value": value}
+        entry = {"ts": time.time(), "value": value}
+        try:
+            if int(ttl or 0) > 0:
+                entry["ttl"] = int(ttl)
+        except Exception:
+            pass
+        cache[key] = entry
         if isinstance(max_items, int) and max_items > 0 and len(cache) > max_items:
             try:
                 items = sorted(cache.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0), reverse=True)
@@ -41510,8 +41522,9 @@ def drama_subscription_poster():
     if cached is None:
         cached = drama_subscriptions.resolve_poster(
             _requests_get, api_key, language, title=title, kind=kind, tmdb_id=tmdb_id, year=year)
-        if not cached.get('message'):
-            _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, cached, max_items=1024)
+        # 失败结果也短缓存，避免海报墙每次刷新都对 TMDB 全量重试、占满 gunicorn 线程导致整站卡死。
+        ttl = 6 * 3600 if not cached.get('message') else 600
+        _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, cached, max_items=1024, ttl=ttl)
     return jsonify(success=True, **cached)
 
 

@@ -206,23 +206,36 @@ def resolve_poster(request_get, api_key, language, *, title, kind="", tmdb_id=0,
             return {**empty, "message": "TMDB 暂时不可用"}
         if path.startswith("search/"):
             normalize = lambda text: re.sub(r"[\W_]+", "", str(text or "").casefold())
-            matches = []
-            for item in data.get("results") or []:
-                if not isinstance(item, dict):
-                    continue
-                item_kind = kind or media_type(item.get("media_type"))
-                if not item_kind:
-                    continue
-                names = [item.get(k) for k in ("name", "original_name", "title", "original_title")]
-                if normalize(title) not in [normalize(name) for name in names]:
-                    continue
-                date = str(item.get("release_date") or item.get("first_air_date") or "")
-                if year and date[:4] != year:
-                    continue
-                matches.append((item, item_kind))
-            # Ambiguous names should not silently receive an unrelated poster.
-            if len(matches) != 1:
+            target = normalize(title)
+
+            def _collect(items, check_year):
+                found = []
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    item_kind = kind or media_type(item.get("media_type"))
+                    if not item_kind:
+                        continue
+                    names = [item.get(k) for k in ("name", "original_name", "title", "original_title")]
+                    if target not in [normalize(name) for name in names]:
+                        continue
+                    if check_year and year:
+                        date = str(item.get("release_date") or item.get("first_air_date") or "")
+                        if date[:4] != year:
+                            continue
+                    found.append((item, item_kind))
+                return found
+
+            results = data.get("results") or []
+            matches = _collect(results, check_year=True)
+            if not matches and year:
+                # 名单年份常与 TMDB 差一年，年份过滤把结果全杀掉时放宽重试。
+                matches = _collect(results, check_year=False)
+            if not matches:
                 return {**empty, "message": "暂无匹配海报"}
+            if len(matches) > 1:
+                # 同名多部时取热度最高者，避免一律不给海报。
+                matches.sort(key=lambda pair: float(pair[0].get("popularity") or 0), reverse=True)
             data, kind = matches[0]
         tmdb_id = positive_int(data.get("id"))
         return {
