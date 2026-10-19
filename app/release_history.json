@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.33",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.33",
+    "changes": [
+      "角标恢复显示总集数：MP 订阅卡片自带的总集数透传到海报墙，「12/12」格式回来了",
+      "电影入库状态不再逐条搜索：5 万部大库改大页全量扫一次本地匹配（实测 58 秒），扫描失败自动退逐条定向兜底，修复大批电影「查询超时」",
+      "电影批与剧集批一样整批解析、整批落缓存，一轮完整解析约 1 分半出齐"
+    ]
+  },
+  {
     "version": "0.11.32",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.32",
