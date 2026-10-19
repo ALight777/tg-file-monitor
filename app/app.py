@@ -41599,6 +41599,9 @@ def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=F
     global _EMBY_STATUS_PREFETCH_STARTED
     jobs = []
     with _EMBY_STATUS_PREFETCH_LOCK:
+        # 有任务在途时强制刷新也直接跳过：133 条全量批 3 分钟级，叠批会把 Emby CPU 打满。
+        if force and _EMBY_STATUS_PREFETCH_PENDING:
+            return False
         for entry in entries:
             cache_key = entry[2]
             if not force and cache_key in _EMBY_STATUS_PREFETCH_PENDING:
@@ -41618,10 +41621,12 @@ def _emby_status_prefetch_worker():
     user_id_cache = {}
 
     def _cache_status(cache_key, status):
-        ttl = 300 if status.get('state') != 'unknown' else 60
+        # 入库状态变化慢：成功缓存 30 分钟、未知 2 分钟，避免远程 Emby 被反复全量批扫。
+        ttl = 1800 if status.get('state') != 'unknown' else 120
         try:
             _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
                        status, max_items=2048, ttl=ttl)
+            _mark_drama_status_cache_dirty()
         except Exception:
             pass
 
@@ -41710,6 +41715,7 @@ def drama_subscription_library_status():
             states[drama_subscriptions.library_key(item)] = {'state': 'unknown', 'label': 'Emby 未配置', 'episodes': [], 'count': 0}
         return jsonify(success=True, states=states)
     signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+    _load_drama_poster_disk_cache()  # 角标结果与海报同盘缓存，重启后直接命中
     for item in cleaned:
         key = drama_subscriptions.library_key(item)
         # 不含 total_episode：它只是展示用，海报异步回填后会变化，参与键会导致缓存反复失效、角标永远「查询中」。
@@ -41772,7 +41778,7 @@ def _save_drama_poster_disk_cache(force: bool = False):
         with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
             entries = {}
             for key, entry in _DRAMA_SUBSCRIPTIONS_CACHE.items():
-                if not (isinstance(key, tuple) and key and key[0] == 'poster'):
+                if not (isinstance(key, tuple) and key and key[0] in ('poster', 'emby-library')):
                     continue
                 ttl = int(entry.get('ttl') or 0)
                 if ttl <= 0:
@@ -41807,6 +41813,13 @@ def _queue_poster_prefetch(key, api_key, language, title, kind, tmdb_id, year):
             threading.Thread(target=_drama_poster_prefetch_worker, name='drama-poster-prefetch', daemon=True).start()
     _DRAMA_POSTER_PREFETCH_QUEUE.put((key, api_key, language, title, kind, tmdb_id, year))
     return True
+
+
+def _mark_drama_status_cache_dirty():
+    """角标结果也走海报同一个磁盘缓存（防抖 10s），容器重启后不再全量重扫 Emby。"""
+    global _DRAMA_POSTER_CACHE_DIRTY
+    _DRAMA_POSTER_CACHE_DIRTY = True
+    _save_drama_poster_disk_cache()
 
 
 def _drama_poster_prefetch_worker():

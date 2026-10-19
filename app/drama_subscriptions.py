@@ -82,26 +82,60 @@ def library_key(item):
 
 
 def _emby_fetch_all(request_json, base_url, api_key, path, params, timeout=15):
-    result, seen = [], set()
-    for page in range(100):
+    """分页拉全量：首页拿到 TotalRecordCount 后，剩余页并发拉取（6 路）。
+
+    远程 Emby（1s+ RTT）下串行 19 页要 30s，并发后 5s 内。
+    """
+
+    def _fetch_page(page):
         ok, payload, error = request_json(base_url, api_key, path,
             params={**params, 'StartIndex': str(page * 200), 'Limit': '200'}, timeout=timeout)
         if not ok or not isinstance(payload, dict) or not isinstance(payload.get('Items'), list):
             raise ValueError('Emby response incomplete')
-        entries = payload['Items']
-        if not entries:
-            return result
-        ids = {str(entry.get('Id')) for entry in entries}
-        if not ids - seen:
+        return page, payload
+
+    first_page, first = _fetch_page(0)
+    entries = first['Items']
+    if not entries:
+        return []
+    total = first.get('TotalRecordCount')
+    if not isinstance(total, int):
+        # 服务端不给总数：退回串行短页终止逻辑
+        result, seen = [], set()
+        page_entries = entries
+        page = 0
+        while page_entries:
+            ids = {str(entry.get('Id')) for entry in page_entries}
+            if not ids - seen:
+                raise ValueError('Repeated Emby page')
+            seen.update(ids)
+            result.extend(page_entries)
+            if len(page_entries) < 200:
+                return result
+            page += 1
+            if page >= 100:
+                raise ValueError('Emby pagination limit')
+            _, payload = _fetch_page(page)
+            page_entries = payload['Items']
+        return result
+    pages_needed = min(100, max(1, -(-total // 200)))
+    if pages_needed > 100:
+        raise ValueError('Emby pagination limit')
+    by_page = {0: entries}
+    if pages_needed > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix='emby-page') as pool:
+            for page, payload in pool.map(_fetch_page, range(1, pages_needed)):
+                by_page[page] = payload['Items']
+    result, seen = [], set()
+    for page in range(pages_needed):
+        page_entries = by_page.get(page) or []
+        ids = {str(entry.get('Id')) for entry in page_entries}
+        if page_entries and not ids - seen:
             raise ValueError('Repeated Emby page')
         seen.update(ids)
-        result.extend(entries)
-        total = payload.get('TotalRecordCount')
-        if isinstance(total, int) and len(result) >= total:
-            return result
-        if total is None and len(entries) < 200:
-            return result
-    raise ValueError('Emby pagination limit')
+        result.extend(page_entries)
+    return result
 
 
 def _emby_is_real(entry):
@@ -231,52 +265,56 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
     # 电影库动辄几万部（超过 100 页 × 200 分页上限会直接抛 Emby pagination limit，
     # 把整批拖成全 unknown），改为逐条目定向查询：
     # 有 TMDB ID 走 AnyProviderIdEquals 精确命中，否则 SearchTerm 标题召回后本地归一化过滤。
-    movie_todo = [i for i in todo if i.get('media_type') == 'movie']
-    movie_matches = {}
-    if movie_todo:
-        items_path = f'/Users/{user_id}/Items' if user_id else '/Items'
-        for item in movie_todo:
-            identity = positive_int(item.get('tmdb_id'))
-            title = str(item.get('title') or '').strip()
-            title_norm = _norm(title)
+    items_path = f'/Users/{user_id}/Items' if user_id else '/Items'
+
+    def _lookup_movie(item):
+        identity = positive_int(item.get('tmdb_id'))
+        title = str(item.get('title') or '').strip()
+        title_norm = _norm(title)
+        candidates = []
+        try:
+            if identity:
+                ok, payload, _err = request_json(base_url, api_key, items_path, params={
+                    'Recursive': 'true', 'IncludeItemTypes': 'Movie',
+                    'AnyProviderIdEquals': f'tmdb.{identity}',
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '10',
+                }, timeout=15)
+                if ok and isinstance(payload, dict):
+                    candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
+            if not candidates and title_norm:
+                ok, payload, _err = request_json(base_url, api_key, items_path, params={
+                    'Recursive': 'true', 'IncludeItemTypes': 'Movie',
+                    'SearchTerm': title,
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '20',
+                }, timeout=15)
+                if ok and isinstance(payload, dict):
+                    candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
+        except (ValueError, TypeError, KeyError, OSError):
             candidates = []
-            try:
-                if identity:
-                    ok, payload, _err = request_json(base_url, api_key, items_path, params={
-                        'Recursive': 'true', 'IncludeItemTypes': 'Movie',
-                        'AnyProviderIdEquals': f'tmdb.{identity}',
-                        'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '10',
-                    }, timeout=15)
-                    if ok and isinstance(payload, dict):
-                        candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
-                if not candidates and title_norm:
-                    ok, payload, _err = request_json(base_url, api_key, items_path, params={
-                        'Recursive': 'true', 'IncludeItemTypes': 'Movie',
-                        'SearchTerm': title,
-                        'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '20',
-                    }, timeout=15)
-                    if ok and isinstance(payload, dict):
-                        candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
-            except (ValueError, TypeError, KeyError, OSError):
-                candidates = []
-            movie_matches[library_key(item)] = [
-                e for e in candidates if _emby_match_entry(e, 'Movie', identity, title_norm)]
-    for item in todo:
+        return [e for e in candidates if _emby_match_entry(e, 'Movie', identity, title_norm)]
+
+    def _resolve_one(item):
+        """解析单条目：电影含定向查询，剧集命中后拉分集列表。远程 Emby 高延迟下
+        串行要几分钟；3 路并发压到几十秒内，又不至于把 Emby CPU 打满。"""
         kind = item.get('media_type')
         emby_type = 'Movie' if kind == 'movie' else 'Series'
         identity = positive_int(item.get('tmdb_id'))
         title_norm = _norm(item.get('title'))
         key = library_key(item)
-        if key in results:
-            continue
-        if kind == 'movie':
-            matches = movie_matches.get(key) or []
-        else:
-            matches = [e for e in indexes.get(kind) or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
         try:
-            results[key] = _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
+            if kind == 'movie':
+                matches = _lookup_movie(item)
+            else:
+                matches = [e for e in indexes.get('tv') or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
+            return key, _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
         except (ValueError, TypeError, KeyError, OSError):
-            results[key] = dict(unknown)
+            return key, dict(unknown)
+
+    remaining = [item for item in todo if library_key(item) not in results]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix='emby-status') as pool:
+        for key, status in pool.map(_resolve_one, remaining):
+            results[key] = status
     return results
 
 
