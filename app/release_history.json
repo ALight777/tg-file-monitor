@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.32",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.32",
+    "changes": [
+      "降低角标批量解析对 Emby 的压力：并发从 6 降到 3，结果缓存从 5 分钟延长到 30 分钟，未入库结果也缓存 2 分钟不再反复重扫",
+      "已有一批解析在跑时，重复的强制刷新直接跳过，不再叠加压垮 Emby",
+      "角标结果跟海报一起落盘持久化，容器重启后不再全量重新扫描"
+    ]
+  },
+  {
     "version": "0.11.31",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.31",
