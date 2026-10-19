@@ -81,15 +81,16 @@ def library_key(item):
     return key
 
 
-def _emby_fetch_all(request_json, base_url, api_key, path, params, timeout=15):
+def _emby_fetch_all(request_json, base_url, api_key, path, params, timeout=15, page_size=200, max_pages=100):
     """分页拉全量：首页拿到 TotalRecordCount 后，剩余页并发拉取（3 路）。
 
     远程 Emby（1s+ RTT）下串行 19 页要 30s，并发后 10s 内，又不打满 Emby CPU。
+    电影库等大库用 page_size=500 + max_pages=400（上限 20 万条）。
     """
 
     def _fetch_page(page):
         ok, payload, error = request_json(base_url, api_key, path,
-            params={**params, 'StartIndex': str(page * 200), 'Limit': '200'}, timeout=timeout)
+            params={**params, 'StartIndex': str(page * page_size), 'Limit': str(page_size)}, timeout=timeout)
         if not ok or not isinstance(payload, dict) or not isinstance(payload.get('Items'), list):
             raise ValueError('Emby response incomplete')
         return page, payload
@@ -110,16 +111,16 @@ def _emby_fetch_all(request_json, base_url, api_key, path, params, timeout=15):
                 raise ValueError('Repeated Emby page')
             seen.update(ids)
             result.extend(page_entries)
-            if len(page_entries) < 200:
+            if len(page_entries) < page_size:
                 return result
             page += 1
-            if page >= 100:
+            if page >= max_pages:
                 raise ValueError('Emby pagination limit')
             _, payload = _fetch_page(page)
             page_entries = payload['Items']
         return result
-    pages_needed = min(100, max(1, -(-total // 200)))
-    if pages_needed > 100:
+    pages_needed = min(max_pages, max(1, -(-total // page_size)))
+    if -(-total // page_size) > max_pages:
         raise ValueError('Emby pagination limit')
     by_page = {0: entries}
     if pages_needed > 1:
@@ -262,10 +263,19 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
             for item in todo:
                 if item.get('media_type') == 'tv':
                     results[library_key(item)] = dict(unknown)
-    # 电影库动辄几万部（超过 100 页 × 200 分页上限会直接抛 Emby pagination limit，
-    # 把整批拖成全 unknown），改为逐条目定向查询：
+    # 电影库几万部：逐条 SearchTerm 在远程大库上每条要数秒~十几秒，53 条串行要十几分钟。
+    # 改为大页全量扫一次（Limit=500、上限 400 页=20 万条）本地匹配；扫失败再退回逐条定向查询兜底：
     # 有 TMDB ID 走 AnyProviderIdEquals 精确命中，否则 SearchTerm 标题召回后本地归一化过滤。
     items_path = f'/Users/{user_id}/Items' if user_id else '/Items'
+    if any(i.get('media_type') == 'movie' for i in todo):
+        try:
+            movie_entries = _emby_fetch_all(request_json, base_url, api_key, items_path,
+                {'Recursive': 'true', 'IncludeItemTypes': 'Movie',
+                 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing'},
+                timeout=20, page_size=500, max_pages=400)
+            indexes['movie'] = [e for e in movie_entries if isinstance(e, dict)]
+        except (ValueError, TypeError, KeyError, OSError):
+            indexes['movie'] = None  # 全量扫失败：_resolve_one 退回逐条定向查询
 
     def _lookup_movie(item):
         identity = positive_int(item.get('tmdb_id'))
@@ -303,7 +313,10 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items):
         key = library_key(item)
         try:
             if kind == 'movie':
-                matches = _lookup_movie(item)
+                if indexes.get('movie') is not None:
+                    matches = [e for e in indexes['movie'] if _emby_match_entry(e, emby_type, identity, title_norm)]
+                else:
+                    matches = _lookup_movie(item)
             else:
                 matches = [e for e in indexes.get('tv') or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
             return key, _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)

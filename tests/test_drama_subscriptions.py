@@ -149,30 +149,47 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(states['tv:0:0:剧集乙']['state'], 'none')
         self.assertEqual(states['movie:0:0:电影丙']['state'], 'none')
 
-    def test_bulk_movie_uses_targeted_lookup_not_full_library_fetch(self):
-        """电影库超过分页上限时（几万部），不能全量拉清单——逐条目定向查询。"""
+    def test_bulk_movie_matches_via_full_library_sweep(self):
+        """电影库几万部：大页全量扫一次本地匹配，全程不逐条 SearchTerm/按 ID 定向查。"""
         items = [
             {'media_type': 'movie', 'tmdb_id': 77, 'title': '电影甲'},
             {'media_type': 'movie', 'tmdb_id': 0, 'title': '电影乙'},
+        ]
+        movies = [
+            {'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲', 'ProviderIds': {'Tmdb': '77'}},
+            {'Id': 'm2', 'Type': 'Movie', 'Name': '电影乙2', 'ProviderIds': {}},
         ]
         calls = []
 
         def fake_request(base, key, path, params=None, timeout=15):
             calls.append((path, dict(params or {})))
             params = params or {}
-            if params.get('AnyProviderIdEquals') == 'tmdb.77':
-                return True, {'Items': [{'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲',
-                                         'ProviderIds': {'Tmdb': '77'}}]}, ''
-            if params.get('SearchTerm') == '电影乙':
-                return True, {'Items': [{'Id': 'm2', 'Type': 'Movie', 'Name': '电影乙2',
-                                         'ProviderIds': {}}]}, ''
+            if path == '/Items' and params.get('IncludeItemTypes') == 'Movie':
+                return True, {'Items': movies, 'TotalRecordCount': 2}, ''
             raise AssertionError(f'unexpected {params}')
 
         states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
         self.assertEqual(states['movie:77:0']['state'], 'complete')
         self.assertEqual(states['movie:0:0:电影乙']['state'], 'none')  # 标题归一化不等，不算命中
-        # 全程没有尝试分页全量拉电影清单（没有 StartIndex 参数）
-        self.assertFalse(any('StartIndex' in params for _path, params in calls))
+        # 全程没有逐条定向查询
+        self.assertFalse(any('SearchTerm' in params or 'AnyProviderIdEquals' in params for _path, params in calls))
+        # 大页扫描：Limit=500
+        self.assertTrue(any(params.get('Limit') == '500' for _path, params in calls))
+
+    def test_bulk_movie_falls_back_to_targeted_lookup_when_sweep_fails(self):
+        """电影全量扫失败时退回逐条定向查询，而不是整批 unknown。"""
+        items = [{'media_type': 'movie', 'tmdb_id': 77, 'title': '电影甲'}]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            params = params or {}
+            if params.get('AnyProviderIdEquals') == 'tmdb.77':
+                return True, {'Items': [{'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲',
+                                         'ProviderIds': {'Tmdb': '77'}}]}, ''
+            # 全量扫（带 StartIndex/Limit=500）失败
+            return False, None, 'boom'
+
+        states = subscriptions.emby_library_status_bulk(fake_request, 'http://emby', 'key', '', items)
+        self.assertEqual(states['movie:77:0']['state'], 'complete')
 
     def test_bulk_movie_lookup_failure_does_not_poison_tv(self):
         """电影定向查询失败只影响电影条目，剧集走独立的全量清单不受影响。"""
