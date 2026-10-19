@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.28",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.28",
+    "changes": [
+      "修复入库角标永远「查询中」：缓存键剔除总集数（海报异步回填导致键反复失效的死循环），角标现在稳定落缓存",
+      "海报回填仅在身份/总集数变化时防抖合并重查角标，前端重试改单链定时器，不再叠加重试风暴"
+    ]
+  },
+  {
     "version": "0.11.26",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.26",
