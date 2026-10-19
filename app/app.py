@@ -41626,9 +41626,9 @@ def _emby_status_prefetch_worker():
     user_id_cache = {}
 
     def _cache_status(cache_key, status):
-        # 订阅列表每天变化极少：成功缓存 6 小时，靠「Emby 新入库通知」侦测到变化时主动失效（增量刷新）；
-        # unknown 2 分钟短缓存兜底重试。
-        ttl = 6 * 3600 if status.get('state') != 'unknown' else 120
+        # 只要条目还在追剧名单里就一直缓存（7 天上限防僵尸条目）：靠「Emby 新入库通知」
+        # 靶向失效 + 条目移出名单后前端不再请求来维护，不做周期性重扫；unknown 2 分钟兜底重试。
+        ttl = 7 * 24 * 3600 if status.get('state') != 'unknown' else 120
         try:
             _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
                        status, max_items=2048, ttl=ttl)
@@ -41778,7 +41778,7 @@ def _load_drama_poster_disk_cache():
 
 
 def _save_drama_poster_disk_cache(force: bool = False):
-    """把内存里的海报缓存落盘（成功结果 24h，失败 10 分钟），防抖 10 秒。"""
+    """把内存里的海报/角标缓存落盘（按条目自身 TTL），防抖 10 秒。"""
     global _DRAMA_POSTER_CACHE_DIRTY, _DRAMA_POSTER_CACHE_LAST_SAVE
     now = time.time()
     if not force and (not _DRAMA_POSTER_CACHE_DIRTY or now - _DRAMA_POSTER_CACHE_LAST_SAVE < 10):
