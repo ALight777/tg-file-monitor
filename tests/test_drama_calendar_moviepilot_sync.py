@@ -124,6 +124,107 @@ class DramaLibraryFinishedMarkTestCase(unittest.TestCase):
             ["在播剧", "完结保留剧"])
 
 
+class TmdbStaleFinishedTestCase(unittest.TestCase):
+    """末集停播判完结：TMDB 把已完结剧挂成 Returning Series 时（如黑岛监狱 S1E16
+    播完 21 天 status 仍是在播），末集播出超 N 天且无下一集排期 → 视为完结。"""
+
+    def _mock_tmdb(self, detail):
+        def fake_get(url, params=None, headers=None, timeout=8):
+            resp = Mock()
+            resp.status_code = 200
+            resp.content = b'{}'
+            if 'search/tv' in url:
+                query = (params or {}).get('query') or '黑岛监狱'
+                resp.json.return_value = {"results": [{
+                    "id": 335024, "name": query, "original_name": query,
+                    "first_air_date": "2026-09-23", "popularity": 10,
+                }]}
+            else:
+                resp.json.return_value = detail
+            resp.raise_for_status = lambda: None
+            return resp
+        return fake_get
+
+    def _detail(self, status, last_air, next_ep, last_ep_date):
+        return {
+            "status": status, "last_air_date": last_air,
+            "next_episode_to_air": next_ep,
+            "last_episode_to_air": {"air_date": last_ep_date, "season_number": 1, "episode_number": 16},
+        }
+
+    def test_stale_finished_when_no_next_episode(self):
+        import datetime as _dt
+        last = (_dt.date.today() - _dt.timedelta(days=21)).isoformat()
+        with patch.object(drama_env, "_tmdb_request_get",
+                          side_effect=self._mock_tmdb(self._detail("Returning Series", last, None, last))):
+            finished, date, note, has_next = drama_env._tmdb_fetch_finish_state(
+                "黑岛监狱", "k", "zh-CN", "CN", 8, None, 2, 0, stale_finished_days=14)
+        self.assertTrue(finished)
+        self.assertEqual(date.isoformat(), last)
+        self.assertIn("stale_finished", note)
+        self.assertFalse(has_next)
+
+    def test_returning_with_next_episode_not_finished(self):
+        """有下一集排期的在播剧（含冬歇）不误判。"""
+        import datetime as _dt
+        last = (_dt.date.today() - _dt.timedelta(days=30)).isoformat()
+        with patch.object(drama_env, "_tmdb_request_get",
+                          side_effect=self._mock_tmdb(self._detail("Returning Series", last, {"air_date": "2026-11-01"}, last))):
+            finished, _date, _note, has_next = drama_env._tmdb_fetch_finish_state(
+                "在播剧", "k", "zh-CN", "CN", 8, None, 2, 0, stale_finished_days=14)
+        self.assertFalse(finished)
+        self.assertTrue(has_next)
+
+    def test_stale_rule_disabled_by_zero(self):
+        import datetime as _dt
+        last = (_dt.date.today() - _dt.timedelta(days=60)).isoformat()
+        with patch.object(drama_env, "_tmdb_request_get",
+                          side_effect=self._mock_tmdb(self._detail("Returning Series", last, None, last))):
+            finished, _d, _n, _h = drama_env._tmdb_fetch_finish_state(
+                "老剧", "k", "zh-CN", "CN", 8, None, 2, 0, stale_finished_days=0)
+        self.assertFalse(finished)
+
+    def test_cache_hit_applies_stale_rule(self):
+        """缓存的「未完结+无下一集」条目在末集超龄后命中即判完结，不等 24h 缓存过期。"""
+        import datetime as _dt
+        last = (_dt.date.today() - _dt.timedelta(days=21)).isoformat()
+        cache = {"items": {"zh-CN|CN|0|黑岛监狱": {
+            "ts": __import__('time').time(), "finished": False, "finished_date": last,
+            "note": "tmdb_status=returning series", "has_next_episode": False,
+        }}}
+        finished, date, note = drama_env._resolve_tmdb_finish_state(
+            "黑岛监狱", api_key="k", language="zh-CN", region="CN", timeout=8,
+            cache=cache, cache_ttl_hours=24, reference_year=None,
+            year_tolerance=2, min_confidence_score=0, stale_finished_days=14)
+        self.assertTrue(finished)
+        self.assertEqual(date.isoformat(), last)
+
+    def test_ended_status_still_first_priority(self):
+        with patch.object(drama_env, "_tmdb_request_get",
+                          side_effect=self._mock_tmdb(self._detail("Ended", "2026-10-01", None, "2026-10-01"))):
+            finished, date, note, _h = drama_env._tmdb_fetch_finish_state(
+                "完结剧", "k", "zh-CN", "CN", 8, None, 2, 0, stale_finished_days=14)
+        self.assertTrue(finished)
+        self.assertIn("tmdb_status=ended", note)
+
+    def test_legacy_cache_without_next_ep_flag_refetches(self):
+        """旧版缓存没有「下一集排期」字段：穿透重查一次，让停播判定立即生效。"""
+        import datetime as _dt
+        last = (_dt.date.today() - _dt.timedelta(days=21)).isoformat()
+        cache = {"items": {"zh-CN|CN|0|黑岛监狱": {
+            "ts": __import__('time').time(), "finished": False, "finished_date": last,
+            "note": "tmdb_status=returning series",
+        }}}
+        with patch.object(drama_env, "_tmdb_request_get",
+                          side_effect=self._mock_tmdb(self._detail("Returning Series", last, None, last))) as mock_get:
+            finished, date, _note = drama_env._resolve_tmdb_finish_state(
+                "黑岛监狱", api_key="k", language="zh-CN", region="CN", timeout=8,
+                cache=cache, cache_ttl_hours=24, reference_year=None,
+                year_tolerance=2, min_confidence_score=0, stale_finished_days=14)
+        self.assertTrue(mock_get.called)
+        self.assertTrue(finished)
+
+
 class DramaLibraryStockPruneTestCase(unittest.TestCase):
     """存量清理：名单既有条目即使掉出榜单也按期复检——完结超期/首映超期移除，
     完结未到期补 finished 标记（海报墙「完结保留 N 天」角标）。"""

@@ -1674,7 +1674,8 @@ def _tmdb_fetch_finish_state(
     reference_year: Optional[int],
     year_tolerance: int,
     min_confidence_score: int,
-) -> Tuple[Optional[bool], Optional[datetime.date], str]:
+    stale_finished_days: int = 0,
+) -> Tuple[Optional[bool], Optional[datetime.date], str, bool]:
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; drama-calendar-bot/1.0)",
         "Accept": "application/json",
@@ -1695,7 +1696,7 @@ def _tmdb_fetch_finish_state(
     payload = search_resp.json() if search_resp.content else {}
     results = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(results, list) or not results:
-        return None, None, "tmdb_no_match"
+        return None, None, "tmdb_no_match", False
 
     picked, score, score_reason = _tmdb_pick_best_result(
         title,
@@ -1705,9 +1706,9 @@ def _tmdb_fetch_finish_state(
         year_tolerance=year_tolerance,
     )
     if not picked or not picked.get("id"):
-        return None, None, "tmdb_no_match"
+        return None, None, "tmdb_no_match", False
     if score < int(min_confidence_score or TMDB_MIN_CONFIDENCE_SCORE):
-        return None, None, f"tmdb_low_confidence(score={score},reason={score_reason})"
+        return None, None, f"tmdb_low_confidence(score={score},reason={score_reason})", False
 
     tv_id = int(picked.get("id"))
     detail_resp = _tmdb_request_get(
@@ -1724,7 +1725,19 @@ def _tmdb_fetch_finish_state(
     status_raw = str(detail.get("status") or "").strip().lower()
     last_air_date = _parse_iso_date(str(detail.get("last_air_date") or ""))
     is_finished = status_raw in TMDB_FINISHED_STATUSES
-    return is_finished, last_air_date, f"tmdb_status={status_raw or 'unknown'},score={score},reason={score_reason}"
+    # TMDB 经常把已完结的剧挂成 Returning Series（如黑岛监狱 S1E16 播完半个月
+    # 状态仍是在播）：末集播出超 stale_finished_days 天且没有下一集排期，视为完结。
+    has_next_episode = bool(detail.get("next_episode_to_air"))
+    last_episode = detail.get("last_episode_to_air") or {}
+    last_episode_date = _parse_iso_date(str(last_episode.get("air_date") or "")) or last_air_date
+    if (not is_finished and stale_finished_days > 0 and not has_next_episode
+            and isinstance(last_episode_date, datetime.date)):
+        stale_age = (datetime.date.today() - last_episode_date).days
+        if stale_age >= stale_finished_days:
+            return (True, last_episode_date,
+                    f"tmdb_stale_finished(status={status_raw or 'unknown'},末集播出{stale_age}天无下一集排期,score={score})",
+                    has_next_episode)
+    return is_finished, last_air_date, f"tmdb_status={status_raw or 'unknown'},score={score},reason={score_reason}", has_next_episode
 
 
 def _resolve_tmdb_finish_state(
@@ -1739,6 +1752,7 @@ def _resolve_tmdb_finish_state(
     reference_year: Optional[int],
     year_tolerance: int,
     min_confidence_score: int,
+    stale_finished_days: int = 0,
 ) -> Tuple[Optional[bool], Optional[datetime.date], str]:
     cache_key = f"{language}|{region}|{reference_year or 0}|{title}"
     now_ts = datetime.datetime.now().timestamp()
@@ -1754,11 +1768,25 @@ def _resolve_tmdb_finish_state(
             cached_date = _parse_iso_date(str(hit.get("finished_date") or ""))
             cached_note = str(hit.get("note") or "tmdb_cache")
             if isinstance(cached_finished, bool) or cached_finished is None:
-                print(f"[INFO] TMDB 缓存命中: title={title} result={cached_finished} date={(cached_date.isoformat() if isinstance(cached_date, datetime.date) else '')}")
-                return cached_finished, cached_date, cached_note
+                # 缓存未完结但存了「无下一集排期」标记：末集日期超阈值同样判完结，
+                # 不用等缓存过期（旧缓存没这个标记就按原样返回，24h 后自然重查）。
+                if (cached_finished is False and stale_finished_days > 0
+                        and hit.get("has_next_episode") is False
+                        and isinstance(cached_date, datetime.date)):
+                    stale_age = (datetime.date.today() - cached_date).days
+                    if stale_age >= stale_finished_days:
+                        print(f"[INFO] TMDB 缓存命中: title={title} result=True date={cached_date.isoformat()} (末集播出{stale_age}天无下一集排期)")
+                        return True, cached_date, f"tmdb_stale_finished(cache,末集播出{stale_age}天)"
+                if (cached_finished is False and stale_finished_days > 0
+                        and "has_next_episode" not in hit):
+                    # 旧版缓存缺「下一集排期」字段，无法套用停播判定：直接穿透重查一次。
+                    pass
+                else:
+                    print(f"[INFO] TMDB 缓存命中: title={title} result={cached_finished} date={(cached_date.isoformat() if isinstance(cached_date, datetime.date) else '')}")
+                    return cached_finished, cached_date, cached_note
 
     print(f"[INFO] TMDB 发起请求: title={title} language={language} region={region} ref_year={reference_year or 0}")
-    finished, finished_date, note = _tmdb_fetch_finish_state(
+    finished, finished_date, note, has_next_episode = _tmdb_fetch_finish_state(
         title,
         api_key=api_key,
         language=language,
@@ -1767,6 +1795,7 @@ def _resolve_tmdb_finish_state(
         reference_year=reference_year,
         year_tolerance=year_tolerance,
         min_confidence_score=min_confidence_score,
+        stale_finished_days=stale_finished_days,
     )
 
     with _TMDB_CACHE_LOCK:
@@ -1776,6 +1805,7 @@ def _resolve_tmdb_finish_state(
             "finished": finished,
             "finished_date": (finished_date.isoformat() if isinstance(finished_date, datetime.date) else ""),
             "note": note,
+            "has_next_episode": has_next_episode,
         }
     return finished, finished_date, note
 
@@ -1902,6 +1932,7 @@ def _resolve_tmdb_finish_state_batch(
     year_tolerance: int,
     min_confidence_score: int,
     max_workers: int,
+    stale_finished_days: int = 0,
 ) -> Tuple[Dict[Tuple[str, int], Tuple[Optional[bool], Optional[datetime.date], str]], Dict[Tuple[str, int], Exception], bool]:
     ordered_specs: List[Tuple[str, int]] = []
     seen_specs: Set[Tuple[str, int]] = set()
@@ -1932,6 +1963,7 @@ def _resolve_tmdb_finish_state_batch(
             reference_year=(reference_year or None),
             year_tolerance=year_tolerance,
             min_confidence_score=min_confidence_score,
+            stale_finished_days=stale_finished_days,
         )
 
     if worker_count == 1:
@@ -3499,6 +3531,7 @@ def _remove_finished_titles_by_tmdb(
     tmdb_min_score: int,
     tmdb_marked_finished_titles: List[str],
     tmdb_max_workers: int,
+    tmdb_stale_finished_days: int = 0,
 ) -> Tuple[List[str], List[Tuple[str, int]], bool, Dict[str, str]]:
     """返回 (保留标题, 移除标题, 缓存脏标记, 完结映射{标题: 完结日期ISO})。
 
@@ -3528,6 +3561,7 @@ def _remove_finished_titles_by_tmdb(
             year_tolerance=tmdb_year_tolerance,
             min_confidence_score=tmdb_min_score,
             max_workers=tmdb_max_workers,
+            stale_finished_days=tmdb_stale_finished_days,
         )
 
     for title in titles:
@@ -3635,6 +3669,7 @@ def _prune_library_stock_by_tmdb(
     tmdb_year_tolerance: int,
     tmdb_min_score: int,
     tmdb_max_workers: int,
+    stale_finished_days: int = 0,
     dry_run: bool,
 ) -> Tuple[List[Tuple[str, int]], Dict[str, str], bool]:
     """名单级存量清理：对名单里既有条目复检 TMDB，不依赖本次是否抓到。
@@ -3684,6 +3719,7 @@ def _prune_library_stock_by_tmdb(
                 year_tolerance=tmdb_year_tolerance,
                 min_confidence_score=tmdb_min_score,
                 max_workers=tmdb_max_workers,
+                stale_finished_days=stale_finished_days,
             )
             cache_dirty = cache_dirty or dirty
             for title, _ref_year in specs:
@@ -4841,6 +4877,7 @@ def main() -> int:
     parser.add_argument("--douban-animation-blacklist-keywords", default="", help="豆瓣动漫黑名单关键词，逗号或换行分隔")
     parser.add_argument("--remove-movie-premiere-after-days", type=int, default=365, help="仅猫眼来源生效：电影首映超过多少天后移除；-1表示不移除，默认365")
     parser.add_argument("--remove-finished-after-days", type=int, default=-1, help="仅对追剧日历生效：完结多少天后从结果中移除；-1表示不移除")
+    parser.add_argument("--stale-finished-days", type=int, default=14, help="TMDB 状态未完结但末集播出超 N 天且无下一集排期时视为完结（TMDB 常把已完结剧挂成 Returning Series）；0=关闭，默认 14")
     parser.add_argument(
         "--finish-keywords",
         default=",".join(FINISH_KEYWORDS),
@@ -4939,6 +4976,7 @@ def main() -> int:
 
     env_keys = _parse_env_keys(args.env_key) or ["DRAMA_CALENDAR_REGEX"]
     remove_finished_after_days = int(args.remove_finished_after_days if args.remove_finished_after_days is not None else -1)
+    stale_finished_days = max(0, int(args.stale_finished_days if args.stale_finished_days is not None else 14))
 
     try:
         source_url = ""
@@ -5044,6 +5082,7 @@ def main() -> int:
                         year_tolerance=tmdb_year_tolerance,
                         min_confidence_score=tmdb_min_score,
                         max_workers=tmdb_max_workers,
+                        stale_finished_days=stale_finished_days,
                     )
                     if batch_dirty:
                         tmdb_cache_dirty = True
@@ -5171,6 +5210,7 @@ def main() -> int:
                     tmdb_min_score=tmdb_min_score,
                     tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                     tmdb_max_workers=tmdb_max_workers,
+                    tmdb_stale_finished_days=stale_finished_days,
                 )
                 if maoyan_tv_cache_dirty:
                     tmdb_cache_dirty = True
@@ -5301,6 +5341,7 @@ def main() -> int:
                     tmdb_min_score=tmdb_min_score,
                     tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                     tmdb_max_workers=tmdb_max_workers,
+                    tmdb_stale_finished_days=stale_finished_days,
                 )
                 if maoyan_web_movie_cache_dirty:
                     tmdb_cache_dirty = True
@@ -5346,6 +5387,7 @@ def main() -> int:
                     tmdb_min_score=tmdb_min_score,
                     tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                     tmdb_max_workers=tmdb_max_workers,
+                    tmdb_stale_finished_days=stale_finished_days,
                 )
                 if douban_cache_dirty:
                     tmdb_cache_dirty = True
@@ -5394,6 +5436,7 @@ def main() -> int:
                     tmdb_min_score=tmdb_min_score,
                     tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                     tmdb_max_workers=tmdb_max_workers,
+                    tmdb_stale_finished_days=stale_finished_days,
                 )
                 if douban_asia_cache_dirty:
                     tmdb_cache_dirty = True
@@ -5450,6 +5493,7 @@ def main() -> int:
                     tmdb_min_score=tmdb_min_score,
                     tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                     tmdb_max_workers=tmdb_max_workers,
+                    tmdb_stale_finished_days=stale_finished_days,
                 )
                 if douban_domestic_cache_dirty:
                     tmdb_cache_dirty = True
@@ -5496,6 +5540,7 @@ def main() -> int:
                     tmdb_min_score=tmdb_min_score,
                     tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                     tmdb_max_workers=tmdb_max_workers,
+                    tmdb_stale_finished_days=stale_finished_days,
                 )
                 if douban_variety_cache_dirty:
                     tmdb_cache_dirty = True
@@ -5542,6 +5587,7 @@ def main() -> int:
                     tmdb_min_score=tmdb_min_score,
                     tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                     tmdb_max_workers=tmdb_max_workers,
+                    tmdb_stale_finished_days=stale_finished_days,
                 )
                 if douban_animation_cache_dirty:
                     tmdb_cache_dirty = True
@@ -5726,6 +5772,7 @@ def main() -> int:
                 tmdb_min_score=tmdb_min_score,
                 tmdb_marked_finished_titles=tmdb_marked_finished_titles,
                 tmdb_max_workers=tmdb_max_workers,
+                tmdb_stale_finished_days=stale_finished_days,
             )
             if final_prune_cache_dirty:
                 tmdb_cache_dirty = True
@@ -5764,6 +5811,7 @@ def main() -> int:
                 tmdb_year_tolerance=tmdb_year_tolerance,
                 tmdb_min_score=tmdb_min_score,
                 tmdb_max_workers=tmdb_max_workers,
+                stale_finished_days=stale_finished_days,
                 dry_run=bool(args.dry_run),
             )
             if stock_cache_dirty:

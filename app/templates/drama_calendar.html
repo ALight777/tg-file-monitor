@@ -2385,6 +2385,13 @@
                                     placeholder="-1 表示不移除">
                                 <div class="form-text">对追剧日历 / 豆瓣 / 网播热度生效。-1 不移除；0 立即移除；14 表示完结满 14 天后去除。</div>
                             </div>
+                            <div>
+                                <label class="form-label small" for="drama_stale_finished_days">末集停播判完结（天）</label>
+                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_stale_finished_days" name="drama_stale_finished_days"
+                                    value="{{ config.get('drama_calendar', {}).get('stale_finished_days', 14) }}"
+                                    placeholder="0 表示关闭">
+                                <div class="form-text">TMDB 状态仍「在播」但末集播出超 N 天且无下一集排期时视为完结（TMDB 常忘记改完结状态）。0 关闭。</div>
+                            </div>
                         </div>
                         <ul class="nav nav-pills source-tabs" id="drama_source_tabs" role="tablist">
                             <li class="nav-item" role="presentation" data-source-tab-scope="calendar">

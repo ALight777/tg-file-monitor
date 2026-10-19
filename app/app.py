@@ -1343,6 +1343,7 @@ def load_config():
             "douban_animation_blacklist_keywords": "",
             "remove_movie_premiere_after_days": 365,
             "remove_finished_after_days": -1,
+            "stale_finished_days": 14,
             "line_keywords": "上线,开播",
             "title_alias_map": "",
             "env_files": "",
@@ -2418,6 +2419,13 @@ def _drama_linkage_cfg_from_form(base: dict, form) -> dict:
         "drama_remove_finished_after_days",
         drama.get("remove_finished_after_days", -1),
         -1,
+    )
+    drama["stale_finished_days"] = _parse_drama_form_int(
+        form,
+        "drama_stale_finished_days",
+        drama.get("stale_finished_days", 14),
+        14,
+        min_value=0,
     )
 
     moviepilot_sync = dict(drama.get("moviepilot_sync") or {})
@@ -8525,6 +8533,7 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         '--remove-movie-premiere-after-days', str(int(drama_cfg.get('remove_movie_premiere_after_days', 365) if drama_cfg.get('remove_movie_premiere_after_days', 365) is not None else 365)),
         '--remove-web-movie-after-days', str(int(drama_cfg.get('remove_web_movie_after_days', -1) if drama_cfg.get('remove_web_movie_after_days', -1) is not None else -1)),
         '--remove-finished-after-days', str(int(drama_cfg.get('remove_finished_after_days', -1) if drama_cfg.get('remove_finished_after_days', -1) is not None else -1)),
+        '--stale-finished-days', str(int(drama_cfg.get('stale_finished_days', 14) if drama_cfg.get('stale_finished_days', 14) is not None else 14)),
         '--finish-detect-mode', (drama_cfg.get('finish_detect_mode') or 'hybrid').strip(),
         '--line-keywords', (drama_cfg.get('line_keywords') or '上线,开播').strip(),
         '--title-alias-map', (drama_cfg.get('title_alias_map') or '').strip(),
@@ -8736,6 +8745,7 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
         '--remove-movie-premiere-after-days', str(int(drama_cfg.get('remove_movie_premiere_after_days', 365) if drama_cfg.get('remove_movie_premiere_after_days', 365) is not None else 365)),
         '--remove-web-movie-after-days', str(int(drama_cfg.get('remove_web_movie_after_days', -1) if drama_cfg.get('remove_web_movie_after_days', -1) is not None else -1)),
         '--remove-finished-after-days', str(int(drama_cfg.get('remove_finished_after_days', -1) if drama_cfg.get('remove_finished_after_days', -1) is not None else -1)),
+        '--stale-finished-days', str(int(drama_cfg.get('stale_finished_days', 14) if drama_cfg.get('stale_finished_days', 14) is not None else 14)),
         '--finish-detect-mode', (drama_cfg.get('finish_detect_mode') or 'hybrid').strip(),
         '--line-keywords', (drama_cfg.get('line_keywords') or '上线,开播').strip(),
         '--title-alias-map', (drama_cfg.get('title_alias_map') or '').strip(),
