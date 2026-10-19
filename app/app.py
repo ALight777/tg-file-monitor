@@ -41721,6 +41721,86 @@ def _drama_series_total_resolver(tmdb_api_key, language):
     return _resolve
 
 
+_EMBY_COMPLETE_FINISH_CHECK_CACHE = {}
+_EMBY_COMPLETE_FINISH_CHECK_LOCK = threading.Lock()
+
+
+def _tmdb_has_next_episode(tmdb_id, api_key, language='zh-CN'):
+    """完结保险丝：TMDB 还有下一集排期 -> 在播。进程内缓存 24h；判定不了返回 None（不冒险）。"""
+    tid = drama_subscriptions.positive_int(tmdb_id)
+    if not tid or not api_key:
+        return None
+    now = time.time()
+    with _EMBY_COMPLETE_FINISH_CHECK_LOCK:
+        hit = _EMBY_COMPLETE_FINISH_CHECK_CACHE.get(tid)
+        if hit and now - hit[0] < 24 * 3600:
+            return hit[1]
+    result = None
+    try:
+        resp = _requests_get(f"https://api.themoviedb.org/3/tv/{tid}",
+                             params={"api_key": api_key, "language": language},
+                             timeout=8, proxy_scope="service")
+        if getattr(resp, 'status_code', 0) == 200:
+            detail = resp.json() or {}
+            result = bool(detail.get('next_episode_to_air'))
+    except Exception:
+        result = None
+    if result is not None:
+        with _EMBY_COMPLETE_FINISH_CHECK_LOCK:
+            _EMBY_COMPLETE_FINISH_CHECK_CACHE[tid] = (now, result)
+    return result
+
+
+def _mark_finished_for_emby_complete(tv_entries, statuses, tmdb_api_key, tmdb_language='zh-CN'):
+    """入库追平判完结（完结第二路）：角标判定「已齐」（已入库 >= TMDB 总集数）且
+    TMDB 无下一集排期的在播剧集，直接标记 status=finished 写回名单。
+    第一路仍是子进程的 TMDB 完结状态 / 末集停播超期判定，两路任一命中即完结。
+    有排期的周更剧追平了也不会误判；判定不了（无 TMDB ID / 请求失败）一律不动。"""
+    if not tmdb_api_key:
+        return
+    try:
+        data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    except Exception:
+        return
+    dirty = False
+    marked_titles = []
+    for item, key, _cache_key in (tv_entries or []):
+        status = (statuses or {}).get(key) or {}
+        if status.get('state') != 'complete':
+            continue
+        total = drama_subscriptions.positive_int(status.get('total'))
+        count = drama_subscriptions.positive_int(status.get('count'))
+        if not (total > 0 and count >= total):
+            continue
+        tid = drama_subscriptions.positive_int(item.get('tmdb_id'))
+        title = str(item.get('title') or '').strip()
+        entry = None
+        if tid:
+            entry = drama_library.find_item_by_tmdbid(data, tid, 'tv')
+        if entry is None and title:
+            entry = drama_library.find_item_by_title(data, title, 'tv')
+        if not entry:
+            continue
+        if str(entry.get('status') or 'ongoing') not in ('ongoing', ''):
+            continue  # 已完结/待上线的不动
+        if _tmdb_has_next_episode(tid, tmdb_api_key, tmdb_language) is not False:
+            continue  # 有下一集排期=在播；判定失败=不冒险
+        entry['status'] = drama_library.STATUS_FINISHED
+        entry['finished_at'] = time.strftime('%Y-%m-%d 00:00:00')
+        dirty = True
+        marked_titles.append(title or str(tid))
+    if not dirty:
+        return
+    try:
+        if drama_library.save_library(data, DRAMA_LIBRARY_FILE):
+            ts = time.strftime('%Y-%m-%d %H:%M:%S')
+            _append_drama_calendar_log([
+                f"[{ts}] [INFO] [EMBY-STATUS] 入库追平判完结 {len(marked_titles)} 条: {'、'.join(marked_titles[:10])}"
+            ])
+    except Exception:
+        pass
+
+
 def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=False,
                                 tmdb_api_key='', tmdb_language='zh-CN'):
     """Emby 入库状态后台解析队列：条目入队后立即返回，绝不让 HTTP 请求等 Emby 全库搜索。"""
@@ -41798,6 +41878,10 @@ def _emby_status_prefetch_worker():
                     _cache_status(cache_key, status)
                 _append_drama_calendar_log([
                     f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 剧集批完成 {len(statuses)} 条，耗时 {time.time()-started_at:.1f}s"])
+                try:
+                    _mark_finished_for_emby_complete(tv_entries, statuses, tmdb_api_key, tmdb_language)
+                except Exception:
+                    pass
             # 电影整批一次调用：内部大页全量扫一次本地匹配（约一分钟），扫失败自动退逐条定向兜底。
             if movie_entries:
                 try:
