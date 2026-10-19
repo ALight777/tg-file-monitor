@@ -138,7 +138,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.11.35"
+VERSION = "0.11.36"
 
 
 def _load_release_history() -> tuple:
