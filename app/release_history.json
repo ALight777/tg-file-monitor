@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.23",
+    "date": "2026-10-19",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.23",
+    "changes": [
+      "修复海报墙/入库角标把整站拖死(502)：海报与 Emby 角标全部改后台线程异步解析，接口秒回；海报结果落盘缓存(成功24h/失败10min)，重启不重打 TMDB",
+      "修复 Emby 被角标搜索风暴打满 CPU：无 TMDB ID 的条目不再在请求里同步全库搜索，后台单线程串行查、失败也缓存 60 秒，前端改为 8 秒温和重试",
+      "入库角标新增「查询中…」脉冲样式"
+    ]
+  },
+  {
     "version": "0.11.22",
     "date": "2026-10-19",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.22",
