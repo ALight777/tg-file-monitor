@@ -22564,6 +22564,9 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
 
         notification_groups = _emby_library_notify_group_items(immediate_items) + ready_pending_groups
         summary["new"] = len(new_items)
+        if new_items:
+            # Emby 出现新入库条目：追剧海报墙角标缓存立即失效，下次查询后台增量重扫
+            _invalidate_emby_library_status_cache()
         summary["pending_groups"] = len(remaining_pending_groups)
         summary["pending_items"] = len(_emby_library_notify_pending_item_ids(remaining_pending_groups))
         summary["notifications"] = len(notification_groups)
@@ -41623,8 +41626,9 @@ def _emby_status_prefetch_worker():
     user_id_cache = {}
 
     def _cache_status(cache_key, status):
-        # 入库状态变化慢：成功缓存 30 分钟、未知 2 分钟，避免远程 Emby 被反复全量批扫。
-        ttl = 1800 if status.get('state') != 'unknown' else 120
+        # 订阅列表每天变化极少：成功缓存 6 小时，靠「Emby 新入库通知」侦测到变化时主动失效（增量刷新）；
+        # unknown 2 分钟短缓存兜底重试。
+        ttl = 6 * 3600 if status.get('state') != 'unknown' else 120
         try:
             _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
                        status, max_items=2048, ttl=ttl)
@@ -41825,6 +41829,25 @@ def _mark_drama_status_cache_dirty():
     global _DRAMA_POSTER_CACHE_DIRTY
     _DRAMA_POSTER_CACHE_DIRTY = True
     _save_drama_poster_disk_cache()
+
+
+def _invalidate_emby_library_status_cache():
+    """Emby 侦测到新入库条目时调用：清掉全部角标缓存，下次页面查询由后台重扫一次即可。
+
+    订阅列表每天变化极少，角标长缓存 6 小时；只有真正有新入库才失效，属于增量刷新。
+    """
+    try:
+        with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
+            stale = [k for k in _DRAMA_SUBSCRIPTIONS_CACHE
+                     if isinstance(k, tuple) and k and k[0] == 'emby-library']
+            for k in stale:
+                _DRAMA_SUBSCRIPTIONS_CACHE.pop(k, None)
+        if stale:
+            _mark_drama_status_cache_dirty()
+            _append_drama_calendar_log([
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 检测到 Emby 新入库，已失效 {len(stale)} 条角标缓存"])
+    except Exception:
+        pass
 
 
 def _drama_poster_prefetch_worker():
