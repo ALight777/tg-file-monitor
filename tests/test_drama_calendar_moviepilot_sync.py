@@ -102,6 +102,28 @@ class DramaLibraryFinishedMarkTestCase(unittest.TestCase):
             ["在播剧", "完结保留剧"])
 
 
+    def test_match_terms_include_finished_for_tg_monitor(self):
+        """TG 频道监控（match_terms/build_match_regex）继续命中完结保留条目，MP 同步（active_items 默认）排除。"""
+        from app import drama_library
+        path = self._write_library([
+            {"title": "完结保留剧", "tmdbid": 101, "media_type": "tv", "category": "tv", "year": "2020",
+             "sources": ["calendar"], "aliases": ["完结剧别名"], "added_at": "2026-01-01 00:00:00",
+             "status": "finished", "finished_at": "2026-10-18 00:00:00"},
+            {"title": "在播剧", "tmdbid": 102, "media_type": "tv", "category": "tv", "year": "2026",
+             "sources": ["calendar"], "aliases": [], "added_at": "2026-01-01 00:00:00",
+             "status": "ongoing", "finished_at": None},
+        ])
+        data = drama_library.load_library(path)
+        # TG 监控链：完结保留条目仍参与频道匹配（含别名）
+        self.assertEqual(sorted(drama_library.match_terms(data)), ["在播剧", "完结保留剧", "完结剧别名"])
+        self.assertIn("完结保留剧", drama_library.build_match_regex(data))
+        # MP 同步链：默认排除完结
+        self.assertEqual([i["title"] for i in drama_library.active_items(data)], ["在播剧"])
+        self.assertEqual(
+            sorted(i["title"] for i in drama_library.active_items(data, include_finished=True)),
+            ["在播剧", "完结保留剧"])
+
+
 class DramaCalendarMoviePilotSyncTestCase(unittest.TestCase):
     def test_collect_added_titles_returns_only_new_items(self):
         added = _collect_added_titles(

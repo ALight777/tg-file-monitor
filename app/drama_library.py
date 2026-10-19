@@ -430,14 +430,20 @@ def active_items(
     *,
     categories: Optional[Iterable[str]] = None,
     include_pending: bool = True,
+    include_finished: bool = False,
 ) -> List[Dict[str, Any]]:
-    """有效条目（未完结）。categories 为空表示全部。"""
+    """有效条目（默认不含完结）。categories 为空表示全部。
+
+    include_finished=True 用于 TG 频道监控匹配：完结但仍在保留期内的条目
+    还在名单里，频道里出现大结局/合集资源时仍应命中下载；
+    MP 订阅同步侧保持默认 False，完结条目不再回加 MP（防删除-重加循环）。
+    """
     cat_set = {str(c).strip() for c in (categories or []) if str(c or "").strip()} or None
     out = []
     for item in data.get("items") or []:
         if not isinstance(item, dict):
             continue
-        if item.get("status") == STATUS_FINISHED:
+        if item.get("status") == STATUS_FINISHED and not include_finished:
             continue
         if not include_pending and item.get("status") == STATUS_PENDING:
             continue
@@ -448,10 +454,14 @@ def active_items(
 
 
 def match_terms(data: Dict[str, Any], *, categories: Optional[Iterable[str]] = None) -> List[str]:
-    """供频道监控匹配用：有效条目的标题 + 别名列表。"""
+    """供频道监控匹配用：标题 + 别名列表。
+
+    含完结保留期内的条目（它们仍在名单里，TG 频道监控应继续命中），
+    与 MP 订阅同步（排除完结）刻意区分开。
+    """
     terms: List[str] = []
     seen = set()
-    for item in active_items(data, categories=categories):
+    for item in active_items(data, categories=categories, include_finished=True):
         for term in [item.get("title")] + list(item.get("aliases") or []):
             term = str(term or "").strip()
             norm = normalize_title(term)
