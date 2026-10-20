@@ -41760,7 +41760,8 @@ def drama_subscription_data():
     except Exception:
         pass
     if api_key and items:
-        # 后台批量预取海报（MP 已提供海报的跳过），前端轮询缓存命中即可，不阻塞任何 HTTP 请求。
+        # 海报随列表下发：命中缓存直接把海报/tmdb_id 填进 item（前端无需再逐个请求
+        # poster API，切页回来海报秒出）；miss 的才入队后台预取。
         _load_drama_poster_disk_cache()
         language = str(drama_cfg.get('tmdb_language') or 'zh-CN')
         key_digest = hashlib.sha256(api_key.encode()).hexdigest()
@@ -41769,7 +41770,19 @@ def drama_subscription_data():
                 continue
             aliases = tuple(a for a in (it.get('aliases') or []) if a)[:5]
             key = ('poster', key_digest, language, it['title'], it['media_type'], it['tmdb_id'], it['year'], aliases)
-            if _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600) is None:
+            cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, key, 6 * 3600)
+            if cached is not None:
+                if cached.get('poster'):
+                    it['poster'] = cached['poster']
+                if cached.get('tmdb_id'):
+                    it['tmdb_id'] = cached['tmdb_id']
+                if cached.get('year') and not it['year']:
+                    it['year'] = cached['year']
+                if cached.get('media_type'):
+                    it['media_type'] = cached['media_type']
+                if cached.get('tmdb_url'):
+                    it['tmdb_url'] = cached['tmdb_url']
+            else:
                 _queue_poster_prefetch(key, api_key, language, it['title'], it['media_type'], it['tmdb_id'], it['year'], aliases)
     return jsonify(success=True, items=items, source='local',
                    source_label='追剧总名单',
