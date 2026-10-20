@@ -170,7 +170,7 @@
                     active = libraryFilter === 'missing';
                 } else {
                     count = items.filter(item => matchesOtherDims(item, 'region') && matchesRegion(item, region)).length;
-                    active = !libraryFilter && region === regionFilter;
+                    active = region === regionFilter;
                 }
                 button.querySelector('span').textContent = count;
                 button.classList.toggle('active', active);
@@ -488,13 +488,13 @@
                     {tag: '其他', label: '其他'},
                 ];
                 regionTags.forEach(({tag, label}) => {
-                    const button = element('button', tag === regionFilter && !libraryFilter ? 'active' : '');
+                    const button = element('button', tag === regionFilter ? 'active' : '');
                     button.type = 'button';
                     button.dataset.regionFilter = tag;
                     button.title = tag ? `按条目地区（${tag}）筛选；地区空缺的条目只在「全部地区」出现` : '';
-                    button.setAttribute('aria-pressed', String(tag === regionFilter && !libraryFilter));
+                    button.setAttribute('aria-pressed', String(tag === regionFilter));
                     button.append(document.createTextNode(label + ' '), element('span', '', '0'));
-                    button.addEventListener('click', () => { regionFilter = tag; libraryFilter = ''; render(); });
+                    button.addEventListener('click', () => { regionFilter = tag; render(); });
                     sourceFilters.append(button);
                 });
                 // 「未入库」筛选：Emby 状态没查完时先触发一次查询，查完 render 自动刷新计数
@@ -506,7 +506,6 @@
                 missingButton.append(document.createTextNode('未入库 '), element('span', '', '0'));
                 missingButton.addEventListener('click', () => {
                     libraryFilter = libraryFilter === 'missing' ? '' : 'missing';
-                    if (libraryFilter) regionFilter = '';
                     if (items.some(item => !item.library)) loadLibrary();
                     render();
                 });
