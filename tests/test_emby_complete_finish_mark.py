@@ -33,14 +33,16 @@ class EmbyCompleteFinishMarkTestCase(unittest.TestCase):
         with open(self.library_path, encoding='utf-8') as f:
             return json.load(f)
 
-    def _run(self, statuses):
+    def _run(self, statuses, facts=None):
         entries = [
             _entry('乌鸦学园', 298505),
             _entry('在播剧', 1001),
             _entry('已完结剧', 1002),
         ]
+        # (has_next, quiet_days)：乌鸦学园=无排期且末集静默 10 天；在播剧=有排期
+        facts = facts or {298505: (False, 10), 1001: (True, 1), 1002: (False, 30)}
         with patch.object(app_module, 'DRAMA_LIBRARY_FILE', self.library_path), \
-             patch.object(app_module, '_tmdb_has_next_episode', side_effect=lambda tid, key, lang: {298505: False, 1001: True, 1002: False}.get(tid)), \
+             patch.object(app_module, '_tmdb_airing_facts', side_effect=lambda tid, key, lang='zh-CN': facts.get(tid)), \
              patch.object(app_module, '_append_drama_calendar_log', lambda lines: None):
             app_module._mark_finished_for_emby_complete(entries, statuses, 'fake-key')
 
@@ -76,7 +78,30 @@ class EmbyCompleteFinishMarkTestCase(unittest.TestCase):
         statuses = {'key-298505': {'state': 'complete', 'count': 10, 'total': 10}}
         entries = [_entry('乌鸦学园', 298505)]
         with patch.object(app_module, 'DRAMA_LIBRARY_FILE', self.library_path), \
-             patch.object(app_module, '_tmdb_has_next_episode', return_value=None), \
+             patch.object(app_module, '_tmdb_airing_facts', return_value=None), \
+             patch.object(app_module, '_append_drama_calendar_log', lambda lines: None):
+            app_module._mark_finished_for_emby_complete(entries, statuses, 'fake-key')
+        items = {i['title']: i for i in self._read_library()['items']}
+        self.assertEqual(items['乌鸦学园']['status'], 'ongoing')
+
+    def test_recently_aired_complete_is_not_marked(self):
+        """把黑夜点燃场景：日更剧 Emby 追平、TMDB 还没挂下一集（无排期），
+        但末集才播 1 天、静默期不足，绝不能判完结。"""
+        statuses = {'key-298505': {'state': 'complete', 'count': 8, 'total': 8}}
+        entries = [_entry('乌鸦学园', 298505)]
+        with patch.object(app_module, 'DRAMA_LIBRARY_FILE', self.library_path), \
+             patch.object(app_module, '_tmdb_airing_facts', return_value=(False, 1)), \
+             patch.object(app_module, '_append_drama_calendar_log', lambda lines: None):
+            app_module._mark_finished_for_emby_complete(entries, statuses, 'fake-key')
+        items = {i['title']: i for i in self._read_library()['items']}
+        self.assertEqual(items['乌鸦学园']['status'], 'ongoing')
+
+    def test_unknown_quiet_days_is_conservative(self):
+        """末集日期缺失（quiet_days=None）时不冒险判完结。"""
+        statuses = {'key-298505': {'state': 'complete', 'count': 10, 'total': 10}}
+        entries = [_entry('乌鸦学园', 298505)]
+        with patch.object(app_module, 'DRAMA_LIBRARY_FILE', self.library_path), \
+             patch.object(app_module, '_tmdb_airing_facts', return_value=(False, None)), \
              patch.object(app_module, '_append_drama_calendar_log', lambda lines: None):
             app_module._mark_finished_for_emby_complete(entries, statuses, 'fake-key')
         items = {i['title']: i for i in self._read_library()['items']}

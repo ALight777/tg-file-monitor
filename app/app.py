@@ -41737,10 +41737,18 @@ def _drama_series_total_resolver(tmdb_api_key, language):
 
 _EMBY_COMPLETE_FINISH_CHECK_CACHE = {}
 _EMBY_COMPLETE_FINISH_CHECK_LOCK = threading.Lock()
+# 末集播出后的静默天数：日更剧在 Emby 追平的瞬间，TMDB 往往还没挂出下一集
+# （排期和总集数都滞后），「追平+无排期」会误伤在播剧（把黑夜点燃事故）。
+# 要求末集播完静默满 N 天才许判完结，给 TMDB 更新留出窗口。
+_EMBY_COMPLETE_FINISH_QUIET_DAYS = 3
 
 
-def _tmdb_has_next_episode(tmdb_id, api_key, language='zh-CN'):
-    """完结保险丝：TMDB 还有下一集排期 -> 在播。进程内缓存 24h；判定不了返回 None（不冒险）。"""
+def _tmdb_airing_facts(tmdb_id, api_key, language='zh-CN'):
+    """完结保险丝：取 TMDB「是否有下一集排期」和「末集播出距今天数」。
+
+    返回 (has_next, quiet_days)；进程内缓存 24h（缓存原始事实，判定在使用处现算）。
+    请求失败/数据不全返回 None（不冒险）。
+    """
     tid = drama_subscriptions.positive_int(tmdb_id)
     if not tid or not api_key:
         return None
@@ -41756,7 +41764,18 @@ def _tmdb_has_next_episode(tmdb_id, api_key, language='zh-CN'):
                              timeout=8, proxy_scope="service")
         if getattr(resp, 'status_code', 0) == 200:
             detail = resp.json() or {}
-            result = bool(detail.get('next_episode_to_air'))
+            has_next = bool(detail.get('next_episode_to_air'))
+            last_ep = detail.get('last_episode_to_air') or {}
+            air = str(last_ep.get('air_date') or detail.get('last_air_date') or '').strip()
+            quiet_days = None
+            m = re.match(r'^(\d{4})-(\d{2})-(\d{2})$', air)
+            if m:
+                try:
+                    quiet_days = (datetime.date.today() - datetime.date(
+                        int(m.group(1)), int(m.group(2)), int(m.group(3)))).days
+                except Exception:
+                    quiet_days = None
+            result = (has_next, quiet_days)
     except Exception:
         result = None
     if result is not None:
@@ -41797,8 +41816,15 @@ def _mark_finished_for_emby_complete(tv_entries, statuses, tmdb_api_key, tmdb_la
             continue
         if str(entry.get('status') or 'ongoing') not in ('ongoing', ''):
             continue  # 已完结/待上线的不动
-        if _tmdb_has_next_episode(tid, tmdb_api_key, tmdb_language) is not False:
-            continue  # 有下一集排期=在播；判定失败=不冒险
+        facts = _tmdb_airing_facts(tid, tmdb_api_key, tmdb_language)
+        if facts is None:
+            continue  # 判定失败=不冒险
+        has_next, quiet_days = facts
+        if has_next:
+            continue  # 有下一集排期=在播
+        # 末集播完静默不足 N 天：TMDB 可能还没来得及挂下一集/更新总集数，不判
+        if quiet_days is None or quiet_days < _EMBY_COMPLETE_FINISH_QUIET_DAYS:
+            continue
         entry['status'] = drama_library.STATUS_FINISHED
         entry['finished_at'] = time.strftime('%Y-%m-%d 00:00:00')
         dirty = True
