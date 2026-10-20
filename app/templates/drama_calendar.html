@@ -2898,7 +2898,8 @@
         const sourceTabPanes = Array.from(document.querySelectorAll('.tab-pane[data-source-scope]'));
         const sourceFilterBlocks = Array.from(document.querySelectorAll('[data-source-filter-scope]'));
 
-        if (!allInput || !sourceInputs.length) {
+        // 「全部来源」选项已移除，allInput 可能为 null；只依赖具体来源 checkbox
+        if (!sourceInputs.length) {
             return;
         }
 
@@ -2964,17 +2965,17 @@
         }
 
         function syncSourceState(changedInput) {
-            if (changedInput === allInput && allInput.checked) {
+            if (allInput && changedInput === allInput && allInput.checked) {
                 sourceInputs.forEach((input) => {
                     input.checked = false;
                 });
             }
 
-            if (changedInput !== allInput && changedInput && changedInput.checked) {
+            if (allInput && changedInput !== allInput && changedInput && changedInput.checked) {
                 allInput.checked = false;
             }
 
-            const allChecked = allInput.checked;
+            const allChecked = Boolean(allInput && allInput.checked);
             const activeSources = new Set(
                 allChecked
                     ? sourceInputs.map((input) => input.value)
@@ -2988,7 +2989,7 @@
             button.addEventListener('click', () => activateSourceTab(button));
         });
 
-        [allInput, ...sourceInputs].forEach((input) => {
+        [allInput, ...sourceInputs].filter(Boolean).forEach((input) => {
             input.addEventListener('change', () => syncSourceState(input));
         });
 
