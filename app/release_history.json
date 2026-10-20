@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.55",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.55",
+    "changes": [
+      "修复调度崩溃：来源收敛后电影全来自 MP 榜，但电影来源标题集合漏了 mp_ranking_movie，导致 MP 榜电影全部挤进剧集完结判定（TMDB search/tv），读到旧版缓存遗留的 finished=null 占位条目后 None 值向下传播，触发「NoneType object has no attribute get」",
+      "旧版 TMDB 缓存 finished=null（查询失败占位）改为穿透重查，不再 return None 向下传播",
+      "存量猫眼/豆瓣来源标签自动迁移：来源收敛后旧名单里猫眼/豆瓣直抓入库的条目仍带旧标签，现每次写入自动摘除废弃来源标签（命中本次写入换新标签，否则清出名单）"
+    ]
+  },
+  {
     "version": "0.11.53",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.53",
