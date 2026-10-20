@@ -41713,6 +41713,10 @@ def drama_subscription_data():
             'sources': it.get('sources') or [],
             'source_labels': it.get('source_labels') or [],
             'status': it.get('status') or '',
+            'region': it.get('region') or '',
+            'first_air_date': it.get('first_air_date') or '',
+            'last_air_date': it.get('last_air_date') or '',
+            'air_status': it.get('air_status') or '',
         })
     api_key = str(drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip()
     # 把已缓存的 Emby 角标随列表一起下发：页面首次渲染直接展示旧值，

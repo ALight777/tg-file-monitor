@@ -1,9 +1,14 @@
+import os
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from scripts import update_drama_calendar_env as drama_env
 from scripts.update_drama_calendar_env import (
     _fetch_mp_ranking_boards,
     _mp_ranking_item_type,
+    _mp_ranking_region,
+    _mp_ranking_air_status,
     MP_RANKING_BOARDS,
 )
 
@@ -22,6 +27,23 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertEqual(_mp_ranking_item_type({"category": "电影"}), "movie")
         self.assertEqual(_mp_ranking_item_type({"category": "综艺"}), "variety")
 
+    def test_region_normalization(self):
+        self.assertEqual(_mp_ranking_region(["CN"]), "大陆")
+        self.assertEqual(_mp_ranking_region(["HK"]), "港台")
+        self.assertEqual(_mp_ranking_region(["TW"]), "港台")
+        self.assertEqual(_mp_ranking_region(["JP"]), "日韩")
+        self.assertEqual(_mp_ranking_region(["KR"]), "日韩")
+        self.assertEqual(_mp_ranking_region(["US"]), "欧美")
+        self.assertEqual(_mp_ranking_region(["CN", "US"]), "大陆|欧美")
+        self.assertEqual(_mp_ranking_region(None), "")
+        self.assertEqual(_mp_ranking_region(["IN"]), "其他")
+
+    def test_air_status_normalization(self):
+        self.assertEqual(_mp_ranking_air_status({"type": "电视剧", "status": "Returning Series"}), "airing")
+        self.assertEqual(_mp_ranking_air_status({"type": "电视剧", "status": "Ended"}), "ended")
+        self.assertEqual(_mp_ranking_air_status({"type": "电视剧", "status": "Planned"}), "upcoming")
+        self.assertEqual(_mp_ranking_air_status({"type": "电视剧", "status": "In Production"}), "upcoming")
+
     def test_fetch_boards_splits_by_type_and_filters_min_year(self):
         # 构造 8 榜响应：每榜第一页返回一批混合条目，第二页返回空（触发 break）
         def fake_get(url, params=None, timeout=15):
@@ -29,18 +51,24 @@ class MpRankingSourceTestCase(unittest.TestCase):
             if page > 1:
                 return Mock(status_code=200, json=Mock(return_value={"data": []}))
             data = [
-                {"title": " 新剧甲 ", "type": "电视剧", "year": 2026},
-                {"title": "新电影乙", "type": "电影", "year": 2026},
-                {"title": "长青老剧", "type": "电视剧", "year": 2008},
-                {"title": "新动漫丙", "type": "动漫", "year": 2025},
-                {"title": "综艺丁", "type": "综艺", "year": 2026},
+                {"title": " 新剧甲 ", "type": "电视剧", "year": 2026, "tmdb_id": 111,
+                 "origin_country": ["CN"], "first_air_date": "2026-01-15",
+                 "last_air_date": "2026-10-15", "status": "Returning Series"},
+                {"title": "新电影乙", "type": "电影", "year": 2026, "tmdb_id": 222,
+                 "origin_country": ["US"], "release_date": "2026-10-01", "status": "Released"},
+                {"title": "长青老剧", "type": "电视剧", "year": 2008, "tmdb_id": 333,
+                 "origin_country": ["US"], "status": "Ended"},
+                {"title": "新动漫丙", "type": "动漫", "year": 2025, "tmdb_id": 444,
+                 "origin_country": ["JP"], "status": "Returning Series"},
+                {"title": "综艺丁", "type": "综艺", "year": 2026, "tmdb_id": 555,
+                 "origin_country": ["KR"], "status": "Returning Series"},
                 {"title": "无年份", "type": "电视剧"},
-                {"title": "新剧甲", "type": "电视剧", "year": 2026},  # 重复
+                {"title": "新剧甲", "type": "电视剧", "year": 2026, "tmdb_id": 111},  # 重复
             ]
             return Mock(status_code=200, json=Mock(return_value={"data": data}))
 
         with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
-            result, url = _fetch_mp_ranking_boards(
+            result, url, meta = _fetch_mp_ranking_boards(
                 "https://mp.example.com", "token", timeout=15, min_year=2024
             )
 
@@ -55,15 +83,70 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertIn("无年份", result["mp_ranking_tv"])
         # 去重：新剧甲只出现一次
         self.assertEqual(result["mp_ranking_tv"].count("新剧甲"), 1)
+        # meta 字段
+        self.assertEqual(meta["新剧甲"]["tmdb_id"], 111)
+        self.assertEqual(meta["新剧甲"]["region"], "大陆")
+        self.assertEqual(meta["新剧甲"]["air_status"], "airing")
+        self.assertEqual(meta["新电影乙"]["region"], "欧美")
+        self.assertEqual(meta["新电影乙"]["air_status"], "ended")  # 已上映的电影
 
     def test_fetch_boards_empty_on_network_error(self):
         def fake_get(url, params=None, timeout=15):
             raise ConnectionError("boom")
 
         with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
-            result, _ = _fetch_mp_ranking_boards("https://mp.example.com", "token", timeout=15, min_year=0)
+            result, _, meta = _fetch_mp_ranking_boards("https://mp.example.com", "token", timeout=15, min_year=0)
         self.assertEqual(result, {})
+        self.assertEqual(meta, {})
+
+
+class SinkItemMetaTestCase(unittest.TestCase):
+    """sink 落库时把 item_meta 的字段（地区/首播/完结/在播状态）写进条目，并用 meta 里的 tmdb_id 补身份。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.library_path = os.path.join(self.tmpdir.name, 'drama_library.json')
+
+    def _run_sink(self):
+        return drama_env._update_drama_library_from_sources(
+            self.library_path,
+            ['新剧甲'],
+            {'mp_ranking_tv': ['新剧甲']},
+            ['mp_ranking_tv'],
+            dry_run=False,
+            tmdb_api_key='k',
+            tmdb_language='zh-CN',
+            tmdb_region='CN',
+            tmdb_timeout=5,
+            tmdb_year_tolerance=2,
+            tmdb_min_score=70,
+            item_meta={'新剧甲': {
+                'tmdb_id': 111,
+                'region': '大陆',
+                'first_air_date': '2026-01-15',
+                'last_air_date': '2026-10-15',
+                'air_status': 'airing',
+            }},
+        )
+
+    def test_meta_fields_written_and_tmdb_id_used(self):
+        with patch.object(drama_env, '_resolve_library_identity',
+                          return_value=(None, 'unresolved')) as mock_resolver:
+            self._run_sink()
+        # meta 提供了 tmdb_id，不应触发 TMDB 身份解析
+        self.assertEqual(mock_resolver.call_count, 0)
+        items = drama_env.drama_library.load_library(self.library_path)['items']
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item['tmdbid'], 111)
+        self.assertEqual(item['region'], '大陆')
+        self.assertEqual(item['first_air_date'], '2026-01-15')
+        self.assertEqual(item['last_air_date'], '2026-10-15')
+        self.assertEqual(item['air_status'], 'airing')
+        self.assertEqual(item['status'], 'ongoing')
 
 
 if __name__ == "__main__":
     unittest.main()
+

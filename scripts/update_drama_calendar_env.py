@@ -175,20 +175,91 @@ def _mp_ranking_item_type(item: Dict[str, Any]) -> str:
     return "tv"
 
 
+_REGION_EUROAMERICA = {
+    "US", "GB", "FR", "DE", "ES", "IT", "CA", "AU", "NZ", "RU", "SE", "NO", "DK",
+    "FI", "NL", "BE", "PL", "IE", "PT", "GR", "AT", "CH", "TR", "IL", "ZA",
+}
+
+
+def _mp_ranking_region(origin_country) -> str:
+    """ISO 3166-1 国家码 -> 大陆/港台/日韩/欧美/其他（多地区用 | 连接）。"""
+    if isinstance(origin_country, (list, tuple)):
+        codes = [str(c or "") for c in origin_country]
+    elif origin_country:
+        codes = [str(origin_country)]
+    else:
+        codes = []
+    labels: Set[str] = set()
+    for c in codes:
+        c = c.strip().upper()
+        if not c:
+            continue
+        if c == "CN":
+            labels.add("大陆")
+        elif c in ("HK", "TW", "MO"):
+            labels.add("港台")
+        elif c in ("JP", "KR"):
+            labels.add("日韩")
+        elif c in _REGION_EUROAMERICA:
+            labels.add("欧美")
+        else:
+            labels.add("其他")
+    return "|".join(sorted(labels))
+
+
+def _mp_ranking_air_status(item: Dict[str, Any]) -> str:
+    """MP 榜单条目 -> airing/upcoming/ended/unknown（在播/即将播/已完结/未知）。"""
+    mtype = _mp_ranking_item_type(item)
+    status = str(item.get("status") or "").strip()
+    if mtype == "movie":
+        rd = str(item.get("release_date") or item.get("first_air_date") or "").strip()
+        if not rd:
+            return "unknown"
+        try:
+            d = datetime.date.fromisoformat(rd[:10])
+        except Exception:
+            return "unknown"
+        return "ended" if d < datetime.date.today() else "upcoming"
+    if status in ("Ended", "Canceled", "Cancelled"):
+        return "ended"
+    if status in ("Returning Series",):
+        return "airing"
+    if status in ("Planned", "In Production", "Pilot"):
+        return "upcoming"
+    next_ep = item.get("next_episode_to_air")
+    if isinstance(next_ep, dict) and next_ep.get("air_date"):
+        return "airing"
+    last_air = str(item.get("last_air_date") or "").strip()
+    first_air = str(item.get("first_air_date") or "").strip()
+    if first_air:
+        try:
+            d = datetime.date.fromisoformat(first_air[:10])
+            if d > datetime.date.today():
+                return "upcoming"
+        except Exception:
+            pass
+    if last_air:
+        return "airing"
+    return "unknown"
+
+
 def _fetch_mp_ranking_boards(
     base_url: str,
     token: str,
     *,
     timeout: int = 15,
     min_year: int = 0,
-) -> Tuple[Dict[str, List[str]], str]:
+) -> Tuple[Dict[str, List[str]], str, Dict[str, Dict[str, Any]]]:
     """拉 MP 推荐栏目 8 榜，按条目类型拆成来源标签 -> 标题列表。
 
     min_year：首播/上映年份低于该值的条目（长青老剧/老片）不收入，避免
     TMDB 热门榜把「绝命毒师」「辛普森一家」这类常青老剧灌进名单。
+    返回 (titles_by_source, source_url, meta_by_title)：meta 携带地区/首播/
+    完结/在播状态等字段，供 sink 写入名单条目。
     """
     base = f"{str(base_url or '').strip().rstrip('/')}/api/v1/recommend"
     result: Dict[str, List[str]] = {}
+    meta: Dict[str, Dict[str, Any]] = {}
     seen: Set[str] = set()
     fetched = 0
     for cate, pages in MP_RANKING_BOARDS:
@@ -226,8 +297,15 @@ def _fetch_mp_ranking_boards(
                 seen.add(norm)
                 source = MP_RANKING_TYPE_SOURCE.get(_mp_ranking_item_type(m), "mp_ranking_tv")
                 result.setdefault(source, []).append(title)
+                meta[title] = {
+                    "tmdb_id": m.get("tmdb_id"),
+                    "region": _mp_ranking_region(m.get("origin_country")),
+                    "first_air_date": str(m.get("first_air_date") or m.get("release_date") or "").strip(),
+                    "last_air_date": str(m.get("last_air_date") or "").strip(),
+                    "air_status": _mp_ranking_air_status(m),
+                }
                 fetched += 1
-    return result, f"{base_url}/api/v1/recommend/*"
+    return result, f"{base_url}/api/v1/recommend/*", meta
 
 
 
@@ -4553,6 +4631,7 @@ def _update_drama_library_from_sources(
     tmdb_year_tolerance: int = 2,
     tmdb_min_score: int = TMDB_MIN_CONFIDENCE_SCORE,
     finished_map: Optional[Dict[str, str]] = None,
+    item_meta: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """把本次抓取结果 upsert 进总名单。
 
@@ -4560,6 +4639,9 @@ def _update_drama_library_from_sources(
     摘掉该来源标签；不再有任何来源的条目从名单移除。新条目自动补 tmdbid。
     finished_map（标题 -> 完结日期 ISO）里的条目落库时标记 status=finished，
     海报墙据此展示「完结保留 N 天」角标。
+    item_meta（标题 -> 元数据）里的条目落库时写入 region/first_air_date/
+    last_air_date/air_status 字段（MP 榜单等富来源），并直接用 meta 里的
+    tmdb_id 补身份，省一次 TMDB 解析。
     """
     summary: Dict[str, Any] = {"added": [], "removed": [], "updated": 0, "pending": []}
     if drama_library is None:
@@ -4567,6 +4649,12 @@ def _update_drama_library_from_sources(
         return summary
 
     data = drama_library.load_library(library_path)
+    # 元数据表（归一化标题 -> meta），落库时写入字段
+    meta_by_norm: Dict[str, Dict[str, Any]] = {}
+    for _mt, _mv in (item_meta or {}).items():
+        _n = _normalize_title_for_match(_mt)
+        if _n and isinstance(_mv, dict):
+            meta_by_norm[_n] = _mv
     # 完结检出表（归一化标题 -> 完结日期 ISO），命中即标 finished 不再复活 ongoing
     finished_norms: Dict[str, str] = {}
     for _t, _d in (finished_map or {}).items():
@@ -4583,6 +4671,24 @@ def _update_drama_library_from_sources(
             if anorm in finished_norms:
                 return finished_norms[anorm]
         return ""
+
+    def _apply_item_meta(item: Dict[str, Any], title: Any) -> None:
+        """把 MP 榜单等富来源的元数据写进条目：tmdb_id 直接补身份，字段写 region/首播/完结/在播状态。"""
+        mv = meta_by_norm.get(_normalize_title_for_match(title))
+        if not mv:
+            return
+        if not item.get("tmdbid") and mv.get("tmdb_id"):
+            try:
+                item["tmdbid"] = int(mv["tmdb_id"])
+            except Exception:
+                pass
+            else:
+                if item.get("status") == drama_library.STATUS_PENDING:
+                    item["status"] = drama_library.STATUS_ONGOING
+        for field in ("region", "first_air_date", "last_air_date", "air_status"):
+            val = mv.get(field)
+            if val not in (None, ""):
+                item[field] = val
     # 身份缓存跟随总名单所在目录，避免测试/多环境互相污染
     identity_cache_path = os.path.join(
         os.path.dirname(os.path.abspath(library_path)) or ".",
@@ -4651,6 +4757,7 @@ def _update_drama_library_from_sources(
         category = drama_library.category_for_sources(sources or sorted(managed))
         existing = drama_library.find_item_by_title(data, title)
         if existing is not None:
+            _apply_item_meta(existing, title)
             for s in (sources or []):
                 drama_library.upsert_item(data, existing["title"], tmdbid=existing.get("tmdbid"),
                                           category=existing.get("category"), source=s)
@@ -4680,6 +4787,10 @@ def _update_drama_library_from_sources(
 
         def _resolve_one(idx_entry):
             idx, entry = idx_entry
+            # MP 榜单等富来源的 meta 已带 tmdb_id，直接用，省一次 TMDB 解析
+            mv = meta_by_norm.get(_normalize_title_for_match(entry["title"]))
+            if mv and mv.get("tmdb_id"):
+                return idx, ({"tmdbid": mv["tmdb_id"], "name": entry["title"], "year": ""}, "mp_meta")
             return idx, _resolve_library_identity(
                 entry["title"],
                 entry["category"],
@@ -4698,17 +4809,7 @@ def _update_drama_library_from_sources(
                     resolutions[idx] = outcome
         else:
             for idx, entry in enumerate(pending_new):
-                resolutions[idx] = _resolve_library_identity(
-                    entry["title"],
-                    entry["category"],
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    identity_cache=identity_cache,
-                )
+                resolutions[idx] = _resolve_one((idx, entry))[1]
         identity_cache_dirty = tmdb_enabled
         if identity_cache_dirty:
             _save_drama_library_tmdb_cache(identity_cache_path, identity_cache)
@@ -4727,6 +4828,7 @@ def _update_drama_library_from_sources(
             target = drama_library.find_item_by_title(data, existing_title)
             if target is None:
                 continue
+            _apply_item_meta(target, existing_title)
             if resolved:
                 target["tmdbid"] = resolved.get("tmdbid")
                 if not str(target.get("year") or "").strip():
@@ -4757,6 +4859,7 @@ def _update_drama_library_from_sources(
                 # 黑名单条目：刷新跳过，不再回名单
                 summary["pending"].append(f"{title} — 黑名单已拉黑")
                 continue
+            _apply_item_meta(item, title)
             if drama_library.normalize_title(title) != drama_library.normalize_title(item.get("title")):
                 aliases = item.setdefault("aliases", [])
                 if title not in aliases:
@@ -4767,8 +4870,9 @@ def _update_drama_library_from_sources(
             summary["added"].append(f"{title} -> tmdbid={resolved.get('tmdbid')}")
         else:
             for s in new_sources:
-                drama_library.upsert_item(data, title, category=category, source=s,
-                                          status=drama_library.STATUS_PENDING)
+                item, _ = drama_library.upsert_item(data, title, category=category, source=s,
+                                                    status=drama_library.STATUS_PENDING)
+                _apply_item_meta(item, title)
             summary["added"].append(title)
             summary["pending"].append(f"{title} — {reason}")
 
@@ -5194,6 +5298,7 @@ def main() -> int:
         douban_animation_source_url = ""
         mp_ranking_titles: Dict[str, List[str]] = {}
         mp_ranking_source_url = ""
+        mp_ranking_meta: Dict[str, Dict[str, Any]] = {}
 
         finish_detect_mode = (args.finish_detect_mode or "hybrid").strip().lower()
         tmdb_api_key = (args.tmdb_api_key or os.environ.get("TMDB_API_KEY") or "").strip()
@@ -5790,7 +5895,7 @@ def main() -> int:
         mp_base = (args.moviepilot_url or "").strip()
         mp_token = (args.moviepilot_token or "").strip()
         if ("mp_ranking" in selected_sources or include_all_sources) and mp_base and mp_token:
-            mp_ranking_titles, mp_ranking_source_url = _fetch_mp_ranking_boards(
+            mp_ranking_titles, mp_ranking_source_url, mp_ranking_meta = _fetch_mp_ranking_boards(
                 mp_base,
                 mp_token,
                 timeout=int(args.moviepilot_timeout or 15),
@@ -6099,6 +6204,7 @@ def main() -> int:
                 tmdb_year_tolerance=tmdb_year_tolerance,
                 tmdb_min_score=tmdb_min_score,
                 finished_map=finished_map,
+                item_meta=mp_ranking_meta,
             )
             # 同步维护 state.source_titles（供旧视图/回填逻辑读取）
             _update_state_source_titles(

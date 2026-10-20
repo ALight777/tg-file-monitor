@@ -357,6 +357,10 @@ def upsert_item(
             "added_at": _now_str(),
             "status": status or (STATUS_PENDING if tid is None else STATUS_ONGOING),
             "finished_at": None,
+            "region": "",
+            "first_air_date": "",
+            "last_air_date": "",
+            "air_status": "",
         }
         items.append(item)
         created = True

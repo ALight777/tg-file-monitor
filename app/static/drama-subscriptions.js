@@ -7,7 +7,9 @@
     const refresh = document.getElementById('dramaSubscriptionsRefresh');
     const filters = [...root.querySelectorAll('[data-subscription-filter]')];
     const sourceFilters = document.getElementById('dramaSubscriptionsSourceFilters');
-    let items = [], filter = 'all', sourceFilter = '', generation = 0, controller;
+    const airStatusSelect = document.getElementById('dramaSubscriptionsAirStatus');
+    const regionSelect = document.getElementById('dramaSubscriptionsRegion');
+    let items = [], filter = 'all', sourceFilter = '', airStatus = '', region = '', generation = 0, controller;
     let tmdbConfigured = false, posterWorkers = 0, posterQueue = [];
     let libraryRequest = 0;
 
@@ -147,6 +149,8 @@
         const visible = items.filter(item =>
             (filter === 'all' || itemCategory(item) === filter) &&
             (!sourceFilter || (item.sources || []).includes(sourceFilter)) &&
+            (!airStatus || (item.air_status || 'unknown') === airStatus) &&
+            (!region || (item.region || '').split('|').includes(region)) &&
             item.title.toLocaleLowerCase().includes(query));
         grid.replaceChildren();
         if (!visible.length) {
@@ -474,6 +478,8 @@
     }
     filters.forEach(button => button.addEventListener('click', () => {filter = button.dataset.subscriptionFilter; render();}));
     search.addEventListener('input', render);
+    if (airStatusSelect) airStatusSelect.addEventListener('change', () => { airStatus = airStatusSelect.value; render(); });
+    if (regionSelect) regionSelect.addEventListener('change', () => { region = regionSelect.value; render(); });
     refresh.addEventListener('click', () => load(true));
     load();
     window.setInterval(() => loadLibrary(), 60000);

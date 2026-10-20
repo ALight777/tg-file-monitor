@@ -2049,6 +2049,21 @@
                         <button type="button" data-subscription-filter="animation" aria-pressed="false">动漫 <span>0</span></button>
                         <button type="button" data-subscription-filter="variety" aria-pressed="false">综艺 <span>0</span></button>
                     </div>
+                    <select id="dramaSubscriptionsAirStatus" class="form-select form-select-sm" aria-label="在播状态筛选" title="按在播/即将播/已完结筛选">
+                        <option value="">全部状态</option>
+                        <option value="airing">在播</option>
+                        <option value="upcoming">即将播</option>
+                        <option value="ended">已完结</option>
+                        <option value="unknown">未知</option>
+                    </select>
+                    <select id="dramaSubscriptionsRegion" class="form-select form-select-sm" aria-label="地区筛选" title="按地区筛选">
+                        <option value="">全部地区</option>
+                        <option value="大陆">大陆</option>
+                        <option value="港台">港台</option>
+                        <option value="日韩">日韩</option>
+                        <option value="欧美">欧美</option>
+                        <option value="其他">其他</option>
+                    </select>
                     <input type="search" id="dramaSubscriptionsSearch" placeholder="搜索名称" aria-label="搜索名称" class="form-control form-control-sm">
                     <button type="button" id="dramaSubscriptionsRefresh" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> 刷新</button>
                     <button type="button" id="dramaSubscriptionsAdd" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle" aria-hidden="true"></i> 添加订阅</button>
