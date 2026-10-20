@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.11.51",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.51",
+    "changes": [
+      "修复在播日更剧被误判完结：Emby 追平的瞬间 TMDB 往往还没挂出下一集排期和更新总集数，「追平+无排期」误伤在播剧（把黑夜点燃）；现在要求末集播完静默满 3 天才许走追平判定，末集日期缺失同样不判"
+    ]
+  },
+  {
     "version": "0.11.50",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.50",
