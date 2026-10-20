@@ -2141,32 +2141,6 @@
                     <h5 class="mb-0 small" id="dramaWhitelistTitle"><i class="bi bi-pencil-square me-2"></i>追剧白名单编辑</h5>
                 </div>
                 <div class="card-body p-3">
-                    <form action="{{ url_for('drama_calendar_settings') }}" method="POST" class="mb-3">
-                        <input type="hidden" name="action" value="add_custom_tv_category">
-                        <div class="custom-category-card">
-                            <div class="row g-3 align-items-stretch">
-                                <div class="col-lg-3">
-                                    <label class="form-label small">自定义分类名</label>
-                                    <input type="text" class="form-control form-control-sm" name="custom_category_name"
-                                        placeholder="如：个人追剧 / 亲友推荐">
-                                    <div class="form-text">建议简短好记。</div>
-                                </div>
-                                <div class="col-lg-7">
-                                    <label class="form-label small">关键词（逗号/换行分隔）</label>
-                                    <textarea class="form-control form-control-sm" name="custom_category_keywords" rows="2"
-                                        placeholder="剧名1, 剧名2"></textarea>
-                                    <div class="form-text">支持多个关键词：用逗号或换行分隔。</div>
-                                </div>
-                                <div class="col-lg-2 d-grid">
-                                    <button type="submit" class="btn btn-success btn-sm custom-category-btn h-100">
-                                        <i class="bi bi-plus-circle me-1"></i>新增分类
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="form-text mt-2 mb-0">留在自定义分类里的内容不会被榜单刷新影响，除非手动删除或完结清理。</div>
-                        </div>
-                    </form>
-
                     {% if drama_library_merged and drama_library_merged['items'] %}
                         {% if env_edit_errors and env_edit_errors|length %}
                             <div class="form-text text-danger mb-2">
