@@ -42090,6 +42090,11 @@ def _load_drama_poster_disk_cache():
         for key_str, entry in entries.items():
             try:
                 key = tuple(json.loads(key_str))
+                # 海报键第 8 位是 aliases(tuple)，JSON 序列化时被转成 list，
+                # 需转回 tuple，否则与运行时查询键（aliases 为 tuple）永不相等，
+                # 磁盘缓存加载后全部失效、每次重启都重新打 TMDB。
+                if len(key) == 8 and isinstance(key[7], list):
+                    key = key[:7] + (tuple(key[7]),)
                 ts = float(entry.get('ts') or 0)
                 ttl = int(entry.get('ttl') or 0)
                 if ttl > 0 and now - ts > ttl:
