@@ -3760,6 +3760,12 @@ def _build_drama_library_merged_view() -> dict:
             'finished_at': it.get('finished_at') or '',
             'sources': sources,
             'source_labels': [_label_for_source_tag(t) for t in sources],
+            # 富字段透传：海报墙按 region 筛选、清单条目自带海报/在播状态直接展示
+            'region': it.get('region') or '',
+            'poster': it.get('poster') or '',
+            'air_status': it.get('air_status') or '',
+            'first_air_date': it.get('first_air_date') or '',
+            'last_air_date': it.get('last_air_date') or '',
         })
     items.sort(key=lambda x: x['title'].lower())
     tag_order = [
