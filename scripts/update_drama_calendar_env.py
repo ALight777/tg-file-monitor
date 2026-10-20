@@ -4839,6 +4839,9 @@ def _update_drama_library_from_sources(
     def _apply_item_meta(item: Dict[str, Any], title: Any) -> None:
         """把 MP 榜单等富来源的元数据写进条目：tmdb_id 直接补身份，字段写 region/首播/完结/在播状态；
         豆瓣榜条目还带海报 URL 和英文/港台译名（海报直接展示、译名进 aliases 提高 TMDB/Emby 命中）。"""
+        if not isinstance(item, dict):
+            # upsert 对黑名单等场景返回 None：防御性跳过，不让 None.get 炸掉整轮
+            return
         mv = meta_by_norm.get(_normalize_title_for_match(title))
         if not mv:
             return
@@ -5071,10 +5074,18 @@ def _update_drama_library_from_sources(
                                           category=category, source=s)
             summary["added"].append(f"{title} -> tmdbid={resolved.get('tmdbid')}")
         else:
+            blocked = False
             for s in new_sources:
                 item, _ = drama_library.upsert_item(data, title, category=category, source=s,
                                                     status=drama_library.STATUS_PENDING)
+                if item is None:
+                    # 黑名单条目：upsert 拒绝入库返回 None，跳过且不再回名单
+                    summary["pending"].append(f"{title} — 黑名单已拉黑")
+                    blocked = True
+                    break
                 _apply_item_meta(item, title)
+            if blocked:
+                continue
             summary["added"].append(title)
             summary["pending"].append(f"{title} — {reason}")
 

@@ -411,6 +411,28 @@ class TmdbBadResponseGuardTestCase(unittest.TestCase):
         self.assertEqual(len(summary.get('added') or []), 1)
 
 
+    def test_sink_blacklist_pending_entry_does_not_crash(self):
+        """黑名单标题 + TMDB 解析失败（resolved=None）走 else 落库分支：
+        upsert 返回 None 不能炸 _apply_item_meta，条目不入名单。"""
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        library_path = os.path.join(tmpdir.name, 'drama_library.json')
+        drama_env.drama_library.save_library(
+            {'version': 1, 'updated_at': '', 'items': [], 'blacklist': [{'title': '黑剧甲'}]},
+            library_path)
+        with patch.object(drama_env, '_resolve_library_identity',
+                          return_value=(None, 'tmdb_no_match')):
+            summary = drama_env._update_drama_library_from_sources(
+                library_path, ['黑剧甲'],
+                {'mp_ranking_tv': ['黑剧甲']}, ['mp_ranking_tv'],
+                dry_run=False, tmdb_api_key='k', tmdb_language='zh-CN', tmdb_region='CN',
+                tmdb_timeout=5, tmdb_year_tolerance=2, tmdb_min_score=70)
+        items = drama_env.drama_library.load_library(library_path)['items']
+        self.assertEqual(len(items), 0)
+        self.assertNotIn('黑剧甲', [str(x) for x in summary.get('added') or []])
+        self.assertTrue(any('黑名单' in str(x) for x in summary.get('pending') or []))
+
+
 if __name__ == "__main__":
     unittest.main()
 
