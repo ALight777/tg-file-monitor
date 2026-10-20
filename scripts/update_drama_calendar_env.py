@@ -139,6 +139,12 @@ MP_RANKING_TYPE_SOURCE = {
     "animation": "mp_ranking_animation",
     "variety": "mp_ranking_variety",
 }
+# 来源收敛后已废弃的旧来源标签（猫眼/豆瓣直抓）。存量条目上的这些标签
+# 在每次写入时被自动摘除：条目若同时命中本次写入则换新来源标签，否则清出名单。
+DEPRECATED_SOURCE_TAGS = frozenset({
+    "maoyan", "maoyan_web_movie", "maoyan_web_heat",
+    "douban", "douban_asia", "douban_domestic", "douban_variety", "douban_animation",
+})
 # MP type 中文取值 -> 规范 key
 _MP_RANKING_TYPE_ALIAS = {
     "电影": "movie",
@@ -4877,15 +4883,16 @@ def _update_drama_library_from_sources(
             return True
         return any(_normalize_title_for_match(a) in write_norms for a in (item.get("aliases") or []))
 
-    # 1) 摘掉「受管来源且本次未出现」的来源标签
+    # 1) 摘掉「受管来源且本次未出现」的来源标签；已废弃来源（猫眼/豆瓣直抓）无条件摘除
     kept_items: List[Dict[str, Any]] = []
     for item in data.get("items") or []:
         if not isinstance(item, dict):
             continue
         srcs = [str(s or "").strip() for s in (item.get("sources") or []) if str(s or "").strip()]
         hit_managed = [s for s in srcs if s in managed]
-        if hit_managed and not _item_in_write_set(item):
-            remaining = [s for s in srcs if s not in managed]
+        hit_deprecated = [s for s in srcs if s in DEPRECATED_SOURCE_TAGS]
+        if (hit_managed or hit_deprecated) and not _item_in_write_set(item):
+            remaining = [s for s in srcs if s not in managed and s not in DEPRECATED_SOURCE_TAGS]
             if remaining:
                 item["sources"] = remaining
                 kept_items.append(item)
@@ -4913,6 +4920,9 @@ def _update_drama_library_from_sources(
         existing = drama_library.find_item_by_title(data, title)
         if existing is not None:
             _apply_item_meta(existing, title)
+            # 来源收敛：存量条目上已废弃来源（猫眼/豆瓣直抓）的旧标签摘掉，再写本次的新来源标签
+            if existing.get("sources"):
+                existing["sources"] = [s for s in existing["sources"] if s not in DEPRECATED_SOURCE_TAGS]
             for s in (sources or []):
                 drama_library.upsert_item(data, existing["title"], tmdbid=existing.get("tmdbid"),
                                           category=existing.get("category"), source=s)
@@ -5033,6 +5043,9 @@ def _update_drama_library_from_sources(
                 aliases = item.setdefault("aliases", [])
                 if title not in aliases:
                     aliases.append(title)
+            # 来源收敛：存量条目上已废弃来源（猫眼/豆瓣直抓）的旧标签摘掉，再写本次的新来源标签
+            if item.get("sources"):
+                item["sources"] = [s for s in item["sources"] if s not in DEPRECATED_SOURCE_TAGS]
             for s in new_sources:
                 drama_library.upsert_item(data, item["title"], tmdbid=item.get("tmdbid"),
                                           category=category, source=s)

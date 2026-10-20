@@ -295,6 +295,44 @@ class SinkCalendarFilterTestCase(unittest.TestCase):
         self.assertEqual(len(drama_env.drama_library.load_library(self.library_path)['items']), 1)
 
 
+class DeprecatedSourceCleanupTestCase(unittest.TestCase):
+    """来源收敛后，存量条目上废弃来源（猫眼/豆瓣直抓）的标签自动摘除：
+    命中本次写入的换新来源标签，未命中的清出名单（manual 等非废弃来源保留）。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.library_path = os.path.join(self.tmpdir.name, 'drama_library.json')
+        self._write_library([
+            {'title': '旧片甲', 'tmdbid': 1, 'media_type': 'movie', 'category': 'movie',
+             'year': '2026', 'sources': ['maoyan'], 'aliases': [], 'status': 'ongoing'},
+            {'title': '旧剧乙', 'tmdbid': 2, 'media_type': 'tv', 'category': 'tv',
+             'year': '2026', 'sources': ['douban'], 'aliases': [], 'status': 'ongoing'},
+            {'title': '手动丙', 'tmdbid': 3, 'media_type': 'tv', 'category': 'tv',
+             'year': '2026', 'sources': ['douban', 'manual'], 'aliases': [], 'status': 'ongoing'},
+        ])
+
+    def _write_library(self, items):
+        drama_env.drama_library.save_library(
+            {'version': 1, 'updated_at': '', 'items': items}, self.library_path)
+
+    def test_deprecated_tags_migrated(self):
+        with patch.object(drama_env, '_resolve_library_identity',
+                          return_value=({'tmdbid': 1, 'name': '旧片甲', 'year': '2026'}, 'ok')):
+            drama_env._update_drama_library_from_sources(
+                self.library_path, ['旧片甲'],
+                {'mp_ranking_movie': ['旧片甲']}, ['mp_ranking', 'calendar'],
+                dry_run=False, tmdb_api_key='k', tmdb_language='zh-CN', tmdb_region='CN',
+                tmdb_timeout=5, tmdb_year_tolerance=2, tmdb_min_score=70)
+        items = {it['title']: it for it in drama_env.drama_library.load_library(self.library_path)['items']}
+        # 旧片甲：命中本次写入，旧 maoyan 标签换成 mp_ranking_movie
+        self.assertEqual(items['旧片甲']['sources'], ['mp_ranking_movie'])
+        # 旧剧乙：只有废弃标签且未命中 -> 清出名单
+        self.assertNotIn('旧剧乙', items)
+        # 手动丙：废弃标签摘掉，manual 保留
+        self.assertEqual(items['手动丙']['sources'], ['manual'])
+
+
 if __name__ == "__main__":
     unittest.main()
 
