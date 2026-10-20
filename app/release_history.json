@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.60",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.60",
+    "changes": [
+      "修复追剧调度黑名单崩溃：黑名单标题 + TMDB 解析失败（resolved=None）走 pending 落库分支时，upsert 命中黑名单返回 None，_apply_item_meta(None) 直接崩；现该分支记「黑名单已拉黑」跳过，_apply_item_meta 本体加类型防御兜住所有调用点（0.11.53 潜伏 bug，traceback 补丁精确抓出）",
+      "追剧大名单筛选栏新增「未入库」标签：一键只看 Emby 还没有的条目，与类型/来源/搜索叠加过滤；Emby 状态未查完时自动触发查询，计数随查询结果自动刷新"
+    ]
+  },
+  {
     "version": "0.11.59",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.59",
