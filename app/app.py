@@ -42595,6 +42595,9 @@ def drama_subscription_manual_add():
     year = str(payload.get('year') or '').strip()
     year = year if re.fullmatch(r'\d{4}', year) else ''
     category = str(payload.get('category') or '').strip()
+    # category 未显式指定时按 media_type 推导，避免 media_type=movie 落库成 category=tv
+    if not category and media_type == 'movie':
+        category = 'movie'
     if not title:
         return jsonify(success=False, message='缺少名称'), 400
     data = drama_library.load_library(DRAMA_LIBRARY_FILE)

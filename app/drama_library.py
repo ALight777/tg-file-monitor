@@ -339,6 +339,13 @@ def upsert_item(
         cat = CATEGORY_TV
     mtype = str(media_type or "").strip() or media_type_for_category(cat)
 
+    # media_type 与 category 矛盾时以 media_type 为准：修复手动添加 movie
+    # 但 category 缺省成 tv 的历史错数据（下次 upsert 该条目时自动纠正）
+    if mtype == "movie" and cat == CATEGORY_TV:
+        cat = CATEGORY_MOVIE
+    elif mtype == "tv" and cat == CATEGORY_MOVIE:
+        cat = CATEGORY_TV
+
     # 优先按 tmdbid 合并，其次按标题
     item = find_item_by_tmdbid(data, tid, mtype) if tid else None
     if item is None:
