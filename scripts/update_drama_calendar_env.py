@@ -2514,17 +2514,77 @@ def parse_calendar_post_urls(raw: str) -> List[str]:
     return urls
 
 
-def fetch_calendar_posts(
+# 「TMDB 命名格式」清单的 `# 分类` -> drama_library category 映射。
+TMDB_NAMED_CATEGORY_MAP = {
+    "国产剧": "tv", "港剧": "tv", "台剧": "tv", "韩剧": "tv", "日剧": "tv",
+    "美剧": "tv", "英剧": "tv", "电视剧": "tv", "剧集": "tv",
+    "定档电影": "movie", "在映电影": "movie", "流媒体新上线": "movie",
+    "流媒体将上线": "movie", "电影": "movie",
+    "综艺": "variety", "动漫": "animation", "动画": "animation",
+}
+
+_TMDB_NAMED_LINE_RE = re.compile(r"^(.+?)\s*[\(（](\d{4})[\)）]\s*\{tmdb-(\d+)\}\s*$")
+
+
+def extract_tmdb_named_entries(page_html: str) -> List[Dict[str, Any]]:
+    """解析博客「TMDB 命名格式」清单段：`标题 (年份) {tmdb-ID}`，`# 分类` 分组。
+
+    清单每条自带 tmdbid，入库时直接补身份、不再走 TMDB 搜索。
+    返回 [{"title", "year", "tmdb_id", "category"}]；页面无清单段返回空列表。
+    """
+    if not page_html:
+        return []
+    idx = page_html.find("TMDB 命名格式")
+    if idx < 0:
+        return []
+    seg = page_html[idx:]
+    m = re.search(r"<pre><code>(.*?)</code></pre>", seg, re.S)
+    body = strip_html(m.group(1)) if m else strip_html(seg[:20000])
+    entries: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    category = "tv"
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            category = TMDB_NAMED_CATEGORY_MAP.get(line.lstrip("#").strip(), "tv")
+            continue
+        m2 = _TMDB_NAMED_LINE_RE.match(line)
+        if not m2:
+            continue
+        title = _clean_extracted_title(m2.group(1))
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        entries.append({
+            "title": title,
+            "year": m2.group(2),
+            "tmdb_id": int(m2.group(3)),
+            "category": category,
+        })
+    return entries
+
+
+def fetch_calendar_posts_mixed(
     post_urls: Sequence[str],
     include_keywords: Sequence[str],
     finish_keywords: Sequence[str],
     finish_exclude_keywords: Sequence[str],
-) -> Tuple[List[str], List[str], Dict[str, Dict[str, object]], List[str]]:
+) -> Tuple[List[str], List[str], Dict[str, Dict[str, object]], List[str], Dict[str, Dict[str, Any]]]:
+    """逐页抓取自定义源文章，返回 (titles, target_lines, states, short_titles, list_meta)。
+
+    - 页面含「TMDB 命名格式」清单（如 upcoming-tmdb 汇总页）→ 清单模式：
+      全量收录（不过上线/开播关键词），list_meta 带每条的 tmdb_id/category/year。
+    - 其余页面 → 现有日历解析（加粗剧名 + 上线/开播关键词）。
+    任一页面失败时中止本次写入，避免用不完整的结果替换白名单。
+    """
     titles: List[str] = []
     target_lines: List[str] = []
     short_drama_titles: List[str] = []
     states_by_norm: Dict[str, Dict[str, object]] = {}
     state_dates: Dict[str, datetime.date] = {}
+    list_meta: Dict[str, Dict[str, Any]] = {}
     for index, post_url in enumerate(post_urls, 1):
         print(f"[INFO] 抓取追剧日历文章 ({index}/{len(post_urls)}): {post_url}")
         # 任一页面失败时中止本次写入，避免用不完整的结果替换白名单。
@@ -2532,6 +2592,19 @@ def fetch_calendar_posts(
             post_html = fetch_text(post_url)
         except Exception as exc:
             raise RuntimeError(f"追剧日历文章抓取失败: {post_url}: {exc}") from exc
+        entries = extract_tmdb_named_entries(post_html)
+        if entries:
+            print(f"[INFO] TMDB 命名清单命中: {len(entries)} 条（{post_url}）")
+            for entry in entries:
+                title = entry["title"]
+                if title not in list_meta:
+                    titles.append(title)
+                list_meta[title] = {
+                    "tmdb_id": entry["tmdb_id"],
+                    "category": entry["category"],
+                    "year": entry["year"],
+                }
+            continue
         post_date = parse_date_from_post_url(post_url)
         page_titles, page_lines, page_states, page_short_titles = _extract_calendar_title_states_with_short_drama_skips(
             calendar_html_to_text(post_html), include_keywords, post_date, finish_keywords, finish_exclude_keywords,
@@ -2547,8 +2620,19 @@ def fetch_calendar_posts(
                 states_by_norm[norm] = state
                 state_dates[norm] = date
     titles = dedupe_titles_normalized(titles)
-    title_states = {title: states_by_norm[_normalize_title_for_match(title)] for title in titles}
-    return titles, list(dict.fromkeys(target_lines)), title_states, dedupe_titles_normalized(short_drama_titles)
+    title_states = {title: states_by_norm.get(_normalize_title_for_match(title), {}) for title in titles}
+    return titles, list(dict.fromkeys(target_lines)), title_states, dedupe_titles_normalized(short_drama_titles), list_meta
+
+
+def fetch_calendar_posts(
+    post_urls: Sequence[str],
+    include_keywords: Sequence[str],
+    finish_keywords: Sequence[str],
+    finish_exclude_keywords: Sequence[str],
+) -> Tuple[List[str], List[str], Dict[str, Dict[str, object]], List[str]]:
+    titles, target_lines, states, short_titles, _list_meta = fetch_calendar_posts_mixed(
+        post_urls, include_keywords, finish_keywords, finish_exclude_keywords)
+    return titles, target_lines, states, short_titles
 
 
 def calendar_html_to_text(raw_html: str) -> str:
@@ -4016,16 +4100,19 @@ def _prune_library_stock_by_tmdb(
     tmdb_max_workers: int,
     stale_finished_days: int = 0,
     dry_run: bool,
+    skip_norms: Optional[Set[str]] = None,
 ) -> Tuple[List[Tuple[str, int]], Dict[str, str], bool]:
     """名单级存量清理：对名单里既有条目复检 TMDB，不依赖本次是否抓到。
 
     - 剧集：完结且完结已满 remove_finished_days 天 → 移除；完结未到期 → 记入完结映射
       （由后续 sink 统一标 status=finished，海报墙展示「完结保留 N 天」角标）。
     - 电影：TMDB 首映日期距今超 movie_older_than_days 天 → 移除。
+    - skip_norms：跳过的标题归一化集合（清单条目由主人手工维护，不参与自动清理）。
     返回 (移除清单[(标题, 天数)], 完结映射{标题: 完结日期ISO}, 缓存脏标记)。
     """
     removed: List[Tuple[str, int]] = []
     finished_map: Dict[str, str] = {}
+    skip_norms = skip_norms or set()
     if drama_library is None or not tmdb_enabled:
         return removed, finished_map, False
     if remove_finished_days < 0 and movie_older_than_days < 0:
@@ -4042,9 +4129,11 @@ def _prune_library_stock_by_tmdb(
     today = datetime.date.today()
     cache_dirty = False
     tv_items = [it for it in items
-                if (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) != "movie"]
+                if _normalize_title_for_match(it.get("title")) not in skip_norms
+                and (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) != "movie"]
     movie_items = [it for it in items
-                   if (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) == "movie"]
+                   if _normalize_title_for_match(it.get("title")) not in skip_norms
+                   and (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) == "movie"]
 
     expired_tv_norms: Set[str] = set()
     expired_movie_norms: Set[str] = set()
@@ -4933,7 +5022,12 @@ def _update_drama_library_from_sources(
         # title_sources 里没有的标题是「保留条目」（追加模式下其它来源的旧条目），
         # 不能打上本次受管来源的标签。
         sources = title_sources.get(norm)
-        category = drama_library.category_for_sources(sources or sorted(managed))
+        # item_meta 显式带 category 时优先（TMDB 命名清单：电影不能被 calendar 来源标成剧）
+        _meta_category = str((meta_by_norm.get(norm) or {}).get("category") or "").strip()
+        if _meta_category in getattr(drama_library, "VALID_CATEGORIES", ()):
+            category = _meta_category
+        else:
+            category = drama_library.category_for_sources(sources or sorted(managed))
         existing = drama_library.find_item_by_title(data, title)
         if existing is not None:
             _apply_item_meta(existing, title)
@@ -5091,11 +5185,17 @@ def _update_drama_library_from_sources(
 
     # 2d) 分类纠偏：纯受管来源的条目按最新来源集合重算分类。
     # 猫眼电影榜误收剧集时条目会被错标成 movie，来源集合更新后这里自动纠正。
+    # item_meta 显式带 category 的条目（TMDB 命名清单）不参与：清单里的电影
+    # 来源集合含 calendar（默认 tv），按来源纠偏会把电影纠成剧。
     for item in data.get("items") or []:
         if not isinstance(item, dict):
             continue
         item_sources = [s for s in (item.get("sources") or []) if str(s or "").strip()]
         if not item_sources or "manual" in item_sources:
+            continue
+        _item_norm = _normalize_title_for_match(item.get("title"))
+        _item_meta = meta_by_norm.get(_item_norm) if _item_norm else None
+        if isinstance(_item_meta, dict) and str(_item_meta.get("category") or "").strip():
             continue
         corrected = drama_library.category_for_sources(item_sources)
         if corrected != item.get("category"):
@@ -5549,6 +5649,9 @@ def main() -> int:
         finished_map: Dict[str, str] = {}
         calendar_titles: List[str] = []
         calendar_short_drama_titles: List[str] = []
+        # 「TMDB 命名格式」清单（upcoming-tmdb 汇总页）：标题 -> {tmdb_id, category, year}
+        calendar_list_meta: Dict[str, Dict[str, Any]] = {}
+        calendar_list_norms: Set[str] = set()
         maoyan_titles: List[str] = []
         maoyan_web_heat_titles: List[str] = []
         maoyan_web_movie_titles: List[str] = []
@@ -5607,10 +5710,10 @@ def main() -> int:
             if not post_urls:
                 home_html = _guarded_source_fetch("追剧日历-首页", "", fetch_text, args.home_url, fail_key="calendar", failed=failed_sources)
                 post_urls = find_calendar_post_urls(home_html, args.home_url) if home_html else []
-            titles, target_lines, title_states, calendar_short_drama_titles = _guarded_source_fetch(
+            titles, target_lines, title_states, calendar_short_drama_titles, calendar_list_meta = _guarded_source_fetch(
                 "追剧日历",
-                ([], [], {}, []),
-                fetch_calendar_posts,
+                ([], [], {}, [], {}),
+                fetch_calendar_posts_mixed,
                 post_urls,
                 include_keywords,
                 finish_keywords,
@@ -5618,6 +5721,12 @@ def main() -> int:
                 fail_key="calendar",
                 failed=failed_sources,
             )
+            # 「TMDB 命名格式」清单页（upcoming-tmdb 汇总）是主人手工维护的权威名单：
+            # 自带 tmdbid，条目不参与短剧过滤与完结移除（清单里有老剧/待播剧，判完结
+            # 会被自动清理掉又随清单回来，无限抖动）。
+            calendar_list_norms = {_normalize_title_for_match(t) for t in calendar_list_meta}
+            if calendar_list_meta:
+                print(f"[INFO] 自定义源清单模式: {len(calendar_list_meta)} 条带 tmdbid（完结清理跳过这些条目）")
 
             remove_days = remove_finished_after_days
             if remove_days >= 0:
@@ -5627,6 +5736,10 @@ def main() -> int:
                 batch_errors: Dict[Tuple[str, int], Exception] = {}
                 title_specs = []
                 for title in titles:
+                    # 清单条目（主人手工维护的权威名单）不参与完结判定/移除：
+                    # 清单里有待播剧与老剧，判完结会被自动清理又随清单回来，无限抖动。
+                    if _normalize_title_for_match(title) in calendar_list_norms:
+                        continue
                     state = title_states.get(title, {})
                     ref_date = state.get("reference_date") if isinstance(state.get("reference_date"), datetime.date) else None
                     reference_year = ref_date.year if isinstance(ref_date, datetime.date) else None
@@ -6234,10 +6347,20 @@ def main() -> int:
                 source_season_suffix_normalized_count += source_season_changes
             source_title_map[name] = dedupe_titles_normalized(source_titles)
 
+        # 清单条目的身份/类别元数据并入 item_meta 通道：tmdb_id 直补免搜索，
+        # category 覆盖来源推导（清单里的电影不能被 calendar 来源标成剧）。
+        for _list_title, _list_entry in calendar_list_meta.items():
+            mp_ranking_meta.setdefault(_list_title, {}).update(_list_entry)
+        # 清单电影并入电影标题集合：不进剧集完结判定，走电影首映超期逻辑。
+        calendar_list_movie_titles = [
+            t for t, m in calendar_list_meta.items() if m.get("category") == "movie"
+        ]
+
         movie_source_titles = dedupe_titles_normalized(
             list(source_title_map.get("maoyan", []))
             + list(source_title_map.get("maoyan_web_movie", []))
             + list(source_title_map.get("mp_ranking_movie", []))
+            + list(calendar_list_movie_titles)
         )
 
         dump_path = (args.dump_source_titles or "").strip()
@@ -6304,6 +6427,12 @@ def main() -> int:
         short_drama_online_confirmed: List[Tuple[str, str]] = []
         final_online_removed_short_drama: List[Tuple[str, str]] = []
         final_online_protected_non_short: List[Tuple[str, str]] = []
+        # 清单条目是主人手工维护的权威名单，不参与短剧过滤
+        if calendar_list_norms:
+            calendar_short_drama_titles = [
+                t for t in calendar_short_drama_titles
+                if _normalize_title_for_match(t) not in calendar_list_norms
+            ]
         if write_titles and calendar_short_drama_titles:
             (
                 write_titles,
@@ -6322,6 +6451,7 @@ def main() -> int:
             and (include_all_sources or "calendar" in merge_order or "douban_domestic" in merge_order)
         )
         if should_verify_final_short_drama:
+            write_titles_orig_snapshot = list(write_titles)
             (
                 write_titles,
                 final_online_removed_short_drama,
@@ -6331,6 +6461,24 @@ def main() -> int:
                 subject_hints=douban_domestic_subject_hints,
                 priority_titles=titles,
             )
+            if calendar_list_norms:
+                # 清单条目是主人手工维护的权威名单：被豆瓣复核误判短剧的恢复回来
+                removed_norms = {
+                    _normalize_title_for_match(t)
+                    for t, _r in final_online_removed_short_drama
+                }
+                restored = [
+                    t for t in write_titles_orig_snapshot
+                    if _normalize_title_for_match(t) in calendar_list_norms
+                    and _normalize_title_for_match(t) in removed_norms
+                ]
+                if restored:
+                    write_titles = dedupe_titles_normalized(list(write_titles) + restored)
+                    final_online_removed_short_drama = [
+                        (t, r) for t, r in final_online_removed_short_drama
+                        if _normalize_title_for_match(t) not in calendar_list_norms
+                    ]
+                    print(f"[INFO] 清单条目跳过短剧复核恢复: {len(restored)} 条")
 
         final_remove_days = remove_finished_after_days
         if write_titles and final_remove_days >= 0 and tmdb_enabled:
@@ -6338,8 +6486,10 @@ def main() -> int:
             # 片名撞完结剧集会被误判「完结 N 天」）：先拆出电影来源标题，完结清理只跑剧集部分。
             final_movie_norms = {_normalize_title_for_match(t) for t in movie_source_titles}
             final_movie_norms.discard('')
+            # 清单条目不参与完结移除（见上）：直接保留
             final_tv_titles = [t for t in write_titles
-                               if _normalize_title_for_match(t) not in final_movie_norms]
+                               if _normalize_title_for_match(t) not in final_movie_norms
+                               and _normalize_title_for_match(t) not in calendar_list_norms]
             pruned_write_titles, removed_from_final_whitelist, final_prune_cache_dirty, final_finished_map = _remove_finished_titles_by_tmdb(
                 final_tv_titles,
                 remove_days=final_remove_days,
@@ -6379,6 +6529,7 @@ def main() -> int:
                 t for t in write_titles
                 if _normalize_title_for_match(t) in final_movie_norms
                 or _normalize_title_for_match(t) in kept_tv_norms
+                or _normalize_title_for_match(t) in calendar_list_norms
             ]
 
         # 名单级存量清理：既有条目不因掉出榜单而免于复检——
@@ -6402,6 +6553,7 @@ def main() -> int:
                 tmdb_max_workers=tmdb_max_workers,
                 stale_finished_days=stale_finished_days,
                 dry_run=bool(args.dry_run),
+                skip_norms=calendar_list_norms,
             )
             if stock_cache_dirty:
                 tmdb_cache_dirty = True

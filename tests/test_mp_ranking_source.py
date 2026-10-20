@@ -433,6 +433,77 @@ class TmdbBadResponseGuardTestCase(unittest.TestCase):
         self.assertTrue(any('黑名单' in str(x) for x in summary.get('pending') or []))
 
 
+class TmdbNamedListTestCase(unittest.TestCase):
+    """博客「TMDB 命名格式」清单（upcoming-tmdb 汇总页）解析与入库。"""
+
+    LIST_HTML = """
+    <h2>追剧名单（TMDB 精确匹配）</h2>
+    <h2>TMDB 命名格式</h2>
+    <pre><code># 国产剧
+小城良方 (2026) {tmdb-285625}
+把黑夜点燃 (2026) {tmdb-288328}
+
+# 定档电影
+小羊肖恩3：怪兽来袭 (2026) {tmdb-1477104}
+
+# 在映电影
+鲸口脱险 (2026) {tmdb-1255833}
+</code></pre>
+    """
+
+    def test_extract_entries(self):
+        entries = drama_env.extract_tmdb_named_entries(self.LIST_HTML)
+        self.assertEqual(len(entries), 4)
+        by_title = {e["title"]: e for e in entries}
+        self.assertEqual(by_title["小城良方"]["category"], "tv")
+        self.assertEqual(by_title["小城良方"]["tmdb_id"], 285625)
+        self.assertEqual(by_title["小城良方"]["year"], "2026")
+        self.assertEqual(by_title["小羊肖恩3：怪兽来袭"]["category"], "movie")
+        self.assertEqual(by_title["鲸口脱险"]["tmdb_id"], 1255833)
+
+    def test_extract_empty_without_list_section(self):
+        self.assertEqual(drama_env.extract_tmdb_named_entries("<p>普通日历页</p>"), [])
+        self.assertEqual(drama_env.extract_tmdb_named_entries(""), [])
+
+    def test_mixed_fetch_collects_list_without_keywords(self):
+        """清单页条目不过上线/开播关键词，全部收录；日历页照常解析。"""
+        calendar_html = "<p>《日历剧甲》上线</p>"
+        pages = {
+            "https://blog.example/upcoming-tmdb/": self.LIST_HTML,
+            "https://blog.example/zhuiju-rili/": calendar_html,
+        }
+        with patch.object(drama_env, "fetch_text", side_effect=pages.__getitem__):
+            titles, _lines, _states, _short, list_meta = drama_env.fetch_calendar_posts_mixed(
+                list(pages), ["上线", "开播"], ["完结"], ["未完结"])
+        self.assertIn("小城良方", titles)
+        self.assertIn("鲸口脱险", titles)
+        self.assertIn("日历剧甲", titles)
+        self.assertEqual(list_meta["小城良方"]["tmdb_id"], 285625)
+        self.assertEqual(list_meta["鲸口脱险"]["category"], "movie")
+
+    def test_sink_list_movie_keeps_movie_category(self):
+        """清单电影（来源 calendar + meta category=movie）落库必须是 movie，
+        不能被 calendar 来源的 tv 推导覆盖。"""
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        library_path = os.path.join(tmpdir.name, 'drama_library.json')
+        drama_env.drama_library.save_library(
+            {'version': 1, 'updated_at': '', 'items': []}, library_path)
+        summary = drama_env._update_drama_library_from_sources(
+            library_path, ['鲸口脱险'],
+            {'calendar': ['鲸口脱险']}, ['calendar'],
+            dry_run=False, tmdb_api_key='', tmdb_language='zh-CN', tmdb_region='CN',
+            tmdb_timeout=5, tmdb_year_tolerance=2, tmdb_min_score=70,
+            item_meta={'鲸口脱险': {'tmdb_id': 1255833, 'category': 'movie', 'year': '2026'}},
+        )
+        items = drama_env.drama_library.load_library(library_path)['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['category'], 'movie')
+        self.assertEqual(items[0]['media_type'], 'movie')
+        self.assertEqual(items[0]['tmdbid'], 1255833)
+        self.assertEqual(len(summary.get('added') or []), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 
