@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.63",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.63",
+    "changes": [
+      "名单筛选计数联动：地区/类型/未入库各 chip 的计数改为分面计数（= 其它维度已选条件下的数量），选「电影」后「日韩」显示日韩电影数而非电影+剧集总和",
+      "类型/地区/未入库三维度可同时叠加筛选：去掉点击地区清未入库、点未入库清地区的遗留互斥，三个维度独立 toggle 任意 AND 组合（如「电影 + 日韩 + 未入库」）"
+    ]
+  },
+  {
     "version": "0.11.62",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.62",
