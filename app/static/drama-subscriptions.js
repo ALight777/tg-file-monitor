@@ -142,11 +142,21 @@
         message.hidden = !text;
     }
 
+    // 分面计数：每个 chip 的计数 = 其它维度已选条件下的数量（自身维度不参与），
+    // 选了「电影」后「日韩」显示的是日韩电影数，而不是日韩全量。
+    function matchesOtherDims(item, self) {
+        if (self !== 'category' && filter !== 'all' && itemCategory(item) !== filter) return false;
+        if (self !== 'region' && regionFilter && !matchesRegion(item, regionFilter)) return false;
+        if (self !== 'library' && libraryFilter === 'missing' && !isNotInLibrary(item)) return false;
+        return true;
+    }
+
     function render() {
         const query = search.value.trim().toLocaleLowerCase();
         filters.forEach(button => {
             const kind = button.dataset.subscriptionFilter;
-            button.querySelector('span').textContent = items.filter(item => kind === 'all' || itemCategory(item) === kind).length;
+            button.querySelector('span').textContent = items.filter(item =>
+                matchesOtherDims(item, 'category') && (kind === 'all' || itemCategory(item) === kind)).length;
             button.classList.toggle('active', kind === filter);
             button.setAttribute('aria-pressed', String(kind === filter));
         });
@@ -156,10 +166,10 @@
                 const region = button.dataset.regionFilter || '';
                 let count, active;
                 if (isLibraryChip) {
-                    count = items.filter(isNotInLibrary).length;
+                    count = items.filter(item => matchesOtherDims(item, 'library') && isNotInLibrary(item)).length;
                     active = libraryFilter === 'missing';
                 } else {
-                    count = items.filter(item => matchesRegion(item, region)).length;
+                    count = items.filter(item => matchesOtherDims(item, 'region') && matchesRegion(item, region)).length;
                     active = !libraryFilter && region === regionFilter;
                 }
                 button.querySelector('span').textContent = count;
@@ -170,7 +180,7 @@
         const visible = items.filter(item =>
             (filter === 'all' || itemCategory(item) === filter) &&
             (libraryFilter === 'missing' ? isNotInLibrary(item) : true) &&
-            (!regionFilter || libraryFilter === 'missing' || matchesRegion(item, regionFilter)) &&
+            matchesRegion(item, regionFilter) &&
             item.title.toLocaleLowerCase().includes(query));
         grid.replaceChildren();
         if (!visible.length) {
