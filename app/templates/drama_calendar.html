@@ -604,6 +604,10 @@
         gap: 0.55rem 0.75rem;
     }
 
+    .dense-grid.dense-grid-3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
     .dense-grid > .full {
         grid-column: 1 / -1;
     }
@@ -2353,7 +2357,7 @@
 
                     <div class="source-panel" data-drama-modal-block="source-params">
                         <div class="source-panel-title">来源参数</div>
-                        <div class="dense-grid mb-2">
+                        <div class="dense-grid dense-grid-3 mb-2">
                             <div>
                                 <label class="form-label small" for="drama_remove_finished_after_days">完结后移除天数（全局）</label>
                                 <input type="number" min="-1" step="1" class="form-control form-control-sm" id="drama_remove_finished_after_days" name="drama_remove_finished_after_days"
