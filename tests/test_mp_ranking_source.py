@@ -350,6 +350,67 @@ class DeprecatedSourceCleanupTestCase(unittest.TestCase):
         self.assertEqual(items['手动丙']['sources'], ['manual'])
 
 
+class TmdbBadResponseGuardTestCase(unittest.TestCase):
+    """TMDB 偶发返回 200 + 非 dict body（如字面 null，代理/CDN 异常）：
+    完结判定/电影首映/身份解析/落库全链路都不能因 NoneType.get 炸掉整轮写入。"""
+
+    @staticmethod
+    def _resp(json_obj):
+        resp = Mock()
+        resp.status_code = 200
+        resp.content = b'x'
+        resp.json.return_value = json_obj
+        resp.raise_for_status.return_value = None
+        return resp
+
+    def test_finish_state_null_detail_no_crash(self):
+        search = self._resp({'results': [{'id': 1, 'name': '某剧', 'popularity': 100}]})
+        detail = self._resp(None)
+        with patch.object(drama_env, '_tmdb_request_get', side_effect=[search, detail]):
+            finished, _date, note, _has_next = drama_env._tmdb_fetch_finish_state(
+                '某剧', api_key='k', language='zh-CN', region='CN', timeout=5,
+                reference_year=None, year_tolerance=2, min_confidence_score=70)
+        self.assertIsNone(finished)
+        self.assertEqual(note, 'tmdb_bad_response')
+
+    def test_movie_release_null_detail_no_crash(self):
+        search = self._resp({'results': [{'id': 9, 'name': '某电影', 'popularity': 100}]})
+        detail = self._resp(None)
+        with patch.object(drama_env, '_tmdb_request_get', side_effect=[search, detail]):
+            release, note = drama_env._tmdb_fetch_movie_release_date(
+                '某电影', api_key='k', language='zh-CN', region='CN', timeout=5,
+                reference_year=None, year_tolerance=2, min_confidence_score=70)
+        self.assertIsNone(release)
+        self.assertEqual(note, 'tmdb_movie_bad_response')
+
+    def test_pick_best_result_skips_non_dict_items(self):
+        results = [None, {'id': 1, 'name': '某剧', 'popularity': 100}, ['x']]
+        picked, score, _reason = drama_env._tmdb_pick_best_result(
+            '某剧', results, preferred_region='CN', reference_year=None, year_tolerance=2)
+        self.assertIsNotNone(picked)
+        self.assertGreater(score, 0)
+
+    def test_sink_resolver_exception_does_not_crash(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        library_path = os.path.join(tmpdir.name, 'drama_library.json')
+        drama_env.drama_library.save_library(
+            {'version': 1, 'updated_at': '', 'items': []}, library_path)
+        with patch.object(drama_env, '_resolve_library_identity',
+                          side_effect=AttributeError("'NoneType' object has no attribute 'get'")):
+            summary = drama_env._update_drama_library_from_sources(
+                library_path, ['新剧甲'],
+                {'mp_ranking_tv': ['新剧甲']}, ['mp_ranking_tv'],
+                dry_run=False, tmdb_api_key='k', tmdb_language='zh-CN', tmdb_region='CN',
+                tmdb_timeout=5, tmdb_year_tolerance=2, tmdb_min_score=70)
+        # 解析失败不炸整轮：条目按 pending 落库
+        items = drama_env.drama_library.load_library(library_path)['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['title'], '新剧甲')
+        self.assertEqual(items[0]['status'], 'pending')
+        self.assertEqual(len(summary.get('added') or []), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

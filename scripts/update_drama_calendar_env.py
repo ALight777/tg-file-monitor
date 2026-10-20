@@ -1975,6 +1975,9 @@ def _tmdb_pick_best_result(
 
     ranked_with_score: List[Tuple[Dict[str, Any], int, str]] = []
     for r in results:
+        if not isinstance(r, dict):
+            # 畸形响应里可能混进 null/数组元素，跳过而不是让 item.get 炸掉整轮
+            continue
         s, reason = _score(r)
         ranked_with_score.append((r, s, reason))
     ranked_with_score.sort(key=lambda x: x[1], reverse=True)
@@ -2053,6 +2056,10 @@ def _tmdb_fetch_finish_state(
     )
     detail_resp.raise_for_status()
     detail = detail_resp.json() if detail_resp.content else {}
+    if not isinstance(detail, dict):
+        # 代理/CDN 偶发返回 200 + 非 dict body（如字面 null）：按未判定处理，
+        # 不能让 None 向下传播炸掉整轮写入。
+        return None, None, "tmdb_bad_response", False
     status_raw = str(detail.get("status") or "").strip().lower()
     last_air_date = _parse_iso_date(str(detail.get("last_air_date") or ""))
     is_finished = status_raw in TMDB_FINISHED_STATUSES
@@ -2198,6 +2205,9 @@ def _tmdb_fetch_movie_release_date(
     )
     detail_resp.raise_for_status()
     detail = detail_resp.json() if detail_resp.content else {}
+    if not isinstance(detail, dict):
+        # 代理/CDN 偶发返回 200 + 非 dict body：按无首映日期处理，不炸批次。
+        return None, "tmdb_movie_bad_response"
     release_date = _parse_iso_date(str(detail.get("release_date") or ""))
     return release_date, f"tmdb_movie_release(score={score},reason={score_reason})"
 
@@ -2991,6 +3001,9 @@ def fetch_maoyan_box_office_via_flaresolverr(
         payload = resp.json()
     except Exception as e:
         print(f"[WARN] FlareSolverr 请求失败: {e}")
+        return [], dashboard_url
+    if not isinstance(payload, dict):
+        print("[WARN] FlareSolverr 返回了非 dict 响应，跳过本次票房解析")
         return [], dashboard_url
     if str(payload.get('status') or '').lower() != 'ok':
         print(f"[WARN] FlareSolverr 渲染失败: status={payload.get('status')} message={payload.get('message')}")
@@ -4953,21 +4966,27 @@ def _update_drama_library_from_sources(
 
         def _resolve_one(idx_entry):
             idx, entry = idx_entry
-            # MP 榜单等富来源的 meta 已带 tmdb_id，直接用，省一次 TMDB 解析
-            mv = meta_by_norm.get(_normalize_title_for_match(entry["title"]))
-            if mv and mv.get("tmdb_id"):
-                return idx, ({"tmdbid": mv["tmdb_id"], "name": entry["title"], "year": ""}, "mp_meta")
-            return idx, _resolve_library_identity(
-                entry["title"],
-                entry["category"],
-                tmdb_api_key=tmdb_api_key,
-                tmdb_language=tmdb_language,
-                tmdb_region=tmdb_region,
-                tmdb_timeout=tmdb_timeout,
-                tmdb_year_tolerance=tmdb_year_tolerance,
-                tmdb_min_score=tmdb_min_score,
-                identity_cache=identity_cache,
-            )
+            try:
+                # MP 榜单等富来源的 meta 已带 tmdb_id，直接用，省一次 TMDB 解析
+                mv = meta_by_norm.get(_normalize_title_for_match(entry["title"]))
+                if mv and mv.get("tmdb_id"):
+                    return idx, ({"tmdbid": mv["tmdb_id"], "name": entry["title"], "year": ""}, "mp_meta")
+                return idx, _resolve_library_identity(
+                    entry["title"],
+                    entry["category"],
+                    tmdb_api_key=tmdb_api_key,
+                    tmdb_language=tmdb_language,
+                    tmdb_region=tmdb_region,
+                    tmdb_timeout=tmdb_timeout,
+                    tmdb_year_tolerance=tmdb_year_tolerance,
+                    tmdb_min_score=tmdb_min_score,
+                    identity_cache=identity_cache,
+                )
+            except Exception as exc:
+                # 单个标题解析失败不能炸掉整轮写入（pool.map 会把异常抛回主线程）：
+                # 记为未解析，本轮按 pending 落库，下一轮自动重试。
+                print(f"[WARN] TMDB 身份解析异常: {entry['title']}: {type(exc).__name__}: {exc}")
+                return idx, (None, f"tmdb_resolve_error:{type(exc).__name__}")
 
         if workers > 1:
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -5107,22 +5126,27 @@ def _update_drama_library_from_sources(
             enrich_targets.append(_item)
         if enrich_targets:
             def _enrich_one(_item: Dict[str, Any]) -> int:
-                _tid = _item.get("tmdbid")
-                _mt = _item.get("media_type") or ("movie" if _item.get("category") == "movie" else "tv")
-                _ck = f"detail|{_mt}|{_tid}"
-                _fields = identity_cache.get(_ck)
-                if not isinstance(_fields, dict):
-                    _fields = _tmdb_enrich_fields(
-                        _tid, _mt, tmdb_api_key, tmdb_language, tmdb_timeout)
-                    identity_cache[_ck] = _fields
-                if isinstance(_fields, dict):
-                    _hit = False
-                    for _f, _v in _fields.items():
-                        if _v not in (None, "") and not _item.get(_f):
-                            _item[_f] = _v
-                            _hit = True
-                    return 1 if _hit else 0
-                return 0
+                try:
+                    _tid = _item.get("tmdbid")
+                    _mt = _item.get("media_type") or ("movie" if _item.get("category") == "movie" else "tv")
+                    _ck = f"detail|{_mt}|{_tid}"
+                    _fields = identity_cache.get(_ck)
+                    if not isinstance(_fields, dict):
+                        _fields = _tmdb_enrich_fields(
+                            _tid, _mt, tmdb_api_key, tmdb_language, tmdb_timeout)
+                        identity_cache[_ck] = _fields
+                    if isinstance(_fields, dict):
+                        _hit = False
+                        for _f, _v in _fields.items():
+                            if _v not in (None, "") and not _item.get(_f):
+                                _item[_f] = _v
+                                _hit = True
+                        return 1 if _hit else 0
+                    return 0
+                except Exception as exc:
+                    # 字段补齐是尽力而为，单条异常不能炸掉整轮写入
+                    print(f"[WARN] TMDB 字段补齐异常: {_item.get('title')}: {type(exc).__name__}: {exc}")
+                    return 0
 
             _enriched = 0
             if len(enrich_targets) > 1:
@@ -6689,6 +6713,9 @@ def main() -> int:
             print(f"[ERROR] 网络请求失败: {e}", file=sys.stderr)
         return 1
     except Exception as e:
+        # 完整 traceback 进 stderr：追剧日志页能直接看到崩溃行，不再只有一行消息
+        import traceback
+        traceback.print_exc()
         print(f"[ERROR] 执行失败: {e}", file=sys.stderr)
         return 1
 
