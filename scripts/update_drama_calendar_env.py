@@ -2523,6 +2523,14 @@ TMDB_NAMED_CATEGORY_MAP = {
     "综艺": "variety", "动漫": "animation", "动画": "animation",
 }
 
+# `# 分类` -> 地区（与 _mp_ranking_region 值域一致）。电影地区页面上没有，留空走 TMDB enrich。
+TMDB_NAMED_REGION_MAP = {
+    "国产剧": "大陆", "港剧": "港台", "台剧": "港台", "韩剧": "日韩", "日剧": "日韩",
+    "美剧": "欧美", "英剧": "欧美", "电视剧": "", "剧集": "",
+    "定档电影": "", "在映电影": "", "流媒体新上线": "", "流媒体将上线": "", "电影": "",
+    "综艺": "", "动漫": "", "动画": "",
+}
+
 _TMDB_NAMED_LINE_RE = re.compile(r"^(.+?)\s*[\(（](\d{4})[\)）]\s*\{tmdb-(\d+)\}\s*$")
 
 
@@ -2543,12 +2551,15 @@ def extract_tmdb_named_entries(page_html: str) -> List[Dict[str, Any]]:
     entries: List[Dict[str, Any]] = []
     seen: Set[str] = set()
     category = "tv"
+    section_region = ""
     for raw_line in body.splitlines():
         line = raw_line.strip()
         if not line:
             continue
         if line.startswith("#"):
-            category = TMDB_NAMED_CATEGORY_MAP.get(line.lstrip("#").strip(), "tv")
+            section_name = line.lstrip("#").strip()
+            category = TMDB_NAMED_CATEGORY_MAP.get(section_name, "tv")
+            section_region = TMDB_NAMED_REGION_MAP.get(section_name, "")
             continue
         m2 = _TMDB_NAMED_LINE_RE.match(line)
         if not m2:
@@ -2562,6 +2573,7 @@ def extract_tmdb_named_entries(page_html: str) -> List[Dict[str, Any]]:
             "year": m2.group(2),
             "tmdb_id": int(m2.group(3)),
             "category": category,
+            "region": section_region,
         })
     return entries
 
@@ -2603,6 +2615,7 @@ def fetch_calendar_posts_mixed(
                     "tmdb_id": entry["tmdb_id"],
                     "category": entry["category"],
                     "year": entry["year"],
+                    "region": entry.get("region") or "",
                 }
             continue
         post_date = parse_date_from_post_url(post_url)

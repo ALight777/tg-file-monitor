@@ -3244,6 +3244,19 @@ def _label_for_source_tag(source_tag: str) -> str:
     return f'来源：{tag}'
 
 
+def _short_source_label(source_tag: str) -> str:
+    """海报墙卡片用的来源短标签：一张卡可能带双来源，长标签（MP推荐榜·电影）
+    并排两个太挤，主人要求只区分「MP源 / 自源」。"""
+    tag = (source_tag or '').strip()
+    if tag.startswith('mp_ranking'):
+        return 'MP源'
+    if tag == 'calendar':
+        return '自源'
+    if tag == 'manual':
+        return '手动'
+    return _label_for_source_tag(tag)
+
+
 def _is_builtin_source_tag(tag: str) -> bool:
     return tag in {
         'calendar',
@@ -41777,7 +41790,7 @@ def drama_subscription_data():
             'aliases': it.get('aliases') or [],
             'prune_in_days': prune_in_days,
             'sources': it.get('sources') or [],
-            'source_labels': it.get('source_labels') or [],
+            'source_labels': [_short_source_label(t) for t in dict.fromkeys(it.get('sources') or [])],
             'status': it.get('status') or '',
             'region': it.get('region') or '',
             'first_air_date': it.get('first_air_date') or '',

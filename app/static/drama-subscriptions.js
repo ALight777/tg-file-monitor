@@ -7,7 +7,7 @@
     const refresh = document.getElementById('dramaSubscriptionsRefresh');
     const filters = [...root.querySelectorAll('[data-subscription-filter]')];
     const sourceFilters = document.getElementById('dramaSubscriptionsSourceFilters');
-    let items = [], filter = 'all', sourceFilter = '', libraryFilter = '', generation = 0, controller;
+    let items = [], filter = 'all', regionFilter = '', libraryFilter = '', generation = 0, controller;
     let tmdbConfigured = false, posterWorkers = 0, posterQueue = [];
     let libraryRequest = 0;
 
@@ -30,6 +30,13 @@
         const lib = item.library;
         if (!lib || lib.state === 'unknown' || lib.state === 'loading') return false;
         return (lib.count || 0) === 0;
+    }
+
+    // 地区匹配：item.region 多地区用 | 连接（大陆/港台/日韩/欧美/其他）。
+    function matchesRegion(item, region) {
+        if (!region) return true;
+        const regions = String(item.region || '').split('|').map(s => s.trim()).filter(Boolean);
+        return regions.includes(region);
     }
 
     async function loadLibrary(force = false) {
@@ -146,14 +153,14 @@
         if (sourceFilters) {
             [...sourceFilters.querySelectorAll('button')].forEach(button => {
                 const isLibraryChip = button.dataset.libraryFilter === 'missing';
-                const tag = button.dataset.sourceFilter || '';
+                const region = button.dataset.regionFilter || '';
                 let count, active;
                 if (isLibraryChip) {
                     count = items.filter(isNotInLibrary).length;
                     active = libraryFilter === 'missing';
                 } else {
-                    count = items.filter(item => !tag || (item.sources || []).includes(tag)).length;
-                    active = !libraryFilter && tag === sourceFilter;
+                    count = items.filter(item => matchesRegion(item, region)).length;
+                    active = !libraryFilter && region === regionFilter;
                 }
                 button.querySelector('span').textContent = count;
                 button.classList.toggle('active', active);
@@ -163,7 +170,7 @@
         const visible = items.filter(item =>
             (filter === 'all' || itemCategory(item) === filter) &&
             (libraryFilter === 'missing' ? isNotInLibrary(item) : true) &&
-            (!sourceFilter || libraryFilter === 'missing' || (item.sources || []).includes(sourceFilter)) &&
+            (!regionFilter || libraryFilter === 'missing' || matchesRegion(item, regionFilter)) &&
             item.title.toLocaleLowerCase().includes(query));
         grid.replaceChildren();
         if (!visible.length) {
@@ -459,14 +466,22 @@
             document.getElementById('dramaSubscriptionsSource').textContent = data.source_label;
             if (sourceFilters) {
                 sourceFilters.replaceChildren();
-                const tags = [{tag: '', label: '全部来源'}].concat(data.source_tags || []);
-                tags.forEach(({tag, label}) => {
-                    const button = element('button', tag === sourceFilter && !libraryFilter ? 'active' : '');
+                const regionTags = [
+                    {tag: '', label: '全部地区'},
+                    {tag: '大陆', label: '国产'},
+                    {tag: '港台', label: '港台'},
+                    {tag: '日韩', label: '日韩'},
+                    {tag: '欧美', label: '欧美'},
+                    {tag: '其他', label: '其他'},
+                ];
+                regionTags.forEach(({tag, label}) => {
+                    const button = element('button', tag === regionFilter && !libraryFilter ? 'active' : '');
                     button.type = 'button';
-                    button.dataset.sourceFilter = tag;
-                    button.setAttribute('aria-pressed', String(tag === sourceFilter && !libraryFilter));
+                    button.dataset.regionFilter = tag;
+                    button.title = tag ? `按条目地区（${tag}）筛选；地区空缺的条目只在「全部地区」出现` : '';
+                    button.setAttribute('aria-pressed', String(tag === regionFilter && !libraryFilter));
                     button.append(document.createTextNode(label + ' '), element('span', '', '0'));
-                    button.addEventListener('click', () => { sourceFilter = tag; libraryFilter = ''; render(); });
+                    button.addEventListener('click', () => { regionFilter = tag; libraryFilter = ''; render(); });
                     sourceFilters.append(button);
                 });
                 // 「未入库」筛选：Emby 状态没查完时先触发一次查询，查完 render 自动刷新计数
@@ -478,7 +493,7 @@
                 missingButton.append(document.createTextNode('未入库 '), element('span', '', '0'));
                 missingButton.addEventListener('click', () => {
                     libraryFilter = libraryFilter === 'missing' ? '' : 'missing';
-                    if (libraryFilter) sourceFilter = '';
+                    if (libraryFilter) regionFilter = '';
                     if (items.some(item => !item.library)) loadLibrary();
                     render();
                 });
