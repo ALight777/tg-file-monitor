@@ -7,7 +7,7 @@
     const refresh = document.getElementById('dramaSubscriptionsRefresh');
     const filters = [...root.querySelectorAll('[data-subscription-filter]')];
     const sourceFilters = document.getElementById('dramaSubscriptionsSourceFilters');
-    let items = [], filter = 'all', sourceFilter = '', generation = 0, controller;
+    let items = [], filter = 'all', sourceFilter = '', libraryFilter = '', generation = 0, controller;
     let tmdbConfigured = false, posterWorkers = 0, posterQueue = [];
     let libraryRequest = 0;
 
@@ -23,6 +23,13 @@
         let key = `${item.media_type}:${item.tmdb_id || 0}:${item.season || 0}`;
         if (!item.tmdb_id) key += `:${normTitle(item.title)}`;
         return key;
+    }
+
+    // 「未入库」判定：Emby 查询已有结论（非 unknown/loading）且入库数为 0。
+    function isNotInLibrary(item) {
+        const lib = item.library;
+        if (!lib || lib.state === 'unknown' || lib.state === 'loading') return false;
+        return (lib.count || 0) === 0;
     }
 
     async function loadLibrary(force = false) {
@@ -138,15 +145,25 @@
         });
         if (sourceFilters) {
             [...sourceFilters.querySelectorAll('button')].forEach(button => {
-                const tag = button.dataset.sourceFilter;
-                button.querySelector('span').textContent = items.filter(item => !tag || (item.sources || []).includes(tag)).length;
-                button.classList.toggle('active', tag === sourceFilter);
-                button.setAttribute('aria-pressed', String(tag === sourceFilter));
+                const isLibraryChip = button.dataset.libraryFilter === 'missing';
+                const tag = button.dataset.sourceFilter || '';
+                let count, active;
+                if (isLibraryChip) {
+                    count = items.filter(isNotInLibrary).length;
+                    active = libraryFilter === 'missing';
+                } else {
+                    count = items.filter(item => !tag || (item.sources || []).includes(tag)).length;
+                    active = !libraryFilter && tag === sourceFilter;
+                }
+                button.querySelector('span').textContent = count;
+                button.classList.toggle('active', active);
+                button.setAttribute('aria-pressed', String(active));
             });
         }
         const visible = items.filter(item =>
             (filter === 'all' || itemCategory(item) === filter) &&
-            (!sourceFilter || (item.sources || []).includes(sourceFilter)) &&
+            (libraryFilter === 'missing' ? isNotInLibrary(item) : true) &&
+            (!sourceFilter || libraryFilter === 'missing' || (item.sources || []).includes(sourceFilter)) &&
             item.title.toLocaleLowerCase().includes(query));
         grid.replaceChildren();
         if (!visible.length) {
@@ -444,14 +461,28 @@
                 sourceFilters.replaceChildren();
                 const tags = [{tag: '', label: '全部来源'}].concat(data.source_tags || []);
                 tags.forEach(({tag, label}) => {
-                    const button = element('button', tag === sourceFilter ? 'active' : '');
+                    const button = element('button', tag === sourceFilter && !libraryFilter ? 'active' : '');
                     button.type = 'button';
                     button.dataset.sourceFilter = tag;
-                    button.setAttribute('aria-pressed', String(tag === sourceFilter));
+                    button.setAttribute('aria-pressed', String(tag === sourceFilter && !libraryFilter));
                     button.append(document.createTextNode(label + ' '), element('span', '', '0'));
-                    button.addEventListener('click', () => { sourceFilter = tag; render(); });
+                    button.addEventListener('click', () => { sourceFilter = tag; libraryFilter = ''; render(); });
                     sourceFilters.append(button);
                 });
+                // 「未入库」筛选：Emby 状态没查完时先触发一次查询，查完 render 自动刷新计数
+                const missingButton = element('button', libraryFilter === 'missing' ? 'active' : '');
+                missingButton.type = 'button';
+                missingButton.dataset.libraryFilter = 'missing';
+                missingButton.title = '只看 Emby 里还没有的条目（查询完成后计数自动更新）';
+                missingButton.setAttribute('aria-pressed', String(libraryFilter === 'missing'));
+                missingButton.append(document.createTextNode('未入库 '), element('span', '', '0'));
+                missingButton.addEventListener('click', () => {
+                    libraryFilter = libraryFilter === 'missing' ? '' : 'missing';
+                    if (libraryFilter) sourceFilter = '';
+                    if (items.some(item => !item.library)) loadLibrary();
+                    render();
+                });
+                sourceFilters.append(missingButton);
             }
             showMessage(data.message || '');
             render();
