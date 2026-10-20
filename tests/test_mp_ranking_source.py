@@ -207,6 +207,50 @@ class SinkItemMetaTestCase(unittest.TestCase):
         self.assertEqual(item['air_status'], 'airing')
 
 
+class SinkCalendarFilterTestCase(unittest.TestCase):
+    """自定义源（calendar）入库过滤：类别/地区/状态白名单不命中直接砍掉。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.library_path = os.path.join(self.tmpdir.name, 'drama_library.json')
+
+    def _run(self, resolved, **filters):
+        with patch.object(drama_env, '_resolve_library_identity',
+                          return_value=(resolved, 'ok')):
+            return drama_env._update_drama_library_from_sources(
+                self.library_path, ['博客剧'], {'calendar': ['博客剧']}, ['calendar'],
+                dry_run=False, tmdb_api_key='k', tmdb_language='zh-CN', tmdb_region='CN',
+                tmdb_timeout=5, tmdb_year_tolerance=2, tmdb_min_score=70, **filters)
+
+    def _resolved(self, **kw):
+        base = {'tmdbid': 111, 'name': '博客剧', 'year': '2026',
+                'region': '大陆', 'air_status': 'airing'}
+        base.update(kw)
+        return base
+
+    def test_region_filter_cuts_non_matching(self):
+        self._run(self._resolved(region='大陆'), calendar_regions='日韩')
+        self.assertEqual(len(drama_env.drama_library.load_library(self.library_path)['items']), 0)
+
+    def test_region_filter_keeps_matching(self):
+        self._run(self._resolved(region='大陆'), calendar_regions='大陆')
+        self.assertEqual(len(drama_env.drama_library.load_library(self.library_path)['items']), 1)
+
+    def test_status_filter_cuts_non_matching(self):
+        self._run(self._resolved(air_status='airing'), calendar_air_statuses='upcoming,ended')
+        self.assertEqual(len(drama_env.drama_library.load_library(self.library_path)['items']), 0)
+
+    def test_category_filter_cuts_non_matching(self):
+        # calendar 条目类别是 tv，配 movie 白名单应被砍掉
+        self._run(self._resolved(), calendar_categories='movie')
+        self.assertEqual(len(drama_env.drama_library.load_library(self.library_path)['items']), 0)
+
+    def test_empty_filters_keep_all(self):
+        self._run(self._resolved())
+        self.assertEqual(len(drama_env.drama_library.load_library(self.library_path)['items']), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

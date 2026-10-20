@@ -4710,6 +4710,9 @@ def _update_drama_library_from_sources(
     tmdb_min_score: int = TMDB_MIN_CONFIDENCE_SCORE,
     finished_map: Optional[Dict[str, str]] = None,
     item_meta: Optional[Dict[str, Dict[str, Any]]] = None,
+    calendar_categories: str = "",
+    calendar_regions: str = "",
+    calendar_air_statuses: str = "",
 ) -> Dict[str, Any]:
     """把本次抓取结果 upsert 进总名单。
 
@@ -4720,11 +4723,37 @@ def _update_drama_library_from_sources(
     item_meta（标题 -> 元数据）里的条目落库时写入 region/first_air_date/
     last_air_date/air_status 字段（MP 榜单等富来源），并直接用 meta 里的
     tmdb_id 补身份，省一次 TMDB 解析。
+    calendar_categories/regions/air_statuses：自定义源（博客源）入库过滤白名单
+    （逗号分隔，空=该维度不过滤）。不符合的条目直接砍掉不入库。
     """
     summary: Dict[str, Any] = {"added": [], "removed": [], "updated": 0, "pending": []}
     if drama_library is None:
         summary["error"] = "drama_library 模块不可用"
         return summary
+
+    # 自定义源过滤白名单
+    _cal_cat = {c.strip() for c in str(calendar_categories or "").split(",") if c.strip()}
+    _cal_region = {r.strip() for r in str(calendar_regions or "").split(",") if r.strip()}
+    _cal_status = {s.strip() for s in str(calendar_air_statuses or "").split(",") if s.strip()}
+
+    def _calendar_filter_passes(sources, category, resolved) -> bool:
+        """自定义源条目是否通过入库过滤（非 calendar 源恒 True）。"""
+        srcs = [str(s or "").strip() for s in (sources or [])]
+        if "calendar" not in srcs:
+            return True
+        if _cal_cat and category not in _cal_cat:
+            return False
+        res = resolved if isinstance(resolved, dict) else {}
+        if _cal_region:
+            r = str(res.get("region") or "").strip()
+            item_regions = {x for x in r.split("|") if x}
+            if not (item_regions & _cal_region):
+                return False
+        if _cal_status:
+            s = str(res.get("air_status") or "").strip()
+            if s not in _cal_status:
+                return False
+        return True
 
     data = drama_library.load_library(library_path)
     # 元数据表（归一化标题 -> meta），落库时写入字段
@@ -4927,6 +4956,10 @@ def _update_drama_library_from_sources(
                 print(f"[INFO] 存量条目身份补全: {existing_title} -> tmdbid={resolved.get('tmdbid')}")
             else:
                 summary["pending"].append(f"{existing_title} — {reason}")
+            continue
+        # 自定义源入库过滤：类别/地区/在播状态白名单不命中直接砍掉（连名单都不进）
+        if not _calendar_filter_passes(new_sources, category, resolved):
+            summary["pending"].append(f"{title} — 自定义源过滤（类别/地区/状态不命中）")
             continue
         if resolved:
             item, _created = drama_library.upsert_item(
@@ -5270,6 +5303,9 @@ def main() -> int:
     parser.add_argument("--post-url", default="", help="指定文章 URL，每行一个（不传则抓取首页所有追剧日历文章）")
     parser.add_argument("--calendar-whitelist-keywords", default="", help="追剧日历白名单关键词，逗号或换行分隔")
     parser.add_argument("--calendar-blacklist-keywords", default="", help="追剧日历黑名单关键词，逗号或换行分隔")
+    parser.add_argument("--calendar-categories", default="", help="自定义源类别白名单（逗号分隔 movie/tv/animation/variety，空=全部）")
+    parser.add_argument("--calendar-regions", default="", help="自定义源地区白名单（逗号分隔 大陆/港台/日韩/欧美/其他，空=全部）")
+    parser.add_argument("--calendar-air-statuses", default="", help="自定义源在播状态白名单（逗号分隔 airing/upcoming/ended/unknown，空=全部）")
     parser.add_argument("--maoyan-url", default=MAOYAN_BOX_OFFICE_URL, help="猫眼票房 URL")
     parser.add_argument("--maoyan-top-n", type=int, default=0, help="猫眼票房仅提取前N名，0表示不限制")
     parser.add_argument("--maoyan-flaresolverr-url", default="", help="FlareSolverr 服务地址（如 http://127.0.0.1:8191），用于渲染猫眼大屏票房页；留空则只用旧票房页解析")
@@ -6345,6 +6381,9 @@ def main() -> int:
                 tmdb_min_score=tmdb_min_score,
                 finished_map=finished_map,
                 item_meta=mp_ranking_meta,
+                calendar_categories=args.calendar_categories,
+                calendar_regions=args.calendar_regions,
+                calendar_air_statuses=args.calendar_air_statuses,
             )
             # 同步维护 state.source_titles（供旧视图/回填逻辑读取）
             _update_state_source_titles(

@@ -2357,6 +2357,9 @@
                             <div class="tab-pane fade show active" id="drama_source_pane_calendar" role="tabpanel" aria-labelledby="drama_source_tab_calendar" tabindex="0" data-source-scope="calendar">
                                 {% set calendar_whitelist = config.get('drama_calendar', {}).get('calendar_whitelist_keywords', '') %}
                                 {% set calendar_blacklist = config.get('drama_calendar', {}).get('calendar_blacklist_keywords', '') %}
+                                {% set cal_categories = (config.get('drama_calendar', {}).get('calendar_categories', '') or '').split(',') %}
+                                {% set cal_regions = (config.get('drama_calendar', {}).get('calendar_regions', '') or '').split(',') %}
+                                {% set cal_statuses = (config.get('drama_calendar', {}).get('calendar_air_statuses', '') or '').split(',') %}
                                 <div class="dense-grid">
                                     <div>
                                         <label class="form-label small" for="drama_home_url">首页 URL</label>
@@ -2377,6 +2380,49 @@
                                         <input type="text" class="form-control form-control-sm" id="drama_line_keywords" name="drama_line_keywords"
                                             value="{{ config.get('drama_calendar', {}).get('line_keywords', '上线,开播') }}"
                                             placeholder="上线,开播">
+                                    </div>
+
+                                    <div class="full source-filter-block">
+                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#calendar_rule_panel" aria-expanded="{{ 'true' if (cal_categories or cal_regions or cal_statuses) else 'false' }}" aria-controls="calendar_rule_panel">
+                                            <span>
+                                                <div class="source-filter-block-title">入库过滤（类别 / 地区 / 状态）</div>
+                                                <div class="source-filter-block-meta">不勾 = 该维度不过滤；不符合的条目直接砍掉不入库</div>
+                                            </span>
+                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
+                                        </button>
+                                        <div id="calendar_rule_panel" class="collapse{% if (cal_categories or cal_regions or cal_statuses) %} show{% endif %}">
+                                            <div class="dense-grid source-filter-body">
+                                                <div class="full">
+                                                    <label class="form-label small">类别</label>
+                                                    <div class="d-flex flex-wrap gap-3">
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_movie" name="drama_calendar_categories" value="movie" {% if 'movie' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_movie">电影</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_tv" name="drama_calendar_categories" value="tv" {% if 'tv' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_tv">电视剧</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_animation" name="drama_calendar_categories" value="animation" {% if 'animation' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_animation">动漫</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_variety" name="drama_calendar_categories" value="variety" {% if 'variety' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_variety">综艺</label></div>
+                                                    </div>
+                                                    <div class="form-text">自定义源（博客日历）默认归「电视剧」；博客里混入电影/动漫时才需要勾类别。</div>
+                                                </div>
+                                                <div class="full">
+                                                    <label class="form-label small">地区</label>
+                                                    <div class="d-flex flex-wrap gap-3">
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_cn" name="drama_calendar_regions" value="大陆" {% if '大陆' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_cn">大陆</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_ht" name="drama_calendar_regions" value="港台" {% if '港台' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_ht">港台</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_rk" name="drama_calendar_regions" value="日韩" {% if '日韩' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_rk">日韩</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_om" name="drama_calendar_regions" value="欧美" {% if '欧美' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_om">欧美</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_qt" name="drama_calendar_regions" value="其他" {% if '其他' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_qt">其他</label></div>
+                                                    </div>
+                                                </div>
+                                                <div class="full">
+                                                    <label class="form-label small">在播状态</label>
+                                                    <div class="d-flex flex-wrap gap-3">
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_st_airing" name="drama_calendar_air_statuses" value="airing" {% if 'airing' in cal_statuses %}checked{% endif %}><label class="form-check-label" for="drama_cal_st_airing">在播</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_st_upcoming" name="drama_calendar_air_statuses" value="upcoming" {% if 'upcoming' in cal_statuses %}checked{% endif %}><label class="form-check-label" for="drama_cal_st_upcoming">即将播</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_st_ended" name="drama_calendar_air_statuses" value="ended" {% if 'ended' in cal_statuses %}checked{% endif %}><label class="form-check-label" for="drama_cal_st_ended">已完结</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_st_unknown" name="drama_calendar_air_statuses" value="unknown" {% if 'unknown' in cal_statuses %}checked{% endif %}><label class="form-check-label" for="drama_cal_st_unknown">未知</label></div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
                                     </div>
 
                                     <div class="full source-filter-block">

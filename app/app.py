@@ -1317,6 +1317,9 @@ def load_config():
             "mp_ranking_air_statuses": "airing,upcoming",
             "home_url": "https://blog.922928.de/",
             "post_url": "",
+            "calendar_categories": "",
+            "calendar_regions": "",
+            "calendar_air_statuses": "",
             "calendar_whitelist_keywords": "",
             "calendar_blacklist_keywords": "",
             "exclude_short_drama": True,
@@ -8574,6 +8577,9 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         '--home-url', (drama_cfg.get('home_url') or 'https://blog.922928.de/').strip(),
         '--calendar-whitelist-keywords', (drama_cfg.get('calendar_whitelist_keywords') or '').strip(),
         '--calendar-blacklist-keywords', calendar_blacklist_keywords,
+        '--calendar-categories', str(drama_cfg.get('calendar_categories') or '').strip(),
+        '--calendar-regions', str(drama_cfg.get('calendar_regions') or '').strip(),
+        '--calendar-air-statuses', str(drama_cfg.get('calendar_air_statuses') or '').strip(),
         '--maoyan-url', (drama_cfg.get('maoyan_url') or 'https://piaofang.maoyan.com/box-office?ver=normal').strip(),
         '--maoyan-top-n', str(int(drama_cfg.get('maoyan_top_n', 0) or 0)),
         '--maoyan-flaresolverr-url', (drama_cfg.get('maoyan_flaresolverr_url') or '').strip(),
@@ -8803,6 +8809,9 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
         '--home-url', (drama_cfg.get('home_url') or 'https://blog.922928.de/').strip(),
         '--calendar-whitelist-keywords', (drama_cfg.get('calendar_whitelist_keywords') or '').strip(),
         '--calendar-blacklist-keywords', calendar_blacklist_keywords,
+        '--calendar-categories', str(drama_cfg.get('calendar_categories') or '').strip(),
+        '--calendar-regions', str(drama_cfg.get('calendar_regions') or '').strip(),
+        '--calendar-air-statuses', str(drama_cfg.get('calendar_air_statuses') or '').strip(),
         '--maoyan-url', (drama_cfg.get('maoyan_url') or 'https://piaofang.maoyan.com/box-office?ver=normal').strip(),
         '--maoyan-top-n', str(int(drama_cfg.get('maoyan_top_n', 0) or 0)),
         '--maoyan-flaresolverr-url', (drama_cfg.get('maoyan_flaresolverr_url') or '').strip(),
@@ -41109,6 +41118,13 @@ def drama_calendar_settings():
                 c for c in (v.strip() for v in request.form.getlist('drama_mp_ranking_regions')) if c)
             drama['mp_ranking_air_statuses'] = ','.join(
                 c for c in (v.strip() for v in request.form.getlist('drama_mp_ranking_air_statuses')) if c)
+            # 自定义源（博客源）入库过滤规则（同样三维白名单，入库时直接砍掉不符合的）
+            drama['calendar_categories'] = ','.join(
+                c for c in (v.strip() for v in request.form.getlist('drama_calendar_categories')) if c)
+            drama['calendar_regions'] = ','.join(
+                c for c in (v.strip() for v in request.form.getlist('drama_calendar_regions')) if c)
+            drama['calendar_air_statuses'] = ','.join(
+                c for c in (v.strip() for v in request.form.getlist('drama_calendar_air_statuses')) if c)
             try:
                 drama['mp_ranking_min_year'] = max(0, int((request.form.get('drama_mp_ranking_min_year') or '0').strip() or 0))
             except Exception:
