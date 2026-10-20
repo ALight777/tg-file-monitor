@@ -219,7 +219,8 @@ def _mp_ranking_air_status(item: Dict[str, Any]) -> str:
             d = datetime.date.fromisoformat(rd[:10])
         except Exception:
             return "unknown"
-        return "ended" if d < datetime.date.today() else "upcoming"
+        # 电影：已上映视作「在映」（正在热映/可看），未上映才是「即将播」
+        return "airing" if d < datetime.date.today() else "upcoming"
     if status in ("Ended", "Canceled", "Cancelled"):
         return "ended"
     if status in ("Returning Series",):
@@ -267,7 +268,7 @@ def _tmdb_enrich_fields(tmdb_id: int, media_type: str, api_key: str, language: s
         air_status = "unknown"
         if rd:
             try:
-                air_status = "ended" if rd[:10] < datetime.date.today().isoformat() else "upcoming"
+                air_status = "airing" if rd[:10] < datetime.date.today().isoformat() else "upcoming"
             except Exception:
                 air_status = "unknown"
         return {
@@ -296,19 +297,28 @@ def _fetch_mp_ranking_boards(
     *,
     timeout: int = 15,
     min_year: int = 0,
+    categories: str = "",
+    regions: str = "",
+    air_statuses: str = "",
 ) -> Tuple[Dict[str, List[str]], str, Dict[str, Dict[str, Any]]]:
     """拉 MP 推荐栏目 8 榜，按条目类型拆成来源标签 -> 标题列表。
 
     min_year：首播/上映年份低于该值的条目（长青老剧/老片）不收入，避免
     TMDB 热门榜把「绝命毒师」「辛普森一家」这类常青老剧灌进名单。
+    categories/regions/air_statuses：入库过滤规则（逗号分隔白名单，空=不过滤）。
+    类别 movie/tv/animation/variety；地区 大陆/港台/日韩/欧美/其他；
+    状态 airing/upcoming/ended/unknown。
     返回 (titles_by_source, source_url, meta_by_title)：meta 携带地区/首播/
     完结/在播状态等字段，供 sink 写入名单条目。
     """
     base = f"{str(base_url or '').strip().rstrip('/')}/api/v1/recommend"
+    cat_set = {c.strip() for c in str(categories or "").split(",") if c.strip()}
+    region_set = {r.strip() for r in str(regions or "").split(",") if r.strip()}
+    status_set = {s.strip() for s in str(air_statuses or "").split(",") if s.strip()}
     result: Dict[str, List[str]] = {}
     meta: Dict[str, Dict[str, Any]] = {}
     seen: Set[str] = set()
-    fetched = 0
+    filtered_out = 0
     for cate, pages in MP_RANKING_BOARDS:
         for page in range(1, pages + 1):
             try:
@@ -338,20 +348,37 @@ def _fetch_mp_ranking_boards(
                     year_num = 0
                 if min_year > 0 and year_num and year_num < min_year:
                     continue
+                item_type = _mp_ranking_item_type(m)
+                m_region = _mp_ranking_region(m.get("origin_country"))
+                m_status = _mp_ranking_air_status(m)
+                # 入库过滤规则：类别/地区/状态白名单（空 = 不过滤该维度）
+                if cat_set and item_type not in cat_set:
+                    filtered_out += 1
+                    continue
+                if region_set:
+                    item_regions = {r for r in m_region.split("|") if r}
+                    if not (item_regions & region_set):
+                        filtered_out += 1
+                        continue
+                if status_set and m_status not in status_set:
+                    filtered_out += 1
+                    continue
                 norm = _normalize_title_for_match(title)
                 if not norm or norm in seen:
                     continue
                 seen.add(norm)
-                source = MP_RANKING_TYPE_SOURCE.get(_mp_ranking_item_type(m), "mp_ranking_tv")
+                source = MP_RANKING_TYPE_SOURCE.get(item_type, "mp_ranking_tv")
                 result.setdefault(source, []).append(title)
                 meta[title] = {
                     "tmdb_id": m.get("tmdb_id"),
-                    "region": _mp_ranking_region(m.get("origin_country")),
+                    "region": m_region,
                     "first_air_date": str(m.get("first_air_date") or m.get("release_date") or "").strip(),
                     "last_air_date": str(m.get("last_air_date") or "").strip(),
-                    "air_status": _mp_ranking_air_status(m),
+                    "air_status": m_status,
                 }
-                fetched += 1
+                fetched = len(seen)
+    if filtered_out:
+        print(f"[INFO] MP 推荐榜: 按类别/地区/状态规则过滤掉 {filtered_out} 条")
     return result, f"{base_url}/api/v1/recommend/*", meta
 
 
@@ -5339,6 +5366,9 @@ def main() -> int:
     parser.add_argument("--moviepilot-token", default="", help="MoviePilot API Token（等同 MP 的 API_TOKEN）")
     parser.add_argument("--moviepilot-timeout", type=int, default=15, help="MoviePilot 请求超时秒数")
     parser.add_argument("--mp-ranking-min-year", type=int, default=0, help="MP 推荐榜最低年份：首播/上映年份低于此值的条目剔除（0=不限制，默认在调用方按今年-2 计算）")
+    parser.add_argument("--mp-ranking-categories", default="", help="MP 推荐榜类别白名单（逗号分隔 movie/tv/animation/variety，空=全部）")
+    parser.add_argument("--mp-ranking-regions", default="", help="MP 推荐榜地区白名单（逗号分隔 大陆/港台/日韩/欧美/其他，空=全部）")
+    parser.add_argument("--mp-ranking-air-statuses", default="", help="MP 推荐榜在播状态白名单（逗号分隔 airing/upcoming/ended/unknown，空=全部）")
     parser.add_argument("--emby-url", default="", help="Emby 地址，用于白名单同步前置去重")
     parser.add_argument("--emby-api-key", default="", help="Emby API Key，用于白名单同步前置去重")
     parser.add_argument("--emby-user-id", default="", help="Emby 用户 ID，用于白名单同步前置去重")
@@ -6007,6 +6037,9 @@ def main() -> int:
                 mp_token,
                 timeout=int(args.moviepilot_timeout or 15),
                 min_year=mp_ranking_min_year,
+                categories=args.mp_ranking_categories,
+                regions=args.mp_ranking_regions,
+                air_statuses=args.mp_ranking_air_statuses,
             )
             if mp_ranking_titles:
                 total = sum(len(v) for v in mp_ranking_titles.values())

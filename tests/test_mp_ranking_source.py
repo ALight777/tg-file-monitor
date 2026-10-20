@@ -44,6 +44,45 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertEqual(_mp_ranking_air_status({"type": "电视剧", "status": "Planned"}), "upcoming")
         self.assertEqual(_mp_ranking_air_status({"type": "电视剧", "status": "In Production"}), "upcoming")
 
+    def test_movie_air_status_uses_airing_for_released(self):
+        # 电影：已上映=在映（airing），未上映=即将播（upcoming）
+        self.assertEqual(_mp_ranking_air_status({"type": "电影", "release_date": "2020-01-01"}), "airing")
+        self.assertEqual(_mp_ranking_air_status({"type": "电影", "release_date": "2099-01-01"}), "upcoming")
+        self.assertEqual(_mp_ranking_air_status({"type": "电影"}), "unknown")
+
+    def test_fetch_boards_filter_rules(self):
+        """类别/地区/状态入库过滤规则。"""
+        def fake_get(url, params=None, timeout=15):
+            page = int((params or {}).get("page", 1))
+            if page > 1:
+                return Mock(status_code=200, json=Mock(return_value={"data": []}))
+            data = [
+                {"title": "国产在播剧", "type": "电视剧", "year": 2026, "origin_country": ["CN"], "status": "Returning Series"},
+                {"title": "美剧已完结", "type": "电视剧", "year": 2026, "origin_country": ["US"], "status": "Ended"},
+                {"title": "日本动漫", "type": "动漫", "year": 2026, "origin_country": ["JP"], "status": "Returning Series"},
+                {"title": "欧美电影", "type": "电影", "year": 2026, "origin_country": ["US"], "release_date": "2020-01-01"},
+            ]
+            return Mock(status_code=200, json=Mock(return_value={"data": data}))
+
+        # 只收：电视剧 + 大陆/日韩 + 在播/即将播
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result, _, meta = _fetch_mp_ranking_boards(
+                "https://mp.example.com", "token", timeout=15, min_year=0,
+                categories="tv", regions="大陆,日韩", air_statuses="airing,upcoming",
+            )
+        self.assertEqual(result.get("mp_ranking_tv"), ["国产在播剧"])
+        self.assertNotIn("mp_ranking_movie", result)
+        self.assertNotIn("mp_ranking_animation", result)
+        self.assertEqual(meta.get("日本动漫"), None)
+
+        # 不传过滤参数 = 全收
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result_all, _, _ = _fetch_mp_ranking_boards("https://mp.example.com", "token", timeout=15, min_year=0)
+        self.assertIn("国产在播剧", result_all.get("mp_ranking_tv", []))
+        self.assertIn("美剧已完结", result_all.get("mp_ranking_tv", []))
+        self.assertIn("日本动漫", result_all.get("mp_ranking_animation", []))
+        self.assertIn("欧美电影", result_all.get("mp_ranking_movie", []))
+
     def test_fetch_boards_splits_by_type_and_filters_min_year(self):
         # 构造 8 榜响应：每榜第一页返回一批混合条目，第二页返回空（触发 break）
         def fake_get(url, params=None, timeout=15):
@@ -88,7 +127,7 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertEqual(meta["新剧甲"]["region"], "大陆")
         self.assertEqual(meta["新剧甲"]["air_status"], "airing")
         self.assertEqual(meta["新电影乙"]["region"], "欧美")
-        self.assertEqual(meta["新电影乙"]["air_status"], "ended")  # 已上映的电影
+        self.assertEqual(meta["新电影乙"]["air_status"], "airing")  # 已上映的电影 = 在映
 
     def test_fetch_boards_empty_on_network_error(self):
         def fake_get(url, params=None, timeout=15):

@@ -1312,6 +1312,9 @@ def load_config():
         "drama_calendar": {
             "source": "calendar,mp_ranking",
             "mp_ranking_min_year": 0,
+            "mp_ranking_categories": "",
+            "mp_ranking_regions": "",
+            "mp_ranking_air_statuses": "airing,upcoming",
             "home_url": "https://blog.922928.de/",
             "post_url": "",
             "calendar_whitelist_keywords": "",
@@ -3187,7 +3190,7 @@ def _label_for_source_tag(source_tag: str) -> str:
         name = source_tag[len(custom_prefix):].strip()
         return f'自定义：{name}' if name else '自定义分类'
     base_labels = {
-        'calendar': '追剧日历',
+        'calendar': '自定义源',
         'maoyan': '猫眼',
         'maoyan_web_heat': '猫眼网播·剧集',
         'maoyan_web_movie': '猫眼网播·网络电影',
@@ -8657,6 +8660,9 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         except Exception:
             _mp_min_year = 0
         cmd.extend(['--mp-ranking-min-year', str(_mp_min_year)])
+        cmd.extend(['--mp-ranking-categories', str(drama_cfg.get('mp_ranking_categories') or '').strip()])
+        cmd.extend(['--mp-ranking-regions', str(drama_cfg.get('mp_ranking_regions') or '').strip()])
+        cmd.extend(['--mp-ranking-air-statuses', str(drama_cfg.get('mp_ranking_air_statuses') or '').strip()])
 
     if moviepilot_enabled:
         cmd.append('--moviepilot-sync')
@@ -41096,6 +41102,17 @@ def drama_calendar_settings():
             drama['source'] = _normalize_drama_sources(request.form.getlist('drama_source'))
             drama['home_url'] = (request.form.get('drama_home_url') or '').strip() or 'https://blog.922928.de/'
             drama['post_url'] = (request.form.get('drama_post_url') or '').strip()
+            # MP 推荐榜入库过滤规则（类别/地区/在播状态多选，逗号分隔白名单，空=该维度不过滤）
+            drama['mp_ranking_categories'] = ','.join(
+                c for c in (v.strip() for v in request.form.getlist('drama_mp_ranking_categories')) if c)
+            drama['mp_ranking_regions'] = ','.join(
+                c for c in (v.strip() for v in request.form.getlist('drama_mp_ranking_regions')) if c)
+            drama['mp_ranking_air_statuses'] = ','.join(
+                c for c in (v.strip() for v in request.form.getlist('drama_mp_ranking_air_statuses')) if c)
+            try:
+                drama['mp_ranking_min_year'] = max(0, int((request.form.get('drama_mp_ranking_min_year') or '0').strip() or 0))
+            except Exception:
+                drama['mp_ranking_min_year'] = 0
             drama['calendar_whitelist_keywords'] = (request.form.get('drama_calendar_whitelist_keywords') or '').strip()
             drama['calendar_blacklist_keywords'] = (request.form.get('drama_calendar_blacklist_keywords') or '').strip()
             exclude_short_drama_raw = request.form.get('drama_exclude_short_drama')

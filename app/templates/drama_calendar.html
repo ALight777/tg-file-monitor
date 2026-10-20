@@ -2049,21 +2049,6 @@
                         <button type="button" data-subscription-filter="animation" aria-pressed="false">动漫 <span>0</span></button>
                         <button type="button" data-subscription-filter="variety" aria-pressed="false">综艺 <span>0</span></button>
                     </div>
-                    <select id="dramaSubscriptionsAirStatus" class="form-select form-select-sm" aria-label="在播状态筛选" title="按在播/即将播/已完结筛选">
-                        <option value="">全部状态</option>
-                        <option value="airing">在播</option>
-                        <option value="upcoming">即将播</option>
-                        <option value="ended">已完结</option>
-                        <option value="unknown">未知</option>
-                    </select>
-                    <select id="dramaSubscriptionsRegion" class="form-select form-select-sm" aria-label="地区筛选" title="按地区筛选">
-                        <option value="">全部地区</option>
-                        <option value="大陆">大陆</option>
-                        <option value="港台">港台</option>
-                        <option value="日韩">日韩</option>
-                        <option value="欧美">欧美</option>
-                        <option value="其他">其他</option>
-                    </select>
                     <input type="search" id="dramaSubscriptionsSearch" placeholder="搜索名称" aria-label="搜索名称" class="form-control form-control-sm">
                     <button type="button" id="dramaSubscriptionsRefresh" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> 刷新</button>
                     <button type="button" id="dramaSubscriptionsAdd" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle" aria-hidden="true"></i> 添加订阅</button>
@@ -2326,75 +2311,19 @@
                             <div class="source-option">
                                 <input type="checkbox" id="drama_source_calendar" name="drama_source" value="calendar" {% if 'calendar' in selected_sources %}checked{% endif %}>
                                 <label class="source-card" for="drama_source_calendar">
-                                    <span class="source-card-title">追剧日历 <span class="badge bg-primary">blog</span></span>
-                                    <span class="source-card-desc">抓取博客首页的多篇追剧日历文章，合并去重。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_maoyan" name="drama_source" value="maoyan" {% if 'maoyan' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_maoyan">
-                                    <span class="source-card-title">猫眼票房 <span class="badge bg-warning text-dark">票房</span></span>
-                                    <span class="source-card-desc">抓取猫眼票房榜，可叠加网播热度榜。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_maoyan_web_movie" name="drama_source" value="maoyan_web_movie" {% if 'maoyan_web_movie' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_maoyan_web_movie">
-                                    <span class="source-card-title">猫眼网播·网络电影 <span class="badge bg-info">WEB</span></span>
-                                    <span class="source-card-desc">抓取猫眼网播热度榜（网络电影）。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_douban" name="drama_source" value="douban" {% if 'douban' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_douban">
-                                    <span class="source-card-title">豆瓣美剧 <span class="badge bg-success">TV</span></span>
-                                    <span class="source-card-desc">抓取豆瓣热播美剧列表。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_douban_asia" name="drama_source" value="douban_asia" {% if 'douban_asia' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_douban_asia">
-                                    <span class="source-card-title">豆瓣日韩剧 <span class="badge bg-success">Asia</span></span>
-                                    <span class="source-card-desc">合并豆瓣韩剧与日剧榜单后去重。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_douban_domestic" name="drama_source" value="douban_domestic" {% if 'douban_domestic' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_douban_domestic">
-                                    <span class="source-card-title">豆瓣国产剧 <span class="badge bg-success">CN</span></span>
-                                    <span class="source-card-desc">抓取豆瓣热播国产剧列表。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_douban_variety" name="drama_source" value="douban_variety" {% if 'douban_variety' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_douban_variety">
-                                    <span class="source-card-title">豆瓣综艺 <span class="badge bg-success">Show</span></span>
-                                    <span class="source-card-desc">抓取豆瓣热播综艺榜单。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_douban_animation" name="drama_source" value="douban_animation" {% if 'douban_animation' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_douban_animation">
-                                    <span class="source-card-title">豆瓣动漫 <span class="badge bg-success">Anime</span></span>
-                                    <span class="source-card-desc">抓取豆瓣热播动漫列表。</span>
+                                    <span class="source-card-title">自定义源 <span class="badge bg-primary">blog</span></span>
+                                    <span class="source-card-desc">抓取你自己博客的追剧日历文章，名单完全由你手动控制。</span>
                                 </label>
                             </div>
                             <div class="source-option">
                                 <input type="checkbox" id="drama_source_mp_ranking" name="drama_source" value="mp_ranking" {% if 'mp_ranking' in selected_sources %}checked{% endif %}>
                                 <label class="source-card" for="drama_source_mp_ranking">
                                     <span class="source-card-title">MP 推荐榜 <span class="badge bg-success">MP</span></span>
-                                    <span class="source-card-desc">拉 MoviePilot 推荐栏目的 TMDB/豆瓣热门榜与周榜，按电影/剧集/动漫/综艺归类入库（默认剔除 2 年前的长青老剧）。</span>
-                                </label>
-                            </div>
-                            <div class="source-option">
-                                <input type="checkbox" id="drama_source_all" name="drama_source" value="all" {% if 'all' in selected_sources %}checked{% endif %}>
-                                <label class="source-card" for="drama_source_all">
-                                    <span class="source-card-title">全部来源 <span class="badge bg-dark">ALL</span></span>
-                                    <span class="source-card-desc">一次合并全部来源；选中后会自动忽略其他单项。</span>
+                                    <span class="source-card-desc">拉 MoviePilot 推荐栏目的 TMDB/豆瓣热门榜与周榜，按下方过滤规则决定收哪些类别/地区/状态的剧。</span>
                                 </label>
                             </div>
                         </div>
-                        <div class="form-text">支持多选。选中“全部来源”时会自动忽略其他来源。</div>
+                        <div class="form-text">支持多选。来源抓取结果合并写入追剧大名单。</div>
                     </div>
 
                     <div class="source-panel" data-drama-modal-block="source-params">
@@ -2417,28 +2346,10 @@
                         </div>
                         <ul class="nav nav-pills source-tabs" id="drama_source_tabs" role="tablist">
                             <li class="nav-item" role="presentation" data-source-tab-scope="calendar">
-                                <button class="nav-link active" id="drama_source_tab_calendar" data-source-pane="drama_source_pane_calendar" type="button" role="tab" aria-controls="drama_source_pane_calendar" aria-selected="true">追剧日历</button>
+                                <button class="nav-link active" id="drama_source_tab_calendar" data-source-pane="drama_source_pane_calendar" type="button" role="tab" aria-controls="drama_source_pane_calendar" aria-selected="true">自定义源</button>
                             </li>
-                            <li class="nav-item" role="presentation" data-source-tab-scope="maoyan">
-                                <button class="nav-link" id="drama_source_tab_maoyan" data-source-pane="drama_source_pane_maoyan" type="button" role="tab" aria-controls="drama_source_pane_maoyan" aria-selected="false">猫眼</button>
-                            </li>
-                            <li class="nav-item" role="presentation" data-source-tab-scope="maoyan_web_movie">
-                                <button class="nav-link" id="drama_source_tab_maoyan_web_movie" data-source-pane="drama_source_pane_maoyan_web_movie" type="button" role="tab" aria-controls="drama_source_pane_maoyan_web_movie" aria-selected="false">网络电影</button>
-                            </li>
-                            <li class="nav-item" role="presentation" data-source-tab-scope="douban">
-                                <button class="nav-link" id="drama_source_tab_douban" data-source-pane="drama_source_pane_douban" type="button" role="tab" aria-controls="drama_source_pane_douban" aria-selected="false">豆瓣美剧</button>
-                            </li>
-                            <li class="nav-item" role="presentation" data-source-tab-scope="douban_asia">
-                                <button class="nav-link" id="drama_source_tab_douban_asia" data-source-pane="drama_source_pane_douban_asia" type="button" role="tab" aria-controls="drama_source_pane_douban_asia" aria-selected="false">豆瓣日韩</button>
-                            </li>
-                            <li class="nav-item" role="presentation" data-source-tab-scope="douban_domestic">
-                                <button class="nav-link" id="drama_source_tab_douban_domestic" data-source-pane="drama_source_pane_douban_domestic" type="button" role="tab" aria-controls="drama_source_pane_douban_domestic" aria-selected="false">豆瓣国产</button>
-                            </li>
-                            <li class="nav-item" role="presentation" data-source-tab-scope="douban_variety">
-                                <button class="nav-link" id="drama_source_tab_douban_variety" data-source-pane="drama_source_pane_douban_variety" type="button" role="tab" aria-controls="drama_source_pane_douban_variety" aria-selected="false">豆瓣综艺</button>
-                            </li>
-                            <li class="nav-item" role="presentation" data-source-tab-scope="douban_animation">
-                                <button class="nav-link" id="drama_source_tab_douban_animation" data-source-pane="drama_source_pane_douban_animation" type="button" role="tab" aria-controls="drama_source_pane_douban_animation" aria-selected="false">豆瓣动漫</button>
+                            <li class="nav-item" role="presentation" data-source-tab-scope="mp_ranking">
+                                <button class="nav-link" id="drama_source_tab_mp_ranking" data-source-pane="drama_source_pane_mp_ranking" type="button" role="tab" aria-controls="drama_source_pane_mp_ranking" aria-selected="false">MP 推荐榜</button>
                             </li>
                         </ul>
 
@@ -2502,344 +2413,48 @@
                                 </div>
                             </div>
 
-                            <div class="tab-pane fade" id="drama_source_pane_maoyan" role="tabpanel" aria-labelledby="drama_source_tab_maoyan" tabindex="0" data-source-scope="maoyan">
-                                {% set maoyan_whitelist = config.get('drama_calendar', {}).get('maoyan_whitelist_keywords', '') %}
-                                {% set maoyan_blacklist = config.get('drama_calendar', {}).get('maoyan_blacklist_keywords', '') %}
+                            <div class="tab-pane fade" id="drama_source_pane_mp_ranking" role="tabpanel" aria-labelledby="drama_source_tab_mp_ranking" tabindex="0" data-source-scope="mp_ranking">
+                                {% set mp_categories = (config.get('drama_calendar', {}).get('mp_ranking_categories', '') or '').split(',') %}
+                                {% set mp_regions = (config.get('drama_calendar', {}).get('mp_ranking_regions', '') or '').split(',') %}
+                                {% set mp_statuses = (config.get('drama_calendar', {}).get('mp_ranking_air_statuses', '') or '').split(',') %}
                                 <div class="dense-grid">
                                     <div class="full">
-                                        <label class="form-label small" for="drama_maoyan_url">猫眼票房 URL</label>
-                                        <input type="text" class="form-control form-control-sm" id="drama_maoyan_url" name="drama_maoyan_url"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_url', 'https://piaofang.maoyan.com/box-office?ver=normal') }}"
-                                            placeholder="https://piaofang.maoyan.com/box-office?ver=normal">
-                                        <div class="form-text">旧票房页（兜底）。注意：该页 2026 年起已无内嵌数据，票房主要靠下方 FlareSolverr 渲染大屏页。</div>
-                                    </div>
-
-                                    <div class="full">
-                                        <label class="form-label small" for="drama_maoyan_flaresolverr_url">FlareSolverr 地址（票房大屏渲染）</label>
-                                        <input type="text" class="form-control form-control-sm" id="drama_maoyan_flaresolverr_url" name="drama_maoyan_flaresolverr_url"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_flaresolverr_url', '') }}"
-                                            placeholder="如 http://192.168.0.3:8191，留空则票房走旧页解析（大概率 0 条）">
-                                        <div class="form-text">猫眼大屏票房页接口有 H5guard 签名，裸请求 403；配置 FlareSolverr 后由真实浏览器渲染 /i/dashboard/movie 取榜单（含上映天数）。</div>
-                                    </div>
-
-                                    <div class="full">
-                                        <label class="form-label small" for="drama_maoyan_dashboard_url">猫眼票房大屏 URL</label>
-                                        <input type="text" class="form-control form-control-sm" id="drama_maoyan_dashboard_url" name="drama_maoyan_dashboard_url"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_dashboard_url', 'https://piaofang.maoyan.com/i/dashboard/movie') }}"
-                                            placeholder="https://piaofang.maoyan.com/i/dashboard/movie">
-                                    </div>
-
-                                    <div>
-                                        <label class="form-label small" for="drama_maoyan_top_n">猫眼前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_maoyan_top_n" name="drama_maoyan_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_top_n', 0) }}"
-                                            placeholder="0 表示不限制">
-                                    </div>
-
-                                    <div>
-                                        <label class="form-label small" for="drama_remove_movie_premiere_after_days">电影超期移除天数</label>
-                                        <input type="number" min="-1" step="1" class="form-control form-control-sm" id="drama_remove_movie_premiere_after_days" name="drama_remove_movie_premiere_after_days"
-                                            value="{{ config.get('drama_calendar', {}).get('remove_movie_premiere_after_days', 365) }}"
-                                            placeholder="365">
-                                        <div class="form-text">默认 365；-1 表示关闭。</div>
-                                    </div>
-
-                                    <div class="full">
-                                        <div class="form-check">
-                                            <input class="form-check-input" type="checkbox" id="drama_include_maoyan_web_heat" name="drama_include_maoyan_web_heat"
-                                                {% if config.get('drama_calendar', {}).get('include_maoyan_web_heat', True) %}checked{% endif %}>
-                                            <label class="form-check-label small" for="drama_include_maoyan_web_heat">
-                                                同时监控猫眼网播热度电视剧榜
-                                            </label>
+                                        <label class="form-label small">类别（不勾 = 全部类别）</label>
+                                        <div class="d-flex flex-wrap gap-3">
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_movie" name="drama_mp_ranking_categories" value="movie" {% if 'movie' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_movie">电影</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_tv" name="drama_mp_ranking_categories" value="tv" {% if 'tv' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_tv">电视剧</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_animation" name="drama_mp_ranking_categories" value="animation" {% if 'animation' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_animation">动漫</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_variety" name="drama_mp_ranking_categories" value="variety" {% if 'variety' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_variety">综艺</label></div>
                                         </div>
                                     </div>
-
-                                    <div>
-                                        <label class="form-label small" for="drama_maoyan_web_heat_url">猫眼网播热度 URL</label>
-                                        <input type="text" class="form-control form-control-sm" id="drama_maoyan_web_heat_url" name="drama_maoyan_web_heat_url"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_web_heat_url', 'https://piaofang.maoyan.com/web-heat') }}"
-                                            placeholder="https://piaofang.maoyan.com/web-heat">
-                                    </div>
-
-                                    <div>
-                                        <label class="form-label small" for="drama_maoyan_web_heat_top_n">网播热度前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_maoyan_web_heat_top_n" name="drama_maoyan_web_heat_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_web_heat_top_n', 0) }}"
-                                            placeholder="0 表示不限制">
-                                    </div>
-
-                                    <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#maoyan_filter_panel" aria-expanded="{{ 'true' if (maoyan_whitelist or maoyan_blacklist) else 'false' }}" aria-controls="maoyan_filter_panel">
-                                            <span>
-                                                <div class="source-filter-block-title">猫眼来源过滤</div>
-                                                <div class="source-filter-block-meta">白名单 / 黑名单关键词</div>
-                                            </span>
-                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                        </button>
-                                        <div id="maoyan_filter_panel" class="collapse{% if maoyan_whitelist or maoyan_blacklist %} show{% endif %}">
-                                            <div class="dense-grid source-filter-body">
-                                                <div>
-                                                    <label class="form-label small" for="drama_maoyan_whitelist_keywords">白名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_maoyan_whitelist_keywords" name="drama_maoyan_whitelist_keywords" rows="2" placeholder="命中任一关键词才保留，逗号或换行分隔">{{ maoyan_whitelist }}</textarea>
-                                                </div>
-                                                <div>
-                                                    <label class="form-label small" for="drama_maoyan_blacklist_keywords">黑名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_maoyan_blacklist_keywords" name="drama_maoyan_blacklist_keywords" rows="2" placeholder="命中任一关键词就剔除，逗号或换行分隔">{{ maoyan_blacklist }}</textarea>
-                                                </div>
-                                            </div>
+                                    <div class="full">
+                                        <label class="form-label small">地区（不勾 = 全部地区）</label>
+                                        <div class="d-flex flex-wrap gap-3">
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_cn" name="drama_mp_ranking_regions" value="大陆" {% if '大陆' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_cn">大陆</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_ht" name="drama_mp_ranking_regions" value="港台" {% if '港台' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_ht">港台</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_rk" name="drama_mp_ranking_regions" value="日韩" {% if '日韩' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_rk">日韩</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_om" name="drama_mp_ranking_regions" value="欧美" {% if '欧美' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_om">欧美</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_qt" name="drama_mp_ranking_regions" value="其他" {% if '其他' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_qt">其他</label></div>
                                         </div>
+                                    </div>
+                                    <div class="full">
+                                        <label class="form-label small">在播状态（不勾 = 全部状态；默认收「在播 + 即将播」）</label>
+                                        <div class="d-flex flex-wrap gap-3">
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_airing" name="drama_mp_ranking_air_statuses" value="airing" {% if 'airing' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_airing">在播</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_upcoming" name="drama_mp_ranking_air_statuses" value="upcoming" {% if 'upcoming' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_upcoming">即将播</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_ended" name="drama_mp_ranking_air_statuses" value="ended" {% if 'ended' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_ended">已完结</label></div>
+                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_unknown" name="drama_mp_ranking_air_statuses" value="unknown" {% if 'unknown' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_unknown">未知</label></div>
+                                        </div>
+                                        <div class="form-text">在播 = 正在连载/正在热映；即将播 = 未开播/未上映；已完结的剧默认不收。</div>
+                                    </div>
+                                    <div>
+                                        <label class="form-label small" for="drama_mp_ranking_min_year">最低年份（0 = 自动按今年-2 剔除长青老剧）</label>
+                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_mp_ranking_min_year" name="drama_mp_ranking_min_year"
+                                            value="{{ config.get('drama_calendar', {}).get('mp_ranking_min_year', 0) }}" placeholder="0">
                                     </div>
                                 </div>
                             </div>
 
-                            <div class="tab-pane fade" id="drama_source_pane_maoyan_web_movie" role="tabpanel" aria-labelledby="drama_source_tab_maoyan_web_movie" tabindex="0" data-source-scope="maoyan_web_movie">
-                                {% set maoyan_web_movie_whitelist = config.get('drama_calendar', {}).get('maoyan_web_movie_whitelist_keywords', '') %}
-                                {% set maoyan_web_movie_blacklist = config.get('drama_calendar', {}).get('maoyan_web_movie_blacklist_keywords', '') %}
-                                <div class="dense-grid">
-                                    <div class="full">
-                                        <label class="form-label small" for="drama_maoyan_web_movie_url">网播热度·网络电影 URL</label>
-                                        <input type="text" class="form-control form-control-sm" id="drama_maoyan_web_movie_url" name="drama_maoyan_web_movie_url"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_web_movie_url', 'https://piaofang.maoyan.com/web-heat#4') }}"
-                                            placeholder="https://piaofang.maoyan.com/web-heat#4">
-                                    </div>
-
-                                    <div>
-                                        <label class="form-label small" for="drama_maoyan_web_movie_top_n">网络电影前N名</label>
-                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_maoyan_web_movie_top_n" name="drama_maoyan_web_movie_top_n"
-                                            value="{{ config.get('drama_calendar', {}).get('maoyan_web_movie_top_n', 0) }}"
-                                            placeholder="0 表示不限制">
-                                    </div>
-
-                                    <div>
-                                        <label class="form-label small" for="drama_remove_web_movie_after_days">网络电影上线超期移除天数</label>
-                                        <input type="number" min="-1" step="1" class="form-control form-control-sm" id="drama_remove_web_movie_after_days" name="drama_remove_web_movie_after_days"
-                                            value="{{ config.get('drama_calendar', {}).get('remove_web_movie_after_days', -1) }}"
-                                            placeholder="-1 表示不移除">
-                                        <div class="form-text">仅对网络电影生效。-1 不移除；0 立即移除；30 表示上线满 30 天后剔除。</div>
-                                    </div>
-
-                                    <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#maoyan_web_movie_filter_panel" aria-expanded="{{ 'true' if (maoyan_web_movie_whitelist or maoyan_web_movie_blacklist) else 'false' }}" aria-controls="maoyan_web_movie_filter_panel">
-                                            <span>
-                                                <div class="source-filter-block-title">网络电影过滤</div>
-                                                <div class="source-filter-block-meta">白名单 / 黑名单关键词</div>
-                                            </span>
-                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                        </button>
-                                        <div id="maoyan_web_movie_filter_panel" class="collapse{% if maoyan_web_movie_whitelist or maoyan_web_movie_blacklist %} show{% endif %}">
-                                            <div class="dense-grid source-filter-body">
-                                                <div>
-                                                    <label class="form-label small" for="drama_maoyan_web_movie_whitelist_keywords">白名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_maoyan_web_movie_whitelist_keywords" name="drama_maoyan_web_movie_whitelist_keywords" rows="2" placeholder="命中任一关键词才保留，逗号或换行分隔">{{ maoyan_web_movie_whitelist }}</textarea>
-                                                </div>
-                                                <div>
-                                                    <label class="form-label small" for="drama_maoyan_web_movie_blacklist_keywords">黑名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_maoyan_web_movie_blacklist_keywords" name="drama_maoyan_web_movie_blacklist_keywords" rows="2" placeholder="命中任一关键词就剔除，逗号或换行分隔">{{ maoyan_web_movie_blacklist }}</textarea>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="tab-pane fade" id="drama_source_pane_douban" role="tabpanel" aria-labelledby="drama_source_tab_douban" tabindex="0" data-source-scope="douban">
-                                <div class="dense-grid">
-                                    <div>
-                                        <label class="form-label small" for="drama_douban_url">豆瓣热播美剧 URL</label>
-                                        <input type="text" class="form-control form-control-sm" id="drama_douban_url" name="drama_douban_url"
-                                            value="{{ config.get('drama_calendar', {}).get('douban_url', 'https://m.douban.com/subject_collection/tv_american') }}"
-                                            placeholder="https://m.douban.com/subject_collection/tv_american">
-                                    </div>
-
-                                    <div>
-	                                        <label class="form-label small" for="drama_douban_top_n">豆瓣前N名</label>
-	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n" name="drama_douban_top_n"
-	                                            value="{{ config.get('drama_calendar', {}).get('douban_top_n', 0) }}"
-	                                            placeholder="0 表示默认20">
-	                                        <div class="form-text">0 表示按网页首批取 20 个；填 50/100 可主动扩大范围。</div>
-                                    </div>
-
-                                    <div class="full form-text">其他豆瓣来源使用固定地址，请切换对应标签查看。</div>
-
-                                    {% set douban_whitelist = config.get('drama_calendar', {}).get('douban_whitelist_keywords', '') %}
-                                    {% set douban_blacklist = config.get('drama_calendar', {}).get('douban_blacklist_keywords', '') %}
-                                    <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#douban_filter_panel_us" aria-expanded="{{ 'true' if (douban_whitelist or douban_blacklist) else 'false' }}" aria-controls="douban_filter_panel_us">
-                                            <span>
-                                                <div class="source-filter-block-title">豆瓣美剧过滤</div>
-                                                <div class="source-filter-block-meta">白名单 / 黑名单关键词</div>
-                                            </span>
-                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                        </button>
-                                        <div id="douban_filter_panel_us" class="collapse{% if douban_whitelist or douban_blacklist %} show{% endif %}">
-                                            <div class="dense-grid source-filter-body">
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_whitelist_keywords">白名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_whitelist_keywords" name="drama_douban_whitelist_keywords" rows="2" placeholder="命中任一关键词才保留，逗号或换行分隔">{{ douban_whitelist }}</textarea>
-                                                </div>
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_blacklist_keywords">黑名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_blacklist_keywords" name="drama_douban_blacklist_keywords" rows="2" placeholder="命中任一关键词就剔除，逗号或换行分隔">{{ douban_blacklist }}</textarea>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="tab-pane fade" id="drama_source_pane_douban_asia" role="tabpanel" aria-labelledby="drama_source_tab_douban_asia" tabindex="0" data-source-scope="douban_asia">
-                                <div class="dense-grid">
-                                    <div class="full">
-                                        <label class="form-label small">豆瓣日韩剧 URL</label>
-                                        <div class="form-text">固定地址：韩剧 https://m.douban.com/subject_collection/tv_korean ，日剧 https://m.douban.com/subject_collection/tv_japanese</div>
-                                    </div>
-                                    <div>
-	                                        <label class="form-label small" for="drama_douban_top_n_asia">豆瓣前N名</label>
-	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_asia" name="drama_douban_asia_top_n"
-	                                            value="{{ config.get('drama_calendar', {}).get('douban_asia_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-	                                            placeholder="0 表示默认20">
-	                                        <div class="form-text">日韩来源合并去重后应用前 N。</div>
-                                    </div>
-                                    {% set douban_asia_whitelist = config.get('drama_calendar', {}).get('douban_asia_whitelist_keywords', '') %}
-                                    {% set douban_asia_blacklist = config.get('drama_calendar', {}).get('douban_asia_blacklist_keywords', '') %}
-                                    <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#douban_filter_panel_asia" aria-expanded="{{ 'true' if (douban_asia_whitelist or douban_asia_blacklist) else 'false' }}" aria-controls="douban_filter_panel_asia">
-                                            <span>
-                                                <div class="source-filter-block-title">豆瓣日韩剧过滤</div>
-                                                <div class="source-filter-block-meta">白名单 / 黑名单关键词</div>
-                                            </span>
-                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                        </button>
-                                        <div id="douban_filter_panel_asia" class="collapse{% if douban_asia_whitelist or douban_asia_blacklist %} show{% endif %}">
-                                            <div class="dense-grid source-filter-body">
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_asia_whitelist_keywords">白名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_asia_whitelist_keywords" name="drama_douban_asia_whitelist_keywords" rows="2" placeholder="命中任一关键词才保留，逗号或换行分隔">{{ douban_asia_whitelist }}</textarea>
-                                                </div>
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_asia_blacklist_keywords">黑名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_asia_blacklist_keywords" name="drama_douban_asia_blacklist_keywords" rows="2" placeholder="命中任一关键词就剔除，逗号或换行分隔">{{ douban_asia_blacklist }}</textarea>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="tab-pane fade" id="drama_source_pane_douban_domestic" role="tabpanel" aria-labelledby="drama_source_tab_douban_domestic" tabindex="0" data-source-scope="douban_domestic">
-                                <div class="dense-grid">
-                                    <div class="full">
-                                        <label class="form-label small">豆瓣国产剧 URL</label>
-                                        <div class="form-text">固定地址：https://m.douban.com/subject_collection/tv_domestic</div>
-                                    </div>
-                                    <div>
-	                                        <label class="form-label small" for="drama_douban_top_n_domestic">豆瓣前N名</label>
-	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_domestic" name="drama_douban_domestic_top_n"
-	                                            value="{{ config.get('drama_calendar', {}).get('douban_domestic_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-	                                            placeholder="0 表示默认20">
-                                    </div>
-                                    {% set douban_domestic_whitelist = config.get('drama_calendar', {}).get('douban_domestic_whitelist_keywords', '') %}
-                                    {% set douban_domestic_blacklist = config.get('drama_calendar', {}).get('douban_domestic_blacklist_keywords', '') %}
-                                    <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#douban_filter_panel_domestic" aria-expanded="{{ 'true' if (douban_domestic_whitelist or douban_domestic_blacklist) else 'false' }}" aria-controls="douban_filter_panel_domestic">
-                                            <span>
-                                                <div class="source-filter-block-title">豆瓣国产剧过滤</div>
-                                                <div class="source-filter-block-meta">白名单 / 黑名单关键词</div>
-                                            </span>
-                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                        </button>
-                                        <div id="douban_filter_panel_domestic" class="collapse{% if douban_domestic_whitelist or douban_domestic_blacklist %} show{% endif %}">
-                                            <div class="dense-grid source-filter-body">
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_domestic_whitelist_keywords">白名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_domestic_whitelist_keywords" name="drama_douban_domestic_whitelist_keywords" rows="2" placeholder="命中任一关键词才保留，逗号或换行分隔">{{ douban_domestic_whitelist }}</textarea>
-                                                </div>
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_domestic_blacklist_keywords">黑名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_domestic_blacklist_keywords" name="drama_douban_domestic_blacklist_keywords" rows="2" placeholder="命中任一关键词就剔除，逗号或换行分隔">{{ douban_domestic_blacklist }}</textarea>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="tab-pane fade" id="drama_source_pane_douban_variety" role="tabpanel" aria-labelledby="drama_source_tab_douban_variety" tabindex="0" data-source-scope="douban_variety">
-                                <div class="dense-grid">
-                                    <div class="full">
-                                        <label class="form-label small">豆瓣综艺 URL</label>
-                                        <div class="form-text">固定地址：https://m.douban.com/subject_collection/tv_variety_show</div>
-                                    </div>
-                                    <div>
-	                                        <label class="form-label small" for="drama_douban_top_n_variety">豆瓣前N名</label>
-	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_variety" name="drama_douban_variety_top_n"
-	                                            value="{{ config.get('drama_calendar', {}).get('douban_variety_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-	                                            placeholder="0 表示默认20">
-                                    </div>
-                                    {% set douban_variety_whitelist = config.get('drama_calendar', {}).get('douban_variety_whitelist_keywords', '') %}
-                                    {% set douban_variety_blacklist = config.get('drama_calendar', {}).get('douban_variety_blacklist_keywords', '') %}
-                                    <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#douban_filter_panel_variety" aria-expanded="{{ 'true' if (douban_variety_whitelist or douban_variety_blacklist) else 'false' }}" aria-controls="douban_filter_panel_variety">
-                                            <span>
-                                                <div class="source-filter-block-title">豆瓣综艺过滤</div>
-                                                <div class="source-filter-block-meta">白名单 / 黑名单关键词</div>
-                                            </span>
-                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                        </button>
-                                        <div id="douban_filter_panel_variety" class="collapse{% if douban_variety_whitelist or douban_variety_blacklist %} show{% endif %}">
-                                            <div class="dense-grid source-filter-body">
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_variety_whitelist_keywords">白名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_variety_whitelist_keywords" name="drama_douban_variety_whitelist_keywords" rows="2" placeholder="命中任一关键词才保留，逗号或换行分隔">{{ douban_variety_whitelist }}</textarea>
-                                                </div>
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_variety_blacklist_keywords">黑名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_variety_blacklist_keywords" name="drama_douban_variety_blacklist_keywords" rows="2" placeholder="命中任一关键词就剔除，逗号或换行分隔">{{ douban_variety_blacklist }}</textarea>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="tab-pane fade" id="drama_source_pane_douban_animation" role="tabpanel" aria-labelledby="drama_source_tab_douban_animation" tabindex="0" data-source-scope="douban_animation">
-                                <div class="dense-grid">
-                                    <div class="full">
-                                        <label class="form-label small">豆瓣动漫 URL</label>
-                                        <div class="form-text">固定地址：https://m.douban.com/subject_collection/tv_animation</div>
-                                    </div>
-                                    <div>
-	                                        <label class="form-label small" for="drama_douban_top_n_animation">豆瓣前N名</label>
-	                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_douban_top_n_animation" name="drama_douban_animation_top_n"
-	                                            value="{{ config.get('drama_calendar', {}).get('douban_animation_top_n', config.get('drama_calendar', {}).get('douban_top_n', 0)) }}"
-	                                            placeholder="0 表示默认20">
-                                    </div>
-                                    {% set douban_animation_whitelist = config.get('drama_calendar', {}).get('douban_animation_whitelist_keywords', '') %}
-                                    {% set douban_animation_blacklist = config.get('drama_calendar', {}).get('douban_animation_blacklist_keywords', '') %}
-                                    <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#douban_filter_panel_animation" aria-expanded="{{ 'true' if (douban_animation_whitelist or douban_animation_blacklist) else 'false' }}" aria-controls="douban_filter_panel_animation">
-                                            <span>
-                                                <div class="source-filter-block-title">豆瓣动漫过滤</div>
-                                                <div class="source-filter-block-meta">白名单 / 黑名单关键词</div>
-                                            </span>
-                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
-                                        </button>
-                                        <div id="douban_filter_panel_animation" class="collapse{% if douban_animation_whitelist or douban_animation_blacklist %} show{% endif %}">
-                                            <div class="dense-grid source-filter-body">
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_animation_whitelist_keywords">白名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_animation_whitelist_keywords" name="drama_douban_animation_whitelist_keywords" rows="2" placeholder="命中任一关键词才保留，逗号或换行分隔">{{ douban_animation_whitelist }}</textarea>
-                                                </div>
-                                                <div>
-                                                    <label class="form-label small" for="drama_douban_animation_blacklist_keywords">黑名单</label>
-                                                    <textarea class="form-control form-control-sm" id="drama_douban_animation_blacklist_keywords" name="drama_douban_animation_blacklist_keywords" rows="2" placeholder="命中任一关键词就剔除，逗号或换行分隔">{{ douban_animation_blacklist }}</textarea>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
                     </div>
 
                     <div class="overview-grid">
