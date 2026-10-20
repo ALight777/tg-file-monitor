@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.11.56",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.56",
+    "changes": [
+      "修复手动添加电影被归为「电视剧」：添加订阅前端只传 media_type 不传 category，后端 category 缺省成 tv，导致条目 media_type=movie / category=tv 矛盾，展示层按 category 优先显示成电视剧；现在 category 未指定时按 media_type 推导，且 upsert 遇到两者矛盾时以 media_type 为准自动纠正（已入库的错分类条目下次刷新自动修好）"
+    ]
+  },
+  {
     "version": "0.11.55",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.55",
