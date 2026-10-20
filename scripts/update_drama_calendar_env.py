@@ -73,6 +73,7 @@ SOURCE_CHOICES = (
     "douban_domestic",
     "douban_variety",
     "douban_animation",
+    "mp_ranking",
     "all",
 )
 SHORT_DRAMA_SECTION_KEYWORDS = (
@@ -114,6 +115,120 @@ def _normalize_moviepilot_base_url(base_url: str) -> str:
     if not re.match(r"^https?://", text, flags=re.IGNORECASE):
         text = f"http://{text}"
     return text.rstrip("/")
+
+
+# MoviePilot 推荐栏目榜单（MP 前端「推荐」页的来源板块）。
+# cate 对应 /api/v1/recommend/{cate}，value 为抓取页数。
+MP_RANKING_BOARDS = (
+    ("tmdb_trending", 3),
+    ("tmdb_tvs", 2),
+    ("tmdb_movies", 2),
+    ("douban_tv_hot", 2),
+    ("douban_movie_hot", 2),
+    ("douban_tv_weekly_global", 2),
+    ("douban_tv_weekly_chinese", 1),
+    ("douban_showing", 2),
+)
+
+# MP 榜单条目 type -> 来源标签 -> 分类。虚拟源 mp_ranking 在入库时按条目类型
+# 展开成这些真实来源标签，复用 drama_library.SOURCE_CATEGORY_MAP 正确归类
+# （电影/电视剧/动漫/综艺 分开），避免混合源被一律打成 tv。
+MP_RANKING_TYPE_SOURCE = {
+    "movie": "mp_ranking_movie",
+    "tv": "mp_ranking_tv",
+    "animation": "mp_ranking_animation",
+    "variety": "mp_ranking_variety",
+}
+# MP type 中文取值 -> 规范 key
+_MP_RANKING_TYPE_ALIAS = {
+    "电影": "movie",
+    "电视剧": "tv",
+    "动漫": "animation",
+    "动画": "animation",
+    "综艺": "variety",
+    "tv": "tv",
+    "movie": "movie",
+    "animation": "animation",
+    "variety": "variety",
+}
+
+
+def _mp_ranking_item_type(item: Dict[str, Any]) -> str:
+    """把 MP 榜单条目的 type 归一化成 movie/tv/animation/variety。"""
+    raw = str(item.get("type") or item.get("media_type") or "").strip().lower()
+    if raw in ("电视剧", "tv", "series"):
+        return "tv"
+    if raw in ("电影", "movie", "film"):
+        return "movie"
+    if raw in ("动漫", "动画", "animation", "anime"):
+        return "animation"
+    if raw in ("综艺", "variety", "show", "reality"):
+        return "variety"
+    # 兜底：用 tmdb 的 media_type / category 字段
+    cat = str(item.get("category") or "").strip().lower()
+    if cat in ("电影", "movie"):
+        return "movie"
+    if cat in ("动漫", "动画", "animation"):
+        return "animation"
+    if cat in ("综艺", "variety"):
+        return "variety"
+    return "tv"
+
+
+def _fetch_mp_ranking_boards(
+    base_url: str,
+    token: str,
+    *,
+    timeout: int = 15,
+    min_year: int = 0,
+) -> Tuple[Dict[str, List[str]], str]:
+    """拉 MP 推荐栏目 8 榜，按条目类型拆成来源标签 -> 标题列表。
+
+    min_year：首播/上映年份低于该值的条目（长青老剧/老片）不收入，避免
+    TMDB 热门榜把「绝命毒师」「辛普森一家」这类常青老剧灌进名单。
+    """
+    base = f"{str(base_url or '').strip().rstrip('/')}/api/v1/recommend"
+    result: Dict[str, List[str]] = {}
+    seen: Set[str] = set()
+    fetched = 0
+    for cate, pages in MP_RANKING_BOARDS:
+        for page in range(1, pages + 1):
+            try:
+                resp = requests.get(
+                    f"{base}/{cate}",
+                    params={"token": token, "page": page, "count": 30},
+                    timeout=max(5, int(timeout or 15)),
+                )
+                payload = resp.json()
+            except Exception as exc:
+                print(f"[WARN] MP 推荐榜抓取失败 {cate} p{page}: {type(exc).__name__}")
+                break
+            batch = payload if isinstance(payload, list) else (payload.get("data") if isinstance(payload, dict) else None)
+            if not isinstance(batch, list) or not batch:
+                break
+            for m in batch:
+                if not isinstance(m, dict):
+                    continue
+                title = _clean_extracted_title(str(m.get("title") or m.get("name") or ""))
+                if not title:
+                    continue
+                year_raw = str(m.get("year") or "").strip()
+                year_num = 0
+                try:
+                    year_num = int(year_raw[:4]) if year_raw[:4].isdigit() else 0
+                except Exception:
+                    year_num = 0
+                if min_year > 0 and year_num and year_num < min_year:
+                    continue
+                norm = _normalize_title_for_match(title)
+                if not norm or norm in seen:
+                    continue
+                seen.add(norm)
+                source = MP_RANKING_TYPE_SOURCE.get(_mp_ranking_item_type(m), "mp_ranking_tv")
+                result.setdefault(source, []).append(title)
+                fetched += 1
+    return result, f"{base_url}/api/v1/recommend/*"
+
 
 
 def _tmdb_result_title_values(item: Dict[str, Any]) -> List[str]:
@@ -5012,6 +5127,7 @@ def main() -> int:
     parser.add_argument("--moviepilot-url", default="", help="MoviePilot 地址（如 http://127.0.0.1:3000）")
     parser.add_argument("--moviepilot-token", default="", help="MoviePilot API Token（等同 MP 的 API_TOKEN）")
     parser.add_argument("--moviepilot-timeout", type=int, default=15, help="MoviePilot 请求超时秒数")
+    parser.add_argument("--mp-ranking-min-year", type=int, default=0, help="MP 推荐榜最低年份：首播/上映年份低于此值的条目剔除（0=不限制，默认在调用方按今年-2 计算）")
     parser.add_argument("--emby-url", default="", help="Emby 地址，用于白名单同步前置去重")
     parser.add_argument("--emby-api-key", default="", help="Emby API Key，用于白名单同步前置去重")
     parser.add_argument("--emby-user-id", default="", help="Emby 用户 ID，用于白名单同步前置去重")
@@ -5076,6 +5192,8 @@ def main() -> int:
         douban_domestic_source_url = ""
         douban_variety_source_url = ""
         douban_animation_source_url = ""
+        mp_ranking_titles: Dict[str, List[str]] = {}
+        mp_ranking_source_url = ""
 
         finish_detect_mode = (args.finish_detect_mode or "hybrid").strip().lower()
         tmdb_api_key = (args.tmdb_api_key or os.environ.get("TMDB_API_KEY") or "").strip()
@@ -5665,6 +5783,29 @@ def main() -> int:
             except Exception as e:
                 print(f"[WARN] TMDB 缓存写入失败: {e}")
 
+        # MP 推荐榜单（虚拟源 mp_ranking，入库时展开成 mp_ranking_movie/tv/animation/variety）
+        mp_ranking_min_year = int(args.mp_ranking_min_year or 0)
+        if mp_ranking_min_year <= 0:
+            mp_ranking_min_year = datetime.date.today().year - 2
+        mp_base = (args.moviepilot_url or "").strip()
+        mp_token = (args.moviepilot_token or "").strip()
+        if ("mp_ranking" in selected_sources or include_all_sources) and mp_base and mp_token:
+            mp_ranking_titles, mp_ranking_source_url = _fetch_mp_ranking_boards(
+                mp_base,
+                mp_token,
+                timeout=int(args.moviepilot_timeout or 15),
+                min_year=mp_ranking_min_year,
+            )
+            if mp_ranking_titles:
+                total = sum(len(v) for v in mp_ranking_titles.values())
+                print(f"[INFO] MP 推荐榜: 抓取 {total} 条（最低年份 {mp_ranking_min_year}）")
+            else:
+                print("[WARN] MP 推荐榜未抓取到任何条目，本次移出受管范围")
+                failed_sources.update(MP_RANKING_TYPE_SOURCE.values())
+        elif "mp_ranking" in selected_sources:
+            print("[WARN] mp_ranking 来源需要 --moviepilot-url 与 --moviepilot-token，本次跳过")
+            failed_sources.update(MP_RANKING_TYPE_SOURCE.values())
+
         source_results = {
             "calendar": (calendar_titles, calendar_source_url),
             "maoyan": (maoyan_titles, maoyan_source_url),
@@ -5675,6 +5816,10 @@ def main() -> int:
             "douban_domestic": (douban_domestic_titles, douban_domestic_source_url),
             "douban_variety": (douban_variety_titles, douban_variety_source_url),
             "douban_animation": (douban_animation_titles, douban_animation_source_url),
+            "mp_ranking_movie": (mp_ranking_titles.get("mp_ranking_movie", []), mp_ranking_source_url),
+            "mp_ranking_tv": (mp_ranking_titles.get("mp_ranking_tv", []), mp_ranking_source_url),
+            "mp_ranking_animation": (mp_ranking_titles.get("mp_ranking_animation", []), mp_ranking_source_url),
+            "mp_ranking_variety": (mp_ranking_titles.get("mp_ranking_variety", []), mp_ranking_source_url),
         }
 
         if len(args.source) == 1 and args.source[0] != "all":
@@ -5684,6 +5829,12 @@ def main() -> int:
         # 猫眼网播剧集榜作为独立来源标签跟随 maoyan 受管（剧集分类，不再混进票房）
         if "maoyan" in merge_order and bool(args.include_maoyan_web_heat):
             merge_order.insert(merge_order.index("maoyan") + 1, "maoyan_web_heat")
+        # 虚拟源 mp_ranking 展开成四个真实来源标签（movie/tv/animation/variety）
+        if "mp_ranking" in merge_order:
+            _idx = merge_order.index("mp_ranking")
+            merge_order[_idx:_idx + 1] = [
+                "mp_ranking_tv", "mp_ranking_movie", "mp_ranking_animation", "mp_ranking_variety",
+            ]
 
         source_url_parts: List[str] = []
         if len(merge_order) == 1:

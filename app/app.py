@@ -1310,7 +1310,8 @@ def load_config():
             "min_concurrency": 1
         },
         "drama_calendar": {
-            "source": "calendar",
+            "source": "calendar,mp_ranking",
+            "mp_ranking_min_year": 0,
             "home_url": "https://blog.922928.de/",
             "post_url": "",
             "calendar_whitelist_keywords": "",
@@ -1320,7 +1321,7 @@ def load_config():
             "maoyan_top_n": 0,
             "maoyan_flaresolverr_url": "",
             "maoyan_dashboard_url": "https://piaofang.maoyan.com/i/dashboard/movie",
-            "include_maoyan_web_heat": True,
+            "include_maoyan_web_heat": False,
             "maoyan_web_heat_url": "https://piaofang.maoyan.com/web-heat",
             "maoyan_web_heat_top_n": 0,
             "maoyan_web_movie_url": "https://piaofang.maoyan.com/web-heat#4",
@@ -2342,6 +2343,7 @@ DRAMA_SOURCE_CHOICES = (
     'douban_domestic',
     'douban_variety',
     'douban_animation',
+    'mp_ranking',
     'all',
 )
 
@@ -3194,6 +3196,11 @@ def _label_for_source_tag(source_tag: str) -> str:
         'douban_domestic': '豆瓣国产剧',
         'douban_variety': '豆瓣综艺',
         'douban_animation': '豆瓣动漫',
+        'mp_ranking': 'MP推荐榜',
+        'mp_ranking_movie': 'MP推荐榜·电影',
+        'mp_ranking_tv': 'MP推荐榜·剧集',
+        'mp_ranking_animation': 'MP推荐榜·动漫',
+        'mp_ranking_variety': 'MP推荐榜·综艺',
         'all': '全部来源',
         TV_FILTERS_HISTORY_SOURCE_TAG: '历史订阅源',
         'manual': '手动/未归档',
@@ -3222,6 +3229,11 @@ def _is_builtin_source_tag(tag: str) -> bool:
         'douban_domestic',
         'douban_variety',
         'douban_animation',
+        'mp_ranking',
+        'mp_ranking_movie',
+        'mp_ranking_tv',
+        'mp_ranking_animation',
+        'mp_ranking_variety',
         'all',
         TV_FILTERS_HISTORY_SOURCE_TAG,
         'manual',
@@ -3400,6 +3412,11 @@ def _build_env_edit_source_view(drama_cfg: dict) -> tuple:
         'douban_domestic',
         'douban_variety',
         'douban_animation',
+        'mp_ranking',
+        'mp_ranking_movie',
+        'mp_ranking_tv',
+        'mp_ranking_animation',
+        'mp_ranking_variety',
         'all',
         TV_FILTERS_HISTORY_SOURCE_TAG,
         'manual',
@@ -3494,6 +3511,11 @@ def _apply_tv_filters_source_norms(
         'douban_domestic',
         'douban_variety',
         'douban_animation',
+        'mp_ranking',
+        'mp_ranking_movie',
+        'mp_ranking_tv',
+        'mp_ranking_animation',
+        'mp_ranking_variety',
         'all',
     ]
     custom_tags = []
@@ -3649,6 +3671,11 @@ def _build_tv_filters_edit_view() -> tuple:
         'douban_domestic',
         'douban_variety',
         'douban_animation',
+        'mp_ranking',
+        'mp_ranking_movie',
+        'mp_ranking_tv',
+        'mp_ranking_animation',
+        'mp_ranking_variety',
         'all',
         TV_FILTERS_HISTORY_SOURCE_TAG,
         'manual',
@@ -3698,7 +3725,8 @@ def _build_drama_library_merged_view() -> dict:
     items.sort(key=lambda x: x['title'].lower())
     tag_order = [
         'calendar', 'maoyan', 'maoyan_web_heat', 'maoyan_web_movie', 'douban', 'douban_asia',
-        'douban_domestic', 'douban_variety', 'douban_animation', 'all',
+        'douban_domestic', 'douban_variety', 'douban_animation',
+        'mp_ranking', 'mp_ranking_tv', 'mp_ranking_movie', 'mp_ranking_animation', 'mp_ranking_variety', 'all',
         TV_FILTERS_HISTORY_SOURCE_TAG, 'manual', 'key', 'unknown',
     ]
     source_tags.sort(key=lambda t: (tag_order.index(t) if t in tag_order else len(tag_order), t))
@@ -8618,14 +8646,28 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
     except Exception:
         moviepilot_timeout = 15
 
+    # mp_ranking 来源需要 MoviePilot 地址/token，但独立于「订阅同步」开关
+    _selected_sources = _normalize_drama_sources(drama_cfg.get('source'))
+    _want_mp_ranking = ('mp_ranking' in _selected_sources) or ('all' in _selected_sources)
+    _want_mp_connection = moviepilot_enabled or (_want_mp_ranking and moviepilot_base_url and moviepilot_api_token)
+
+    if _want_mp_ranking:
+        try:
+            _mp_min_year = max(0, int(drama_cfg.get('mp_ranking_min_year', 0) or 0))
+        except Exception:
+            _mp_min_year = 0
+        cmd.extend(['--mp-ranking-min-year', str(_mp_min_year)])
+
     if moviepilot_enabled:
         cmd.append('--moviepilot-sync')
+    if _want_mp_connection:
         if moviepilot_base_url:
             cmd.extend(['--moviepilot-url', moviepilot_base_url])
         if moviepilot_api_token:
             cmd.extend(['--moviepilot-token', moviepilot_api_token])
         cmd.extend(['--moviepilot-timeout', str(moviepilot_timeout)])
 
+    if moviepilot_enabled:
         emby_gap_fill_cfg = drama_cfg.get('emby_gap_fill') if isinstance(drama_cfg.get('emby_gap_fill'), dict) else {}
         emby_url = (emby_gap_fill_cfg.get('base_url') or '').strip()
         emby_api_key = (emby_gap_fill_cfg.get('api_key') or '').strip()

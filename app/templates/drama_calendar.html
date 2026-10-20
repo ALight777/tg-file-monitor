@@ -2365,6 +2365,13 @@
                                 </label>
                             </div>
                             <div class="source-option">
+                                <input type="checkbox" id="drama_source_mp_ranking" name="drama_source" value="mp_ranking" {% if 'mp_ranking' in selected_sources %}checked{% endif %}>
+                                <label class="source-card" for="drama_source_mp_ranking">
+                                    <span class="source-card-title">MP 推荐榜 <span class="badge bg-success">MP</span></span>
+                                    <span class="source-card-desc">拉 MoviePilot 推荐栏目的 TMDB/豆瓣热门榜与周榜，按电影/剧集/动漫/综艺归类入库（默认剔除 2 年前的长青老剧）。</span>
+                                </label>
+                            </div>
+                            <div class="source-option">
                                 <input type="checkbox" id="drama_source_all" name="drama_source" value="all" {% if 'all' in selected_sources %}checked{% endif %}>
                                 <label class="source-card" for="drama_source_all">
                                     <span class="source-card-title">全部来源 <span class="badge bg-dark">ALL</span></span>

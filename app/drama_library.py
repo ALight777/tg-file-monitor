@@ -62,6 +62,10 @@ SOURCE_CATEGORY_MAP = {
     "douban_domestic": CATEGORY_TV,
     "douban_variety": CATEGORY_VARIETY,
     "douban_animation": CATEGORY_ANIMATION,
+    "mp_ranking_movie": CATEGORY_MOVIE,
+    "mp_ranking_tv": CATEGORY_TV,
+    "mp_ranking_animation": CATEGORY_ANIMATION,
+    "mp_ranking_variety": CATEGORY_VARIETY,
     "custom": CATEGORY_TV,
     "manual": CATEGORY_TV,
 }
