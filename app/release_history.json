@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.52",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.52",
+    "changes": [
+      "修复海报墙集数角标全部消失：MP 订阅卡片缓存（上限仅 8 条）与角标/海报共用一张缓存表，每次卡片缓存过期重算都会把整张表裁到 8 条，调度刚写入的百余条角标瞬间全灭；杂项缓存已迁入独立存储，与角标/海报彻底隔离",
+      "缓存裁剪回归防护：新增测试锁定「杂项缓存写入永不波及角标缓存」，防止同类共享表裁剪事故复发"
+    ]
+  },
+  {
     "version": "0.11.51",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.51",
