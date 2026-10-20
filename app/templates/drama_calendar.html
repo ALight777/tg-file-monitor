@@ -754,6 +754,33 @@
         margin-top: 0.45rem;
     }
 
+    /* 入库过滤紧凑行：label 左、checkbox 横排右，压下 modal 高度 */
+    .drama-filter-row {
+        display: flex;
+        align-items: baseline;
+        gap: 0.5rem;
+        flex-wrap: wrap;
+    }
+    .drama-filter-label {
+        flex: 0 0 auto;
+        min-width: 4em;
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--bs-secondary-color, #64748b);
+    }
+    .drama-filter-checks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 0.85rem;
+    }
+    .drama-filter-checks .form-check {
+        margin-bottom: 0;
+        min-height: 0;
+    }
+    .drama-filter-checks .form-check-input {
+        margin-top: 0.22em;
+    }
+
     .env-edit-group {
         padding: 0.6rem 0.7rem;
         border-radius: 0.75rem;
@@ -2375,7 +2402,7 @@
 
                                     <div>
                                         <label class="form-label small" for="drama_post_url">指定文章 URL（可选，每行一个）</label>
-                                        <textarea class="form-control form-control-sm" id="drama_post_url" name="drama_post_url" rows="3"
+                                        <textarea class="form-control form-control-sm" id="drama_post_url" name="drama_post_url" rows="2"
                                             placeholder="每行填写一个文章 URL；留空则抓取首页所有追剧日历文章">{{ config.get('drama_calendar', {}).get('post_url', '') }}</textarea>
                                         <div class="form-text">多篇文章的剧名会合并去重。留空仅抓取当前首页中的文章，不翻页。</div>
                                     </div>
@@ -2388,26 +2415,25 @@
                                     </div>
 
                                     <div class="full source-filter-block">
-                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#calendar_rule_panel" aria-expanded="{{ 'true' if (cal_categories or cal_regions or cal_statuses) else 'false' }}" aria-controls="calendar_rule_panel">
+                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#calendar_rule_panel" aria-expanded="false" aria-controls="calendar_rule_panel">
                                             <span>
                                                 <div class="source-filter-block-title">入库过滤（类别 / 地区 / 状态）</div>
                                                 <div class="source-filter-block-meta">不勾 = 该维度不过滤；不符合的条目直接砍掉不入库</div>
                                             </span>
                                             <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
                                         </button>
-                                        <div id="calendar_rule_panel" class="collapse{% if (cal_categories or cal_regions or cal_statuses) %} show{% endif %}">
+                                        <div id="calendar_rule_panel" class="collapse">
                                             <div class="dense-grid source-filter-body">
-                                                <div class="full">
-                                                    <label class="form-label small">类别</label>
-                                                    <div class="d-flex flex-wrap gap-3">
+                                                <div class="full drama-filter-row">
+                                                    <span class="drama-filter-label">类别</span>
+                                                    <div class="drama-filter-checks">
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_movie" name="drama_calendar_categories" value="movie" {% if 'movie' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_movie">电影</label></div>
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_tv" name="drama_calendar_categories" value="tv" {% if 'tv' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_tv">电视剧</label></div>
                                                     </div>
-                                                    <div class="form-text">自定义源（博客日历）默认归「电视剧」；博客里混入电影时才需要勾类别。</div>
                                                 </div>
-                                                <div class="full">
-                                                    <label class="form-label small">地区</label>
-                                                    <div class="d-flex flex-wrap gap-3">
+                                                <div class="full drama-filter-row">
+                                                    <span class="drama-filter-label">地区</span>
+                                                    <div class="drama-filter-checks">
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_cn" name="drama_calendar_regions" value="大陆" {% if '大陆' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_cn">大陆</label></div>
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_ht" name="drama_calendar_regions" value="港台" {% if '港台' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_ht">港台</label></div>
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_rk" name="drama_calendar_regions" value="日韩" {% if '日韩' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_rk">日韩</label></div>
@@ -2415,9 +2441,9 @@
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_region_qt" name="drama_calendar_regions" value="其他" {% if '其他' in cal_regions %}checked{% endif %}><label class="form-check-label" for="drama_cal_region_qt">其他</label></div>
                                                     </div>
                                                 </div>
-                                                <div class="full">
-                                                    <label class="form-label small">在播状态</label>
-                                                    <div class="d-flex flex-wrap gap-3">
+                                                <div class="full drama-filter-row">
+                                                    <span class="drama-filter-label">在播状态</span>
+                                                    <div class="drama-filter-checks">
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_st_airing" name="drama_calendar_air_statuses" value="airing" {% if 'airing' in cal_statuses %}checked{% endif %}><label class="form-check-label" for="drama_cal_st_airing">在播</label></div>
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_st_upcoming" name="drama_calendar_air_statuses" value="upcoming" {% if 'upcoming' in cal_statuses %}checked{% endif %}><label class="form-check-label" for="drama_cal_st_upcoming">即将播</label></div>
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_st_ended" name="drama_calendar_air_statuses" value="ended" {% if 'ended' in cal_statuses %}checked{% endif %}><label class="form-check-label" for="drama_cal_st_ended">已完结</label></div>
@@ -2467,32 +2493,44 @@
                                 {% set mp_regions = (config.get('drama_calendar', {}).get('mp_ranking_regions', '') or '').split(',') %}
                                 {% set mp_statuses = (config.get('drama_calendar', {}).get('mp_ranking_air_statuses', '') or '').split(',') %}
                                 <div class="dense-grid">
-                                    <div class="full">
-                                        <label class="form-label small">类别（不勾 = 全部类别）</label>
-                                        <div class="d-flex flex-wrap gap-3">
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_movie" name="drama_mp_ranking_categories" value="movie" {% if 'movie' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_movie">电影</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_tv" name="drama_mp_ranking_categories" value="tv" {% if 'tv' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_tv">电视剧</label></div>
+                                    <div class="full source-filter-block">
+                                        <button class="source-filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#mp_rule_panel" aria-expanded="false" aria-controls="mp_rule_panel">
+                                            <span>
+                                                <div class="source-filter-block-title">入库过滤（类别 / 地区 / 状态）</div>
+                                                <div class="source-filter-block-meta">不勾 = 该维度不过滤；不符合的条目直接砍掉不入库</div>
+                                            </span>
+                                            <i class="bi bi-chevron-down source-filter-toggle-icon"></i>
+                                        </button>
+                                        <div id="mp_rule_panel" class="collapse">
+                                            <div class="dense-grid source-filter-body">
+                                                <div class="full drama-filter-row">
+                                                    <span class="drama-filter-label">类别</span>
+                                                    <div class="drama-filter-checks">
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_movie" name="drama_mp_ranking_categories" value="movie" {% if 'movie' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_movie">电影</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_tv" name="drama_mp_ranking_categories" value="tv" {% if 'tv' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_tv">电视剧</label></div>
+                                                    </div>
+                                                </div>
+                                                <div class="full drama-filter-row">
+                                                    <span class="drama-filter-label">地区</span>
+                                                    <div class="drama-filter-checks">
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_cn" name="drama_mp_ranking_regions" value="大陆" {% if '大陆' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_cn">大陆</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_ht" name="drama_mp_ranking_regions" value="港台" {% if '港台' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_ht">港台</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_rk" name="drama_mp_ranking_regions" value="日韩" {% if '日韩' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_rk">日韩</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_om" name="drama_mp_ranking_regions" value="欧美" {% if '欧美' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_om">欧美</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_qt" name="drama_mp_ranking_regions" value="其他" {% if '其他' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_qt">其他</label></div>
+                                                    </div>
+                                                </div>
+                                                <div class="full drama-filter-row">
+                                                    <span class="drama-filter-label">在播状态</span>
+                                                    <div class="drama-filter-checks">
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_airing" name="drama_mp_ranking_air_statuses" value="airing" {% if 'airing' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_airing">在播</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_upcoming" name="drama_mp_ranking_air_statuses" value="upcoming" {% if 'upcoming' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_upcoming">即将播</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_ended" name="drama_mp_ranking_air_statuses" value="ended" {% if 'ended' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_ended">已完结</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_unknown" name="drama_mp_ranking_air_statuses" value="unknown" {% if 'unknown' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_unknown">未知</label></div>
+                                                    </div>
+                                                </div>
+                                            </div>
                                         </div>
-                                    </div>
-                                    <div class="full">
-                                        <label class="form-label small">地区（不勾 = 全部地区）</label>
-                                        <div class="d-flex flex-wrap gap-3">
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_cn" name="drama_mp_ranking_regions" value="大陆" {% if '大陆' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_cn">大陆</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_ht" name="drama_mp_ranking_regions" value="港台" {% if '港台' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_ht">港台</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_rk" name="drama_mp_ranking_regions" value="日韩" {% if '日韩' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_rk">日韩</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_om" name="drama_mp_ranking_regions" value="欧美" {% if '欧美' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_om">欧美</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_region_qt" name="drama_mp_ranking_regions" value="其他" {% if '其他' in mp_regions %}checked{% endif %}><label class="form-check-label" for="drama_mp_region_qt">其他</label></div>
-                                        </div>
-                                    </div>
-                                    <div class="full">
-                                        <label class="form-label small">在播状态（不勾 = 全部状态；默认收「在播 + 即将播」）</label>
-                                        <div class="d-flex flex-wrap gap-3">
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_airing" name="drama_mp_ranking_air_statuses" value="airing" {% if 'airing' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_airing">在播</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_upcoming" name="drama_mp_ranking_air_statuses" value="upcoming" {% if 'upcoming' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_upcoming">即将播</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_ended" name="drama_mp_ranking_air_statuses" value="ended" {% if 'ended' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_ended">已完结</label></div>
-                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_st_unknown" name="drama_mp_ranking_air_statuses" value="unknown" {% if 'unknown' in mp_statuses %}checked{% endif %}><label class="form-check-label" for="drama_mp_st_unknown">未知</label></div>
-                                        </div>
-                                        <div class="form-text">在播 = 正在连载/正在热映；即将播 = 未开播/未上映；已完结的剧默认不收。</div>
                                     </div>
                                     <div>
                                         <label class="form-label small" for="drama_mp_ranking_min_year">最低年份（0 = 自动按今年-2 剔除长青老剧）</label>
