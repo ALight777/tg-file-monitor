@@ -295,6 +295,23 @@ class SinkCalendarFilterTestCase(unittest.TestCase):
         self.assertEqual(len(drama_env.drama_library.load_library(self.library_path)['items']), 1)
 
 
+class TmdbNullCachePenetrationTestCase(unittest.TestCase):
+    """旧版 TMDB 缓存遗留 finished=null（查询失败占位）时，必须穿透重查而非 return None。"""
+
+    def test_null_finished_cache_penetrates(self):
+        cache = {'items': {f'zh-CN|CN|0|某剧': {'ts': drama_env.time.time(),
+                                                 'finished': None, 'finished_date': '', 'note': 'tmdb_no_match'}}}
+        with patch.object(drama_env, '_tmdb_fetch_finish_state',
+                          return_value=(False, None, 'tmdb_rechecked', True)):
+            finished, _date, note = drama_env._resolve_tmdb_finish_state(
+                '某剧', api_key='k', language='zh-CN', region='CN', timeout=5,
+                cache=cache, cache_ttl_hours=24, reference_year=None,
+                year_tolerance=2, min_confidence_score=70, stale_finished_days=14)
+        # 穿透重查：返回 False（未完结），而不是 None
+        self.assertIs(finished, False)
+        self.assertEqual(note, 'tmdb_rechecked')
+
+
 class DeprecatedSourceCleanupTestCase(unittest.TestCase):
     """来源收敛后，存量条目上废弃来源（猫眼/豆瓣直抓）的标签自动摘除：
     命中本次写入的换新来源标签，未命中的清出名单（manual 等非废弃来源保留）。"""

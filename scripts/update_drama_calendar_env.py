@@ -2098,7 +2098,7 @@ def _resolve_tmdb_finish_state(
             cached_finished = hit.get("finished")
             cached_date = _parse_iso_date(str(hit.get("finished_date") or ""))
             cached_note = str(hit.get("note") or "tmdb_cache")
-            if isinstance(cached_finished, bool) or cached_finished is None:
+            if isinstance(cached_finished, bool):
                 # 缓存未完结但存了「无下一集排期」标记：末集日期超阈值同样判完结，
                 # 不用等缓存过期（旧缓存没这个标记就按原样返回，24h 后自然重查）。
                 if (cached_finished is False and stale_finished_days > 0
@@ -2115,6 +2115,7 @@ def _resolve_tmdb_finish_state(
                 else:
                     print(f"[INFO] TMDB 缓存命中: title={title} result={cached_finished} date={(cached_date.isoformat() if isinstance(cached_date, datetime.date) else '')}")
                     return cached_finished, cached_date, cached_note
+            # finished=None 是旧版缓存遗留（查询失败占位）：穿透重查，避免 None 值向下传播
 
     print(f"[INFO] TMDB 发起请求: title={title} language={language} region={region} ref_year={reference_year or 0}")
     finished, finished_date, note, has_next_episode = _tmdb_fetch_finish_state(
@@ -6202,6 +6203,7 @@ def main() -> int:
         movie_source_titles = dedupe_titles_normalized(
             list(source_title_map.get("maoyan", []))
             + list(source_title_map.get("maoyan_web_movie", []))
+            + list(source_title_map.get("mp_ranking_movie", []))
         )
 
         dump_path = (args.dump_source_titles or "").strip()
