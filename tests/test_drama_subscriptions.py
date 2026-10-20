@@ -502,6 +502,34 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
         resolve.assert_not_called()
 
+    def test_queue_emby_badge_refresh_all_enqueues_full_refresh(self):
+        """调度后全量角标刷新：库内 tv/movie 条目全部入队，force=True。"""
+        config = {'drama_calendar': {
+            'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'},
+            'tmdb_api_key': 'tmdb-key', 'tmdb_language': 'zh-CN'}}
+        items_by_key = {
+            'tv:10:0': {'media_type': 'tv', 'tmdb_id': 10, 'season': 0, 'total_episode': 0, 'title': '剧集甲'},
+            'movie:20:0': {'media_type': 'movie', 'tmdb_id': 20, 'season': 0, 'total_episode': 0, 'title': '电影乙'},
+        }
+        with patch.object(app_module, 'load_config', return_value=config), \
+             patch.object(app_module, '_load_drama_poster_disk_cache'), \
+             patch.object(app_module, '_drama_library_items_by_library_key', return_value=items_by_key), \
+             patch.object(app_module, '_queue_emby_status_prefetch', return_value=True) as queue_prefetch, \
+             patch.object(app_module, '_append_drama_calendar_log'):
+            count = app_module._queue_emby_badge_refresh_all(force=True)
+        self.assertEqual(count, 2)
+        self.assertTrue(queue_prefetch.call_args.kwargs.get('force') or queue_prefetch.call_args.args[4])
+        queued_entries = queue_prefetch.call_args.args[3]
+        self.assertEqual(sorted(e[1] for e in queued_entries), ['movie:20:0', 'tv:10:0'])
+        self.assertEqual(queue_prefetch.call_args.kwargs['tmdb_api_key'], 'tmdb-key')
+
+    def test_queue_emby_badge_refresh_all_skips_when_emby_unconfigured(self):
+        config = {'drama_calendar': {'emby_gap_fill': {'base_url': '', 'api_key': ''}}}
+        with patch.object(app_module, 'load_config', return_value=config), \
+             patch.object(app_module, '_queue_emby_status_prefetch') as queue_prefetch:
+            self.assertEqual(app_module._queue_emby_badge_refresh_all(), 0)
+        queue_prefetch.assert_not_called()
+
     def test_status_endpoint_requires_auth_and_valid_list(self):
         client = app_module.app.test_client()
         self.assertEqual(client.post('/api/drama_calendar/library_status', json={'items': []}).status_code, 302)
@@ -509,18 +537,20 @@ class EmbySubscriptionStateTest(unittest.TestCase):
             session['logged_in'] = True
         self.assertEqual(client.post('/api/drama_calendar/library_status', json={'items': [None]}).status_code, 400)
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
-        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()  # 无缓存时 force 刷新仍回 loading 占位
+        app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        # 页面接口纯缓存读：无缓存回「等待调度自动刷新」，绝不触发 Emby 查询
         with patch.object(app_module, 'load_config', return_value=config), patch.object(app_module, '_queue_emby_status_prefetch', return_value=True) as queue_prefetch:
             result = client.post('/api/drama_calendar/library_status', json={'items': [self.card], 'refresh': True})
             self.assertEqual(result.status_code, 200)
             data = result.get_json()
-            self.assertEqual(data['states']['tv:10:2']['state'], 'loading')
-            self.assertEqual(data['pending'], 1)
-            self.assertTrue(queue_prefetch.call_args.kwargs['force'])
+            self.assertEqual(data['states']['tv:10:2']['state'], 'unknown')
+            self.assertEqual(data['states']['tv:10:2']['label'], '等待调度自动刷新')
+            self.assertEqual(data['pending'], 0)
+            queue_prefetch.assert_not_called()
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
 
     def test_force_refresh_serves_cached_value_and_requeries(self):
-        """手动强制刷新也走 stale-while-revalidate：先回旧角标，后台重查，不闪「查询中」。"""
+        """手动刷新同样纯读缓存：回旧角标，不触发后台重查（查询只在调度时进行）。"""
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
         app_module._DRAMA_POSTER_CACHE_LOADED = True
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
@@ -540,8 +570,8 @@ class EmbySubscriptionStateTest(unittest.TestCase):
             result = client.post('/api/drama_calendar/library_status', json={'items': [self.card], 'refresh': True})
         data = result.get_json()
         self.assertEqual(data['states'][key]['label'], 'Emby 4/4 集 · 已齐')
-        self.assertEqual(data['pending'], 1)
-        self.assertTrue(queue_prefetch.call_args.kwargs['force'])
+        self.assertEqual(data['pending'], 0)
+        queue_prefetch.assert_not_called()
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
 
     def test_list_endpoint_embeds_cached_library_status(self):
@@ -611,7 +641,8 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
 
     def test_status_endpoint_serves_stale_value_and_requeues(self):
-        """端点命中 stale 缓存：照常返回旧值（不回「查询中」），同时补触发后台重查。"""
+        """端点命中 stale 缓存：照常返回旧值（不回「查询中」），但不触发重查——
+        重查只由调度自动跑完一轮后的全量刷新负责。"""
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
         app_module._DRAMA_POSTER_CACHE_LOADED = True  # 不读磁盘缓存
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
@@ -633,6 +664,6 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         data = result.get_json()
         # 旧值照常返回，不回 loading 占位
         self.assertEqual(data['states'][key]['label'], 'Emby 1/4 集')
-        self.assertEqual(data['pending'], 1)
-        self.assertEqual(queue_prefetch.call_count, 1)
+        self.assertEqual(data['pending'], 0)
+        queue_prefetch.assert_not_called()
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()

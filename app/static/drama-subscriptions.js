@@ -190,7 +190,7 @@
             const type = catLabels[itemCategory(item)] || '待匹配';
             const typeClass = itemCategory(item) === 'movie' ? 'is-movie' : ['tv', 'animation', 'variety'].includes(itemCategory(item)) ? 'is-tv' : 'is-unknown';
             art.append(element('span', `drama-subscription-badge ${typeClass}`, type));
-            const library = item.library || {state: 'loading', label: 'Emby 查询中…'};
+            const library = item.library || {state: 'unknown', label: '等待调度自动刷新'};
             const total = item.media_type === 'movie' ? 1 : (library.total || item.total_episode || '—');
             const count = (library.state === 'unknown' || library.state === 'loading') ? '—' : (library.count || 0);
             // 兜底：loading 超过 2 分钟不再永远转圈，显示「查询超时」（60s 周期刷新仍会重试）。

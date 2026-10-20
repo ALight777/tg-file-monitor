@@ -34530,6 +34530,11 @@ def _drama_scheduler_loop():
                     else:
                         summary_items['removed'] = prune_text
                     summary = f"{summary} / {prune_text}"
+                # 角标只在调度时刷新（页面接口已改纯缓存读）：跑完一轮全量重查 Emby 入库状态
+                try:
+                    _queue_emby_badge_refresh_all(force=True)
+                except Exception:
+                    pass
             elif (err or '').strip() == DRAMA_RUN_BUSY_MESSAGE:
                 summary = '已有任务在运行，已跳过本次自动调度'
                 status = 'success'
@@ -41839,8 +41844,8 @@ def _emby_status_prefetch_worker():
     user_id_cache = {}
 
     def _cache_status(cache_key, status):
-        # 只要条目还在追剧名单里就一直缓存（7 天上限防僵尸条目）：靠「Emby 新入库通知」
-        # 靶向失效 + 条目移出名单后前端不再请求来维护，不做周期性重扫；unknown 2 分钟兜底重试。
+        # 只要条目还在追剧名单里就一直缓存（7 天上限防僵尸条目）：刷新由「调度自动跑完一轮
+        # 全量重查」+「Emby 新入库通知」靶向失效驱动，页面接口纯读缓存不触发查询。
         ttl = 7 * 24 * 3600 if status.get('state') != 'unknown' else 120
         try:
             _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
@@ -41938,46 +41943,26 @@ def drama_subscription_library_status():
     emby_cfg = (config.get('drama_calendar') or {}).get('emby_gap_fill') or {}
     base_url = str(emby_cfg.get('base_url') or '').strip().rstrip('/')
     api_key = str(emby_cfg.get('api_key') or '').strip()
-    force_refresh = payload.get('refresh') is True
     states = {}
-    pending = []
     if not base_url or not api_key:
         for item in cleaned:
             states[drama_subscriptions.library_key(item)] = {'state': 'unknown', 'label': 'Emby 未配置', 'episodes': [], 'count': 0}
         return jsonify(success=True, states=states)
     signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
     _load_drama_poster_disk_cache()  # 角标结果与海报同盘缓存，重启后直接命中
+    # 纯缓存读：页面打开/轮询绝不触发 Emby 查询（主人硬性要求），
+    # 角标只由调度自动跑完一轮后的全量刷新 + Emby 新入库事件靶向刷新来更新。
+    # 未命中缓存时回「等待调度刷新」，前端不再出现「查询中」。
     for item in cleaned:
         key = drama_subscriptions.library_key(item)
-        # 不含 total_episode：它只是展示用，海报异步回填后会变化，参与键会导致缓存反复失效、角标永远「查询中」。
+        # 不含 total_episode：它只是展示用，海报异步回填后会变化，参与键会导致缓存反复失效。
         cache_key = ('emby-library', signature, key)
         cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
         if cached is not None:
             states[key] = cached
-            # stale-while-revalidate：旧值照常展示，后台重查后覆盖。
-            # force_refresh 也一样先回旧值——手动刷新只应静默更新，不该整屏闪「查询中」。
-            # 老版本缓存的剧集角标可能只有入库数没有总集数（total=0），同样触发重查补分母。
-            with _DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
-                raw_entry = _DRAMA_SUBSCRIPTIONS_CACHE.get(cache_key)
-            needs_refresh = force_refresh or (isinstance(raw_entry, dict) and raw_entry.get('stale'))
-            if (not needs_refresh and item.get('media_type') != 'movie'
-                    and drama_subscriptions.positive_int(cached.get('count')) > 0
-                    and not drama_subscriptions.positive_int(cached.get('total'))
-                    and not cached.get('total_missing')):
-                needs_refresh = True
-            if needs_refresh:
-                pending.append((item, key, cache_key))
         else:
-            # 未命中：回「查询中」占位，后台线程补查，前端稍后重试。
-            states[key] = {'state': 'loading', 'label': 'Emby 查询中', 'episodes': [], 'count': 0}
-            pending.append((item, key, cache_key))
-    if pending:
-        _drama_cfg = config.get('drama_calendar') or {}
-        _queue_emby_status_prefetch(
-            base_url, api_key, str(emby_cfg.get('user_id') or ''), pending, force=force_refresh,
-            tmdb_api_key=str(_drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip(),
-            tmdb_language=str(_drama_cfg.get('tmdb_language') or 'zh-CN'))
-    return jsonify(success=True, states=states, pending=len(pending))
+            states[key] = {'state': 'unknown', 'label': '等待调度自动刷新', 'episodes': [], 'count': 0}
+    return jsonify(success=True, states=states, pending=0)
 
 
 def _poster_cache_key_str(key) -> str:
@@ -42193,6 +42178,40 @@ def _invalidate_emby_library_status_cache(new_emby_items=None):
             pass
     except Exception:
         pass
+
+
+def _queue_emby_badge_refresh_all(force=True):
+    """调度自动跑完一轮后调用：全量刷新海报墙 Emby 角标缓存。
+
+    页面接口已改为纯缓存读（不再触发 Emby 查询），角标数据只靠这里
+    和 Emby 新入库事件的靶向刷新来更新。返回入队条目数。
+    """
+    try:
+        config = load_config()
+        emby_cfg = (config.get('drama_calendar') or {}).get('emby_gap_fill') or {}
+        base_url = str(emby_cfg.get('base_url') or '').strip().rstrip('/')
+        api_key = str(emby_cfg.get('api_key') or '').strip()
+        if not base_url or not api_key:
+            return 0
+        signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+        _load_drama_poster_disk_cache()
+        items_by_key = _drama_library_items_by_library_key()
+        if not items_by_key:
+            return 0
+        entries = [(item, key, ('emby-library', signature, key))
+                   for key, item in items_by_key.items()]
+        _drama_cfg = config.get('drama_calendar') or {}
+        queued = _queue_emby_status_prefetch(
+            base_url, api_key, str(emby_cfg.get('user_id') or ''), entries, force=force,
+            tmdb_api_key=str(_drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip(),
+            tmdb_language=str(_drama_cfg.get('tmdb_language') or 'zh-CN'))
+        if queued:
+            _append_drama_calendar_log([
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 调度后全量角标刷新已入队 {len(entries)} 条"])
+            return len(entries)
+        return 0
+    except Exception:
+        return 0
 
 
 def _drama_poster_prefetch_worker():
