@@ -423,6 +423,10 @@ _TMDB_TV_DETAIL_CACHE = {}
 _WATCH_CALENDAR_CACHE = {}
 _DRAMA_SUBSCRIPTIONS_CACHE = {}
 _DRAMA_SUBSCRIPTIONS_CACHE_LOCK = threading.Lock()
+# 杂项缓存（MP 订阅卡片 / TMDB 搜索候选）独立存放：_cache_set 超 max_items 会按 ts
+# 全局裁剪整张表，混用共享 dict 时小 max_items 写入会把角标/海报缓存整体裁掉。
+_DRAMA_MISC_CACHE = {}
+_DRAMA_MISC_CACHE_LOCK = threading.Lock()
 _DRAMA_POSTER_CACHE_FILE = os.path.join(CONFIG_DIR, 'drama_poster_cache.json')
 _DRAMA_POSTER_CACHE_LOADED = False
 _DRAMA_POSTER_CACHE_DIRTY = False
@@ -41589,12 +41593,12 @@ def _moviepilot_subscription_cards_cached(drama_cfg: dict) -> list:
         return []
     sig = hashlib.sha256(json.dumps([runtime.get('base_url'), bool(runtime.get('api_token'))]).encode()).hexdigest()
     cache_key = ('mp-sub-cards', sig)
-    cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300)
+    cached = _cache_get(_DRAMA_MISC_CACHE, _DRAMA_MISC_CACHE_LOCK, cache_key, 300)
     if cached is not None:
         return cached
     mp_items, _err = _watch_calendar_subscription_items(drama_cfg)
     cards = drama_subscriptions.subscription_cards(mp_items) if mp_items else []
-    _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, cards, max_items=8, ttl=300)
+    _cache_set(_DRAMA_MISC_CACHE, _DRAMA_MISC_CACHE_LOCK, cache_key, cards, max_items=8, ttl=300)
     return cards
 
 
@@ -42363,7 +42367,7 @@ def drama_subscription_tmdb_search():
     if not api_key:
         return jsonify(success=False, message='未配置 TMDB API Key'), 400
     cache_key = ('tmdb-search', hashlib.sha256(api_key.encode()).hexdigest(), language, query, kind or 'multi')
-    cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 3600)
+    cached = _cache_get(_DRAMA_MISC_CACHE, _DRAMA_MISC_CACHE_LOCK, cache_key, 3600)
     if cached is not None:
         return jsonify(success=True, results=cached)
     candidates = []
@@ -42397,7 +42401,7 @@ def drama_subscription_tmdb_search():
                 break
     except (ValueError, TypeError, AttributeError, OSError):
         return jsonify(success=False, message='TMDB 暂时不可用'), 502
-    _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, candidates, max_items=256, ttl=3600)
+    _cache_set(_DRAMA_MISC_CACHE, _DRAMA_MISC_CACHE_LOCK, cache_key, candidates, max_items=256, ttl=3600)
     return jsonify(success=True, results=candidates)
 
 

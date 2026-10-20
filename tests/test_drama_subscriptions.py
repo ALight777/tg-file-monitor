@@ -12,6 +12,8 @@ class DramaSubscriptionsTest(unittest.TestCase):
         with self.client.session_transaction() as session:
             session['logged_in'] = True
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         self.config = {'drama_calendar': {'moviepilot_sync': {'enabled': True, 'base_url': 'http://mp', 'api_token': 'secret'}}}
 
     def test_cards_support_old_and_new_moviepilot_ids_and_distinct_seasons(self):
@@ -490,6 +492,7 @@ class EmbySubscriptionStateTest(unittest.TestCase):
 
     def test_status_cache_refresh_and_no_automatic_user_selection(self):
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         first = {'state': 'partial', 'episodes': [1], 'count': 1, 'label': 'Emby 1/4 集'}
         second = {'state': 'partial', 'episodes': [1, 3], 'count': 2, 'label': 'Emby 2/4 集'}
@@ -538,6 +541,7 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(client.post('/api/drama_calendar/library_status', json={'items': [None]}).status_code, 400)
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         # 页面接口纯缓存读：无缓存回「等待调度自动刷新」，绝不触发 Emby 查询
         with patch.object(app_module, 'load_config', return_value=config), patch.object(app_module, '_queue_emby_status_prefetch', return_value=True) as queue_prefetch:
             result = client.post('/api/drama_calendar/library_status', json={'items': [self.card], 'refresh': True})
@@ -548,10 +552,12 @@ class EmbySubscriptionStateTest(unittest.TestCase):
             self.assertEqual(data['pending'], 0)
             queue_prefetch.assert_not_called()
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
 
     def test_force_refresh_serves_cached_value_and_requeries(self):
         """手动刷新同样纯读缓存：回旧角标，不触发后台重查（查询只在调度时进行）。"""
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         app_module._DRAMA_POSTER_CACHE_LOADED = True
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
@@ -573,11 +579,13 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(data['pending'], 0)
         queue_prefetch.assert_not_called()
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
 
     def test_list_endpoint_embeds_cached_library_status(self):
         """海报墙列表接口把已缓存的 Emby 角标随 items 下发：
         切页回来首次渲染就有旧值，不整屏闪「查询中」。"""
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         app_module._DRAMA_POSTER_CACHE_LOADED = True
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
@@ -602,9 +610,11 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         data = result.get_json()
         self.assertEqual(data['items'][0]['library']['label'], 'Emby 2/12 集')
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         """stale-while-revalidate：Emby 新入库靶向失效不再删缓存——旧值继续展示，
         条目被打 stale 标记并触发后台重查（在播剧每天来新集也不再闪「查询中」）。"""
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
             app_module.json.dumps(['http://emby', 'key', None]).encode()).hexdigest()
@@ -639,11 +649,13 @@ class EmbySubscriptionStateTest(unittest.TestCase):
                                           'label': 'Emby 2/12 集'}, ttl=7 * 24 * 3600)
         self.assertFalse(app_module._DRAMA_SUBSCRIPTIONS_CACHE[cache_key].get('stale'))
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
 
     def test_status_endpoint_serves_stale_value_and_requeues(self):
         """端点命中 stale 缓存：照常返回旧值（不回「查询中」），但不触发重查——
         重查只由调度自动跑完一轮后的全量刷新负责。"""
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
         app_module._DRAMA_POSTER_CACHE_LOADED = True  # 不读磁盘缓存
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
@@ -667,3 +679,41 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(data['pending'], 0)
         queue_prefetch.assert_not_called()
         app_module._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        app_module._DRAMA_MISC_CACHE.clear()
+
+
+def test_misc_cache_writes_do_not_evict_emby_badges():
+    """回归：MP 卡片(max_items=8)/TMDB 搜索(max_items=256)等杂项缓存与角标缓存共享 dict 时，
+    _cache_set 超限按 ts 全局裁剪会把 badge 整体裁掉（页面集数角标全灭事故）。
+    杂项必须走独立的 _DRAMA_MISC_CACHE。"""
+    import app.app as A
+
+    A._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+    A._DRAMA_MISC_CACHE.clear()
+    try:
+        for i in range(108):
+            A._cache_set(A._DRAMA_SUBSCRIPTIONS_CACHE, A._DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
+                         ('emby-library', 'sig', f'tv:{i}:0'),
+                         {'state': 'complete', 'count': 8, 'total': 12},
+                         max_items=2048, ttl=7 * 24 * 3600)
+        A._cache_set(A._DRAMA_MISC_CACHE, A._DRAMA_MISC_CACHE_LOCK,
+                     ('mp-sub-cards', 'sig'), [], max_items=8, ttl=300)
+        for i in range(300):
+            A._cache_set(A._DRAMA_MISC_CACHE, A._DRAMA_MISC_CACHE_LOCK,
+                         ('tmdb-search', f'q{i}'), [], max_items=256, ttl=3600)
+        badge_left = sum(1 for k in A._DRAMA_SUBSCRIPTIONS_CACHE if k[0] == 'emby-library')
+        assert badge_left == 108
+        assert len(A._DRAMA_MISC_CACHE) <= 256
+    finally:
+        A._DRAMA_SUBSCRIPTIONS_CACHE.clear()
+        A._DRAMA_MISC_CACHE.clear()
+
+
+def test_mp_cards_and_tmdb_search_use_misc_cache_dict():
+    """mp-sub-cards / tmdb-search 键不允许再写进 _DRAMA_SUBSCRIPTIONS_CACHE。"""
+    import inspect
+    import app.app as A
+
+    src = inspect.getsource(A._moviepilot_subscription_cards_cached)
+    assert '_DRAMA_MISC_CACHE' in src
+    assert '_DRAMA_SUBSCRIPTIONS_CACHE' not in src
