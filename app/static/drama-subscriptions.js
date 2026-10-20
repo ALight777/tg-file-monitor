@@ -201,9 +201,10 @@
             } else {
                 item.libraryLoadingSince = 0;
             }
+            const isMovie = item.media_type === 'movie';
             const badgeText = library.state === 'loading'
                 ? (loadingTimedOut ? '查询超时' : '查询中…')
-                : (count === 0 ? '未入库' : (count === '—' ? '—' : (total === '—' ? `${count} 集` : `${count}/${total}`)));
+                : (count === 0 ? '未入库' : (count === '—' ? '—' : (isMovie ? '已入库' : (total === '—' ? `${count} 集` : `${count}/${total}`))));
             const libraryBadge = element('span', `drama-subscription-library is-${library.state}`, badgeText);
             libraryBadge.setAttribute('aria-label', library.label);
             libraryBadge.title = library.episodes?.length

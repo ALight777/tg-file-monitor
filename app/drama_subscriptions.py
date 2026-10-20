@@ -166,12 +166,12 @@ def emby_library_status(request_json, base_url, api_key, user_id, item):
         if identity:
             candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
-                'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing',
+                'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated',
             })
         else:
             candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
-                'SearchTerm': title, 'Fields': 'ProviderIds,LocationType,IsMissing',
+                'SearchTerm': title, 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated',
             })
         matches = [entry for entry in candidates if _emby_match_entry(entry, emby_type, identity, _norm(title))]
         return _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
@@ -183,7 +183,8 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
     """由已匹配的 Emby 条目构建入库状态。电视剧 season=0 表示整剧聚合。"""
     season = positive_int(item.get('season'))
     if kind == 'movie':
-        return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches))}
+        date_created = str((matches[0] or {}).get('DateCreated') or '') if matches else ''
+        return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches)), "date_created": date_created}
     numbers = set()
     whole_series = not season
     for series in matches:
@@ -296,7 +297,7 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
             try:
                 movie_entries = _emby_fetch_all(request_json, base_url, api_key, items_path,
                     {'Recursive': 'true', 'IncludeItemTypes': 'Movie',
-                     'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing'},
+                     'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated'},
                     timeout=20, page_size=500, max_pages=400)
                 indexes['movie'] = [e for e in movie_entries if isinstance(e, dict)]
             except (ValueError, TypeError, KeyError, OSError):
@@ -312,7 +313,7 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
                 ok, payload, _err = request_json(base_url, api_key, items_path, params={
                     'Recursive': 'true', 'IncludeItemTypes': 'Movie',
                     'AnyProviderIdEquals': f'tmdb.{identity}',
-                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '10',
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated', 'Limit': '10',
                 }, timeout=15)
                 if ok and isinstance(payload, dict):
                     candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
@@ -320,7 +321,7 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
                 ok, payload, _err = request_json(base_url, api_key, items_path, params={
                     'Recursive': 'true', 'IncludeItemTypes': 'Movie',
                     'SearchTerm': title,
-                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing', 'Limit': '20',
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated', 'Limit': '20',
                 }, timeout=15)
                 if ok and isinstance(payload, dict):
                     candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]

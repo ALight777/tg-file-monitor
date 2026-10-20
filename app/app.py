@@ -1354,6 +1354,7 @@ def load_config():
             "douban_animation_whitelist_keywords": "",
             "douban_animation_blacklist_keywords": "",
             "remove_movie_premiere_after_days": 365,
+            "movie_finish_after_days": 14,
             "remove_finished_after_days": -1,
             "stale_finished_days": 14,
             "line_keywords": "上线,开播",
@@ -41943,6 +41944,60 @@ def _mark_finished_for_emby_complete(tv_entries, statuses, tmdb_api_key, tmdb_la
         pass
 
 
+def _mark_finished_for_emby_movie_aged(movie_entries, mstatuses, days=14):
+    """电影入库后 N 天判完结：Emby 已入库（complete）且 DateCreated 距今 >= days
+    的电影，标记 status=finished 写回名单。电影没有「连载」概念，看完即完结；
+    只认 Emby 入库时间，不再依赖 TMDB 排期。判定不了（无入库时间）一律不动。"""
+    if days <= 0:
+        return
+    try:
+        data = drama_library.load_library(DRAMA_LIBRARY_FILE)
+    except Exception:
+        return
+    dirty = False
+    marked_titles = []
+    now = time.time()
+    for item, key, _cache_key in (movie_entries or []):
+        status = (mstatuses or {}).get(key) or {}
+        if status.get('state') != 'complete':
+            continue
+        date_created = str(status.get('date_created') or '').strip()
+        if not date_created:
+            continue
+        try:
+            created = datetime.datetime.fromisoformat(date_created.replace('Z', '+00:00'))
+            created_ts = created.timestamp()
+        except Exception:
+            continue
+        if now - created_ts < days * 86400:
+            continue
+        title = str(item.get('title') or '').strip()
+        tid = drama_subscriptions.positive_int(item.get('tmdb_id'))
+        entry = None
+        if tid:
+            entry = drama_library.find_item_by_tmdbid(data, tid, 'movie')
+        if entry is None and title:
+            entry = drama_library.find_item_by_title(data, title, 'movie')
+        if not entry:
+            continue
+        if str(entry.get('status') or 'ongoing') not in ('ongoing', ''):
+            continue  # 已完结/待上线的不动
+        entry['status'] = drama_library.STATUS_FINISHED
+        entry['finished_at'] = time.strftime('%Y-%m-%d 00:00:00')
+        dirty = True
+        marked_titles.append(title or str(tid))
+    if not dirty:
+        return
+    try:
+        if drama_library.save_library(data, DRAMA_LIBRARY_FILE):
+            ts = time.strftime('%Y-%m-%d %H:%M:%S')
+            _append_drama_calendar_log([
+                f"[{ts}] [INFO] [EMBY-STATUS] 电影入库满 {days} 天判完结 {len(marked_titles)} 条: {'、'.join(marked_titles[:10])}"
+            ])
+    except Exception:
+        pass
+
+
 def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=False,
                                 tmdb_api_key='', tmdb_language='zh-CN'):
     """Emby 入库状态后台解析队列：条目入队后立即返回，绝不让 HTTP 请求等 Emby 全库搜索。"""
@@ -42038,6 +42093,15 @@ def _emby_status_prefetch_worker():
                     _cache_status(cache_key, status)
                 _append_drama_calendar_log([
                     f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 电影批完成 {len(movie_entries)} 条，耗时 {time.time()-started_at:.1f}s"])
+                try:
+                    _movie_cfg = load_config()
+                    _movie_days = int(((_movie_cfg.get('drama_calendar') or {}).get('movie_finish_after_days', 14)) or 14)
+                except Exception:
+                    _movie_days = 14
+                try:
+                    _mark_finished_for_emby_movie_aged(movie_entries, mstatuses, days=_movie_days)
+                except Exception:
+                    pass
             _append_drama_calendar_log([
                 f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 批量解析完成 共{len(entries)}条，总耗时 {time.time()-started_at:.1f}s"])
         except Exception as exc:
