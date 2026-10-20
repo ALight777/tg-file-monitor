@@ -42162,7 +42162,8 @@ def _drama_library_keys_for_emby_items(emby_items):
     """
     try:
         library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
-        entries = drama_library.active_items(library_data)
+        # 完结条目仍在保留期内展示（带完结保留角标），新入库事件同样需要靶向刷新其角标
+        entries = drama_library.active_items(library_data, include_finished=True)
     except Exception:
         return set()
     by_tmdb = {}
@@ -42206,10 +42207,14 @@ def _drama_library_keys_for_emby_items(emby_items):
 
 
 def _drama_library_items_by_library_key():
-    """追剧名单条目按角标缓存键（library_key）索引，供靶向重查还原查询参数。"""
+    """追剧名单条目按角标缓存键（library_key）索引，供靶向重查还原查询参数。
+
+    完结条目在保留期内仍展示集数角标（完结保留 N 天 + Emby N/M），必须包含；
+    否则「写入时即被判完结」的条目永远进不了角标刷新队列、页面永远 unknown。
+    """
     try:
         library_data = drama_library.load_library(DRAMA_LIBRARY_FILE)
-        entries = drama_library.active_items(library_data)
+        entries = drama_library.active_items(library_data, include_finished=True)
     except Exception:
         return {}
     items_by_key = {}
