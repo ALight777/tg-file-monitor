@@ -18,6 +18,10 @@
 .drama-subscriptions-source-filters button span { margin-left: .2rem; opacity: .75; }
 .drama-subscription-tags { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .25rem; }
 .drama-subscription-tag { font-size: .64rem; line-height: 1.5; padding: 0 .45rem; border-radius: 999px; background: var(--mp-primary-soft); color: var(--mp-primary-strong); white-space: nowrap; }
+/* 来源标签分色：MP源紫 / 自源绿 / 手动灰，一眼分清两条来源 */
+.drama-subscription-tag.is-mp { background: var(--mp-primary-soft); color: var(--mp-primary-strong); }
+.drama-subscription-tag.is-self { background: var(--ui-success-soft); color: var(--ui-success-ink); }
+.drama-subscription-tag.is-manual { background: var(--ui-neutral-soft); color: var(--ui-neutral-ink); }
 .drama-subscriptions-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1.2rem 1rem; }
 .drama-subscription { min-width: 0; }
 .drama-subscription-art { display: block; position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: .65rem; background: var(--mp-surface); box-shadow: var(--mp-shadow); text-decoration: none; }

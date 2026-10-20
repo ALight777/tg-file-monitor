@@ -275,7 +275,10 @@
             card.append(art, title, element('div', 'drama-subscription-meta', metaParts.join(' · ') || type));
             if ((item.source_labels || []).length) {
                 const tagRow = element('div', 'drama-subscription-tags');
-                item.source_labels.forEach(label => tagRow.append(element('span', 'drama-subscription-tag', label)));
+                item.source_labels.forEach(label => {
+                    const kind = label === 'MP源' ? 'is-mp' : label === '自源' ? 'is-self' : 'is-manual';
+                    tagRow.append(element('span', `drama-subscription-tag ${kind}`, label));
+                });
                 card.append(tagRow);
             }
             grid.append(card);
