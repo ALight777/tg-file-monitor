@@ -41560,6 +41560,12 @@ def drama_calendar_settings():
                         else:
                             summary_items['removed'] = prune_text
                         summary = f"{summary} / {prune_text}"
+                    # 手动写入成功也入队 Emby 角标全量刷新：否则名单更新后海报墙
+                    # 角标（入库状态/完结保留）要等下一轮自动调度才恢复。
+                    try:
+                        _queue_emby_badge_refresh_all(force=True)
+                    except Exception:
+                        pass
                 flash(f'{label}：{summary}', 'success')
                 _set_drama_scheduler_state(
                     last_run_at=_format_scheduler_ts(time.time()),

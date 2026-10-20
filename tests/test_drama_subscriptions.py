@@ -221,9 +221,12 @@ class DramaBlacklistTest(unittest.TestCase):
             self.assertFalse(resp.get_json()['success'])
 
     def test_subscriptions_api_exposes_prune_in_days_for_finished_items(self):
+        import datetime
         config = {'drama_calendar': {'remove_finished_after_days': 10}}
         drama_library.upsert_item(self.library, '老剧', source='manual', media_type='tv', status='finished')
-        self.library['items'][0]['finished_at'] = '2026-10-15 12:00:00'  # 4 天前
+        # 动态生成「4 天前」，避免写死日期跨天失效
+        finished_at = (datetime.datetime.now() - datetime.timedelta(days=4)).strftime('%Y-%m-%d %H:%M:%S')
+        self.library['items'][0]['finished_at'] = finished_at
         with patch.object(app_module, 'load_config', return_value=config), \
              patch.object(app_module.drama_library, 'load_library', return_value=self.library), \
              patch.object(app_module, '_watch_calendar_subscription_items', return_value=([], '')):
