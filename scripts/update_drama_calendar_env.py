@@ -5593,11 +5593,10 @@ def main() -> int:
                 title_specs = []
                 for title in titles:
                     state = title_states.get(title, {})
-                    finished_by_keyword = bool(state.get("finished", False))
-                    finish_date = state.get("finished_date") if isinstance(state.get("finished_date"), datetime.date) else None
                     ref_date = state.get("reference_date") if isinstance(state.get("reference_date"), datetime.date) else None
                     reference_year = ref_date.year if isinstance(ref_date, datetime.date) else None
-                    if ((not finished_by_keyword) or (finished_by_keyword and not isinstance(finish_date, datetime.date))) and tmdb_enabled:
+                    # 完结判定只走 TMDB 状态 + 入库追平（博客关键词路已移除），所有剧都进 TMDB 判定
+                    if tmdb_enabled:
                         title_specs.append((title, reference_year))
 
                 if title_specs:
@@ -5619,13 +5618,13 @@ def main() -> int:
 
                 for title in titles:
                     state = title_states.get(title, {})
-                    finished_by_keyword = bool(state.get("finished", False))
-                    finished = finished_by_keyword
-                    finish_date = state.get("finished_date") if isinstance(state.get("finished_date"), datetime.date) else None
+                    # 完结判定只走 TMDB 状态 + 入库追平（博客关键词路已移除）
+                    finished = False
+                    finish_date: Optional[datetime.date] = None
                     ref_date = state.get("reference_date") if isinstance(state.get("reference_date"), datetime.date) else None
                     reference_year = ref_date.year if isinstance(ref_date, datetime.date) else None
 
-                    if ((not finished) or (finished and not isinstance(finish_date, datetime.date))) and tmdb_enabled:
+                    if tmdb_enabled:
                         batch_key = (title, int(reference_year or 0))
                         if batch_key in batch_errors:
                             print(f"[WARN] TMDB 查询失败，title={title}: {batch_errors[batch_key]}")
