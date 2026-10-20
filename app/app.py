@@ -1179,6 +1179,24 @@ def _refresh_huangguo_runtime_paths(
     return current_cfg, path_signature
 
 
+def _apply_drama_calendar_default_migration(drama_cfg: dict) -> None:
+    """旧版默认值一次性迁移（2026-10-20）：追剧来源统一新默认。
+
+    只对「仍等于旧版默认值、说明用户没动过」的字段生效，手动改过的字段不碰。
+    - post_url 为空且 home_url 仍是旧默认首页 -> 填两个固定文章地址
+    - mp_ranking_air_statuses 仍是旧默认 airing,upcoming -> 清空（不过滤）
+    """
+    home_default = "https://blog.922928.de/"
+    if (str(drama_cfg.get("post_url") or "").strip() == ""
+            and str(drama_cfg.get("home_url") or "").strip().rstrip("/") == home_default.rstrip("/")):
+        drama_cfg["post_url"] = (
+            "https://blog.922928.de/upcoming-tmdb/\n"
+            "https://blog.922928.de/zhuiju-rili/"
+        )
+    if str(drama_cfg.get("mp_ranking_air_statuses") or "").strip() == "airing,upcoming":
+        drama_cfg["mp_ranking_air_statuses"] = ""
+
+
 def load_config():
     """Loads configuration from config.json with environment variable overrides."""
     default_config = {
@@ -1748,6 +1766,7 @@ def load_config():
                         str(merged_drama.get("douban_url") or ""),
                         fallback_url=default_config["drama_calendar"]["douban_url"],
                     )
+                    _apply_drama_calendar_default_migration(merged_drama)
                     config["drama_calendar"] = merged_drama
         except json.JSONDecodeError:
             flash(f"错误: 无法解析 {CONFIG_FILE}。请检查文件格式。", "error")
