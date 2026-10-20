@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.58",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.58",
+    "changes": [
+      "完结判定去掉博客关键词路：博客日历「今日收官」等关键词命中即判完结（hybrid OR 语义），会把还在播的剧（如《把黑夜点燃》8/12）误标完结；现在完结判定只看 TMDB 状态 + Emby 入库追平两个条件，博客关键词不再参与",
+      "存量误标 finished 的条目，本轮 TMDB 判定为在播时由既有复活逻辑自动回 ongoing，无需手动处理"
+    ]
+  },
+  {
     "version": "0.11.56",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.56",
