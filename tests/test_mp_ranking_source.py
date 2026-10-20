@@ -146,6 +146,27 @@ class SinkItemMetaTestCase(unittest.TestCase):
         self.assertEqual(item['air_status'], 'airing')
         self.assertEqual(item['status'], 'ongoing')
 
+    def test_stale_item_without_fields_gets_enriched(self):
+        """博客源/手动等非 MP 榜存量条目（有 tmdbid 但缺字段）由末尾补齐步骤补字段。"""
+        drama_env.drama_library.save_library({'version': 1, 'updated_at': '', 'items': [{
+            'title': '博客剧', 'tmdbid': 999, 'media_type': 'tv', 'category': 'tv',
+            'year': '2026', 'sources': ['calendar'], 'aliases': [], 'status': 'ongoing',
+        }]}, self.library_path)
+        with patch.object(drama_env, '_tmdb_enrich_fields', return_value={
+            'region': '大陆', 'first_air_date': '2026-01-01',
+            'last_air_date': '2026-10-01', 'air_status': 'airing',
+        }):
+            drama_env._update_drama_library_from_sources(
+                self.library_path, ['博客剧'], {'calendar': ['博客剧']}, ['calendar'],
+                dry_run=False, tmdb_api_key='k', tmdb_language='zh-CN', tmdb_region='CN',
+                tmdb_timeout=5, tmdb_year_tolerance=2, tmdb_min_score=70,
+            )
+        item = drama_env.drama_library.load_library(self.library_path)['items'][0]
+        self.assertEqual(item['region'], '大陆')
+        self.assertEqual(item['first_air_date'], '2026-01-01')
+        self.assertEqual(item['last_air_date'], '2026-10-01')
+        self.assertEqual(item['air_status'], 'airing')
+
 
 if __name__ == "__main__":
     unittest.main()

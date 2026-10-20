@@ -243,6 +243,53 @@ def _mp_ranking_air_status(item: Dict[str, Any]) -> str:
     return "unknown"
 
 
+def _tmdb_enrich_fields(tmdb_id: int, media_type: str, api_key: str, language: str, timeout: int) -> Dict[str, str]:
+    """按 TMDB detail 接口补 region/first_air_date/last_air_date/air_status 字段（尽力而为，失败返回空）。"""
+    token = str(api_key or "").strip()
+    if not token or not tmdb_id:
+        return {}
+    path = "movie" if media_type == "movie" else "tv"
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; drama-calendar-bot/1.0)", "Accept": "application/json"}
+    try:
+        resp = _tmdb_request_get(
+            f"https://api.themoviedb.org/3/{path}/{int(tmdb_id)}",
+            params={"api_key": token, "language": (language or "zh-CN").strip() or "zh-CN"},
+            headers=headers,
+            timeout=max(3, int(timeout or 8)),
+        )
+        detail = resp.json()
+    except Exception:
+        return {}
+    if not isinstance(detail, dict):
+        return {}
+    if media_type == "movie":
+        rd = str(detail.get("release_date") or "").strip()
+        air_status = "unknown"
+        if rd:
+            try:
+                air_status = "ended" if rd[:10] < datetime.date.today().isoformat() else "upcoming"
+            except Exception:
+                air_status = "unknown"
+        return {
+            "region": _mp_ranking_region(detail.get("origin_country")),
+            "first_air_date": rd,
+            "last_air_date": "",
+            "air_status": air_status,
+        }
+    return {
+        "region": _mp_ranking_region(detail.get("origin_country")),
+        "first_air_date": str(detail.get("first_air_date") or "").strip(),
+        "last_air_date": str(detail.get("last_air_date") or "").strip(),
+        "air_status": _mp_ranking_air_status({
+            "type": "tv",
+            "status": detail.get("status"),
+            "next_episode_to_air": detail.get("next_episode_to_air"),
+            "first_air_date": detail.get("first_air_date"),
+            "last_air_date": detail.get("last_air_date"),
+        }),
+    }
+
+
 def _fetch_mp_ranking_boards(
     base_url: str,
     token: str,
@@ -433,6 +480,8 @@ def _resolve_tmdb_tv_identity_for_sync(
         "year": year,
         "exclude_titles": _tmdb_containing_title_conflicts(raw_title, results),
     }
+    # 补地区/首播/完结/在播状态字段（detail 接口，尽力而为）
+    resolved.update(_tmdb_enrich_fields(tmdb_id, "tv", token, language, timeout_seconds))
     return resolved, f"tmdbid={tmdb_id},score={score},reason={score_reason}"
 
 
@@ -515,6 +564,8 @@ def _resolve_tmdb_movie_identity_for_sync(
         "type": "电影",
         "exclude_titles": _tmdb_containing_title_conflicts(raw_title, results),
     }
+    # 补地区/首播/完结/在播状态字段（detail 接口，尽力而为）
+    resolved.update(_tmdb_enrich_fields(tmdb_id, "movie", token, language, timeout_seconds))
     return resolved, f"tmdb_movie_id={tmdb_id},score={score},reason={score_reason}"
 
 
@@ -4835,6 +4886,10 @@ def _update_drama_library_from_sources(
                     target["year"] = str(resolved.get("year") or "")
                 if target.get("status") == drama_library.STATUS_PENDING:
                     target["status"] = drama_library.STATUS_ONGOING
+                for _f in ("region", "first_air_date", "last_air_date", "air_status"):
+                    _v = resolved.get(_f)
+                    if _v not in (None, "") and not target.get(_f):
+                        target[_f] = _v
                 resolved_name = str(resolved.get("name") or "").strip()
                 if resolved_name and drama_library.normalize_title(resolved_name) != drama_library.normalize_title(target.get("title")):
                     aliases = target.setdefault("aliases", [])
@@ -4860,6 +4915,12 @@ def _update_drama_library_from_sources(
                 summary["pending"].append(f"{title} — 黑名单已拉黑")
                 continue
             _apply_item_meta(item, title)
+            # resolver 里带的 TMDB 字段（地区/首播/完结/状态）一并写进条目，
+            # 非 MP 榜单来源（博客源/手动）靠这里补齐，避免末尾再查一次 detail。
+            for _f in ("region", "first_air_date", "last_air_date", "air_status"):
+                _v = (resolved or {}).get(_f)
+                if _v not in (None, "") and not item.get(_f):
+                    item[_f] = _v
             if drama_library.normalize_title(title) != drama_library.normalize_title(item.get("title")):
                 aliases = item.setdefault("aliases", [])
                 if title not in aliases:
@@ -4908,6 +4969,52 @@ def _update_drama_library_from_sources(
         if marked:
             summary["marked_finished"] = marked
             print(f"[INFO] 完结标记: {marked} 条目标记 status=finished（海报墙展示保留天数）")
+
+    # 存量条目字段补齐：有 tmdbid 但缺 region/air_status 的（博客源/手动/MP 订阅等
+    # 非 MP 榜单来源），按 tmdbid 调 TMDB detail 补字段。detail 结果进 identity_cache，
+    # 每部只查一次。
+    if tmdb_enabled:
+        enrich_targets: List[Dict[str, Any]] = []
+        for _item in (data.get("items") or []):
+            if not isinstance(_item, dict):
+                continue
+            if _item.get("region") or _item.get("air_status"):
+                continue
+            if not _item.get("tmdbid"):
+                continue
+            enrich_targets.append(_item)
+        if enrich_targets:
+            def _enrich_one(_item: Dict[str, Any]) -> int:
+                _tid = _item.get("tmdbid")
+                _mt = _item.get("media_type") or ("movie" if _item.get("category") == "movie" else "tv")
+                _ck = f"detail|{_mt}|{_tid}"
+                _fields = identity_cache.get(_ck)
+                if not isinstance(_fields, dict):
+                    _fields = _tmdb_enrich_fields(
+                        _tid, _mt, tmdb_api_key, tmdb_language, tmdb_timeout)
+                    identity_cache[_ck] = _fields
+                if isinstance(_fields, dict):
+                    _hit = False
+                    for _f, _v in _fields.items():
+                        if _v not in (None, "") and not _item.get(_f):
+                            _item[_f] = _v
+                            _hit = True
+                    return 1 if _hit else 0
+                return 0
+
+            _enriched = 0
+            if len(enrich_targets) > 1:
+                with ThreadPoolExecutor(max_workers=min(6, len(enrich_targets))) as _pool:
+                    _enriched = sum(_pool.map(_enrich_one, enrich_targets))
+            else:
+                _enriched = _enrich_one(enrich_targets[0])
+            identity_cache_dirty = True
+            if _enriched:
+                print(f"[INFO] TMDB 字段补齐: {_enriched} 条存量条目补上地区/首播/完结/状态")
+            try:
+                _save_drama_library_tmdb_cache(identity_cache_path, identity_cache)
+            except Exception:
+                pass
 
     if not dry_run:
         drama_library.save_library(data, library_path)
