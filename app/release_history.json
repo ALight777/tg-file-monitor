@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.11.59",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.59",
+    "changes": [
+      "修复追剧调度 NoneType.get 崩溃：崩溃点在落库函数（只有真实写入才走），其线程池 worker 异常会穿透主流程，一个畸形 TMDB 响应（HTTP 200 + 字面 null body）就终止整轮写入；现全链路加固——TMDB detail 非 dict 按未判定处理、落库 worker 逐条兜底（单条失败记 pending 下轮重试）、兜底异常补完整 traceback 直接进追剧日志页，下次再炸一眼看到崩溃行",
+      "追剧来源新默认：来源默认勾选「自定义源 + MP 推荐榜」两源；自定义源默认抓两个固定文章（upcoming-tmdb / zhuiju-rili，跳过首页爬取）；两个源的入库过滤（类别 / 地区 / 在播状态）默认全不勾",
+      "新默认对已部署实例自动迁移：升级重启后，仍是旧版默认值的字段自动切到新默认，手动改过的字段不碰，netcup / 5.7 无需手改"
+    ]
+  },
+  {
     "version": "0.11.58",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.58",
