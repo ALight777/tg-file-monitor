@@ -1875,7 +1875,7 @@
 {% block content %}
 <div class="row drama-page-row">
     <div class="col-12 drama-layout mx-auto">
-        {% set selected_sources = config.get('drama_calendar', {}).get('source', ['calendar']) %}
+        {% set selected_sources = config.get('drama_calendar', {}).get('source', ['calendar', 'mp_ranking']) %}
         {% if selected_sources is string %}
             {% set selected_sources = selected_sources.split(',') %}
         {% endif %}
