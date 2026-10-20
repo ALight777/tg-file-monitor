@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.62",
+    "date": "2026-10-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.62",
+    "changes": [
+      "修复地区筛选全 0：海报墙 API 取数的合并视图漏透传 region/poster/air_status 等富字段，导致地区 chips 全空；已补透传，清单条目自带海报与在播状态也顺带生效",
+      "来源标签分色：海报墙卡片来源标签按来源区分颜色——MP源紫 / 自源绿 / 手动灰，双来源卡片一眼分清"
+    ]
+  },
+  {
     "version": "0.11.61",
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.61",
