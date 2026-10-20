@@ -50,6 +50,50 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertEqual(_mp_ranking_air_status({"type": "电影", "release_date": "2099-01-01"}), "upcoming")
         self.assertEqual(_mp_ranking_air_status({"type": "电影"}), "unknown")
 
+    def test_region_from_overview(self):
+        # 豆瓣榜无 origin_country，从 overview「2026 / 韩国 / 剧情…」解析地区
+        from scripts.update_drama_calendar_env import _region_from_overview
+        self.assertEqual(_region_from_overview("2026 / 韩国 / 剧情 动作 / 罗泓轸"), "日韩")
+        self.assertEqual(_region_from_overview("2026 / 美国 / 惊悚 恐怖"), "欧美")
+        self.assertEqual(_region_from_overview("2026 / 中国大陆 / 剧情"), "大陆")
+        self.assertEqual(_region_from_overview("2026 / 香港 / 动作"), "港台")
+        self.assertEqual(_region_from_overview(""), "")
+        self.assertEqual(_region_from_overview("2026 / 剧情"), "")
+
+    def test_mp_full_date(self):
+        from scripts.update_drama_calendar_env import _mp_full_date
+        self.assertEqual(_mp_full_date("05.17", "2026"), "2026-05-17")
+        self.assertEqual(_mp_full_date("12.1", "2026"), "2026-12-01")
+        self.assertEqual(_mp_full_date("2026-05-17", "2026"), "2026-05-17")
+        self.assertEqual(_mp_full_date("", "2026"), "")
+        self.assertEqual(_mp_full_date("05.17", ""), "05.17")
+
+    def test_douban_board_meta_carries_poster_and_aliases(self):
+        """豆瓣榜条目无 tmdb_id，但 poster_path/译名/overview 地区必须进 meta。"""
+        def fake_get(url, params=None, timeout=15):
+            page = int((params or {}).get("page", 1))
+            if page > 1:
+                return Mock(status_code=200, json=Mock(return_value={"data": []}))
+            data = [{
+                "title": "魔法少女小圆：沃普尔吉斯的回天", "type": "电影", "year": "2026",
+                "tmdb_id": None, "douban_id": "36179101",
+                "poster_path": "https://img2.doubanio.com/p.webp",
+                "en_title": "Mahou Shoujo Madoka Magica",
+                "original_title": "劇場版マギア",
+                "overview": "2026 / 日本 / 动画 奇幻 / 新房昭之",
+                "release_date": "08.28",
+            }]
+            return Mock(status_code=200, json=Mock(return_value={"data": data}))
+
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result, _, meta = _fetch_mp_ranking_boards("https://mp.example.com", "token", timeout=15, min_year=0)
+        mv = meta["魔法少女小圆：沃普尔吉斯的回天"]
+        self.assertEqual(mv["poster"], "https://img2.doubanio.com/p.webp")
+        self.assertIn("Mahou Shoujo Madoka Magica", mv["aliases"])
+        self.assertIn("劇場版マギア", mv["aliases"])
+        self.assertEqual(mv["region"], "日韩")  # overview 解析
+        self.assertEqual(mv["first_air_date"], "2026-08-28")  # 短日期补年份
+
     def test_fetch_boards_filter_rules(self):
         """类别/地区/状态入库过滤规则。"""
         def fake_get(url, params=None, timeout=15):

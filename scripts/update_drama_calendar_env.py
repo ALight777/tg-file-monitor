@@ -207,6 +207,39 @@ def _mp_ranking_region(origin_country) -> str:
     return "|".join(sorted(labels))
 
 
+# 豆瓣榜条目没有 origin_country，overview「2026 / 韩国 / 剧情…」第二段是制作地区
+_OVERVIEW_REGION_MAP = {
+    "中国大陆": "大陆", "内地": "大陆", "中国": "大陆",
+    "香港": "港台", "台湾": "港台", "澳门": "港台",
+    "日本": "日韩", "韩国": "日韩",
+    "美国": "欧美", "英国": "欧美", "法国": "欧美", "德国": "欧美", "加拿大": "欧美",
+    "澳大利亚": "欧美", "俄罗斯": "欧美", "意大利": "欧美", "西班牙": "欧美",
+}
+
+
+def _region_from_overview(overview) -> str:
+    """豆瓣 overview「2026 / 韩国 / 剧情 动作 / …」-> 地区标签（尽力而为）。"""
+    text = str(overview or "").strip()
+    if not text:
+        return ""
+    for part in text.split("/"):
+        label = _OVERVIEW_REGION_MAP.get(part.strip())
+        if label:
+            return label
+    return ""
+
+
+def _mp_full_date(raw, year) -> str:
+    """豆瓣榜的日期是「05.17」短格式，补上年份拼成完整 ISO 日期。"""
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})", val)
+    if m and str(year or "")[:4].isdigit():
+        return f"{str(year)[:4]}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+    return val
+
+
 def _mp_ranking_air_status(item: Dict[str, Any]) -> str:
     """MP 榜单条目 -> airing/upcoming/ended/unknown（在播/即将播/已完结/未知）。"""
     mtype = _mp_ranking_item_type(item)
@@ -371,10 +404,14 @@ def _fetch_mp_ranking_boards(
                 result.setdefault(source, []).append(title)
                 meta[title] = {
                     "tmdb_id": m.get("tmdb_id"),
-                    "region": m_region,
-                    "first_air_date": str(m.get("first_air_date") or m.get("release_date") or "").strip(),
+                    "region": m_region or _region_from_overview(m.get("overview")),
+                    "first_air_date": _mp_full_date(m.get("first_air_date") or m.get("release_date"), m.get("year")),
                     "last_air_date": str(m.get("last_air_date") or "").strip(),
                     "air_status": m_status,
+                    "poster": str(m.get("poster_path") or "").strip(),
+                    "aliases": [str(t).strip() for t in (m.get("en_title"), m.get("hk_title"),
+                                                         m.get("tw_title"), m.get("sg_title"),
+                                                         m.get("original_title")) if str(t or "").strip()],
                 }
                 fetched = len(seen)
     if filtered_out:
@@ -4780,7 +4817,8 @@ def _update_drama_library_from_sources(
         return ""
 
     def _apply_item_meta(item: Dict[str, Any], title: Any) -> None:
-        """把 MP 榜单等富来源的元数据写进条目：tmdb_id 直接补身份，字段写 region/首播/完结/在播状态。"""
+        """把 MP 榜单等富来源的元数据写进条目：tmdb_id 直接补身份，字段写 region/首播/完结/在播状态；
+        豆瓣榜条目还带海报 URL 和英文/港台译名（海报直接展示、译名进 aliases 提高 TMDB/Emby 命中）。"""
         mv = meta_by_norm.get(_normalize_title_for_match(title))
         if not mv:
             return
@@ -4796,6 +4834,16 @@ def _update_drama_library_from_sources(
             val = mv.get(field)
             if val not in (None, ""):
                 item[field] = val
+        poster = str(mv.get("poster") or "").strip()
+        if poster and not item.get("poster"):
+            item["poster"] = poster
+        title_norm = drama_library.normalize_title(item.get("title"))
+        for alias in (mv.get("aliases") or []):
+            if not alias or alias in (item.get("aliases") or []):
+                continue
+            if drama_library.normalize_title(alias) == title_norm:
+                continue
+            item.setdefault("aliases", []).append(alias)
     # 身份缓存跟随总名单所在目录，避免测试/多环境互相污染
     identity_cache_path = os.path.join(
         os.path.dirname(os.path.abspath(library_path)) or ".",

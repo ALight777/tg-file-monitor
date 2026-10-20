@@ -41745,7 +41745,8 @@ def drama_subscription_data():
             'season': 0,
             'tmdb_id': tmdb_id,
             'tmdb_url': f"https://www.themoviedb.org/{media_type}/{tmdb_id}" if tmdb_id else '',
-            'poster': (mp.get('poster') or '') if mp else '',
+            # 海报优先用条目自带（MP 豆瓣榜直接给豆瓣海报 URL），其次 MP 订阅卡片
+            'poster': it.get('poster') or ((mp.get('poster') or '') if mp else ''),
             # MP 订阅卡片自带总集数，合并视图必须带上，否则角标只能显示「N 集」没有总数。
             # 但 MP 第 2 季及以上订阅的 total_episode 是季级数字，不能当作整剧总集数
             # （会出现「入库 35/22 集」倒挂）；season≤1 时按整剧总数透传，倒挂再由
