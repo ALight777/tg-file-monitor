@@ -41207,6 +41207,12 @@ def drama_calendar_settings():
                 drama.get('remove_finished_after_days', -1),
                 -1,
             )
+            drama['movie_finish_after_days'] = _parse_drama_form_int(
+                request.form,
+                'drama_movie_finish_after_days',
+                drama.get('movie_finish_after_days', 14),
+                0,
+            )
             drama['line_keywords'] = (request.form.get('drama_line_keywords') or '').strip() or '上线,开播'
             drama['title_alias_map'] = (request.form.get('drama_title_alias_map') or '').strip()
             drama['env_files'] = (request.form.get('drama_env_files') or '').strip()
