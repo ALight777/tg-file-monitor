@@ -1,0 +1,73 @@
+"""Emby 入库比对路径白名单（path_prefixes）过滤测试。"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app import drama_subscriptions
+
+
+def test_path_allowed_no_prefixes_passes_everything():
+    assert drama_subscriptions._emby_path_allowed({"Path": "/CloudNAS/guangya/a.mkv"}, [])
+    assert drama_subscriptions._emby_path_allowed({}, [])
+
+
+def test_path_allowed_filters_by_prefix():
+    prefixes = ["/CloudNAS/115open/"]
+    assert drama_subscriptions._emby_path_allowed({"Path": "/CloudNAS/115open/tv/a/S01E01.mkv"}, prefixes)
+    assert not drama_subscriptions._emby_path_allowed({"Path": "/CloudNAS/guangya/tv/a/S01E01.mkv"}, prefixes)
+    # Path 缺失保守保留，避免误判缺失触发重复下载
+    assert drama_subscriptions._emby_path_allowed({"Path": ""}, prefixes)
+    assert drama_subscriptions._emby_path_allowed({}, prefixes)
+
+
+def test_path_allowed_multiple_prefixes():
+    prefixes = ["/CloudNAS/115open/", "/mnt/115/"]
+    assert drama_subscriptions._emby_path_allowed({"Path": "/mnt/115/x.mkv"}, prefixes)
+
+
+def test_build_tv_status_filters_episodes_by_path(monkeypatch):
+    episodes = [
+        {"IndexNumber": 1, "ParentIndexNumber": 1, "Path": "/CloudNAS/115open/tv/a/S01E01.mkv"},
+        {"IndexNumber": 2, "ParentIndexNumber": 1, "Path": "/CloudNAS/guangya/tv/a/S01E02.mkv"},
+        {"IndexNumber": 3, "ParentIndexNumber": 1, "Path": "/CloudNAS/115open/tv/a/S01E03.mkv"},
+    ]
+    monkeypatch.setattr(drama_subscriptions, "_emby_fetch_all", lambda *a, **k: episodes)
+    item = {"media_type": "tv", "tmdb_id": 1, "season": 1, "title": "A", "total_episode": 3}
+    status = drama_subscriptions._build_tv_status(
+        None, "http://emby", "key", "u1", item, "tv", [{"Id": "s1"}],
+        path_prefixes=["/CloudNAS/115open/"],
+    )
+    assert status["count"] == 2
+    assert status["state"] == "partial"
+
+
+def test_build_tv_status_no_prefix_counts_all(monkeypatch):
+    episodes = [
+        {"IndexNumber": 1, "ParentIndexNumber": 1, "Path": "/CloudNAS/115open/tv/a/S01E01.mkv"},
+        {"IndexNumber": 2, "ParentIndexNumber": 1, "Path": "/CloudNAS/guangya/tv/a/S01E02.mkv"},
+    ]
+    monkeypatch.setattr(drama_subscriptions, "_emby_fetch_all", lambda *a, **k: episodes)
+    item = {"media_type": "tv", "tmdb_id": 1, "season": 1, "title": "A", "total_episode": 2}
+    status = drama_subscriptions._build_tv_status(
+        None, "http://emby", "key", "u1", item, "tv", [{"Id": "s1"}],
+    )
+    assert status["count"] == 2
+    assert status["state"] == "complete"
+
+
+def test_app_level_filter_helpers():
+    from app.app import _parse_emby_path_prefixes, _emby_filter_items_by_path_prefixes
+
+    prefixes = _parse_emby_path_prefixes("/CloudNAS/115open/, /mnt/115/\n")
+    assert prefixes == ["/CloudNAS/115open/", "/mnt/115/"]
+    items = [
+        {"Path": "/CloudNAS/115open/a.mkv"},
+        {"Path": "/CloudNAS/guangya/b.mkv"},
+        {"Name": "no-path"},
+    ]
+    kept = _emby_filter_items_by_path_prefixes(items, prefixes)
+    assert len(kept) == 2
+    assert kept[0]["Path"].endswith("a.mkv")
+    # 未配置白名单时原样返回
+    assert len(_emby_filter_items_by_path_prefixes(items, [])) == 3

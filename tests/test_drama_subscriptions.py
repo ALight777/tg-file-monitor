@@ -564,7 +564,7 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         app_module._DRAMA_POSTER_CACHE_LOADED = True
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
-            app_module.json.dumps(['http://emby', 'key', None]).encode()).hexdigest()
+            app_module.json.dumps(['http://emby', 'key', None, '']).encode()).hexdigest()
         key = app_module.drama_subscriptions.library_key(self.card)
         app_module._cache_set(app_module._DRAMA_SUBSCRIPTIONS_CACHE,
                               app_module._DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
@@ -592,7 +592,7 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         app_module._DRAMA_POSTER_CACHE_LOADED = True
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
-            app_module.json.dumps(['http://emby', 'key', None]).encode()).hexdigest()
+            app_module.json.dumps(['http://emby', 'key', None, '']).encode()).hexdigest()
         app_module._cache_set(app_module._DRAMA_SUBSCRIPTIONS_CACHE,
                               app_module._DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
                               ('emby-library', signature, 'tv:10:0'),
@@ -620,7 +620,7 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         app_module._DRAMA_MISC_CACHE.clear()
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
-            app_module.json.dumps(['http://emby', 'key', None]).encode()).hexdigest()
+            app_module.json.dumps(['http://emby', 'key', None, '']).encode()).hexdigest()
         cache_key = ('emby-library', signature, 'tv:100:0')
         good_value = {'state': 'partial', 'episodes': [1], 'count': 1, 'label': 'Emby 1/12 集'}
         app_module._cache_set(app_module._DRAMA_SUBSCRIPTIONS_CACHE,
@@ -662,7 +662,7 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         app_module._DRAMA_POSTER_CACHE_LOADED = True  # 不读磁盘缓存
         config = {'drama_calendar': {'emby_gap_fill': {'base_url': 'http://emby', 'api_key': 'key'}}}
         signature = app_module.hashlib.sha256(
-            app_module.json.dumps(['http://emby', 'key', None]).encode()).hexdigest()
+            app_module.json.dumps(['http://emby', 'key', None, '']).encode()).hexdigest()
         key = app_module.drama_subscriptions.library_key(self.card)
         cache_key = ('emby-library', signature, key)
         stale_value = {'state': 'partial', 'episodes': [1], 'count': 1, 'label': 'Emby 1/4 集'}

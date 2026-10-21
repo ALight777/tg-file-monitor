@@ -143,6 +143,18 @@ def _emby_is_real(entry):
     return entry.get('IsMissing') not in (True, 'true', 'True', 1) and str(entry.get('LocationType') or '').lower() not in ('virtual', 'missing')
 
 
+def _emby_path_allowed(entry, path_prefixes):
+    """配置了路径白名单时只统计 Path 命中前缀的条目；Path 缺失的条目保守保留。"""
+    if not path_prefixes:
+        return True
+    if not isinstance(entry, dict):
+        return False
+    path = str(entry.get('Path') or '').strip()
+    if not path:
+        return True
+    return any(path.startswith(prefix) for prefix in path_prefixes)
+
+
 def _emby_match_entry(entry, emby_type, identity, title_norm):
     if entry.get('Type') != emby_type or not _emby_is_real(entry):
         return False
@@ -152,7 +164,7 @@ def _emby_match_entry(entry, emby_type, identity, title_norm):
     return bool(title_norm) and title_norm in {_norm(entry.get('Name')), _norm(entry.get('OriginalTitle'))}
 
 
-def emby_library_status(request_json, base_url, api_key, user_id, item):
+def emby_library_status(request_json, base_url, api_key, user_id, item, path_prefixes=None):
     """单条目版（保留给旧调用方）：新代码请用 emby_library_status_bulk。"""
     unknown = {"state": "unknown", "label": "Emby 状态未知", "episodes": [], "count": 0}
     kind = item.get('media_type')
@@ -166,23 +178,25 @@ def emby_library_status(request_json, base_url, api_key, user_id, item):
         if identity:
             candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
-                'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated',
+                'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated,Path',
             })
         else:
             candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
-                'SearchTerm': title, 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated',
+                'SearchTerm': title, 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated,Path',
             })
         matches = [entry for entry in candidates if _emby_match_entry(entry, emby_type, identity, _norm(title))]
-        return _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
+        return _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches, path_prefixes=path_prefixes)
     except (ValueError, TypeError, KeyError, OSError):
         return unknown
 
 
-def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches):
+def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches, path_prefixes=None):
     """由已匹配的 Emby 条目构建入库状态。电视剧 season=0 表示整剧聚合。"""
     season = positive_int(item.get('season'))
     if kind == 'movie':
+        if path_prefixes:
+            matches = [entry for entry in matches if _emby_path_allowed(entry, path_prefixes)]
         date_created = str((matches[0] or {}).get('DateCreated') or '') if matches else ''
         return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches)), "date_created": date_created}
     numbers = set()
@@ -190,12 +204,14 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
     for series in matches:
         params = {
             **({'UserId': user_id} if user_id else {}),
-            'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing',
+            'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path',
         }
         if not whole_series:
             params['Season'] = str(season)
         episodes = _emby_fetch_all(request_json, base_url, api_key, f"/Shows/{series['Id']}/Episodes", params)
         for episode in episodes:
+            if not _emby_path_allowed(episode, path_prefixes):
+                continue
             start = positive_int(episode.get('IndexNumber'))
             end = positive_int(episode.get('IndexNumberEnd')) or start
             if not (_emby_is_real(episode) and start and start <= end <= start + 1000):
@@ -238,7 +254,7 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
     return {"state": state, "label": label, "episodes": sorted(numbers), "count": len(numbers), "total": total}
 
 
-def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, series_total_resolver=None):
+def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, series_total_resolver=None, path_prefixes=None):
     """批量版：Series/Movie 清单各拉一次，本地匹配，避免每条目一次全库 SearchTerm 搜索打爆 Emby。
 
     返回 {library_key: status}。清单拉取失败时所有条目回 unknown（调用方短缓存兜底）。
@@ -296,9 +312,9 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
         else:
             try:
                 movie_entries = _emby_fetch_all(request_json, base_url, api_key, items_path,
-                    {'Recursive': 'true', 'IncludeItemTypes': 'Movie',
-                     'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated'},
-                    timeout=20, page_size=500, max_pages=400)
+                {'Recursive': 'true', 'IncludeItemTypes': 'Movie',
+                 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path'},
+                timeout=20, page_size=500, max_pages=400)
                 indexes['movie'] = [e for e in movie_entries if isinstance(e, dict)]
             except (ValueError, TypeError, KeyError, OSError):
                 indexes['movie'] = None  # 全量扫失败：_resolve_one 退回逐条定向查询
@@ -313,7 +329,7 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
                 ok, payload, _err = request_json(base_url, api_key, items_path, params={
                     'Recursive': 'true', 'IncludeItemTypes': 'Movie',
                     'AnyProviderIdEquals': f'tmdb.{identity}',
-                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated', 'Limit': '10',
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path', 'Limit': '10',
                 }, timeout=15)
                 if ok and isinstance(payload, dict):
                     candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
@@ -321,7 +337,7 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
                 ok, payload, _err = request_json(base_url, api_key, items_path, params={
                     'Recursive': 'true', 'IncludeItemTypes': 'Movie',
                     'SearchTerm': title,
-                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated', 'Limit': '20',
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path', 'Limit': '20',
                 }, timeout=15)
                 if ok and isinstance(payload, dict):
                     candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
@@ -345,7 +361,7 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
                     matches = _lookup_movie(item)
             else:
                 matches = [e for e in indexes.get('tv') or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
-            return key, _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches)
+            return key, _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches, path_prefixes=path_prefixes)
         except (ValueError, TypeError, KeyError, OSError):
             return key, dict(unknown)
 

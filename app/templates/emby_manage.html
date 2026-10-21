@@ -2768,6 +2768,12 @@
                                     value="{{ emby_cfg.get('notify_user_ids', '') }}" placeholder="留空复用自助观影通知用户">
                             </div>
                             <div class="col-12">
+                                <label class="form-label small" for="drama_emby_path_prefixes">入库比对路径白名单</label>
+                                <input type="text" class="form-control form-control-sm" id="drama_emby_path_prefixes" name="drama_emby_path_prefixes"
+                                    value="{{ emby_cfg.get('path_prefixes', '') }}" placeholder="留空不过滤；只统计 115 填 /CloudNAS/115open/">
+                                <div class="form-text">只统计文件路径以此前缀开头的剧集/电影（Emby 把多网盘合并成同一部剧时，避免光鸭等其它盘的集数被算作已入库）。多个前缀用逗号分隔。</div>
+                            </div>
+                            <div class="col-12">
                                 <label class="form-label small" for="drama_emby_ignore_list">忽略名单</label>
                                 <textarea class="form-control form-control-sm" id="drama_emby_ignore_list" name="drama_emby_ignore_list" rows="3"
                                     placeholder="每行一条，例如：series-1 或 Slow Horses:S03">{{ emby_cfg.get('ignore_list', '') }}</textarea>

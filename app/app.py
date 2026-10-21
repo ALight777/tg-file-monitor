@@ -658,6 +658,7 @@ def _default_emby_gap_fill_config() -> dict:
         "user_id": "",
         "library_ids": "",
         "gap_fill_library_ids": "",
+        "path_prefixes": "",
         "only_aired": True,
         "max_series": 0,
         "max_missing_requests": 3,
@@ -4027,7 +4028,7 @@ def _drama_emby_library_states(config: dict, items: list, *, force_refresh=False
     unknown = {'state': 'unknown', 'label': 'Emby 未配置', 'episodes': [], 'count': 0}
     if not base_url or not api_key:
         return {drama_subscriptions.library_key(item): dict(unknown) for item in items}
-    signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+    signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id'), emby_cfg.get('path_prefixes') or '']).encode()).hexdigest()
     results, pending = {}, []
     for item in items:
         key = drama_subscriptions.library_key(item)
@@ -4049,7 +4050,9 @@ def _drama_emby_library_states(config: dict, items: list, *, force_refresh=False
 
     def fetch(entry):
         item, key, cache_key = entry
-        status = drama_subscriptions.emby_library_status(_emby_request_json, base_url, api_key, user_id, item)
+        status = drama_subscriptions.emby_library_status(
+            _emby_request_json, base_url, api_key, user_id, item,
+            path_prefixes=_parse_emby_path_prefixes(emby_cfg.get('path_prefixes')))
         if status['state'] != 'unknown':
             _cache_set(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=1024)
         return key, status
@@ -4070,6 +4073,7 @@ def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
     if not user_id:
         return {}
     library_ids = _parse_emby_library_ids(emby_cfg.get("library_ids") or emby_cfg.get("gap_fill_library_ids") or "")
+    path_prefixes = _parse_emby_path_prefixes(emby_cfg.get("path_prefixes"))
     series_items, _ = _emby_fetch_series_items(base_url, api_key, user_id, library_ids, 0)
     if not series_items:
         return {}
@@ -4094,6 +4098,7 @@ def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
         if not series_id:
             return {}
         episodes, _ = _emby_fetch_episode_items(base_url, api_key, user_id, series_id)
+        episodes = _emby_filter_items_by_path_prefixes(episodes, path_prefixes)
         provider_ids = series.get("ProviderIds") if isinstance(series.get("ProviderIds"), dict) else {}
         tmdb_id = _watch_calendar_int(provider_ids.get("Tmdb") or provider_ids.get("TMDB"))
         title_norm = _normalize_title_for_match(series.get("Name") or "")
@@ -19767,6 +19772,30 @@ def _parse_emby_library_ids(raw) -> list:
     return result
 
 
+def _parse_emby_path_prefixes(raw) -> list:
+    """解析 Emby 媒体路径白名单前缀（逗号/分号/换行分隔），空列表表示不过滤。"""
+    return _parse_emby_library_ids(raw)
+
+
+def _emby_episode_path_allowed(item, prefixes: list) -> bool:
+    """配置了路径白名单时，只保留 Path 命中前缀的条目；Path 缺失的条目保守保留，
+    避免 Emby 个别条目不带 Path 时被误判为缺失而触发重复下载。"""
+    if not prefixes:
+        return True
+    if not isinstance(item, dict):
+        return False
+    path = str(item.get("Path") or "").strip()
+    if not path:
+        return True
+    return any(path.startswith(prefix) for prefix in prefixes)
+
+
+def _emby_filter_items_by_path_prefixes(items, prefixes: list) -> list:
+    if not prefixes or not isinstance(items, list):
+        return items if isinstance(items, list) else []
+    return [item for item in items if _emby_episode_path_allowed(item, prefixes)]
+
+
 def _parse_emby_gap_ignore_list(raw) -> dict:
     tokens = re.split(r"[\n,;]+", str(raw or ""))
     ignore_series_ids = set()
@@ -31302,6 +31331,7 @@ def _emby_gap_fill_cfg_from_form(base: dict) -> dict:
         "resource_provider": request.form.get("drama_emby_resource_provider") or "self_service"
     }).get("resource_provider", "self_service")
     emby_gap_fill["ignore_list"] = (request.form.get("drama_emby_ignore_list") or "").strip()
+    emby_gap_fill["path_prefixes"] = (request.form.get("drama_emby_path_prefixes") or "").strip()
     emby_gap_fill["notify_user_ids"] = (request.form.get("drama_emby_notify_user_ids") or "").strip()
     emby_gap_fill["only_aired"] = request.form.get("drama_emby_only_aired") == "on"
     emby_gap_fill["strict_missing_markers_only"] = request.form.get("drama_emby_strict_missing_markers_only") == "on"
@@ -32680,6 +32710,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
     if not isinstance(drama_cfg, dict):
         drama_cfg = {}
     emby_cfg = _normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+    emby_path_prefixes = _parse_emby_path_prefixes(emby_cfg.get("path_prefixes"))
     runtime = _get_self_service_runtime(config if isinstance(config, dict) else {})
     configured_resource_provider = str(emby_cfg.get("resource_provider") or "self_service").strip().lower()
     effective_resource_provider = (
@@ -32994,7 +33025,8 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
         if valid_series:
             def _fetch_missing_with_pause(series_id: str):
                 _emby_gap_fill_pause_checkpoint("逐剧读取缺失信息")
-                return _emby_fetch_missing_episode_items(base_url, api_key, user_id, series_id)
+                items, err = _emby_fetch_missing_episode_items(base_url, api_key, user_id, series_id)
+                return _emby_filter_items_by_path_prefixes(items, emby_path_prefixes), err
 
             _publish_running(
                 f"后台执行中：正在读取 {total_series} 部剧集的 Episode 索引...",
@@ -33029,6 +33061,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                     items = bulk_results.get(sid) if isinstance(bulk_results, dict) else None
                     if not isinstance(items, list):
                         items = []
+                    items = _emby_filter_items_by_path_prefixes(items, emby_path_prefixes)
                     fetch_results[sid] = (items, "")
                     indexed_episode_count += len(items)
                 # `/Items?IncludeItemTypes=Episode` can expose only one physical
@@ -33074,6 +33107,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                             except Exception as exc:
                                 repaired_items, repair_err = [], f"{type(exc).__name__}: {exc}"
                             if isinstance(repaired_items, list) and len(repaired_items) >= indexed_count:
+                                repaired_items = _emby_filter_items_by_path_prefixes(repaired_items, emby_path_prefixes)
                                 fetch_results[sid] = (repaired_items, repair_err or "")
                                 indexed_episode_count += max(0, len(repaired_items) - len(bulk_results.get(sid) or []))
                             if repair_err:
@@ -33346,6 +33380,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                         series_id=sid,
                         is_missing=False,
                     )
+                    verify_items = _emby_filter_items_by_path_prefixes(verify_items, emby_path_prefixes)
                     if not verify_err:
                         ids_missing = {str(i.get("Id") or "") for i in missing_items if isinstance(i, dict)}
                         ids_all = {str(i.get("Id") or "") for i in verify_items if isinstance(i, dict)}
@@ -33388,6 +33423,7 @@ def _run_emby_gap_fill_once(config: dict, trigger: str = "manual", *, preview_on
                             series_id=sid,
                             is_missing=None,
                         )
+                        present_items = _emby_filter_items_by_path_prefixes(present_items, emby_path_prefixes)
                         if present_err:
                             _append_emby_gap_fill_log([
                                 f"[{now_str}] [WARN] TMDB 校验失败 series={title}({sid}) tmdb_id={tmdb_id} err=emby_present_unavailable:{present_err}"
@@ -41829,7 +41865,7 @@ def drama_subscription_data():
         if _emby_base and _emby_key and items:
             _load_drama_poster_disk_cache()
             _emby_sig = hashlib.sha256(
-                json.dumps([_emby_base, _emby_key, _emby_cfg.get('user_id')]).encode()).hexdigest()
+                json.dumps([_emby_base, _emby_key, _emby_cfg.get('user_id'), _emby_cfg.get('path_prefixes') or '']).encode()).hexdigest()
             for it in items:
                 _ck = ('emby-library', _emby_sig, drama_subscriptions.library_key(it))
                 _cached = _cache_get(_DRAMA_SUBSCRIPTIONS_CACHE, _DRAMA_SUBSCRIPTIONS_CACHE_LOCK, _ck, 300)
@@ -42120,13 +42156,18 @@ def _emby_status_prefetch_worker():
                 user_id_cache[sig] = user_id
             tv_entries = [e for e in entries if e[0].get('media_type') != 'movie']
             movie_entries = [e for e in entries if e[0].get('media_type') == 'movie']
+            try:
+                _pf_emby_cfg = ((load_config().get('drama_calendar') or {}).get('emby_gap_fill') or {})
+                path_prefixes = _parse_emby_path_prefixes(_pf_emby_cfg.get('path_prefixes'))
+            except Exception:
+                path_prefixes = []
             _append_drama_calendar_log([
                 f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 批量解析开始 tv={len(tv_entries)} movie={len(movie_entries)}"])
             if tv_entries:
                 try:
                     statuses = drama_subscriptions.emby_library_status_bulk(
                         _emby_request_json, base_url, api_key, user_id, [e[0] for e in tv_entries],
-                        series_total_resolver=series_total_resolver)
+                        series_total_resolver=series_total_resolver, path_prefixes=path_prefixes)
                 except Exception as exc:
                     statuses = {}
                     _append_drama_calendar_log([
@@ -42144,7 +42185,8 @@ def _emby_status_prefetch_worker():
             if movie_entries:
                 try:
                     mstatuses = drama_subscriptions.emby_library_status_bulk(
-                        _emby_request_json, base_url, api_key, user_id, [e[0] for e in movie_entries])
+                        _emby_request_json, base_url, api_key, user_id, [e[0] for e in movie_entries],
+                        path_prefixes=path_prefixes)
                 except Exception as exc:
                     mstatuses = {}
                     _append_drama_calendar_log([
@@ -42201,7 +42243,7 @@ def drama_subscription_library_status():
         for item in cleaned:
             states[drama_subscriptions.library_key(item)] = {'state': 'unknown', 'label': 'Emby 未配置', 'episodes': [], 'count': 0}
         return jsonify(success=True, states=states)
-    signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+    signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id'), emby_cfg.get('path_prefixes') or '']).encode()).hexdigest()
     _load_drama_poster_disk_cache()  # 角标结果与海报同盘缓存，重启后直接命中
     # 纯缓存读：页面打开/轮询绝不触发 Emby 查询（主人硬性要求），
     # 角标只由调度自动跑完一轮后的全量刷新 + Emby 新入库事件靶向刷新来更新。
@@ -42422,7 +42464,7 @@ def _invalidate_emby_library_status_cache(new_emby_items=None):
             api_key = str(emby_cfg.get('api_key') or '').strip()
             if not base_url or not api_key:
                 return
-            signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+            signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id'), emby_cfg.get('path_prefixes') or '']).encode()).hexdigest()
             items_by_key = _drama_library_items_by_library_key()
             refresh_entries = []
             for k in stale:
@@ -42456,7 +42498,7 @@ def _queue_emby_badge_refresh_all(force=True):
         api_key = str(emby_cfg.get('api_key') or '').strip()
         if not base_url or not api_key:
             return 0
-        signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id')]).encode()).hexdigest()
+        signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id'), emby_cfg.get('path_prefixes') or '']).encode()).hexdigest()
         _load_drama_poster_disk_cache()
         items_by_key = _drama_library_items_by_library_key()
         if not items_by_key:
