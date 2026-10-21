@@ -1333,6 +1333,7 @@ def load_config():
             "mp_ranking_categories": "",
             "mp_ranking_regions": "",
             "mp_ranking_air_statuses": "",
+            "mp_ranking_ended_grace_days": 14,
             "home_url": "https://blog.922928.de/",
             "post_url": "https://blog.922928.de/upcoming-tmdb/\nhttps://blog.922928.de/zhuiju-rili/",
             "calendar_categories": "",
@@ -8704,10 +8705,15 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
             _mp_min_year = max(0, int(drama_cfg.get('mp_ranking_min_year', 0) or 0))
         except Exception:
             _mp_min_year = 0
+        try:
+            _mp_ended_grace = max(0, int(drama_cfg.get('mp_ranking_ended_grace_days', 14) or 0))
+        except Exception:
+            _mp_ended_grace = 14
         cmd.extend(['--mp-ranking-min-year', str(_mp_min_year)])
         cmd.extend(['--mp-ranking-categories', str(drama_cfg.get('mp_ranking_categories') or '').strip()])
         cmd.extend(['--mp-ranking-regions', str(drama_cfg.get('mp_ranking_regions') or '').strip()])
         cmd.extend(['--mp-ranking-air-statuses', str(drama_cfg.get('mp_ranking_air_statuses') or '').strip()])
+        cmd.extend(['--mp-ranking-ended-grace-days', str(_mp_ended_grace)])
 
     if moviepilot_enabled:
         cmd.append('--moviepilot-sync')
@@ -41168,6 +41174,10 @@ def drama_calendar_settings():
                 drama['mp_ranking_min_year'] = max(0, int((request.form.get('drama_mp_ranking_min_year') or '0').strip() or 0))
             except Exception:
                 drama['mp_ranking_min_year'] = 0
+            try:
+                drama['mp_ranking_ended_grace_days'] = max(0, int((request.form.get('drama_mp_ranking_ended_grace_days') or '14').strip() or 14))
+            except Exception:
+                drama['mp_ranking_ended_grace_days'] = 14
             drama['calendar_whitelist_keywords'] = (request.form.get('drama_calendar_whitelist_keywords') or '').strip()
             drama['calendar_blacklist_keywords'] = (request.form.get('drama_calendar_blacklist_keywords') or '').strip()
             exclude_short_drama_raw = request.form.get('drama_exclude_short_drama')

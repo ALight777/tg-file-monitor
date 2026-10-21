@@ -2515,6 +2515,11 @@
                                         <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_mp_ranking_min_year" name="drama_mp_ranking_min_year"
                                             value="{{ config.get('drama_calendar', {}).get('mp_ranking_min_year', 0) }}" placeholder="0">
                                     </div>
+                                    <div>
+                                        <label class="form-label small" for="drama_mp_ranking_ended_grace_days">完结宽限天数（已完结且超过该天数的剧集不收入，0 = 不限制）</label>
+                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_mp_ranking_ended_grace_days" name="drama_mp_ranking_ended_grace_days"
+                                            value="{{ config.get('drama_calendar', {}).get('mp_ranking_ended_grace_days', 14) }}" placeholder="14">
+                                    </div>
                                 </div>
                             </div>
                         </div>

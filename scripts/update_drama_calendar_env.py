@@ -339,6 +339,7 @@ def _fetch_mp_ranking_boards(
     categories: str = "",
     regions: str = "",
     air_statuses: str = "",
+    ended_grace_days: int = 0,
 ) -> Tuple[Dict[str, List[str]], str, Dict[str, Dict[str, Any]]]:
     """拉 MP 推荐栏目 8 榜，按条目类型拆成来源标签 -> 标题列表。
 
@@ -347,6 +348,10 @@ def _fetch_mp_ranking_boards(
     categories/regions/air_statuses：入库过滤规则（逗号分隔白名单，空=不过滤）。
     类别 movie/tv/animation/variety；地区 大陆/港台/日韩/欧美/其他；
     状态 airing/upcoming/ended/unknown。
+    ended_grace_days：已完结（ended）且完结超过该天数的剧集不收入（0=不限制）。
+    与完结清理共用同一阈值语义：完结老剧赖在热门榜上时，没有这道闸就会
+    「入库→加订阅→完结清理→删订阅」每轮调度空转一次。完结天数按条目的
+    last_air_date 计算；缺 last_air_date 无法证明已完结超期，保留不剔。
     返回 (titles_by_source, source_url, meta_by_title)：meta 携带地区/首播/
     完结/在播状态等字段，供 sink 写入名单条目。
     """
@@ -354,10 +359,16 @@ def _fetch_mp_ranking_boards(
     cat_set = {c.strip() for c in str(categories or "").split(",") if c.strip()}
     region_set = {r.strip() for r in str(regions or "").split(",") if r.strip()}
     status_set = {s.strip() for s in str(air_statuses or "").split(",") if s.strip()}
+    try:
+        ended_grace_days = max(0, int(ended_grace_days or 0))
+    except Exception:
+        ended_grace_days = 0
+    today = datetime.date.today()
     result: Dict[str, List[str]] = {}
     meta: Dict[str, Dict[str, Any]] = {}
     seen: Set[str] = set()
     filtered_out = 0
+    stale_ended_out = 0
     for cate, pages in MP_RANKING_BOARDS:
         for page in range(1, pages + 1):
             try:
@@ -402,6 +413,18 @@ def _fetch_mp_ranking_boards(
                 if status_set and m_status not in status_set:
                     filtered_out += 1
                     continue
+                if ended_grace_days > 0 and m_status == "ended":
+                    # 豆瓣榜条目的 last_air_date 可能是 "05.17" 短格式，补年份再解析
+                    last_air_raw = _mp_full_date(str(m.get("last_air_date") or "").strip(), year_raw)
+                    ended_days = None
+                    if last_air_raw:
+                        try:
+                            ended_days = (today - datetime.date.fromisoformat(last_air_raw[:10])).days
+                        except Exception:
+                            ended_days = None
+                    if ended_days is not None and ended_days > ended_grace_days:
+                        stale_ended_out += 1
+                        continue
                 norm = _normalize_title_for_match(title)
                 if not norm or norm in seen:
                     continue
@@ -422,6 +445,8 @@ def _fetch_mp_ranking_boards(
                 fetched = len(seen)
     if filtered_out:
         print(f"[INFO] MP 推荐榜: 按类别/地区/状态规则过滤掉 {filtered_out} 条")
+    if stale_ended_out:
+        print(f"[INFO] MP 推荐榜: 完结超过 {ended_grace_days} 天的剧集剔除 {stale_ended_out} 条")
     return result, f"{base_url}/api/v1/recommend/*", meta
 
 
@@ -5615,6 +5640,7 @@ def main() -> int:
     parser.add_argument("--mp-ranking-categories", default="", help="MP 推荐榜类别白名单（逗号分隔 movie/tv/animation/variety，空=全部）")
     parser.add_argument("--mp-ranking-regions", default="", help="MP 推荐榜地区白名单（逗号分隔 大陆/港台/日韩/欧美/其他，空=全部）")
     parser.add_argument("--mp-ranking-air-statuses", default="", help="MP 推荐榜在播状态白名单（逗号分隔 airing/upcoming/ended/unknown，空=全部）")
+    parser.add_argument("--mp-ranking-ended-grace-days", type=int, default=14, help="MP 推荐榜完结宽限天数：已完结且完结超过此天数的剧集不收入（0=不限制，默认与完结清理阈值一致）")
     parser.add_argument("--emby-url", default="", help="Emby 地址，用于白名单同步前置去重")
     parser.add_argument("--emby-api-key", default="", help="Emby API Key，用于白名单同步前置去重")
     parser.add_argument("--emby-user-id", default="", help="Emby 用户 ID，用于白名单同步前置去重")
@@ -6298,6 +6324,7 @@ def main() -> int:
                 categories=args.mp_ranking_categories,
                 regions=args.mp_ranking_regions,
                 air_statuses=args.mp_ranking_air_statuses,
+                ended_grace_days=int(args.mp_ranking_ended_grace_days or 0),
             )
             if mp_ranking_titles:
                 total = sum(len(v) for v in mp_ranking_titles.values())

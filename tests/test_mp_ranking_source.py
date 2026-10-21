@@ -182,6 +182,59 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertEqual(result, {})
         self.assertEqual(meta, {})
 
+    def test_fetch_boards_ended_grace_days(self):
+        """完结宽限天数：ended 且 last_air_date 超期的剔除；近期完结/缺日期/未完结保留；0=不过滤。"""
+        import datetime as _dt
+        today = _dt.date.today()
+        old_date = (today - _dt.timedelta(days=600)).isoformat()
+        recent_date = (today - _dt.timedelta(days=3)).isoformat()
+
+        def fake_get(url, params=None, timeout=15):
+            page = int((params or {}).get("page", 1))
+            if page > 1:
+                return Mock(status_code=200, json=Mock(return_value={"data": []}))
+            data = [
+                {"title": "完结老剧", "type": "电视剧", "year": 2025, "status": "Ended",
+                 "last_air_date": old_date},
+                {"title": "刚完结剧", "type": "电视剧", "year": 2026, "status": "Ended",
+                 "last_air_date": recent_date},
+                {"title": "完结缺日期", "type": "电视剧", "year": 2025, "status": "Ended"},
+                {"title": "在播剧", "type": "电视剧", "year": 2026, "status": "Returning Series",
+                 "last_air_date": old_date},
+                {"title": "短日期完结剧", "type": "电视剧", "year": str(today.year - 1),
+                 "status": "Ended", "last_air_date": "05.17"},
+            ]
+            return Mock(status_code=200, json=Mock(return_value={"data": data}))
+
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result, _, _ = _fetch_mp_ranking_boards(
+                "https://mp.example.com", "token", timeout=15, min_year=0, ended_grace_days=14,
+            )
+        tv = result.get("mp_ranking_tv", [])
+        self.assertNotIn("完结老剧", tv)
+        self.assertIn("刚完结剧", tv)
+        self.assertIn("完结缺日期", tv)  # 缺 last_air_date 无法证明超期，保留
+        self.assertIn("在播剧", tv)    # 非 ended 不受宽限天数影响
+        self.assertNotIn("短日期完结剧", tv)  # "05.17" 短日期补年份=去年，超期剔除
+
+        # 0 = 不过滤
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result_all, _, _ = _fetch_mp_ranking_boards(
+                "https://mp.example.com", "token", timeout=15, min_year=0, ended_grace_days=0,
+            )
+        self.assertIn("完结老剧", result_all.get("mp_ranking_tv", []))
+
+        # 状态白名单与宽限天数叠加：ended 被白名单放行但仍受超期剔除
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result2, _, _ = _fetch_mp_ranking_boards(
+                "https://mp.example.com", "token", timeout=15, min_year=0,
+                air_statuses="ended", ended_grace_days=14,
+            )
+        tv2 = result2.get("mp_ranking_tv", [])
+        self.assertNotIn("完结老剧", tv2)
+        self.assertIn("刚完结剧", tv2)
+        self.assertNotIn("在播剧", tv2)
+
 
 class SinkItemMetaTestCase(unittest.TestCase):
     """sink 落库时把 item_meta 的字段（地区/首播/完结/在播状态）写进条目，并用 meta 里的 tmdb_id 补身份。"""
