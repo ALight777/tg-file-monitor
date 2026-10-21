@@ -5713,6 +5713,8 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
             emby_api_key=str(emby_cfg.get('api_key') or ''),
             emby_user_id=str(emby_cfg.get('user_id') or ''),
             emby_library_ids=str(emby_cfg.get('library_ids') or emby_cfg.get('gap_fill_library_ids') or ''),
+            # 总名单里已确认 tmdbid 的条目按 ID 订，避免同名老剧/翻拍订错版本
+            tmdbid_hints=drama_env._collect_library_tmdbid_hints(DRAMA_LIBRARY_FILE),
         )
     except Exception as e:
         _append_drama_calendar_log([
@@ -6250,10 +6252,14 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
     data = drama_library.load_library(DRAMA_LIBRARY_FILE)
     # 电影不参与剧集完结判定：TMDB search/tv 撞完结剧集会误判「完结 N 天」，
     # 电影的生命周期由首映/上线超期规则负责。
+    # from_list 条目（自定义源「TMDB 命名格式」清单）同样跳过：清单是主人维护的
+    # 权威名单，多为待播续集/翻拍，按标题判完结会撞到同名老剧，清掉后下一轮
+    # 调度又被清单加回来，形成「清理→回签→订阅→再清理」抖动。
     unique_titles = [
         str(item.get('title') or '').strip()
         for item in drama_library.active_items(data)
         if (item.get('media_type') or ('movie' if item.get('category') == 'movie' else 'tv')) != 'movie'
+        and not item.get('from_list')
     ]
     unique_titles = [t for t in unique_titles if t]
 
