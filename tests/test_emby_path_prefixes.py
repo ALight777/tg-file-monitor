@@ -26,6 +26,17 @@ def test_path_allowed_multiple_prefixes():
     assert drama_subscriptions._emby_path_allowed({"Path": "/mnt/115/x.mkv"}, prefixes)
 
 
+def test_path_allowed_falls_back_to_last_segment():
+    """Emby 容器挂载根与本机填写根不同：按前缀最后一段目录名整段匹配。"""
+    prefixes = ["/CloudNAS/115open"]
+    # Emby 里实际是 /media/115open/...，最后一段 115open 整段命中
+    assert drama_subscriptions._emby_path_allowed({"Path": "/media/115open/tv/a/S01E01.mkv"}, prefixes)
+    # 其它盘不命中
+    assert not drama_subscriptions._emby_path_allowed({"Path": "/media/guangya/tv/a/S01E01.mkv"}, prefixes)
+    # 同名子串不算整段：115open-backup 不能命中 115open
+    assert not drama_subscriptions._emby_path_allowed({"Path": "/media/115open-backup/x.mkv"}, prefixes)
+
+
 def test_build_tv_status_filters_episodes_by_path(monkeypatch):
     episodes = [
         {"IndexNumber": 1, "ParentIndexNumber": 1, "Path": "/CloudNAS/115open/tv/a/S01E01.mkv"},

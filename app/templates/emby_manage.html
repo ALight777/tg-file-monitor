@@ -2739,7 +2739,7 @@
                                             <input class="form-check-input" type="checkbox" name="drama_emby_gap_fill_library_id"
                                                 value="{{ library['id'] }}" data-library-name="{{ library['name'] }}"
                                                 {% if library['id'] in gap_fill_library_ids %}checked{% endif %}>
-                                            <span>{{ library['name'] }}{% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}</span>
+                                            <span>{{ library['name'] }}{% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}{% if library.get('locations') %}<small class="d-block text-muted">{{ library['locations']|join('，') }}</small>{% endif %}</span>
                                         </label>
                                         {% endfor %}
                                         <div class="dropdown-divider"></div>
@@ -2770,8 +2770,8 @@
                             <div class="col-12">
                                 <label class="form-label small" for="drama_emby_path_prefixes">入库比对路径白名单</label>
                                 <input type="text" class="form-control form-control-sm" id="drama_emby_path_prefixes" name="drama_emby_path_prefixes"
-                                    value="{{ emby_cfg.get('path_prefixes', '') }}" placeholder="留空不过滤；只统计 115 填 /CloudNAS/115open/">
-                                <div class="form-text">只统计文件路径以此前缀开头的剧集/电影（Emby 把多网盘合并成同一部剧时，避免光鸭等其它盘的集数被算作已入库）。多个前缀用逗号分隔。</div>
+                                    value="{{ emby_cfg.get('path_prefixes', '') }}" placeholder="留空不过滤；按 Emby 里看到的真实路径填，如 /media/115open/">
+                                <div class="form-text">只统计文件路径以此前缀开头的剧集/电影（Emby 把多网盘合并成同一部剧时，避免光鸭等其它盘的集数被算作已入库）。多个前缀用逗号分隔；前缀不匹配时会自动按最后一段目录名整段匹配，兼容 Emby 挂载根与本机不同。{% set gap_libs_with_loc = gap_fill_libraries|selectattr('locations')|list %}{% if gap_libs_with_loc %}<br>各媒体库实际路径：{% for lib in gap_libs_with_loc %}{{ lib['name'] }} = {{ lib['locations']|join('，') }}{% if not loop.last %}；{% endif %}{% endfor %}{% endif %}</div>
                             </div>
                             <div class="col-12">
                                 <label class="form-label small" for="drama_emby_ignore_list">忽略名单</label>

@@ -144,15 +144,34 @@ def _emby_is_real(entry):
 
 
 def _emby_path_allowed(entry, path_prefixes):
-    """配置了路径白名单时只统计 Path 命中前缀的条目；Path 缺失的条目保守保留。"""
+    """配置了路径白名单时只统计 Path 命中前缀的条目；Path 缺失的条目保守保留。
+
+    匹配规则（任一命中即通过）：
+    1. Path 以配置前缀开头（前缀末尾的 / 可有可无）；
+    2. 前缀的最后一段目录名作为完整路径段出现在 Path 中——
+       Emby 容器内的挂载根常与本机填写根不同（如本机 /CloudNAS/115open
+       而 Emby 里是 /media/115open），按整段目录名匹配可兼容这种差异，
+       同时避免误中同名子串（如 115open-backup 不会命中 115open）。
+    """
     if not path_prefixes:
         return True
     if not isinstance(entry, dict):
         return False
-    path = str(entry.get('Path') or '').strip()
+    path = str(entry.get('Path') or '').strip().replace('\\', '/')
     if not path:
         return True
-    return any(path.startswith(prefix) for prefix in path_prefixes)
+    path_padded = f"/{path.strip('/')}/"
+    for raw in path_prefixes:
+        prefix = str(raw or '').strip().replace('\\', '/')
+        if not prefix:
+            continue
+        head = prefix if prefix.endswith('/') else prefix + '/'
+        if path == prefix.rstrip('/') or path.startswith(head):
+            return True
+        last_seg = prefix.rstrip('/').rsplit('/', 1)[-1]
+        if last_seg and f"/{last_seg}/" in path_padded:
+            return True
+    return False
 
 
 def _emby_match_entry(entry, emby_type, identity, title_norm):

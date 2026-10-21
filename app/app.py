@@ -19779,15 +19779,10 @@ def _parse_emby_path_prefixes(raw) -> list:
 
 def _emby_episode_path_allowed(item, prefixes: list) -> bool:
     """配置了路径白名单时，只保留 Path 命中前缀的条目；Path 缺失的条目保守保留，
-    避免 Emby 个别条目不带 Path 时被误判为缺失而触发重复下载。"""
-    if not prefixes:
-        return True
-    if not isinstance(item, dict):
-        return False
-    path = str(item.get("Path") or "").strip()
-    if not path:
-        return True
-    return any(path.startswith(prefix) for prefix in prefixes)
+    避免 Emby 个别条目不带 Path 时被误判为缺失而触发重复下载。
+    前缀不匹配时按最后一段目录名整段匹配，兼容 Emby 容器挂载根与本机不同。
+    （实现统一在 drama_subscriptions._emby_path_allowed）"""
+    return drama_subscriptions._emby_path_allowed(item, prefixes)
 
 
 def _emby_filter_items_by_path_prefixes(items, prefixes: list) -> list:
@@ -27252,6 +27247,30 @@ def _emby_media_version_title(item: dict) -> str:
     return name
 
 
+def _emby_fetch_library_locations(base_url: str, api_key: str, timeout: int = 8) -> dict:
+    """管理员接口 /Library/VirtualFolders 拿各库真实挂载路径（Locations）。
+    返回 {匹配键: [路径...]}，键含 ItemId 与库名（小写），供调用方按 id/name 对齐。"""
+    ok, payload, err = _emby_request_json_cached(
+        base_url, api_key, "/Library/VirtualFolders", timeout=max(3, int(timeout or 8)), ttl_seconds=60,
+    )
+    if not ok or not isinstance(payload, list):
+        return {}
+    locations = {}
+    for folder in payload:
+        if not isinstance(folder, dict):
+            continue
+        locs = [str(p or "").strip() for p in (folder.get("Locations") or []) if str(p or "").strip()]
+        if not locs:
+            continue
+        item_id = str(folder.get("ItemId") or "").strip()
+        name = str(folder.get("Name") or "").strip().lower()
+        if item_id:
+            locations.setdefault(item_id, locs)
+        if name:
+            locations.setdefault(name, locs)
+    return locations
+
+
 def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "", timeout: int = 20) -> Tuple[list, str]:
     candidates = [
         ("/Library/MediaFolders", {}),
@@ -27292,6 +27311,12 @@ def _emby_fetch_library_items(base_url: str, api_key: str, user_id: str = "", ti
                 "type": str(item.get("CollectionType") or item.get("Type") or "").strip(),
             })
         if libraries:
+            locations_map = _emby_fetch_library_locations(base_url, api_key, timeout=min(timeout, 8))
+            if locations_map:
+                for lib in libraries:
+                    locs = locations_map.get(lib["id"]) or locations_map.get(str(lib.get("name") or "").lower()) or []
+                    if locs:
+                        lib["locations"] = locs
             return libraries, ""
     return libraries, last_err
 
