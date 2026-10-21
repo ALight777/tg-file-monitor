@@ -5168,31 +5168,72 @@ def _normalize_keyword_list(value) -> List[str]:
     return [str(v).strip() for v in items if str(v).strip()]
 
 
+# 正文行起始标记：命中后即认为进入简介/正文区，不再属于标题域
+_DRAMA_BODY_LINE_RE = re.compile(
+    r'^\s*(?:简介|剧情简介|剧情介绍|剧情|内容简介|内容|介绍|梗概|synopsis|plot)\s*[:：]?',
+    re.IGNORECASE,
+)
+_HASHTAG_RE = re.compile(r'#[^\s#]+')
+_TITLE_SCOPE_MAX_LINES = 3
+
+
+def extract_title_match_scope(text: Optional[str]) -> str:
+    """追剧大名单匹配用的「标题域」：消息头部的标题/集数行 + 全文 #标签。
+
+    大名单词条是机器批量生成的（榜单抓取 + 季数后缀剥离），难免出现
+    「重生」「潜伏」这类本身是常用词的短标题；若对整条 caption 做子串匹配，
+    简介里出现该词（如“意外重生在封神大战之前”）就会误中不相关的剧。
+    因此大名单词条只在标题域匹配；用户自定义黑白名单仍走全文匹配。
+    """
+    if not text:
+        return ""
+    raw = str(text)
+    scope_lines: List[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if _DRAMA_BODY_LINE_RE.match(line):
+            break
+        scope_lines.append(line)
+        if len(scope_lines) >= _TITLE_SCOPE_MAX_LINES:
+            break
+    tags = _HASHTAG_RE.findall(raw)
+    if tags:
+        scope_lines.append(" ".join(tags))
+    return "\n".join(scope_lines)
+
+
 def _evaluate_channel_whitelists(
     message_text: str,
     channel_whitelist,
     tv_whitelist,
     tv_drama_whitelist,
 ) -> Tuple[bool, bool, str]:
-    """Require each configured whitelist source to match independently."""
+    """Require each configured whitelist source to match independently.
+
+    tv_whitelist（全局/频道自定义关键词）走全文匹配；
+    tv_drama_whitelist（追剧大名单词条）只在标题域匹配，防短标题误中简介正文。
+    """
     text = str(message_text or "")
     text_lower = text.lower()
     channel_keywords = _normalize_keyword_list(channel_whitelist)
     tv_keywords = _normalize_keyword_list(tv_whitelist)
     drama_keywords = _normalize_keyword_list(tv_drama_whitelist)
 
-    def matches_any(keywords: List[str]) -> bool:
-        return bool(text) and any(
-            match_keyword(keyword, text, text_lower) for keyword in keywords
+    def matches_any(keywords: List[str], target: str, target_lower: str) -> bool:
+        return bool(target) and any(
+            match_keyword(keyword, target, target_lower) for keyword in keywords
         )
 
-    channel_hit = matches_any(channel_keywords)
-    tv_hit = matches_any(tv_keywords)
-    drama_hit = matches_any(drama_keywords)
+    channel_hit = matches_any(channel_keywords, text, text_lower)
+    tv_hit = matches_any(tv_keywords, text, text_lower)
+    drama_scope = extract_title_match_scope(text)
+    drama_hit = matches_any(drama_keywords, drama_scope, drama_scope.lower())
 
     if channel_keywords and not channel_hit:
         return False, drama_hit, "channel"
-    if tv_keywords and not tv_hit:
+    if (tv_keywords or drama_keywords) and not (tv_hit or drama_hit):
         return False, drama_hit, "tv"
     return True, drama_hit, ""
 
@@ -5251,9 +5292,13 @@ async def _startup_scan_tv_whitelist(limit: int = STARTUP_TV_WHITELIST_SCAN_LIMI
             continue
 
         tv_whitelist = _build_tv_whitelist_for_channel(
-            restricted_channel_id, channel_filters_cfg,
-            use_drama_library=restricted_entry.get('use_drama_library', True) is not False)
-        if not tv_whitelist:
+            restricted_channel_id, channel_filters_cfg, use_drama_library=False)
+        drama_terms = (
+            _drama_whitelist_terms(channel_filters_cfg.get('drama', {}))
+            if restricted_entry.get('use_drama_library', True) is not False
+            else []
+        )
+        if not tv_whitelist and not drama_terms:
             continue
 
         try:
@@ -5271,7 +5316,17 @@ async def _startup_scan_tv_whitelist(limit: int = STARTUP_TV_WHITELIST_SCAN_LIMI
             if not message_text_for_filter:
                 continue
             message_text_lower = message_text_for_filter.lower()
-            if not any(match_keyword(keyword, message_text_for_filter, message_text_lower) for keyword in tv_whitelist):
+            if any(match_keyword(keyword, message_text_for_filter, message_text_lower) for keyword in tv_whitelist):
+                prefilter_hit = True
+            else:
+                # 大名单词条只在标题域匹配（防短标题误中简介正文）
+                title_scope = extract_title_match_scope(message_text_for_filter)
+                title_scope_lower = title_scope.lower()
+                prefilter_hit = any(
+                    match_keyword(keyword, title_scope, title_scope_lower)
+                    for keyword in drama_terms
+                )
+            if not prefilter_hit:
                 continue
             event = SimpleNamespace(chat_id=restricted_channel_id, message=msg, chat=getattr(msg, 'chat', None))
             try:
@@ -5376,10 +5431,11 @@ async def new_message_handler(event, *, backfill: bool = False):
                 extra_blacklist = _normalize_keyword_list(global_rule.get('blacklist')) + _normalize_keyword_list(channel_rule.get('blacklist'))
                 use_drama_library = restricted_entry.get('use_drama_library', True) is not False
                 drama_terms = _drama_whitelist_terms(drama_rule) if use_drama_library else []
+                # 大名单词条不再并入 extra_whitelist：它走标题域匹配（见
+                # _evaluate_channel_whitelists），用户自定义关键词仍走全文匹配。
                 extra_whitelist = (
                     _normalize_keyword_list(global_rule.get('whitelist'))
                     + _normalize_keyword_list(channel_rule.get('whitelist'))
-                    + drama_terms
                 )
                 tv_drama_whitelist = drama_terms
 
