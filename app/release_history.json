@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.91",
+    "date": "2026-10-22",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.91",
+    "changes": [
+      "修复 115 目录别名保存后回显空白：填「名称=主号CID|副号CID」或「名称=|副号CID」的行被校验误判为非法而整行丢弃，现在 pipe 写法（任一侧可空）可正常保存和回显",
+      "别名解析增强兼容：全角「＝」「：」「｜」自动按半角处理，CID 带 U_ 前缀自动剥除，存量字符串格式配置不受影响"
+    ]
+  },
+  {
     "version": "0.11.90",
     "date": "2026-10-22",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.90",
