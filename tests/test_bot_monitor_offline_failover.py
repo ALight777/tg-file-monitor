@@ -180,5 +180,68 @@ class SecondaryClientCacheTestCase(unittest.TestCase):
             self.assertEqual(len(created), 2)
 
 
+class FailoverTargetCidTestCase(unittest.TestCase):
+    def test_secondary_cid_used_when_not_explicit(self):
+        config = {"115_secondary_target_cid": "999888"}
+        self.assertEqual(
+            bot_monitor._offline_failover_target_cid(config, "12345", explicit=False),
+            "999888",
+        )
+
+    def test_explicit_cid_keeps_original(self):
+        config = {"115_secondary_target_cid": "999888"}
+        self.assertEqual(
+            bot_monitor._offline_failover_target_cid(config, "12345", explicit=True),
+            "",
+        )
+
+    def test_no_secondary_cid_falls_back_to_primary(self):
+        self.assertEqual(bot_monitor._offline_failover_target_cid({}, "12345", explicit=False), "")
+
+    def test_same_cid_returns_empty(self):
+        config = {"115_secondary_target_cid": "12345"}
+        self.assertEqual(
+            bot_monitor._offline_failover_target_cid(config, "12345", explicit=False),
+            "",
+        )
+
+    def test_u_prefixed_secondary_cid_normalized(self):
+        config = {"115_secondary_target_cid": "U_1_999888"}
+        self.assertEqual(
+            bot_monitor._offline_failover_target_cid(config, "12345", explicit=False),
+            "999888",
+        )
+
+    def test_failover_passes_alt_cid_to_alternate_account(self):
+        primary = object()
+        secondary = object()
+        quota_err = {"success": False, "message": "云下载配额不足"}
+        ok = {"success": True, "message": "ok"}
+        seen_kwargs = {}
+
+        async def fake_recv(client, config, link, **kwargs):
+            if client is primary:
+                return quota_err
+            seen_kwargs.update(kwargs)
+            return ok
+
+        with patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=fake_recv), \
+             patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary, "")):
+            result, account, failed_over, _client = _run(
+                bot_monitor._receive_115_offline_with_account_failover(
+                    primary, 'primary', {}, 'magnet:?xt=urn:btih:abc',
+                    alt_target_cid="999888", target_cid="12345"))
+        self.assertTrue(result["success"])
+        self.assertTrue(failed_over)
+        self.assertEqual(seen_kwargs.get("target_cid"), "999888")
+
+    def test_explicit_message_cid_detected(self):
+        self.assertTrue(bot_monitor._has_explicit_115_cid("转存 cid=12345"))
+        self.assertFalse(bot_monitor._has_explicit_115_cid("magnet:?xt=urn:btih:abc"))
+        self.assertFalse(bot_monitor._has_explicit_115_cid(""))
+
+
 if __name__ == '__main__':
     unittest.main()

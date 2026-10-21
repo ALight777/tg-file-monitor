@@ -651,6 +651,25 @@ def _extract_115_target_cid(text: str, config: dict) -> str:
     return (config.get('115_target_cid') or '').strip()
 
 
+def _has_explicit_115_cid(text: str) -> bool:
+    return bool(text and _115_CID_RE.search(text))
+
+
+def _offline_failover_target_cid(config: dict, primary_cid: str, explicit: bool) -> str:
+    """Pick the target CID for the secondary-account failover attempt.
+
+    An explicit `cid=` in the message always wins; otherwise prefer the
+    secondary account's own default CID (115_secondary_target_cid), falling
+    back to the primary CID (works when both accounts share one space).
+    """
+    if explicit:
+        return ''
+    secondary_cid = ((config or {}).get('115_secondary_target_cid') or '').strip()
+    if secondary_cid.startswith('U_'):
+        secondary_cid = secondary_cid.split('_')[-1]
+    return secondary_cid if secondary_cid and secondary_cid != primary_cid else ''
+
+
 def _extract_guangya_folder_name(text: str) -> str:
     """Read a resource-card title, excluding release details and link metadata."""
     fallback = ""
@@ -1270,6 +1289,8 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
         _OFFLINE_BATCH_RECENT[fingerprint] = now
 
     target_cid = _extract_115_target_cid((getattr(event, 'text', None) or '').strip(), config)
+    explicit_cid = _has_explicit_115_cid((getattr(event, 'text', None) or '').strip())
+    alt_target_cid = _offline_failover_target_cid(config, target_cid, explicit_cid)
     first_type = _resource_link_type(offline_links[0])
     label = _resource_link_label(first_type)
     if len(offline_links) > 1:
@@ -1312,6 +1333,7 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
                 client_115_account,
                 config,
                 link,
+                alt_target_cid=alt_target_cid,
                 target_cid=target_cid,
             )
             if failed_over:
@@ -2949,9 +2971,11 @@ def _is_115_offline_quota_exceeded(result: dict) -> bool:
     return any(marker in blob for marker in ('配额', '额度', 'quota', '云下载次数', '次数已用完'))
 
 
-async def _receive_115_offline_with_account_failover(client_115, account_label: str, config: dict, link: str, **kwargs):
+async def _receive_115_offline_with_account_failover(client_115, account_label: str, config: dict, link: str, alt_target_cid: str = '', **kwargs):
     """Add an offline task; on quota exhaustion retry once with the alternate 115 account.
 
+    `alt_target_cid`, when non-empty, replaces target_cid for the failover attempt
+    (secondary account may have its own directory tree).
     Returns (result, account_label, failed_over, client_used).
     """
     result = await _receive_115_offline_link_with_timeout(client_115, config, link, **kwargs)
@@ -2967,19 +2991,24 @@ async def _receive_115_offline_with_account_failover(client_115, account_label: 
         logger.info("115 offline quota exhausted on %s account; no alternate account available (%s)", account_label, alt_err)
         return result, account_label, False, client_115
     logger.warning("115 offline quota exhausted on %s account, failing over to %s", account_label, alt_label)
-    alt_result = await _receive_115_offline_link_with_timeout(alt_client, config, link, **kwargs)
+    alt_kwargs = dict(kwargs)
+    if alt_target_cid:
+        alt_kwargs['target_cid'] = alt_target_cid
+    alt_result = await _receive_115_offline_link_with_timeout(alt_client, config, link, **alt_kwargs)
     return alt_result, alt_label, True, alt_client
 
 
 async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **kwargs) -> dict:
     """Route a resolved HDHive link to 115 share receive or 115 offline add."""
     link_type = _resource_link_type(link)
+    alt_target_cid = kwargs.pop('alt_target_cid', '')
     if link_type in ('ed2k', 'magnet'):
         result, account_label, failed_over, _client = await _receive_115_offline_with_account_failover(
             client_115,
             'primary',
             config,
             link,
+            alt_target_cid=alt_target_cid,
             **kwargs,
         )
         if failed_over and isinstance(result, dict) and account_label == 'secondary':
@@ -4459,6 +4488,7 @@ async def main():
         if hdhive_link:
             message_title = _transfer_log_title_from_message_text(text, hdhive_link)
             target_cid = _extract_115_target_cid(text, config)
+            hdhive_alt_cid = _offline_failover_target_cid(config, target_cid, _has_explicit_115_cid(text))
             msg = await event.reply("检测到影巢链接，正在解析资源直链...")
 
             real_url, note = await _resolve_hdhive_115_link(hdhive_link, config)
@@ -4515,6 +4545,7 @@ async def main():
                 config,
                 reply_link,
                 target_cid=target_cid,
+                alt_target_cid=hdhive_alt_cid,
             )
             if link_type == '115' and result.get('need_select'):
                 items = result.get('items') or []
