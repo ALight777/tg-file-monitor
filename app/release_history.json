@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.68",
+    "date": "2026-10-21",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.68",
+    "changes": [
+      "修复追剧清单条目（清单页自带 tmdbid 的待播续集/翻拍）被自动完结清理误删又随清单回签的抖动：清单条目落库带 from_list 标记，完结清理跳过，条目移出清单后标记自动清除不永久豁免",
+      "MoviePilot 订阅同步改为按总名单里的权威 tmdbid 订阅（含别名映射），不再按标题搜索/Emby 同名条目复用：修复《好一个乖乖女》订成 2025 老版（应为清单指定的 2026 版）、《深夜食堂》订成 2017 版（应为 2009 原版）这类同名撞车；同名不同 ID 的库存条目视为另一部剧不再阻断新版本订阅"
+    ]
+  },
+  {
     "version": "0.11.66",
     "date": "2026-10-21",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.66",
