@@ -1907,6 +1907,9 @@
                             class="form-control form-control-sm"
                             placeholder="例如 0 或 123456789"
                             value="{{ config.get('115_target_cid', '') }}">
+                        <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
+                            data-target-input="target_115_cid" data-account="primary"
+                            data-cookie-input="cookie_115">浏览目录选 CID</button>
                     </div>
                     <div class="col-lg-6">
                         <label for="cookie_115" class="form-label">115 Cookie</label>
@@ -1924,6 +1927,9 @@
                         <label for="secondary_target_cid" class="form-label">115 副账号默认目标 CID</label>
                         <input id="secondary_target_cid" name="secondary_target_cid" class="form-control form-control-sm"
                             value="{{ config.get('115_secondary_target_cid', '') }}" placeholder="副账号目录 CID">
+                        <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
+                            data-target-input="secondary_target_cid" data-account="secondary"
+                            data-cookie-input="secondary_cookie_115">浏览副号目录选 CID</button>
                     </div>
                     <div class="col-12">
                         <label for="cid_aliases_115" class="form-label">115 目录别名（可选）</label>
@@ -1949,6 +1955,9 @@
                                         class="form-control form-control-sm"
                                         placeholder="留空则使用上面的默认目标 CID"
                                         value="{{ config.get('115_auto_cleanup_cid', '') }}">
+                                    <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
+                                        data-target-input="auto_cleanup_115_cid" data-account="primary"
+                                        data-cookie-input="cookie_115">浏览目录选 CID</button>
                                 </div>
                                 <div class="col-md-5">
                                     <label for="auto_cleanup_115_interval_minutes" class="form-label">清理间隔(分钟)</label>
@@ -1976,6 +1985,24 @@
                             <button type="button" class="btn btn-outline-secondary btn-sm" id="test115UploadChainBtn">测试上传链路</button>
                         </div>
                         <div class="form-text mt-2" id="test115UploadChainResult"></div>
+                    </div>
+                    <div class="col-12">
+                        <div class="extension-muted-box" id="cid115BrowserBox" style="display:none;">
+                            <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+                                <strong class="small">115 目录浏览器</strong>
+                                <span class="badge bg-light text-dark border" id="cid115BrowserAccount">主账号</span>
+                                <span class="form-text mb-0">路径：<span id="cid115BrowserPath">/</span></span>
+                                <span class="form-text mb-0">CID：<code id="cid115BrowserCid">0</code></span>
+                            </div>
+                            <div class="d-flex flex-wrap gap-2 mb-2">
+                                <button type="button" class="btn btn-outline-secondary btn-sm" id="cid115BrowserUpBtn">返回上级</button>
+                                <button type="button" class="btn btn-secondary btn-sm" id="cid115BrowserPickBtn">选此目录填入</button>
+                                <button type="button" class="btn btn-outline-secondary btn-sm" id="cid115BrowserCloseBtn">关闭</button>
+                            </div>
+                            <div id="cid115BrowserStatus" class="form-text mb-1"></div>
+                            <div id="cid115BrowserList" class="list-group list-group-flush small"
+                                style="max-height: 240px; overflow-y: auto;"></div>
+                        </div>
                     </div>
                 </form>
             </div>
@@ -2509,6 +2536,101 @@
                 } finally {
                     test115UploadChainBtn.disabled = false;
                 }
+            });
+        }
+
+        // --- 115 目录浏览器（浏览选取 CID） ---
+        const cid115Box = document.getElementById('cid115BrowserBox');
+        if (cid115Box) {
+            const state = {
+                stack: [{ cid: '0', name: '根目录' }],
+                targetInput: '',
+                account: 'primary',
+                cookieInput: '',
+            };
+            const elAccount = document.getElementById('cid115BrowserAccount');
+            const elPath = document.getElementById('cid115BrowserPath');
+            const elCid = document.getElementById('cid115BrowserCid');
+            const elStatus = document.getElementById('cid115BrowserStatus');
+            const elList = document.getElementById('cid115BrowserList');
+
+            const currentNode = () => state.stack[state.stack.length - 1];
+            const renderHeader = () => {
+                elAccount.textContent = state.account === 'secondary' ? '副账号' : '主账号';
+                elPath.textContent = '/' + state.stack.slice(1).map(n => n.name).join('/');
+                elCid.textContent = currentNode().cid;
+                document.getElementById('cid115BrowserUpBtn').disabled = state.stack.length <= 1;
+            };
+
+            const loadDirs = async () => {
+                renderHeader();
+                elStatus.className = 'form-text mb-1 text-muted';
+                elStatus.textContent = '正在读取目录...';
+                elList.innerHTML = '';
+                const cookieEl = document.getElementById(state.cookieInput);
+                try {
+                    const response = await fetch("{{ url_for('api_115_browse_dirs') }}", {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            cid: currentNode().cid,
+                            account: state.account,
+                            cookie: cookieEl && cookieEl.value ? cookieEl.value.trim() : '',
+                        })
+                    });
+                    const data = await response.json();
+                    if (!data.success) {
+                        elStatus.className = 'form-text mb-1 text-danger';
+                        elStatus.textContent = data.message || '读取目录失败';
+                        return;
+                    }
+                    const dirs = data.dirs || [];
+                    elStatus.textContent = dirs.length ? `共 ${dirs.length} 个子目录，点击进入` : '该目录下没有子目录';
+                    dirs.forEach(d => {
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'list-group-item list-group-item-action d-flex justify-content-between align-items-center py-1';
+                        btn.innerHTML = `<span><i class="bi bi-folder me-1"></i>${d.name}</span><code class="text-muted">${d.cid}</code>`;
+                        btn.addEventListener('click', () => {
+                            state.stack.push({ cid: d.cid, name: d.name });
+                            loadDirs();
+                        });
+                        elList.appendChild(btn);
+                    });
+                } catch (err) {
+                    elStatus.className = 'form-text mb-1 text-danger';
+                    elStatus.textContent = `读取失败: ${err.message}`;
+                }
+            };
+
+            document.querySelectorAll('.cid115-browse-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    state.targetInput = btn.dataset.targetInput;
+                    state.account = btn.dataset.account || 'primary';
+                    state.cookieInput = btn.dataset.cookieInput || '';
+                    state.stack = [{ cid: '0', name: '根目录' }];
+                    cid115Box.style.display = '';
+                    loadDirs();
+                    cid115Box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                });
+            });
+            document.getElementById('cid115BrowserUpBtn').addEventListener('click', () => {
+                if (state.stack.length > 1) {
+                    state.stack.pop();
+                    loadDirs();
+                }
+            });
+            document.getElementById('cid115BrowserPickBtn').addEventListener('click', () => {
+                const input = document.getElementById(state.targetInput);
+                if (input) {
+                    input.value = currentNode().cid;
+                    input.classList.add('border-success');
+                    setTimeout(() => input.classList.remove('border-success'), 1200);
+                }
+                cid115Box.style.display = 'none';
+            });
+            document.getElementById('cid115BrowserCloseBtn').addEventListener('click', () => {
+                cid115Box.style.display = 'none';
             });
         }
 

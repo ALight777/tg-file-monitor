@@ -46376,6 +46376,72 @@ def api_test_115_upload_chain():
     status_code = 200 if result.get('success') else (401 if result.get('error') == 'COOKIE_RELOGIN_REQUIRED' else 400)
     return jsonify(result), status_code
 
+
+@app.route('/api/115/browse_dirs', methods=['POST'])
+@login_required
+def api_115_browse_dirs():
+    """列出指定 115 目录下的子目录（供配置页浏览选取 CID）。
+
+    payload: {cid: str = '0', account: 'primary'|'secondary', cookie?: str}
+    cookie 缺省时按 account 取已保存的主/副账号 Cookie。
+    """
+    config = load_config()
+    payload = request.get_json(silent=True) or {}
+
+    account = str(payload.get('account') or 'primary').strip().lower()
+    cookie = str(payload.get('cookie') or '').strip()
+    if not cookie:
+        if account == 'secondary':
+            cookie = str(config.get('115_secondary_cookie') or '').strip()
+        else:
+            cookie = _get_115_cookie(config)
+    if not cookie:
+        return jsonify({
+            'success': False,
+            'message': '未配置该账号的 115 Cookie，无法浏览目录。',
+            'error': 'NO_COOKIE',
+        }), 400
+
+    cid = str(payload.get('cid') or '0').strip()
+    if cid.upper().startswith('U_'):
+        cid = cid.split('_')[-1]
+    if not cid.isdigit():
+        cid = '0'
+
+    if not Client115:
+        return jsonify({
+            'success': False,
+            'message': '115 组件不可用，无法浏览目录。',
+            'error': 'CLIENT_NOT_AVAILABLE',
+        }), 503
+
+    try:
+        client = Client115(cookie=cookie)
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'message': f'初始化 115 客户端失败: {e}',
+            'error': 'CLIENT_INIT_FAILED',
+        }), 500
+
+    result = client.list_folder_items(cid, limit=1150)
+    if not result.get('success'):
+        status_code = 401 if result.get('error_code') in (401, 40101) else 400
+        return jsonify({
+            'success': False,
+            'message': result.get('message') or '读取目录失败',
+            'error': result.get('error'),
+            'cid': cid,
+        }), status_code
+
+    dirs = [
+        {'cid': item['id'], 'name': item['name']}
+        for item in (result.get('items') or [])
+        if item.get('is_dir')
+    ]
+    dirs.sort(key=lambda d: d['name'])
+    return jsonify({'success': True, 'cid': cid, 'dirs': dirs})
+
 # HDHive 资源请求功能已移除
 
 @app.route('/submit_resource_request', methods=['POST'])
