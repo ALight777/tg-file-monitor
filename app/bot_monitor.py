@@ -827,6 +827,21 @@ def _offline_failover_target_cid(config: dict, primary_cid: str, explicit: bool)
     return _offline_alt_target_cid(config, 'primary', primary_cid, 'explicit' if explicit else '')
 
 
+def _route_token_preferred_account(route_token: str, config: dict, default: str = 'primary') -> str:
+    """别名只配了另一侧账号（如 `名称=|副号CID`）时，直接从该账号起步。
+
+    纯数字 CID 无账号归属信息，保持默认起始账号。
+    """
+    token = (route_token or '').strip()
+    if not token or _normalize_115_cid(token).isdigit():
+        return default
+    other = 'primary' if default == 'secondary' else 'secondary'
+    if (not _resolve_115_cid_token(token, config, default)
+            and _resolve_115_cid_token(token, config, other)):
+        return other
+    return default
+
+
 def _route_alt_target_cid(config: dict, account: str, route_token: str, target_cid: str) -> str:
     """备用账号 failover 时的目标 CID（'' = 保持当前 target_cid 不变）。
 
@@ -1477,7 +1492,8 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
     if len(offline_links) > 1:
         label = f"{label} 等 {len(offline_links)} 条"
 
-    client_115, initial_account, err_msg = _pick_offline_start_client(config, account)
+    start_preferred = _route_token_preferred_account(route_token, config, account)
+    client_115, initial_account, err_msg = _pick_offline_start_client(config, start_preferred)
     if not client_115:
         await event.reply(
             f"✅ 已解析到 {label} 链接:\n"
@@ -1505,7 +1521,10 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
 
     account_tag = "（副账号）" if initial_account == 'secondary' else ""
     if initial_account != account:
-        account_tag = "（主号今日配额已尽，直接用副账号）" if initial_account == 'secondary' else "（副号今日配额已尽，直接用主账号）"
+        if _offline_quota_exhausted_today(account):
+            account_tag = "（主号今日配额已尽，直接用副账号）" if initial_account == 'secondary' else "（副号今日配额已尽，直接用主账号）"
+        else:
+            account_tag = "（按目录别名配置直接用副账号）" if initial_account == 'secondary' else "（按目录别名配置直接用主账号）"
     await event.reply(f"检测到 {label} 资源，正在添加到 115 离线任务{account_tag}...")
     success_count = 0
     duplicate_count = 0
@@ -3281,11 +3300,12 @@ async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **k
     explicit_cid = kwargs.pop('explicit_cid', '')
     cid_token = (kwargs.pop('cid_token', '') or '').strip()
     if link_type in ('ed2k', 'magnet'):
-        start_client, start_account, _err = _pick_offline_start_client(config, 'primary')
+        start_preferred = _route_token_preferred_account(cid_token, config, 'primary')
+        start_client, start_account, _err = _pick_offline_start_client(config, start_preferred)
         if start_client:
             client_115 = start_client
         else:
-            start_account = 'primary'
+            start_account = start_preferred
         if cid_token:
             resolved = _resolve_115_cid_token(cid_token, config, start_account)
             if resolved:
@@ -4796,13 +4816,20 @@ async def main():
                     await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
                     return
 
-                target_cid = (_extract_115_target_cid(text, config, event.message)
+                pending_account = pending.get('account') or 'primary'
+                reply_route_token = _extract_115_cid_token(text)
+                if reply_route_token:
+                    pending_account = _route_token_preferred_account(reply_route_token, config, pending_account)
+                target_cid = (_extract_115_target_cid(text, config, event.message, pending_account)
                               or pending.get('target_cid') or '')
                 if not target_cid:
                     await event.reply("❌ 需要指定目标 CID，例如：`cid=123456`")
                     return
 
-                client_115, err_msg = get_115_client(config)
+                if pending_account == 'secondary':
+                    client_115, err_msg = get_115_secondary_client(config)
+                else:
+                    client_115, err_msg = get_115_client(config)
                 if not client_115:
                     await event.reply(f"❌ 115 转存失败: {err_msg}")
                     return
@@ -4845,17 +4872,24 @@ async def main():
         share_link = _extract_115_share_link_from_message(event.message)
         if share_link:
             message_title = _transfer_log_title_from_message_text(text, share_link)
-            target_cid = _extract_115_target_cid(text, config, event.message)
+            share_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
+                config, event.message)
+            share_account = _route_token_preferred_account(share_route_token, config, 'primary')
+            target_cid = _extract_115_target_cid(text, config, event.message, share_account)
             if not target_cid:
                 await event.reply("❌ 请在消息中带上目标目录 CID，例如：`cid=123456`")
                 return
 
-            client_115, err_msg = get_115_client(config)
+            if share_account == 'secondary':
+                client_115, err_msg = get_115_secondary_client(config)
+            else:
+                client_115, err_msg = get_115_client(config)
             if not client_115:
                 await event.reply(f"❌ 115 转存失败: {err_msg}")
                 return
 
-            await event.reply("收到 115 分享链接，正在转存...")
+            account_hint = "（副账号）" if share_account == 'secondary' else ""
+            await event.reply(f"收到 115 分享链接，正在转存{account_hint}...")
             result = await _receive_115_share_link_auto_all(
                 client_115,
                 config,
@@ -4869,6 +4903,7 @@ async def main():
                         'link': share_link,
                         'items': items,
                         'target_cid': target_cid,
+                        'account': share_account,
                         'source': 'telegram_bot_115',
                         'source_label': 'Telegram Bot 115 转存',
                         'fallback_content': '115 分享转存',
@@ -4944,8 +4979,14 @@ async def main():
         )
         if lsp115_link:
             message_title = _transfer_log_title_from_message_text(text, lsp115_link, lsp115_source_url)
-            target_cid = _extract_115_target_cid(text, config, event.message)
-            client_115, err_msg = get_115_client(config)
+            lsp_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
+                config, event.message)
+            lsp_account = _route_token_preferred_account(lsp_route_token, config, 'primary')
+            target_cid = _extract_115_target_cid(text, config, event.message, lsp_account)
+            if lsp_account == 'secondary':
+                client_115, err_msg = get_115_secondary_client(config)
+            else:
+                client_115, err_msg = get_115_client(config)
             if not client_115:
                 await event.reply(
                     "✅ 已解析 Lsp115 里的 115 链接:\n"
@@ -4977,6 +5018,7 @@ async def main():
                         'link': lsp115_link,
                         'items': items,
                         'target_cid': target_cid,
+                        'account': lsp_account,
                         'source': 'telegram_bot_lsp115',
                         'source_label': 'Telegram Bot Lsp115 转存',
                         'source_detail': lsp115_source_url,
@@ -5020,7 +5062,10 @@ async def main():
         hdhive_link = _extract_hdhive_link_from_message(event.message)
         if hdhive_link:
             message_title = _transfer_log_title_from_message_text(text, hdhive_link)
-            target_cid = _extract_115_target_cid(text, config, event.message)
+            hdhive_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
+                config, event.message)
+            hdhive_account = _route_token_preferred_account(hdhive_route_token, config, 'primary')
+            target_cid = _extract_115_target_cid(text, config, event.message, hdhive_account)
             hdhive_alt_cid = _offline_failover_target_cid(
                 config, target_cid, _has_explicit_115_cid(text) or bool(
                     _offline_cid_from_forwarded_channel(config, event.message)))
@@ -5038,7 +5083,10 @@ async def main():
             reply_link = _extract_115_share_link(real_url) or real_url
             link_type = _resource_link_type(reply_link)
             link_label = _resource_link_label(link_type)
-            client_115, err_msg = get_115_client(config)
+            if hdhive_account == 'secondary':
+                client_115, err_msg = get_115_secondary_client(config)
+            else:
+                client_115, err_msg = get_115_client(config)
             if not client_115:
                 lines = [f"✅ 已解析 {link_label} 链接"]
                 lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
@@ -5075,8 +5123,6 @@ async def main():
             else:
                 lines.append("开始转存到 115 ...")
             await msg.edit("\n".join(lines))
-            hdhive_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
-                config, event.message)
             result = await _receive_hdhive_resolved_link(
                 client_115,
                 config,
@@ -5093,6 +5139,7 @@ async def main():
                         'link': reply_link,
                         'items': items,
                         'target_cid': target_cid,
+                        'account': hdhive_account,
                         'source': 'telegram_bot_hdhive',
                         'source_label': 'Telegram Bot 影巢转存',
                         'source_detail': note_text,

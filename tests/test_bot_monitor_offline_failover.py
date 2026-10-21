@@ -714,6 +714,84 @@ class PerAccountAliasTestCase(unittest.TestCase):
         self.assertEqual(bot_monitor._offline_cid_from_forwarded_channel(config, msg, 'secondary'), "444555")
 
 
+class SecondaryOnlyAliasTestCase(unittest.TestCase):
+    def test_secondary_only_alias_prefers_secondary(self):
+        config = {"115_cid_aliases": {"副号专属": "|444555"}}
+        self.assertEqual(
+            bot_monitor._route_token_preferred_account("副号专属", config, 'primary'), 'secondary')
+
+    def test_primary_side_alias_keeps_primary(self):
+        config = {"115_cid_aliases": {"电影": "111222", "双": "111222|444555"}}
+        self.assertEqual(
+            bot_monitor._route_token_preferred_account("电影", config, 'primary'), 'primary')
+        self.assertEqual(
+            bot_monitor._route_token_preferred_account("双", config, 'primary'), 'primary')
+
+    def test_numeric_and_empty_keep_default(self):
+        config = {"115_cid_aliases": {"电影": "111222"}}
+        self.assertEqual(
+            bot_monitor._route_token_preferred_account("555666", config, 'primary'), 'primary')
+        self.assertEqual(bot_monitor._route_token_preferred_account("", config, 'primary'), 'primary')
+
+    def test_secondary_bot_routes_to_primary_for_primary_only_alias(self):
+        # 别名对称生效：主号专属别名发给副 Bot 也路由回主号（CID 在主号空间）
+        config = {"115_cid_aliases": {"电影": "111222"}}
+        self.assertEqual(
+            bot_monitor._route_token_preferred_account("电影", config, 'secondary'), 'primary')
+        # 双侧别名保持各 Bot 默认账号
+        config2 = {"115_cid_aliases": {"双": "111222|444555"}}
+        self.assertEqual(
+            bot_monitor._route_token_preferred_account("双", config2, 'secondary'), 'secondary')
+
+
+class SecondaryOnlyAliasFlowTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.NamedTemporaryFile(suffix='.json', delete=True)
+        self._patcher = patch.object(
+            bot_monitor, '_115_OFFLINE_QUOTA_STATE_FILE', self._tmp.name)
+        self._patcher.start()
+        bot_monitor._115_OFFLINE_QUOTA_STATE_CACHE = None
+
+    def tearDown(self):
+        self._patcher.stop()
+        bot_monitor._115_OFFLINE_QUOTA_STATE_CACHE = None
+        self._tmp.close()
+
+    def test_secondary_only_alias_starts_on_secondary(self):
+        config = {
+            "115_cookie": "UID=main",
+            "115_secondary_cookie": "UID=sub",
+            "115_target_cid": "999",
+            "115_secondary_target_cid": "888",
+            "115_cid_aliases": {"副号专属": "|444555"},
+        }
+        primary = object()
+        secondary = object()
+        seen = []
+
+        async def fake_recv(client, cfg, link, **kwargs):
+            seen.append((client, kwargs.get("target_cid")))
+            return {"success": True, "message": "ok"}
+
+        event = SimpleNamespace(
+            text="cid=副号专属 magnet:?xt=urn:btih:seconly",
+            message=SimpleNamespace(fwd_from=None, forward=None),
+            sender_id=0,
+            reply=AsyncMock(),
+        )
+        with patch.object(bot_monitor, "get_115_client",
+                          return_value=(primary, "")), \
+             patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary, "")), \
+             patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=fake_recv):
+            handled = _run(bot_monitor._add_115_offline_links_reply(
+                event, config, ["magnet:?xt=urn:btih:seconly"]))
+        self.assertTrue(handled)
+        # 直接从副号起步，不碰主号；目录用副号一侧 CID
+        self.assertEqual(seen, [(secondary, "444555")])
+
+
 class OfflineAliasFailoverFlowTestCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.NamedTemporaryFile(suffix='.json', delete=True)
