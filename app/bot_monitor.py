@@ -645,21 +645,86 @@ def _normalize_cookie_domain_for_merge(domain: str) -> str:
     return text.lower()
 
 
+_115_CID_TOKEN_RE = re.compile(
+    r'(?:cid|目录|目标)\s*[:=]\s*(U_1_)?([0-9A-Za-z一-鿿][0-9A-Za-z一-鿿_-]*)',
+    re.IGNORECASE,
+)
+
+
+def _extract_115_cid_token(text: str) -> str:
+    """Extract the raw cid token (digits or alias name) from message text."""
+    if not text:
+        return ''
+    m = _115_CID_TOKEN_RE.search(text)
+    if not m:
+        return ''
+    return ((m.group(1) or '') + (m.group(2) or '')).strip()
+
+
+def _normalize_115_cid(cid: str) -> str:
+    cid = (cid or '').strip()
+    if cid.upper().startswith('U_'):
+        cid = cid.split('_')[-1]
+    return cid
+
+
+def _get_115_cid_aliases(config: dict) -> dict:
+    """Return the {alias: cid} map from config (dict or 'name=cid' lines)."""
+    raw = (config or {}).get('115_cid_aliases')
+    if isinstance(raw, dict):
+        return {str(k).strip(): str(v).strip() for k, v in raw.items()
+                if str(k).strip() and str(v).strip()}
+    if isinstance(raw, str):
+        out = {}
+        for line in raw.splitlines():
+            for sep in ('=', ':'):
+                if sep in line:
+                    name, _, cid = line.partition(sep)
+                    name, cid = name.strip(), cid.strip()
+                    if name and cid:
+                        out[name] = cid
+                    break
+        return out
+    return {}
+
+
+def _resolve_115_cid_token(token: str, config: dict) -> str:
+    """Resolve a cid token to a numeric cid; aliases via 115_cid_aliases."""
+    token = (token or '').strip()
+    if not token:
+        return ''
+    norm = _normalize_115_cid(token)
+    if norm.isdigit():
+        return norm
+    aliases = _get_115_cid_aliases(config)
+    if token in aliases:
+        return _normalize_115_cid(aliases[token])
+    lowered = token.casefold()
+    for name, cid in aliases.items():
+        if name.casefold() == lowered:
+            return _normalize_115_cid(cid)
+    return ''
+
+
+def _unknown_115_cid_alias_reply(token: str, config: dict) -> str:
+    aliases = _get_115_cid_aliases(config)
+    hint = '、'.join(aliases.keys()) if aliases else '（未配置目录别名）'
+    return f"❌ 未识别的目录 `{token}`。可用别名：{hint}；或直接用数字 `cid=123456`。"
+
+
 def _extract_115_target_cid(text: str, config: dict) -> str:
-    if text:
-        m = _115_CID_RE.search(text)
-        if m:
-            return m.group(2) or ''
+    cid = _resolve_115_cid_token(_extract_115_cid_token(text), config)
+    if cid:
+        return cid
     return (config.get('115_target_cid') or '').strip()
 
 
 def _has_explicit_115_cid(text: str) -> bool:
-    return bool(text and _115_CID_RE.search(text))
+    return bool(_extract_115_cid_token(text))
 
 
-def _extract_explicit_115_cid(text: str) -> str:
-    m = _115_CID_RE.search(text) if text else None
-    return (m.group(2) or '').strip() if m else ''
+def _extract_explicit_115_cid(text: str, config: dict = None) -> str:
+    return _resolve_115_cid_token(_extract_115_cid_token(text), config or {})
 
 
 def _offline_account_default_cid(config: dict, account: str) -> str:
@@ -1318,7 +1383,11 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
         _OFFLINE_BATCH_RECENT[fingerprint] = now
 
     event_text = (getattr(event, 'text', None) or '').strip()
-    explicit_cid_value = _extract_explicit_115_cid(event_text)
+    cid_token = _extract_115_cid_token(event_text)
+    explicit_cid_value = _resolve_115_cid_token(cid_token, config) if cid_token else ''
+    if cid_token and not explicit_cid_value:
+        await event.reply(_unknown_115_cid_alias_reply(cid_token, config))
+        return True
     first_type = _resource_link_type(offline_links[0])
     label = _resource_link_label(first_type)
     if len(offline_links) > 1:
@@ -3414,7 +3483,7 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
         await event.reply(
             "👋 我是副 Bot。发给我 ed2k / 磁力 / 115 分享链接，"
             "会用 **115 副账号** 转存到副号默认目录。\n"
-            "消息里带 `cid=目标目录` 可临时指定目录。",
+            "消息里带 `cid=目标目录` 或 `cid=目录别名` 可临时指定目录。",
             buttons=[[types.KeyboardButtonCallback("📖 帮助", data=b'sec_help')]],
         )
 
@@ -3457,7 +3526,7 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
             if not selected_ids:
                 await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
                 return
-            target_cid = _extract_explicit_115_cid(text) or pending.get('target_cid') or ''
+            target_cid = _extract_explicit_115_cid(text, cfg) or pending.get('target_cid') or ''
             if not target_cid:
                 await event.reply("❌ 需要指定目标 CID，例如：`cid=123456`")
                 return
@@ -3497,7 +3566,11 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
         share_link = _extract_115_share_link_from_message(event.message)
         if share_link:
             message_title = _transfer_log_title_from_message_text(text, share_link)
-            target_cid = _extract_explicit_115_cid(text) or _offline_account_default_cid(cfg, 'secondary')
+            cid_token = _extract_115_cid_token(text)
+            if cid_token and not _resolve_115_cid_token(cid_token, cfg):
+                await event.reply(_unknown_115_cid_alias_reply(cid_token, cfg))
+                return
+            target_cid = _extract_explicit_115_cid(text, cfg) or _offline_account_default_cid(cfg, 'secondary')
             if not target_cid:
                 await event.reply("❌ 未配置副账号默认目标 CID，请在消息中带上 `cid=目标目录`。")
                 return
@@ -4902,7 +4975,7 @@ async def main():
                 reply_link,
                 target_cid=target_cid,
                 alt_target_cid=hdhive_alt_cid,
-                explicit_cid=_extract_explicit_115_cid(text),
+                explicit_cid=_extract_explicit_115_cid(text, config),
             )
             if link_type == '115' and result.get('need_select'):
                 items = result.get('items') or []

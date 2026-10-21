@@ -244,6 +244,15 @@ app.config["SESSION_COOKIE_SECURE"] = (
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
+
+def _jinja_cid_alias_lines(value) -> str:
+    if not isinstance(value, dict):
+        return ""
+    return "\n".join(f"{k}={v}" for k, v in value.items() if str(k).strip())
+
+
+app.jinja_env.filters['cid_alias_lines'] = _jinja_cid_alias_lines
+
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'config.json')
 LOG_DIR = os.path.join(CONFIG_DIR, 'logs')
 DOWNLOAD_RISK_STATS_FILE = os.path.join(CONFIG_DIR, 'download_risk_stats.json')
@@ -1287,6 +1296,7 @@ def load_config():
         "115_cookie": "",
         "115_secondary_cookie": "",
         "115_secondary_target_cid": "",
+        "115_cid_aliases": {},
         "115_target_cid": "",
         "115_auto_cleanup_enabled": False,
         "115_auto_cleanup_cid": "",
@@ -15255,6 +15265,28 @@ def _get_115_target_cid(data: Optional[dict]) -> str:
     if not isinstance(data, dict):
         return ""
     return str(data.get("115_target_cid") or data.get("target_115_cid") or "").strip()
+
+
+def _parse_115_cid_aliases_form(raw: str) -> dict:
+    """解析配置页 115 目录别名 textarea：每行 '别名=CID'（也接受冒号分隔）。"""
+    aliases: dict = {}
+    for line in str(raw or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        name = ""
+        cid = ""
+        for sep in ('=', ':'):
+            if sep in line:
+                name, _, cid = line.partition(sep)
+                break
+        name = name.strip()
+        cid = cid.strip()
+        if cid.startswith('U_'):
+            cid = cid.split('_')[-1]
+        if name and cid and cid.isdigit():
+            aliases[name] = cid
+    return aliases
 
 
 def _build_115_transfer_payload(config: dict) -> dict:
@@ -40759,6 +40791,9 @@ def extension_config():
             _set_115_cookie(config, cookie_115)
             config['115_secondary_cookie'] = secondary_cookie_115
             config['115_secondary_target_cid'] = secondary_target_cid
+            if 'cid_aliases_115' in request.form:
+                config['115_cid_aliases'] = _parse_115_cid_aliases_form(
+                    request.form.get('cid_aliases_115') or '')
             config['115_target_cid'] = target_115_cid
             config['115_auto_cleanup_enabled'] = auto_cleanup_enabled
             config['115_auto_cleanup_cid'] = auto_cleanup_cid
@@ -43558,6 +43593,9 @@ def manage_file_config():
             _set_115_cookie(config, cookie_115)
             config['115_secondary_cookie'] = secondary_cookie_115
             config['115_secondary_target_cid'] = secondary_target_cid
+            if 'cid_aliases_115' in request.form:
+                config['115_cid_aliases'] = _parse_115_cid_aliases_form(
+                    request.form.get('cid_aliases_115') or '')
             config['115_target_cid'] = target_115_cid
             config['115_auto_cleanup_enabled'] = auto_cleanup_enabled
             config['115_auto_cleanup_cid'] = auto_cleanup_cid

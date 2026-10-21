@@ -423,5 +423,68 @@ class QuotaStateMemoryTestCase(unittest.TestCase):
         self.assertFalse(bot_monitor._offline_quota_exhausted_today('secondary'))
 
 
+class CidAliasTestCase(unittest.TestCase):
+    def test_extract_token_numeric_and_prefix(self):
+        self.assertEqual(bot_monitor._extract_115_cid_token("转存 cid=12345"), "12345")
+        self.assertEqual(bot_monitor._extract_115_cid_token("cid=U_1_12345"), "U_1_12345")
+        self.assertEqual(bot_monitor._extract_115_cid_token("目录:电影 磁力"), "电影")
+        self.assertEqual(bot_monitor._extract_115_cid_token("目标=movie_dir"), "movie_dir")
+        self.assertEqual(bot_monitor._extract_115_cid_token("magnet:?xt=urn:btih:abc"), "")
+
+    def test_resolve_numeric_token_directly(self):
+        self.assertEqual(bot_monitor._resolve_115_cid_token("12345", {}), "12345")
+        self.assertEqual(bot_monitor._resolve_115_cid_token("U_1_12345", {}), "12345")
+
+    def test_resolve_alias_from_dict_config(self):
+        config = {"115_cid_aliases": {"电影": "111222", "剧集": "U_1_333444"}}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("电影", config), "111222")
+        self.assertEqual(bot_monitor._resolve_115_cid_token("剧集", config), "333444")
+
+    def test_resolve_alias_from_lines_config(self):
+        config = {"115_cid_aliases": "电影=111222\n剧集: 333444\n# 注释\n\n"}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("剧集", config), "333444")
+
+    def test_resolve_alias_casefold(self):
+        config = {"115_cid_aliases": {"Movie": "111222"}}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("movie", config), "111222")
+
+    def test_resolve_unknown_alias_returns_empty(self):
+        config = {"115_cid_aliases": {"电影": "111222"}}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("不存在", config), "")
+        self.assertEqual(bot_monitor._resolve_115_cid_token("", config), "")
+
+    def test_unknown_alias_reply_lists_aliases(self):
+        config = {"115_cid_aliases": {"电影": "111222", "剧集": "333444"}}
+        reply = bot_monitor._unknown_115_cid_alias_reply("综艺", config)
+        self.assertIn("综艺", reply)
+        self.assertIn("电影", reply)
+        self.assertIn("剧集", reply)
+
+    def test_extract_target_cid_alias_then_default(self):
+        config = {"115_target_cid": "999", "115_cid_aliases": {"电影": "111222"}}
+        self.assertEqual(bot_monitor._extract_115_target_cid("下载 cid=电影", config), "111222")
+        self.assertEqual(bot_monitor._extract_115_target_cid("下载 cid=777", config), "777")
+        self.assertEqual(bot_monitor._extract_115_target_cid("没有目录标记", config), "999")
+
+    def test_explicit_cid_with_alias(self):
+        config = {"115_cid_aliases": {"电影": "111222"}}
+        self.assertTrue(bot_monitor._has_explicit_115_cid("转存 cid=电影"))
+        self.assertEqual(bot_monitor._extract_explicit_115_cid("转存 cid=电影", config), "111222")
+        self.assertEqual(bot_monitor._extract_explicit_115_cid("转存 cid=未知", config), "")
+
+
+class CidAliasFormParseTestCase(unittest.TestCase):
+    def test_parse_form_lines(self):
+        import app.app as app_module
+        raw = "电影=111222\n剧集: U_1_333444\n# comment\n坏行\n名称=\n=123\n"
+        aliases = app_module._parse_115_cid_aliases_form(raw)
+        self.assertEqual(aliases, {"电影": "111222", "剧集": "333444"})
+
+    def test_parse_form_empty(self):
+        import app.app as app_module
+        self.assertEqual(app_module._parse_115_cid_aliases_form(""), {})
+        self.assertEqual(app_module._parse_115_cid_aliases_form(None), {})
+
+
 if __name__ == '__main__':
     unittest.main()
