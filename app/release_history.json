@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.11.82",
+  "date": "2026-10-21",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.82",
+  "changes": [
+   "修复入库比对路径白名单填本机挂载路径（如 /CloudNAS/115open）后全部误判未入库：Emby 条目的路径是 Emby 容器自己看到的挂载根（如 /media/115open/...），与本机不一致——前缀不匹配时自动按前缀最后一段目录名做整段匹配，整段边界防止 115open-backup 这类误中；未修前补缺调度会把整部剧当全缺批量误下载",
+   "Emby 管理页查漏媒体库下拉与路径白名单输入框下方直接列出各媒体库的真实挂载路径（取自 /Library/VirtualFolders），照着填即可，不用再猜 Emby 里的路径"
+  ]
+ },
+ {
   "version": "0.11.81",
   "date": "2026-10-21",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.81",
