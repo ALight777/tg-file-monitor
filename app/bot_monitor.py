@@ -5215,7 +5215,10 @@ async def main():
                 lines.append(f"解析说明: {note_text}")
             lines.append("")
             if link_type in ('ed2k', 'magnet'):
-                lines.append("正在添加到 115 离线任务...")
+                progress_tag = ''
+                if hdhive_account == 'secondary':
+                    progress_tag = '（主号今日配额已尽，直接用副账号）' if _offline_quota_exhausted_today('primary') else '（副账号）'
+                lines.append(f"正在添加到 115 离线任务{progress_tag}...")
             else:
                 lines.append("开始转存到 115 ...")
             await msg.edit("\n".join(lines))
