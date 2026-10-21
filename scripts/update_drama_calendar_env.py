@@ -330,6 +330,32 @@ def _tmdb_enrich_fields(tmdb_id: int, media_type: str, api_key: str, language: s
     }
 
 
+def _mp_ranking_undecided_titles(
+    titles_by_source: Dict[str, List[str]],
+    meta_by_title: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """payload 判不了完结状态的剧集条目标题（豆瓣榜 status/日期字段全 null，
+    air_status 落成 unknown；ended 但缺 last_air_date 的也同样判不了）。
+    电影不走完结清理，不纳入。"""
+    return sorted({
+        t for src, titles in titles_by_source.items() for t in titles
+        if src != "mp_ranking_movie"
+        and str((meta_by_title.get(t) or {}).get("air_status") or "") in ("", "unknown", "ended")
+    })
+
+
+def _cut_titles_from_sources(titles_by_source: Dict[str, List[str]], cut: Set[str]) -> None:
+    """就地从来源标题列表剔除 cut 中的标题；空来源整个删除。"""
+    if not cut:
+        return
+    for src in list(titles_by_source):
+        kept = [t for t in titles_by_source[src] if t not in cut]
+        if kept:
+            titles_by_source[src] = kept
+        else:
+            del titles_by_source[src]
+
+
 def _fetch_mp_ranking_boards(
     base_url: str,
     token: str,
@@ -6329,6 +6355,53 @@ def main() -> int:
             if mp_ranking_titles:
                 total = sum(len(v) for v in mp_ranking_titles.values())
                 print(f"[INFO] MP 推荐榜: 抓取 {total} 条（最低年份 {mp_ranking_min_year}）")
+                # 豆瓣榜条目 status/first_air_date/last_air_date 全 null，payload 完结闸
+                # 判不了（air_status=unknown）。《好一个乖乖女》式完结老剧从豆瓣热榜
+                # 混进来后会「入库→加订阅→完结清理→删订阅」每轮空转。对这些判定不了
+                # 的条目用 TMDB 完结状态补刀，阈值与完结清理/完结宽限取较小者对齐。
+                # TMDB 不可用或判不出完结时保留（宁可漏剔，不误杀在播剧）。
+                gate_thresholds = []
+                mp_grace = int(args.mp_ranking_ended_grace_days or 0)
+                if mp_grace > 0:
+                    gate_thresholds.append(mp_grace)
+                if remove_finished_after_days >= 0:
+                    gate_thresholds.append(remove_finished_after_days)
+                undecided = _mp_ranking_undecided_titles(mp_ranking_titles, mp_ranking_meta)
+                if undecided and gate_thresholds and tmdb_enabled:
+                    gate_days = min(gate_thresholds)
+                    gate_specs = [(t, 0) for t in undecided]
+                    gate_results, gate_errors, gate_dirty = _resolve_tmdb_finish_state_batch(
+                        gate_specs,
+                        api_key=tmdb_api_key,
+                        language=tmdb_language,
+                        region=tmdb_region,
+                        timeout=tmdb_timeout,
+                        cache=tmdb_cache,
+                        cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
+                        year_tolerance=tmdb_year_tolerance,
+                        min_confidence_score=tmdb_min_score,
+                        max_workers=tmdb_max_workers,
+                        stale_finished_days=stale_finished_days,
+                    )
+                    if gate_dirty:
+                        tmdb_cache_dirty = True
+                    today = datetime.date.today()
+                    gate_cut: Set[str] = set()
+                    for t in undecided:
+                        if (t, 0) in gate_errors:
+                            continue
+                        fin, fdate, _note = gate_results.get((t, 0), (None, None, ""))
+                        if fin is True and isinstance(fdate, datetime.date) and (today - fdate).days > gate_days:
+                            gate_cut.add(t)
+                            print(f"[INFO] MP 推荐榜: 完结复核剔除 {t}（TMDB 完结 {(today - fdate).days} 天 > {gate_days}）")
+                    if gate_cut:
+                        _cut_titles_from_sources(mp_ranking_titles, gate_cut)
+                        print(f"[INFO] MP 推荐榜: 完结复核剔除共 {len(gate_cut)} 条（豆瓣榜无状态字段，TMDB 兜底）")
+                if not mp_ranking_titles:
+                    # 抓取正常但被完结复核清空（极端情况）：与抓取失败同等处理，
+                    # 移出受管范围，避免 sink 按「本轮未出现」把存量条目全摘掉。
+                    print("[WARN] MP 推荐榜完结复核后无剩余条目，本次移出受管范围")
+                    failed_sources.update(MP_RANKING_TYPE_SOURCE.values())
             else:
                 print("[WARN] MP 推荐榜未抓取到任何条目，本次移出受管范围")
                 failed_sources.update(MP_RANKING_TYPE_SOURCE.values())

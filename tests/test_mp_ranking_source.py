@@ -235,6 +235,40 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertIn("刚完结剧", tv2)
         self.assertNotIn("在播剧", tv2)
 
+    def test_undecided_titles_selection(self):
+        """完结复核候选：unknown/缺状态/ended 的剧集条目入选；airing/upcoming 与电影排除。"""
+        from scripts.update_drama_calendar_env import _mp_ranking_undecided_titles
+        titles = {
+            "mp_ranking_tv": ["豆瓣剧无状态", "在播剧", "完结缺日期剧"],
+            "mp_ranking_movie": ["豆瓣电影无状态"],
+            "mp_ranking_animation": ["豆瓣动画无状态"],
+        }
+        meta = {
+            "豆瓣剧无状态": {"air_status": "unknown"},
+            "在播剧": {"air_status": "airing"},
+            "完结缺日期剧": {"air_status": "ended"},
+            "豆瓣电影无状态": {"air_status": "unknown"},
+            "豆瓣动画无状态": {},  # meta 缺 air_status 字段也算判定不了
+        }
+        self.assertEqual(
+            _mp_ranking_undecided_titles(titles, meta),
+            ["完结缺日期剧", "豆瓣剧无状态", "豆瓣动画无状态"],
+        )
+
+    def test_cut_titles_from_sources(self):
+        """就地剔除：命中条目移除，空来源整个删除，未命中不受影响。"""
+        from scripts.update_drama_calendar_env import _cut_titles_from_sources
+        titles = {
+            "mp_ranking_tv": ["甲", "乙"],
+            "mp_ranking_animation": ["丙"],
+            "mp_ranking_movie": ["丁"],
+        }
+        _cut_titles_from_sources(titles, {"甲", "丙"})
+        self.assertEqual(titles, {"mp_ranking_tv": ["乙"], "mp_ranking_movie": ["丁"]})
+        # 空 cut 不动
+        _cut_titles_from_sources(titles, set())
+        self.assertEqual(titles, {"mp_ranking_tv": ["乙"], "mp_ranking_movie": ["丁"]})
+
 
 class SinkItemMetaTestCase(unittest.TestCase):
     """sink 落库时把 item_meta 的字段（地区/首播/完结/在播状态）写进条目，并用 meta 里的 tmdb_id 补身份。"""
