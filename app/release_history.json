@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.11.83",
+  "date": "2026-10-21",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.83",
+  "changes": [
+   "修复保存入库比对路径白名单后海报墙角标长时间全是「—」：页面接口是纯缓存读，白名单改动使缓存签名失效后，旧逻辑要等下一轮小时级调度才重查——现在保存配置且比对口径变化时立即后台全量重查 Emby 入库状态，几分钟内角标恢复",
+   "大名单「未入库 / 完结已入库」筛选计数随本次后台重查一并恢复正常，不再依赖手动刷新"
+  ]
+ },
+ {
   "version": "0.11.82",
   "date": "2026-10-21",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.82",
