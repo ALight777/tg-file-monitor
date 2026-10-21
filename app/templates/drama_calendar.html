@@ -1906,7 +1906,7 @@
         <div class="drama-hero">
             <div class="drama-hero-shell">
                 <div class="drama-hero-main">
-                    <div class="drama-hero-title" data-help-content="集中管理追剧来源、白名单、写入和调度；预览不会写入配置。">
+                    <div class="drama-hero-title" data-help-content="集中管理追剧来源、大名单、写入和调度；预览不会写入配置。">
                         <i class="bi bi-calendar3"></i>
                         <span>追剧配置中心</span>
                     </div>
@@ -2059,7 +2059,7 @@
                         <span aria-hidden="true">⏰</span><span>自动调度</span>
                     </a>
                     <a href="#section-whitelist" class="drama-quick-nav-link nav-whitelist" data-drama-nav>
-                        <span aria-hidden="true">📝</span><span>白名单编辑</span>
+                        <span aria-hidden="true">📝</span><span>大名单编辑</span>
                     </a>
                 </nav>
             </div>
@@ -2132,13 +2132,13 @@
 
         <section class="drama-section-anchor d-none" id="section-whitelist">
         <div class="drama-note-card mb-3" data-help-target="#dramaWhitelistTitle">
-            <strong><i class="bi bi-info-circle"></i>白名单编辑提示</strong>
+            <strong><i class="bi bi-info-circle"></i>大名单编辑提示</strong>
             <small>这里适合处理“补分类、改剧名、删关键词”这类人工维护动作；如果只是刷新来源参数或写入策略，直接去下面的配置区更省步骤。</small>
         </div>
         <div class="collapse" id="env_edit_panel">
             <div class="card shadow-sm border-secondary mb-3">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0 small" id="dramaWhitelistTitle"><i class="bi bi-pencil-square me-2"></i>追剧白名单编辑</h5>
+                    <h5 class="mb-0 small" id="dramaWhitelistTitle"><i class="bi bi-pencil-square me-2"></i>追剧大名单编辑</h5>
                 </div>
                 <div class="card-body p-3">
                     {% if drama_library_merged and drama_library_merged['items'] %}
@@ -2153,10 +2153,10 @@
                         <form action="{{ url_for('drama_calendar_settings') }}" method="POST" class="mb-2">
                             <input type="hidden" name="action" value="backfill_tv_filters_sources">
                             <button type="submit" class="btn btn-outline-primary btn-sm"
-                                onclick="return confirm('确认联网抓取当前来源并回填分类吗？不会改动白名单内容。');">
+                                onclick="return confirm('确认联网抓取当前来源并回填分类吗？不会改动大名单内容。');">
                                 <i class="bi bi-cloud-arrow-down me-1"></i>联网回填分类
                             </button>
-                            <div class="form-text mb-0">用于把现有白名单按最新来源数据自动补齐来源标签。</div>
+                            <div class="form-text mb-0">用于把现有大名单按最新来源数据自动补齐来源标签。</div>
                         </form>
 
                         <form action="{{ url_for('drama_calendar_settings') }}" method="POST" id="drama_merged_form">
@@ -2560,7 +2560,7 @@
                                             <input class="form-check-input" type="checkbox" id="drama_append_to_whitelist" name="drama_append_to_whitelist"
                                                 {% if config.get('drama_calendar', {}).get('append_to_whitelist', True) %}checked{% endif %}>
                                             <label class="form-check-label small" for="drama_append_to_whitelist">
-                                                白名单追加模式
+                                                大名单追加模式
                                             </label>
                                         </div>
                                     </div>
@@ -2578,7 +2578,7 @@
                                     <span class="panel-toggle-heading">MoviePilot 联动</span>
                                     <span class="panel-toggle-meta">
                                         {% if moviepilot_enabled %}
-                                            已启用 · 追剧白名单写入后自动同步订阅
+                                            已启用 · 追剧大名单写入后自动同步订阅
                                         {% else %}
                                             未启用 · 可选
                                         {% endif %}
@@ -2594,7 +2594,7 @@
                                             <input class="form-check-input" type="checkbox" id="drama_moviepilot_sync_enabled" name="drama_moviepilot_sync_enabled"
                                                 {% if moviepilot_enabled %}checked{% endif %}>
                                             <label class="form-check-label small" for="drama_moviepilot_sync_enabled">
-                                                开启白名单到 MoviePilot 订阅同步
+                                                开启大名单到 MoviePilot 订阅同步
                                             </label>
                                         </div>
                                     </div>
@@ -2761,13 +2761,13 @@
                         </button>
 
                         <button type="submit" form="drama_main_form" name="action" value="run_drama_calendar" class="btn btn-primary btn-sm" data-drama-action="apply"
-                            onclick="document.getElementById('run_mode').value='apply'; return confirm('确认把提取后的正则写入 tvchannel_filters.json 吗？');">
+                            onclick="document.getElementById('run_mode').value='apply'; return confirm('确认把提取结果写入追剧大名单（drama_library.json）吗？');">
                             <i class="bi bi-download me-1"></i>执行写入
                         </button>
 
                         <button type="submit" form="drama_main_form" name="action" value="clear_drama_calendar_env" class="btn btn-outline-danger btn-sm" data-drama-action="clear"
-                            onclick="return confirm('确认清空 tvchannel_filters.json 的追剧白名单吗？');">
-                            <i class="bi bi-eraser me-1"></i>清空追剧白名单
+                            onclick="return confirm('确认清空追剧大名单（drama_library.json）吗？');">
+                            <i class="bi bi-eraser me-1"></i>清空追剧大名单
                         </button>
                     </div>
                     <input type="hidden" id="run_mode" name="run_mode" value="preview">
@@ -2825,7 +2825,7 @@
             '#section-schedule': '#section-config-main'
         };
         const dramaSectionModalTitles = {
-            '#section-whitelist': '白名单编辑',
+            '#section-whitelist': '大名单编辑',
             '#section-config-main': '来源配置',
             '#section-write-settings': '写入设置',
             '#section-moviepilot': 'MoviePilot 联动',
