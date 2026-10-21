@@ -1301,7 +1301,7 @@ def load_config():
         "huangguo_short_drama": _default_huangguo_short_drama_config(),
         "huangguo_ai_huanlian": _default_huangguo_ai_huanlian_config(),
         "huangguo_ai_mogai": _default_huangguo_ai_mogai_config(),
-        "bot": {"token": ""},
+        "bot": {"token": "", "secondary_token": ""},
         "debug_mode": False,
         "trace_media_detection": False,
         "download_risk_control": {
@@ -39902,9 +39902,11 @@ def manage_config():
 
         elif action == 'update_bot':
             bot_token = (request.form.get('bot_token') or '').strip()
+            bot_secondary_token = (request.form.get('bot_secondary_token') or '').strip()
             if 'bot' not in config:
                 config['bot'] = {}
             config['bot']['token'] = bot_token
+            config['bot']['secondary_token'] = bot_secondary_token
             save_config(config)
             if get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()
@@ -40364,9 +40366,11 @@ def extension_config():
         elif action == 'update_bot':
             anchor = 'section-bot'
             bot_token = (request.form.get('bot_token') or '').strip()
+            bot_secondary_token = (request.form.get('bot_secondary_token') or '').strip()
             if 'bot' not in config:
                 config['bot'] = {}
             config['bot']['token'] = bot_token
+            config['bot']['secondary_token'] = bot_secondary_token
             save_config(config)
             if get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()

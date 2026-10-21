@@ -2264,6 +2264,12 @@
                                     name="bot_token" value="{{ config.get('bot', {}).get('token', '') }}"
                                     placeholder="Bot Token">
                             </div>
+                            <div class="mb-2">
+                                <input type="password" class="form-control form-control-sm" id="bot_secondary_token"
+                                    name="bot_secondary_token" value="{{ config.get('bot', {}).get('secondary_token', '') }}"
+                                    placeholder="副 Bot Token（可选）">
+                                <div class="form-text small">副 Bot 收到的 ed2k/磁力/115 分享一律走 115 副账号和副号默认目录。</div>
+                            </div>
                             <button type="submit" class="btn btn-dark btn-sm w-100">保存 Token</button>
                         </form>
                     </div>

@@ -78,12 +78,14 @@ if not os.path.exists(CONFIG_DIR):
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'config.json')
 TRANSFER_LOG_FILE = os.path.join(CONFIG_DIR, 'logs', 'transfer_records.jsonl')
 TELEGRAM_SESSION_NAME = "bot_session"
+TELEGRAM_SESSION_NAME_SECONDARY = "bot_session_secondary"
 BOT_LOCK_FILE = os.path.join(CONFIG_DIR, 'bot_monitor.lock')
 MESSAGE_QUEUE_FILE = os.path.join(CONFIG_DIR, 'message_queue.json')
 BOT_EMOJI_GIF_DIR = os.path.join(CONFIG_DIR, 'bot_emoji_gifs')
 RECENT_URL_REQUESTS = {}
 RECENT_URL_REQUESTS_TTL_SECONDS = 15
 PENDING_115_SHARE = {}
+PENDING_115_SHARE_SECONDARY = {}
 PENDING_GUANGYA_SHARE = {}
 CLIENT_115 = None
 CLIENT_115_COOKIE = None
@@ -655,6 +657,38 @@ def _has_explicit_115_cid(text: str) -> bool:
     return bool(text and _115_CID_RE.search(text))
 
 
+def _extract_explicit_115_cid(text: str) -> str:
+    m = _115_CID_RE.search(text) if text else None
+    return (m.group(2) or '').strip() if m else ''
+
+
+def _offline_account_default_cid(config: dict, account: str) -> str:
+    """Default offline target CID for the given 115 account.
+
+    Secondary falls back to the primary default when its own CID is not set
+    (works when both accounts share one space).
+    """
+    if account == 'secondary':
+        cid = ((config or {}).get('115_secondary_target_cid') or '').strip()
+        if cid.startswith('U_'):
+            cid = cid.split('_')[-1]
+        if cid:
+            return cid
+    return ((config or {}).get('115_target_cid') or '').strip()
+
+
+def _offline_alt_target_cid(config: dict, account: str, target_cid: str, explicit_cid: str = '') -> str:
+    """Target CID for the alternate account on quota failover ('' = keep current).
+
+    An explicit `cid=` in the message always wins and is never replaced.
+    """
+    if explicit_cid:
+        return ''
+    other = 'primary' if account == 'secondary' else 'secondary'
+    cid = _offline_account_default_cid(config, other)
+    return cid if cid and cid != target_cid else ''
+
+
 def _offline_failover_target_cid(config: dict, primary_cid: str, explicit: bool) -> str:
     """Pick the target CID for the secondary-account failover attempt.
 
@@ -662,12 +696,7 @@ def _offline_failover_target_cid(config: dict, primary_cid: str, explicit: bool)
     secondary account's own default CID (115_secondary_target_cid), falling
     back to the primary CID (works when both accounts share one space).
     """
-    if explicit:
-        return ''
-    secondary_cid = ((config or {}).get('115_secondary_target_cid') or '').strip()
-    if secondary_cid.startswith('U_'):
-        secondary_cid = secondary_cid.split('_')[-1]
-    return secondary_cid if secondary_cid and secondary_cid != primary_cid else ''
+    return _offline_alt_target_cid(config, 'primary', primary_cid, 'explicit' if explicit else '')
 
 
 def _extract_guangya_folder_name(text: str) -> str:
@@ -1268,7 +1297,7 @@ def _load_hdhive_app_helpers():
     return web_app
 
 
-async def _add_115_offline_links_reply(event, config: dict, links: List[str], source_url: str = "") -> bool:
+async def _add_115_offline_links_reply(event, config: dict, links: List[str], source_url: str = "", account: str = 'primary') -> bool:
     offline_links = [link for link in (links or []) if _resource_link_type(link) in ('ed2k', 'magnet')]
     if not offline_links:
         return False
@@ -1281,22 +1310,26 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
             if seen_at < expired_before:
                 _OFFLINE_BATCH_RECENT.pop(key, None)
         fingerprint = hashlib.sha256(
-            (str(sender_id) + '\n' + '\n'.join(sorted(offline_links))).encode('utf-8')
+            (account + '\n' + str(sender_id) + '\n' + '\n'.join(sorted(offline_links))).encode('utf-8')
         ).hexdigest()
         if fingerprint in _OFFLINE_BATCH_RECENT:
             logger.info("Ignoring duplicate 115 offline batch sender=%s count=%s", sender_id, len(offline_links))
             return True
         _OFFLINE_BATCH_RECENT[fingerprint] = now
 
-    target_cid = _extract_115_target_cid((getattr(event, 'text', None) or '').strip(), config)
-    explicit_cid = _has_explicit_115_cid((getattr(event, 'text', None) or '').strip())
-    alt_target_cid = _offline_failover_target_cid(config, target_cid, explicit_cid)
+    event_text = (getattr(event, 'text', None) or '').strip()
+    explicit_cid_value = _extract_explicit_115_cid(event_text)
+    target_cid = explicit_cid_value or _offline_account_default_cid(config, account)
+    alt_target_cid = _offline_alt_target_cid(config, account, target_cid, explicit_cid_value)
     first_type = _resource_link_type(offline_links[0])
     label = _resource_link_label(first_type)
     if len(offline_links) > 1:
         label = f"{label} 等 {len(offline_links)} 条"
 
-    client_115, err_msg = get_115_client(config)
+    if account == 'secondary':
+        client_115, err_msg = get_115_secondary_client(config)
+    else:
+        client_115, err_msg = get_115_client(config)
     if not client_115:
         await event.reply(
             f"✅ 已解析到 {label} 链接:\n"
@@ -1314,13 +1347,14 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
         )
         return True
 
-    await event.reply(f"检测到 {label} 资源，正在添加到 115 离线任务...")
+    account_tag = "（副账号）" if account == 'secondary' else ""
+    await event.reply(f"检测到 {label} 资源，正在添加到 115 离线任务{account_tag}...")
     success_count = 0
     duplicate_count = 0
     failed = []
     retry_count = 0
     failover_count = 0
-    client_115_account = 'primary'
+    client_115_account = account
     try:
         max_attempts = max(1, min(5, int((config or {}).get('115_offline_retry_attempts') or 3)))
     except Exception:
@@ -1358,12 +1392,15 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
             failed.append((idx, _offline_link_display_name(link), _friendly_115_offline_error(result)))
 
     if not failed and not duplicate_count:
-        suffix = "（已切换副账号）" if failover_count and client_115_account == 'secondary' else ""
+        suffix = ""
+        if failover_count and client_115_account != account:
+            suffix = "（已切换副账号）" if client_115_account == 'secondary' else "（已切换主账号）"
         await event.reply(f"✅ 115 离线任务已添加：{success_count} 条{suffix}")
     else:
         lines = ["📥 115 离线任务处理完成", f"✅ 新增：{success_count} 条"]
         if failover_count:
-            lines.append(f"🔀 主账号云下载配额不足，已自动切换副账号（{failover_count} 次）")
+            direction = '副账号' if client_115_account == 'secondary' else '主账号'
+            lines.append(f"🔀 云下载配额不足，已自动切换{direction}（{failover_count} 次）")
         if duplicate_count:
             lines.append(f"↩️ 已存在：{duplicate_count} 条（无需重复添加）")
         if failed:
@@ -3216,6 +3253,236 @@ def merge_cookies_logic(existing_path, new_path):
     except Exception as e:
         downloader.log(f"Error writing merged cookies: {e}", "error")
         return False, str(e)
+
+def _get_secondary_bot_token(config: dict) -> str:
+    return (
+        ((config or {}).get('bot', {}).get('secondary_token') or '').strip()
+        or (os.environ.get('TELEGRAM_BOT_TOKEN_SECONDARY') or '').strip()
+    )
+
+
+def _prepare_session_db(session_path: str, label: str = "") -> None:
+    db_file = session_path + '.session'
+    try:
+        conn = sqlite3.connect(db_file, timeout=10)
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA busy_timeout=10000')
+        conn.commit()
+        conn.close()
+        downloader.log(f"Pre-configured session database with WAL mode{label}")
+    except Exception as e:
+        downloader.log(f"Warning: Could not pre-configure database{label}: {e}", "warning")
+
+
+async def _start_secondary_bot(config: dict, api_id, api_hash):
+    """Start the scoped secondary bot: resource links land in the secondary 115 account.
+
+    Returns the connected TelegramClient, or None when not configured / failed.
+    """
+    bot_token = _get_secondary_bot_token(config)
+    if not bot_token:
+        return None
+    if not Client115:
+        downloader.log("副 Bot 未启动：115 组件不可用。", "warning")
+        return None
+
+    session_path = os.path.join(CONFIG_DIR, TELEGRAM_SESSION_NAME_SECONDARY)
+    _prepare_session_db(session_path, "（副 Bot）")
+
+    telethon_proxy = _build_telethon_proxy_from_config(config)
+    telethon_args = {"proxy": telethon_proxy} if telethon_proxy else {}
+    client = TelegramClient(session_path, api_id, api_hash, **telethon_args)
+
+    expected_bot_id = _extract_bot_id_from_token(bot_token)
+    try:
+        await client.connect()
+        if await client.is_user_authorized():
+            me = await client.get_me()
+            current_id = int(getattr(me, 'id', 0) or 0)
+            is_bot = bool(getattr(me, 'bot', False))
+            if not is_bot or (expected_bot_id and current_id and current_id != expected_bot_id):
+                downloader.log("副 Bot session 与 token 不匹配，重建 session...", "warning")
+                await client.disconnect()
+                for suffix in ('.session', '.session-journal', '.session-shm', '.session-wal'):
+                    try:
+                        p = session_path + suffix
+                        if os.path.exists(p):
+                            os.remove(p)
+                    except Exception as e:
+                        downloader.log(f"Failed to remove old secondary session file: {e}", "warning")
+                client = TelegramClient(session_path, api_id, api_hash, **telethon_args)
+        else:
+            await client.disconnect()
+    except Exception as e:
+        downloader.log(f"副 Bot session 预检失败，按全新登录继续: {e}", "warning")
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+
+    @client.on(events.NewMessage(pattern='/start'))
+    async def secondary_start_handler(event):
+        await event.reply(
+            "👋 我是副 Bot。发给我 ed2k / 磁力 / 115 分享链接，"
+            "会用 **115 副账号** 转存到副号默认目录。\n"
+            "消息里带 `cid=目标目录` 可临时指定目录。",
+            buttons=[[types.KeyboardButtonCallback("📖 帮助", data=b'sec_help')]],
+        )
+
+    @client.on(events.CallbackQuery(data=b'sec_help'))
+    async def secondary_help_handler(event):
+        await event.answer(
+            "发链接即可：ed2k/磁力→副账号云下载；115 分享→副账号转存。配额不足时自动回退主账号。",
+            alert=True,
+        )
+
+    @client.on(events.NewMessage(incoming=True))
+    async def secondary_incoming_handler(event):
+        text = (event.text or '').strip()
+        if not text or text.startswith('/'):
+            if text and text.startswith('/') and text not in ('/start',):
+                await event.reply("副 Bot 只处理 ed2k / 磁力 / 115 分享链接，其他命令请用主 Bot。")
+            return
+        cfg = load_config()
+        sender_id = int(getattr(event, 'sender_id', 0) or 0)
+
+        pending = PENDING_115_SHARE_SECONDARY.get(sender_id) or {}
+        if pending.get('items') and pending.get('link'):
+            selection_text = text.lower()
+            items = pending['items']
+            if selection_text in ('all', '全部'):
+                selected_ids = [item.get('id') for item in items if item.get('id')]
+            else:
+                tokens = [t for t in re.split(r'[,\s]+', selection_text) if t]
+                selected_ids = []
+                for token in tokens:
+                    if token.isdigit():
+                        idx = int(token)
+                        if 1 <= idx <= len(items):
+                            selected_ids.append(items[idx - 1].get('id'))
+                        else:
+                            selected_ids.append(token)
+                    else:
+                        selected_ids.append(token)
+                selected_ids = [i for i in selected_ids if i]
+            if not selected_ids:
+                await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
+                return
+            target_cid = _extract_explicit_115_cid(text) or pending.get('target_cid') or ''
+            if not target_cid:
+                await event.reply("❌ 需要指定目标 CID，例如：`cid=123456`")
+                return
+            client_115, err_msg = get_115_secondary_client(cfg)
+            if not client_115:
+                await event.reply(f"❌ 115 转存失败: {err_msg}")
+                return
+            await event.reply("收到选择，开始转存（副账号）...")
+            result = await _receive_115_share_link_with_timeout(
+                client_115,
+                cfg,
+                pending['link'],
+                target_cid=target_cid,
+                file_ids=selected_ids,
+                accept_all=False,
+            )
+            _log_bot_share_transfer_result(
+                result,
+                pending['link'],
+                target_cid=target_cid,
+                items=items,
+                selected_ids=selected_ids,
+                fallback_content="115 分享选择转存",
+                source="telegram_bot_115_secondary",
+                source_label="Telegram 副Bot 115 转存",
+                source_detail="手动选择条目",
+                cloud="115",
+                movie_title=pending.get("movie_title") or "",
+            )
+            if result.get('success'):
+                await event.reply("✅ 转存完成（副账号）")
+            else:
+                await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}")
+            PENDING_115_SHARE_SECONDARY.pop(sender_id, None)
+            return
+
+        share_link = _extract_115_share_link_from_message(event.message)
+        if share_link:
+            message_title = _transfer_log_title_from_message_text(text, share_link)
+            target_cid = _extract_explicit_115_cid(text) or _offline_account_default_cid(cfg, 'secondary')
+            if not target_cid:
+                await event.reply("❌ 未配置副账号默认目标 CID，请在消息中带上 `cid=目标目录`。")
+                return
+            client_115, err_msg = get_115_secondary_client(cfg)
+            if not client_115:
+                await event.reply(f"❌ 115 转存失败: {err_msg}")
+                return
+            await event.reply("收到 115 分享链接，正在转存（副账号）...")
+            result = await _receive_115_share_link_auto_all(
+                client_115,
+                cfg,
+                share_link,
+                target_cid=target_cid,
+            )
+            if result.get('need_select'):
+                items = result.get('items') or []
+                if items:
+                    PENDING_115_SHARE_SECONDARY[sender_id] = {
+                        'link': share_link,
+                        'items': items,
+                        'target_cid': target_cid,
+                        'movie_title': message_title,
+                    }
+                    await event.reply(
+                        "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
+                        + _format_115_items(items)
+                    )
+                else:
+                    await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
+                return
+            _log_bot_share_transfer_result(
+                result,
+                share_link,
+                target_cid=target_cid,
+                fallback_content="115 分享转存",
+                source="telegram_bot_115_secondary",
+                source_label="Telegram 副Bot 115 转存",
+                cloud="115",
+                movie_title=message_title,
+            )
+            if result.get('success'):
+                await event.reply("✅ 转存完成（副账号）")
+            else:
+                await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}")
+            return
+
+        links = _extract_direct_resource_links_from_text(text)
+        if await _add_115_offline_links_reply(event, cfg, links, account='secondary'):
+            return
+
+        await event.reply("未识别到 ed2k / 磁力 / 115 分享链接。")
+
+    try:
+        await client.start(bot_token=bot_token)
+    except Exception as e:
+        downloader.log(f"副 Bot 启动失败: {e}", "error")
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        return None
+
+    try:
+        await client(functions.bots.SetBotCommandsRequest(
+            commands=[types.BotCommand("start", "开始")],
+            scope=types.BotCommandScopeDefault(),
+            lang_code="",
+        ))
+    except Exception as e:
+        downloader.log(f"副 Bot 设置命令菜单失败: {e}", "warning")
+
+    downloader.log(f"✓ 副 Bot 已启动（fingerprint={_token_fingerprint(bot_token)}）")
+    return client
+
 
 async def main():
     lock_fp = acquire_single_instance_lock()
@@ -5123,8 +5390,19 @@ async def main():
         downloader.log(f"Failed to set bot commands: {e}", "error")
 
     downloader.log("Bot is running...")
+    secondary_client = None
+    try:
+        secondary_client = await _start_secondary_bot(load_config(), api_id, api_hash)
+    except Exception as e:
+        downloader.log(f"副 Bot 启动异常（不影响主 Bot）: {e}", "error")
     asyncio.create_task(message_queue_loop(client))
-    await client.run_until_disconnected()
+    if secondary_client is not None:
+        await asyncio.gather(
+            client.run_until_disconnected(),
+            secondary_client.run_until_disconnected(),
+        )
+    else:
+        await client.run_until_disconnected()
 
 if __name__ == '__main__':
     setup_logging()

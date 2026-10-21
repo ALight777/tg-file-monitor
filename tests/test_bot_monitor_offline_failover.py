@@ -1,6 +1,7 @@
 import asyncio
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from app import bot_monitor
 
@@ -241,6 +242,96 @@ class FailoverTargetCidTestCase(unittest.TestCase):
         self.assertTrue(bot_monitor._has_explicit_115_cid("转存 cid=12345"))
         self.assertFalse(bot_monitor._has_explicit_115_cid("magnet:?xt=urn:btih:abc"))
         self.assertFalse(bot_monitor._has_explicit_115_cid(""))
+
+
+class AccountDefaultCidTestCase(unittest.TestCase):
+    def test_primary_default(self):
+        config = {"115_target_cid": "111"}
+        self.assertEqual(bot_monitor._offline_account_default_cid(config, 'primary'), "111")
+
+    def test_secondary_prefers_own_cid(self):
+        config = {"115_target_cid": "111", "115_secondary_target_cid": "U_1_777"}
+        self.assertEqual(bot_monitor._offline_account_default_cid(config, 'secondary'), "777")
+
+    def test_secondary_falls_back_to_primary(self):
+        config = {"115_target_cid": "111"}
+        self.assertEqual(bot_monitor._offline_account_default_cid(config, 'secondary'), "111")
+
+    def test_alt_cid_reverse_direction(self):
+        config = {"115_target_cid": "111", "115_secondary_target_cid": "777"}
+        # 从副号 failover 回主号 → alt 用主号默认 CID
+        self.assertEqual(
+            bot_monitor._offline_alt_target_cid(config, 'secondary', '777'), "111")
+        # 主号 failover 到副号 → alt 用副号默认 CID
+        self.assertEqual(
+            bot_monitor._offline_alt_target_cid(config, 'primary', '111'), "777")
+        # 显式 cid 永不替换
+        self.assertEqual(
+            bot_monitor._offline_alt_target_cid(config, 'secondary', '777', '555'), "")
+
+    def test_secondary_bot_token_sources(self):
+        self.assertEqual(
+            bot_monitor._get_secondary_bot_token({"bot": {"secondary_token": "t1"}}), "t1")
+        self.assertEqual(bot_monitor._get_secondary_bot_token({"bot": {}}), "")
+        self.assertEqual(bot_monitor._get_secondary_bot_token({}), "")
+
+
+class SecondaryAccountBatchTestCase(unittest.TestCase):
+    def test_secondary_account_uses_secondary_client_and_cid(self):
+        secondary_client = object()
+        ok = {"success": True, "message": "ok"}
+        seen = {}
+
+        async def fake_recv(client, config, link, **kwargs):
+            seen["client"] = client
+            seen["target_cid"] = kwargs.get("target_cid")
+            return ok
+
+        event = SimpleNamespace(
+            text="magnet:?xt=urn:btih:abcdef",
+            sender_id=42,
+            reply=AsyncMock(),
+        )
+        config = {
+            "115_target_cid": "111",
+            "115_secondary_target_cid": "777",
+            "115_offline_retry_attempts": 1,
+        }
+        with patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary_client, "")), \
+             patch.object(bot_monitor, "get_115_client") as mock_primary, \
+             patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=fake_recv):
+            handled = _run(bot_monitor._add_115_offline_links_reply(
+                event, config, ["magnet:?xt=urn:btih:abcdef"], account='secondary'))
+        self.assertTrue(handled)
+        self.assertIs(seen["client"], secondary_client)
+        self.assertEqual(seen["target_cid"], "777")
+        mock_primary.assert_not_called()
+
+    def test_explicit_cid_overrides_secondary_default(self):
+        secondary_client = object()
+        ok = {"success": True, "message": "ok"}
+        seen = {}
+
+        async def fake_recv(client, config, link, **kwargs):
+            seen["target_cid"] = kwargs.get("target_cid")
+            return ok
+
+        event = SimpleNamespace(
+            text="cid=555\nmagnet:?xt=urn:btih:abcdef",
+            sender_id=43,
+            reply=AsyncMock(),
+        )
+        config = {"115_secondary_target_cid": "777", "115_offline_retry_attempts": 1}
+        with patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary_client, "")), \
+             patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=fake_recv):
+            handled = _run(bot_monitor._add_115_offline_links_reply(
+                event, config, ["magnet:?xt=urn:btih:abcdef"], account='secondary'))
+        self.assertTrue(handled)
+        self.assertEqual(seen["target_cid"], "555")
 
 
 if __name__ == '__main__':
