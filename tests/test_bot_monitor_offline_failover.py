@@ -909,3 +909,115 @@ class OfflineAliasFailoverFlowTestCase(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class HdhiveMultiOfflineTestCase(unittest.TestCase):
+    """影巢解析出的多行 ed2k 文本必须逐条提交，每集一个云下载任务。"""
+
+    BLOB = "\n".join([
+        "ed2k://|file|The.Terminal.List.S02E01.2160p.mkv|7318347776|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|/",
+        "ed2k://|file|The.Terminal.List.S02E02.2160p.mkv|7318347776|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|/",
+        "ed2k://|file|The.Terminal.List.S02E03.2160p.mkv|7318347776|cccccccccccccccccccccccccccccccc|/",
+    ])
+
+    def _run_hdhive(self, blob, recv_side_effect, **kwargs):
+        with patch.object(bot_monitor, "_pick_offline_start_client",
+                          return_value=(None, 'primary', '')), \
+             patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=recv_side_effect) as mock_recv:
+            result = _run(bot_monitor._receive_hdhive_resolved_link(
+                None, {}, blob, **kwargs))
+        return result, mock_recv
+
+    def test_multi_link_blob_added_one_by_one(self):
+        async def fake_recv(client, config, link, **kwargs):
+            return {"success": True, "message": "ok"}
+
+        result, mock_recv = self._run_hdhive(self.BLOB, fake_recv, target_cid='123456')
+        self.assertTrue(result["success"])
+        self.assertEqual(mock_recv.call_count, 3)
+        for call in mock_recv.call_args_list:
+            one_link = call.args[2]
+            self.assertTrue(one_link.startswith("ed2k://"))
+            self.assertNotIn("\n", one_link)
+        self.assertEqual(result["offline_multi"]["added"], 3)
+        self.assertEqual(result["offline_multi"]["total"], 3)
+        self.assertEqual(result["offline_account"], "primary")
+
+    def test_partial_failure_reported(self):
+        async def fake_recv(client, config, link, **kwargs):
+            if "S02E02" in link:
+                return {"success": False, "message": "链接失效"}
+            return {"success": True, "message": "ok"}
+
+        result, mock_recv = self._run_hdhive(self.BLOB, fake_recv, target_cid='123456')
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], "OFFLINE_MULTI_PARTIAL")
+        self.assertEqual(result["offline_multi"]["added"], 2)
+        self.assertEqual(result["offline_multi"]["failed"], 1)
+        self.assertIn("失败 1 条", result["message"])
+
+    def test_all_failed_is_hard_failure(self):
+        async def fake_recv(client, config, link, **kwargs):
+            return {"success": False, "message": "链接失效"}
+
+        result, _ = self._run_hdhive(self.BLOB, fake_recv, target_cid='123456')
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], "OFFLINE_ADD_FAILED")
+        self.assertEqual(result["offline_multi"]["failed"], 3)
+
+    def test_single_link_path_unchanged(self):
+        async def fake_recv(client, config, link, **kwargs):
+            return {"success": True, "message": "ok"}
+
+        single = "ed2k://|file|The.Terminal.List.S02E01.2160p.mkv|7318347776|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|/"
+        result, mock_recv = self._run_hdhive(single, fake_recv, target_cid='123456')
+        self.assertTrue(result["success"])
+        self.assertEqual(mock_recv.call_count, 1)
+        self.assertNotIn("offline_multi", result)
+        self.assertEqual(result["offline_account"], "primary")
+
+    def test_duplicate_links_counted(self):
+        async def fake_recv(client, config, link, **kwargs):
+            if "S02E02" in link:
+                return {"success": False, "message": "任务已存在", "error_code": "10008"}
+            return {"success": True, "message": "ok"}
+
+        result, _ = self._run_hdhive(self.BLOB, fake_recv, target_cid='123456')
+        self.assertTrue(result["success"])
+        self.assertEqual(result["offline_multi"]["added"], 2)
+        self.assertEqual(result["offline_multi"]["duplicated"], 1)
+
+
+class HdhiveMultiFeedbackTestCase(unittest.TestCase):
+    BLOB = "ed2k://|file|A.S01E01.mkv|100|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|/\ned2k://|file|A.S01E02.mkv|100|bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|/"
+
+    def test_feedback_shows_count_and_secondary_account(self):
+        result = {
+            "success": True,
+            "offline_account": "secondary",
+            "offline_multi": {"total": 2, "added": 2, "duplicated": 0,
+                              "failed": 0, "failover_count": 0, "failures": []},
+        }
+        text = bot_monitor._format_hdhive_transfer_result_feedback(result, self.BLOB, 'ed2k')
+        self.assertIn("已添加：2 条（副账号）", text)
+
+    def test_feedback_partial_failure(self):
+        result = {
+            "success": False,
+            "offline_account": "primary",
+            "offline_multi": {"total": 3, "added": 2, "duplicated": 0, "failed": 1,
+                              "failover_count": 1,
+                              "failures": [("A.S01E03.mkv", "链接失效")]},
+        }
+        text = bot_monitor._format_hdhive_transfer_result_feedback(result, self.BLOB, 'ed2k')
+        self.assertIn("部分完成", text)
+        self.assertIn("新增 2 条", text)
+        self.assertIn("失败 1 条", text)
+        self.assertIn("已自动切换账号", text)
+        self.assertIn("A.S01E03.mkv", text)
+
+    def test_feedback_single_success_shows_account(self):
+        result = {"success": True, "offline_account": "secondary"}
+        text = bot_monitor._format_hdhive_transfer_result_feedback(result, self.BLOB, 'ed2k')
+        self.assertIn("已添加（副账号）", text)

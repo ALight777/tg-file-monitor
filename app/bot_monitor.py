@@ -1665,17 +1665,43 @@ def _compact_hdhive_resource_feedback(link: str, link_type: str) -> List[str]:
 
 
 def _format_hdhive_transfer_result_feedback(result: dict, link: str, link_type: str, note: str = '') -> str:
-    if result.get('success'):
-        heading = "✅ 115 离线任务已添加" if link_type in ('ed2k', 'magnet') else "✅ 转存完成"
+    account_tag = ''
+    if link_type in ('ed2k', 'magnet'):
+        account = str((result or {}).get('offline_account') or '')
+        if account == 'secondary':
+            account_tag = '（副账号）'
+        elif account == 'primary':
+            account_tag = '（主账号）'
+    multi = (result or {}).get('offline_multi') if isinstance((result or {}).get('offline_multi'), dict) else None
+    if link_type in ('ed2k', 'magnet') and multi:
+        if result.get('success'):
+            heading = f"✅ 115 离线任务已添加：{multi.get('added', 0)} 条{account_tag}"
+            if multi.get('duplicated'):
+                heading += f"，已存在 {multi['duplicated']} 条"
+        elif multi.get('added') or multi.get('duplicated'):
+            heading = f"⚠️ 115 离线任务部分完成{account_tag}：新增 {multi.get('added', 0)} 条"
+            if multi.get('duplicated'):
+                heading += f"，已存在 {multi['duplicated']} 条"
+            heading += f"，失败 {multi.get('failed', 0)} 条"
+        else:
+            heading = f"❌ 115 离线任务添加失败{account_tag}：{multi.get('failed', 0)} 条全部失败"
+        if multi.get('failover_count'):
+            heading += "（配额不足已自动切换账号）"
+    elif result.get('success'):
+        heading = (f"✅ 115 离线任务已添加{account_tag}" if link_type in ('ed2k', 'magnet') else "✅ 转存完成")
     elif link_type in ('ed2k', 'magnet') and _is_115_offline_duplicate(result):
         heading = "↩️ 115 离线任务已存在，无需重复添加"
     elif link_type in ('ed2k', 'magnet'):
-        heading = f"❌ 115 离线任务添加失败：{_friendly_115_offline_error(result)}"
+        heading = f"❌ 115 离线任务添加失败{account_tag}：{_friendly_115_offline_error(result)}"
     else:
         heading = f"❌ 转存失败：{result.get('message') or '未知错误'}"
 
     lines = [heading]
     lines.extend(_compact_hdhive_resource_feedback(link, link_type))
+    if multi and multi.get('failures'):
+        examples = [name for name, _reason in multi['failures'] if name]
+        if examples:
+            lines.append("失败资源：" + "、".join(examples[:3]))
     if note and link_type not in ('ed2k', 'magnet'):
         lines.append(f"解析说明：{note}")
     return "\n".join(_append_hdhive_unlock_points_feedback(lines, note))
@@ -3317,19 +3343,89 @@ async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **k
         elif start_account != 'primary' and not explicit_cid:
             kwargs['target_cid'] = _offline_account_default_cid(config, start_account) or (kwargs.get('target_cid') or '')
             alt_target_cid = _offline_alt_target_cid(config, start_account, kwargs['target_cid'], '')
-        result, account_label, failed_over, _client = await _receive_115_offline_with_account_failover(
-            client_115,
-            start_account,
-            config,
-            link,
-            alt_target_cid=alt_target_cid,
-            **kwargs,
+        # 影巢解析结果常把一整季 ed2k 拼成一段多行文本；115 单链接接口只认第一条，
+        # 必须拆开后逐条提交，每集一个云下载任务。
+        resources = _extract_direct_resource_links_from_text(link)
+        resources = [r for r in resources if _resource_link_type(r) in ('ed2k', 'magnet')]
+        if len(resources) <= 1:
+            result, account_label, failed_over, _client = await _receive_115_offline_with_account_failover(
+                client_115,
+                start_account,
+                config,
+                link,
+                alt_target_cid=alt_target_cid,
+                **kwargs,
+            )
+            if isinstance(result, dict):
+                result['offline_account'] = account_label
+            if failed_over and isinstance(result, dict) and account_label == 'secondary':
+                note = str(result.get('message') or '')
+                if result.get('success'):
+                    result['message'] = (note + '（主账号配额不足，已切换副账号）').strip()
+            return result
+        added = 0
+        duplicated = 0
+        failures = []
+        failover_count = 0
+        cur_client = client_115
+        cur_account = start_account
+        for one_link in resources:
+            one_result, account_label, failed_over, result_client = await _receive_115_offline_with_account_failover(
+                cur_client,
+                cur_account,
+                config,
+                one_link,
+                alt_target_cid=alt_target_cid,
+                **kwargs,
+            )
+            if failed_over:
+                failover_count += 1
+                cur_client = result_client or cur_client
+                cur_account = account_label
+            if one_result.get('success'):
+                added += 1
+            elif _is_115_offline_duplicate(one_result):
+                duplicated += 1
+            else:
+                failures.append((_offline_link_display_name(one_link), _friendly_115_offline_error(one_result)))
+        total = len(resources)
+        summary = {
+            'total': total,
+            'added': added,
+            'duplicated': duplicated,
+            'failed': len(failures),
+            'failover_count': failover_count,
+            'account': cur_account,
+            'failures': failures[:5],
+        }
+        if not failures:
+            message = f'✅ 离线任务已添加：{added} 条'
+            if duplicated:
+                message += f'，已存在 {duplicated} 条'
+            return {
+                'success': True,
+                'message': message,
+                'offline_multi': summary,
+                'offline_account': cur_account,
+            }
+        reason_counts = {}
+        for _name, reason in failures:
+            reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        top_reasons = '；'.join(
+            f'{reason}（{count} 条）' if count > 1 else reason
+            for reason, count in list(reason_counts.items())[:3]
         )
-        if failed_over and isinstance(result, dict) and account_label == 'secondary':
-            note = str(result.get('message') or '')
-            if result.get('success'):
-                result['message'] = (note + '（主账号配额不足，已切换副账号）').strip()
-        return result
+        message = f'新增 {added} 条'
+        if duplicated:
+            message += f'，已存在 {duplicated} 条'
+        message += f'，失败 {len(failures)} 条：{top_reasons}'
+        return {
+            'success': False,
+            'message': message,
+            'error': 'OFFLINE_MULTI_PARTIAL' if (added or duplicated) else 'OFFLINE_ADD_FAILED',
+            'offline_multi': summary,
+            'offline_account': cur_account,
+        }
     if link_type == '115':
         return await _receive_115_share_link_auto_all(
             client_115,
