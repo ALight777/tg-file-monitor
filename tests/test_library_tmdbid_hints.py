@@ -409,5 +409,81 @@ class AllSeasonsYearHintTestCase(unittest.TestCase):
         post.assert_not_called()
 
 
+class MpRankingMetaCategoryTestCase(unittest.TestCase):
+    """MP 榜单 meta 必须带 category：续集编号保号（潜伏6 不剥成第一部）依赖它。"""
+
+    def test_meta_carries_category_and_preserves_sequel(self):
+        payload = [{"title": "潜伏6", "type": "电影", "year": "2026",
+                    "release_date": "2026-08-21", "tmdb_id": None}]
+        with patch.object(drama_env.requests, "get",
+                          return_value=_response(payload)):
+            titles, _url, meta = drama_env._fetch_mp_ranking_boards("http://mp", "t")
+        self.assertIn("潜伏6", titles.get("mp_ranking_movie") or [])
+        self.assertEqual(meta["潜伏6"].get("category"), "movie")
+        preserved = drama_env._season_suffix_preserve_movies(
+            titles["mp_ranking_movie"], meta, {})
+        self.assertEqual(preserved, ["潜伏6"])
+
+
+class IdentityYearConflictHealTestCase(unittest.TestCase):
+    """存量条目年份与来源 meta 参考年份冲突（同名撞老片/第一部）→ 带年份重解析纠正。"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+        self.path = os.path.join(self.tmpdir.name, "drama_library.json")
+
+    def _write_existing(self, year):
+        drama_env.drama_library.save_library({"items": [
+            {"title": "活色生香", "tmdbid": 267, "media_type": "movie", "category": "movie",
+             "year": year, "sources": ["calendar"], "aliases": [],
+             "status": "finished", "added_at": "2026-10-20 18:32:09"},
+        ]}, self.path)
+
+    def _sink(self):
+        return drama_env._update_drama_library_from_sources(
+            self.path, ["活色生香"], {"calendar": ["活色生香"]}, ["calendar"],
+            dry_run=False, tmdb_api_key="k", tmdb_language="zh-CN", tmdb_region="CN",
+            tmdb_timeout=5, tmdb_year_tolerance=2, tmdb_min_score=70,
+            item_meta={"活色生香": {"first_air_date": "2026-10-01", "category": "movie"}})
+
+    def _item(self):
+        return drama_env.drama_library.load_library(self.path)["items"][0]
+
+    def test_conflict_triggers_reresolution_and_overwrites(self):
+        self._write_existing("1997")
+        resolved = {"tmdbid": 1766670, "name": "活色生香", "year": "2026", "type": "电影"}
+        with patch.object(drama_env, "_resolve_library_identity",
+                          return_value=(resolved, "tmdb_movie_id=1766670")) as resolver:
+            self._sink()
+        resolver.assert_called_once()
+        # 参考年份来自 meta（2026），不是旧身份的年份
+        self.assertEqual(resolver.call_args.kwargs.get("reference_year"), 2026)
+        item = self._item()
+        self.assertEqual(item["tmdbid"], 1766670)
+        self.assertEqual(item["year"], "2026")
+        # 只纠正身份字段；状态沿用既有 sink 语义（本轮完结检查未命中会复活，
+        # 与是否冲突纠正无关）
+        self.assertNotEqual(item["tmdbid"], 267)
+
+    def test_no_conflict_no_reresolution(self):
+        self._write_existing("2026")
+        with patch.object(drama_env, "_resolve_library_identity") as resolver:
+            self._sink()
+        resolver.assert_not_called()
+        self.assertEqual(self._item()["tmdbid"], 267)
+
+    def test_conflict_helper(self):
+        self.assertTrue(drama_env._identity_year_conflicts(
+            {"year": "1997"}, {"first_air_date": "2026-10-01"}, 2))
+        self.assertFalse(drama_env._identity_year_conflicts(
+            {"year": "2025"}, {"first_air_date": "2026-10-01"}, 2))
+        # 任一侧缺年份保守不动
+        self.assertFalse(drama_env._identity_year_conflicts(
+            {"year": ""}, {"first_air_date": "2026-10-01"}, 2))
+        self.assertFalse(drama_env._identity_year_conflicts(
+            {"year": "1997"}, {}, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

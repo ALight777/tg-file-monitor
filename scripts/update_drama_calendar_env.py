@@ -459,6 +459,9 @@ def _fetch_mp_ranking_boards(
                 result.setdefault(source, []).append(title)
                 meta[title] = {
                     "tmdb_id": m.get("tmdb_id"),
+                    # category 供续集编号保号（潜伏6/狱卒2 不剥成第一部）与入库分类覆盖；
+                    # item_type 取值与 drama_library 分类常量一致（movie/tv/animation/variety）
+                    "category": item_type,
                     "region": m_region or _region_from_overview(m.get("overview")),
                     "first_air_date": _mp_full_date(m.get("first_air_date") or m.get("release_date"), m.get("year")),
                     "last_air_date": str(m.get("last_air_date") or "").strip(),
@@ -5049,6 +5052,25 @@ def _meta_reference_year(meta: Optional[Dict[str, Any]]) -> Optional[int]:
     return None
 
 
+def _identity_year_conflicts(item: Optional[Dict[str, Any]], meta: Optional[Dict[str, Any]], year_tolerance: int) -> bool:
+    """存量条目年份与来源 meta 参考年份冲突（超容差）→ 同名撞了老片/第一部，
+    需要重解析身份（如 活色生香 1997 vs 清单 2026、潜伏 2011 vs 榜单 潜伏6 2026）。
+    任一侧年份缺失都无法证明冲突，保守不动。"""
+    if not isinstance(item, dict):
+        return False
+    ref = _meta_reference_year(meta)
+    if not ref:
+        return False
+    item_year = str(item.get("year") or "").strip()
+    if not item_year.isdigit():
+        return False
+    try:
+        tol = max(0, int(year_tolerance or 0))
+    except Exception:
+        tol = 0
+    return abs(int(item_year) - ref) > tol
+
+
 def _resolve_library_identity(
     title: str,
     category: str,
@@ -5323,13 +5345,21 @@ def _update_drama_library_from_sources(
             summary["updated"] += 1
             # 历史解析失败/未解析的存量条目（tmdbid 缺失）随本轮重试身份解析，
             # 否则一次失败（如全角字符漏判）会让条目永远拿不到海报/身份。
-            if (tmdb_enabled and not existing.get("tmdbid")
-                    and existing.get("status") != drama_library.STATUS_FINISHED):
+            # 另有「同名撞老片」自愈：条目年份与来源 meta 参考年份冲突超容差
+            # （如 活色生香 1997 vs 2026、潜伏 2011 vs 潜伏6 2026），带年份重解析
+            # 纠正身份；finished 条目也允许走这条（只改身份字段，不动完结状态）。
+            _year_conflict = _identity_year_conflicts(
+                existing, meta_by_norm.get(_normalize_title_for_match(title)), tmdb_year_tolerance)
+            if tmdb_enabled and (
+                (not existing.get("tmdbid") and existing.get("status") != drama_library.STATUS_FINISHED)
+                or _year_conflict
+            ):
                 pending_new.append({
                     "title": title,
                     "category": existing.get("category") or category,
                     "sources": sources,
                     "existing_title": existing.get("title") or title,
+                    "fix_conflict": _year_conflict,
                 })
             continue
         pending_new.append({"title": title, "category": category, "sources": sources})
@@ -5392,7 +5422,10 @@ def _update_drama_library_from_sources(
             _apply_item_meta(target, existing_title)
             if resolved:
                 target["tmdbid"] = resolved.get("tmdbid")
-                if not str(target.get("year") or "").strip():
+                if entry.get("fix_conflict") and str(resolved.get("year") or "").strip():
+                    # 同名撞片纠正：新年份直接覆盖（旧年份是错误身份的产物）
+                    target["year"] = str(resolved.get("year") or "")
+                elif not str(target.get("year") or "").strip():
                     target["year"] = str(resolved.get("year") or "")
                 if target.get("status") == drama_library.STATUS_PENDING:
                     target["status"] = drama_library.STATUS_ONGOING
