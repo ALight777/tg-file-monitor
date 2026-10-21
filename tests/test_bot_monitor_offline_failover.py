@@ -652,5 +652,156 @@ class MonitorCidMarkerTestCase(unittest.TestCase):
         self.assertEqual(telegram_monitor._append_offline_cid_marker(text, entry), text)
 
 
+class PerAccountAliasTestCase(unittest.TestCase):
+    def test_pipe_alias_resolves_per_account(self):
+        config = {"115_cid_aliases": {"综艺": "111222|444555"}}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("综艺", config, 'primary'), "111222")
+        self.assertEqual(bot_monitor._resolve_115_cid_token("综艺", config, 'secondary'), "444555")
+
+    def test_single_value_alias_primary_only(self):
+        config = {"115_cid_aliases": {"电影": "111222"}}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("电影", config, 'primary'), "111222")
+        # CID 账号私有：单值别名在副号不生效
+        self.assertEqual(bot_monitor._resolve_115_cid_token("电影", config, 'secondary'), "")
+
+    def test_pipe_alias_missing_side(self):
+        config = {"115_cid_aliases": {"剧集": "111222|"}}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("剧集", config, 'secondary'), "")
+        config2 = {"115_cid_aliases": {"剧集": "|444555"}}
+        self.assertEqual(bot_monitor._resolve_115_cid_token("剧集", config2, 'primary'), "")
+        self.assertEqual(bot_monitor._resolve_115_cid_token("剧集", config2, 'secondary'), "444555")
+
+    def test_route_alt_translates_alias_for_other_account(self):
+        config = {
+            "115_cid_aliases": {"综艺": "111222|444555"},
+            "115_target_cid": "999",
+            "115_secondary_target_cid": "888",
+        }
+        # 从主号 failover 到副号：别名翻译成副号 CID
+        self.assertEqual(
+            bot_monitor._route_alt_target_cid(config, 'primary', '综艺', '111222'), "444555")
+        # 从副号 failover 回主号：反向翻译
+        self.assertEqual(
+            bot_monitor._route_alt_target_cid(config, 'secondary', '综艺', '444555'), "111222")
+
+    def test_route_alt_alias_without_secondary_falls_back_default(self):
+        config = {
+            "115_cid_aliases": {"电影": "111222"},
+            "115_secondary_target_cid": "888",
+        }
+        # 别名无副号映射 → 备用账号默认目录兜底（配合秒传回流）
+        self.assertEqual(
+            bot_monitor._route_alt_target_cid(config, 'primary', '电影', '111222'), "888")
+
+    def test_route_alt_numeric_token_kept(self):
+        config = {"115_secondary_target_cid": "888"}
+        self.assertEqual(
+            bot_monitor._route_alt_target_cid(config, 'primary', '555666', '555666'), "")
+
+    def test_route_alt_no_token_uses_account_default(self):
+        config = {"115_target_cid": "999", "115_secondary_target_cid": "888"}
+        self.assertEqual(bot_monitor._route_alt_target_cid(config, 'primary', '', '999'), "888")
+
+    def test_channel_alias_resolves_per_account(self):
+        config = {
+            "restricted_channels": [
+                {"channel_id": -1001234567890, "offline_target_cid": "综艺"},
+            ],
+            "115_cid_aliases": {"综艺": "111222|444555"},
+        }
+        msg = _forwarded_msg(1234567890)
+        self.assertEqual(bot_monitor._offline_cid_from_forwarded_channel(config, msg, 'primary'), "111222")
+        self.assertEqual(bot_monitor._offline_cid_from_forwarded_channel(config, msg, 'secondary'), "444555")
+
+
+class OfflineAliasFailoverFlowTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.NamedTemporaryFile(suffix='.json', delete=True)
+        self._patcher = patch.object(
+            bot_monitor, '_115_OFFLINE_QUOTA_STATE_FILE', self._tmp.name)
+        self._patcher.start()
+        bot_monitor._115_OFFLINE_QUOTA_STATE_CACHE = None
+
+    def tearDown(self):
+        self._patcher.stop()
+        bot_monitor._115_OFFLINE_QUOTA_STATE_CACHE = None
+        self._tmp.close()
+
+    def test_failover_translates_channel_alias_to_secondary_cid(self):
+        config = {
+            "115_cookie": "UID=main",
+            "115_secondary_cookie": "UID=sub",
+            "115_target_cid": "999",
+            "115_secondary_target_cid": "888",
+            "115_cid_aliases": {"综艺": "111222|444555"},
+            "restricted_channels": [
+                {"channel_id": -1001234567890, "offline_target_cid": "综艺"},
+            ],
+        }
+        primary = object()
+        secondary = object()
+        seen_targets = []
+        quota_err = {"success": False, "message": "云下载配额不足"}
+        ok = {"success": True, "message": "ok"}
+
+        async def fake_recv(client, cfg, link, **kwargs):
+            seen_targets.append(kwargs.get("target_cid"))
+            return quota_err if client is primary else ok
+
+        event = SimpleNamespace(
+            text="magnet:?xt=urn:btih:aliasfail",
+            message=_forwarded_msg(1234567890),
+            sender_id=0,
+            reply=AsyncMock(),
+        )
+        with patch.object(bot_monitor, "_pick_offline_start_client",
+                          return_value=(primary, 'primary', '')), \
+             patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=fake_recv), \
+             patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary, "")):
+            handled = _run(bot_monitor._add_115_offline_links_reply(
+                event, config, ["magnet:?xt=urn:btih:aliasfail"]))
+        self.assertTrue(handled)
+        # 主号用主号 CID，failover 副号自动翻译成副号 CID
+        self.assertEqual(seen_targets, ["111222", "444555"])
+
+    def test_start_on_secondary_uses_secondary_alias_side(self):
+        # 主号当日配额已尽 → 直接从副号起步，别名直接用副号一侧
+        state = bot_monitor._load_115_offline_quota_state()
+        state['primary'] = __import__('datetime').date.today().isoformat()
+        bot_monitor._save_115_offline_quota_state(state)
+        config = {
+            "115_cookie": "UID=main",
+            "115_secondary_cookie": "UID=sub",
+            "115_target_cid": "999",
+            "115_secondary_target_cid": "888",
+            "115_cid_aliases": {"综艺": "111222|444555"},
+        }
+        secondary = object()
+        seen_targets = []
+
+        async def fake_recv(client, cfg, link, **kwargs):
+            seen_targets.append(kwargs.get("target_cid"))
+            return {"success": True, "message": "ok"}
+
+        event = SimpleNamespace(
+            text="cid=综艺 magnet:?xt=urn:btih:secstart",
+            message=SimpleNamespace(fwd_from=None, forward=None),
+            sender_id=0,
+            reply=AsyncMock(),
+        )
+        with patch.object(bot_monitor, "get_115_client",
+                          return_value=(object(), "")), \
+             patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary, "")), \
+             patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=fake_recv):
+            handled = _run(bot_monitor._add_115_offline_links_reply(
+                event, config, ["magnet:?xt=urn:btih:secstart"]))
+        self.assertTrue(handled)
+        self.assertEqual(seen_targets, ["444555"])
+
+
 if __name__ == '__main__':
     unittest.main()

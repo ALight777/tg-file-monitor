@@ -1927,10 +1927,10 @@
                     </div>
                     <div class="col-12">
                         <label for="cid_aliases_115" class="form-label">115 目录别名（可选）</label>
-                        <textarea id="cid_aliases_115" name="cid_aliases_115" rows="2"
+                        <textarea id="cid_aliases_115" name="cid_aliases_115" rows="3"
                             class="form-control form-control-sm"
-                            placeholder="每行一个：名称=CID，例如&#10;电影=123456789&#10;剧集=987654321">{{ config.get('115_cid_aliases') | cid_alias_lines }}</textarea>
-                        <div class="form-text">发消息时用 <code>cid=别名</code> 指定目录（数字 CID 照常），主/副 Bot 和监控转发消息都生效。</div>
+                            placeholder="每行一个：名称=CID，例如&#10;电影=123456789&#10;剧集=987654321&#10;综艺=111222333|444555666（主号CID|副号CID）">{{ config.get('115_cid_aliases') | cid_alias_lines }}</textarea>
+                        <div class="form-text">发消息时用 <code>cid=别名</code> 指定目录（数字 CID 照常），主/副 Bot 和监控转发消息都生效。CID 是账号私有的：别名写成 <code>主号CID|副号CID</code> 后，配额 failover 到副号会自动换用副号目录；只填主号 CID 的别名在副号不生效（落副号默认目录）。</div>
                     </div>
                     <div class="col-12">
                         <div class="extension-muted-box">

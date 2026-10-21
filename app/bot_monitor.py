@@ -688,8 +688,13 @@ def _get_115_cid_aliases(config: dict) -> dict:
     return {}
 
 
-def _resolve_115_cid_token(token: str, config: dict) -> str:
-    """Resolve a cid token to a numeric cid; aliases via 115_cid_aliases."""
+def _resolve_115_cid_token(token: str, config: dict, account: str = 'primary') -> str:
+    """Resolve a cid token to a numeric cid; aliases via 115_cid_aliases.
+
+    Alias values may carry a per-account mapping `主号CID|副号CID`; a plain
+    single CID only applies to the primary account (CIDs are per-account,
+    the same number does not exist in the secondary account's space).
+    """
     token = (token or '').strip()
     if not token:
         return ''
@@ -697,13 +702,23 @@ def _resolve_115_cid_token(token: str, config: dict) -> str:
     if norm.isdigit():
         return norm
     aliases = _get_115_cid_aliases(config)
+    value = ''
     if token in aliases:
-        return _normalize_115_cid(aliases[token])
-    lowered = token.casefold()
-    for name, cid in aliases.items():
-        if name.casefold() == lowered:
-            return _normalize_115_cid(cid)
-    return ''
+        value = aliases[token]
+    else:
+        lowered = token.casefold()
+        for name, cid in aliases.items():
+            if name.casefold() == lowered:
+                value = cid
+                break
+    if not value:
+        return ''
+    primary_cid, _, secondary_cid = value.partition('|')
+    picked = secondary_cid.strip() if account == 'secondary' else primary_cid.strip()
+    if not picked:
+        return ''
+    resolved = _normalize_115_cid(picked)
+    return resolved if resolved.isdigit() else ''
 
 
 def _unknown_115_cid_alias_reply(token: str, config: dict) -> str:
@@ -712,13 +727,10 @@ def _unknown_115_cid_alias_reply(token: str, config: dict) -> str:
     return f"❌ 未识别的目录 `{token}`。可用别名：{hint}；或直接用数字 `cid=123456`。"
 
 
-def _offline_cid_from_forwarded_channel(config: dict, message) -> str:
-    """Per-monitor-channel target CID ('' when unmatched/unset).
-
-    Monitored channel messages forwarded to the bot keep their source channel
-    in Telegram's forward metadata; match it against restricted_channels and
-    resolve the entry's offline_target_cid (numeric CID or alias).
-    """
+def _forwarded_channel_offline_cid_raw(config: dict, message) -> str:
+    """Raw offline_target_cid of the monitor channel a message was forwarded
+    from ('' when unmatched/unset). Kept raw so aliases can be resolved
+    against the account that ends up serving the transfer."""
     if message is None:
         return ''
     source_id = _forwarded_source_channel_id(message)
@@ -737,35 +749,45 @@ def _offline_cid_from_forwarded_channel(config: dict, message) -> str:
             entry_aliases = set()
         if not source_aliases.intersection(entry_aliases):
             continue
-        raw = str(entry.get('offline_target_cid') or '').strip()
-        if not raw:
-            return ''
-        resolved = _resolve_115_cid_token(raw, config)
-        if not resolved:
-            logger.warning(
-                "restricted channel %s offline_target_cid=%r 无法解析为 CID/别名，忽略",
-                entry.get('channel_id'), raw,
-            )
-        return resolved
+        return str(entry.get('offline_target_cid') or '').strip()
     return ''
 
 
-def _extract_115_target_cid(text: str, config: dict, message=None) -> str:
-    cid = _resolve_115_cid_token(_extract_115_cid_token(text), config)
+def _offline_cid_from_forwarded_channel(config: dict, message, account: str = 'primary') -> str:
+    """Per-monitor-channel target CID ('' when unmatched/unset).
+
+    Monitored channel messages forwarded to the bot keep their source channel
+    in Telegram's forward metadata; match it against restricted_channels and
+    resolve the entry's offline_target_cid (numeric CID or alias).
+    """
+    raw = _forwarded_channel_offline_cid_raw(config, message)
+    if not raw:
+        return ''
+    resolved = _resolve_115_cid_token(raw, config, account)
+    if not resolved:
+        logger.warning(
+            "115 频道目标目录 %r 在 %s 账号下无法解析为 CID/别名，忽略",
+            raw, account,
+        )
+    return resolved
+
+
+def _extract_115_target_cid(text: str, config: dict, message=None, account: str = 'primary') -> str:
+    cid = _resolve_115_cid_token(_extract_115_cid_token(text), config, account)
     if cid:
         return cid
-    channel_cid = _offline_cid_from_forwarded_channel(config, message)
+    channel_cid = _offline_cid_from_forwarded_channel(config, message, account)
     if channel_cid:
         return channel_cid
-    return (config.get('115_target_cid') or '').strip()
+    return _offline_account_default_cid(config, account)
 
 
 def _has_explicit_115_cid(text: str) -> bool:
     return bool(_extract_115_cid_token(text))
 
 
-def _extract_explicit_115_cid(text: str, config: dict = None) -> str:
-    return _resolve_115_cid_token(_extract_115_cid_token(text), config or {})
+def _extract_explicit_115_cid(text: str, config: dict = None, account: str = 'primary') -> str:
+    return _resolve_115_cid_token(_extract_115_cid_token(text), config or {}, account)
 
 
 def _offline_account_default_cid(config: dict, account: str) -> str:
@@ -803,6 +825,23 @@ def _offline_failover_target_cid(config: dict, primary_cid: str, explicit: bool)
     back to the primary CID (works when both accounts share one space).
     """
     return _offline_alt_target_cid(config, 'primary', primary_cid, 'explicit' if explicit else '')
+
+
+def _route_alt_target_cid(config: dict, account: str, route_token: str, target_cid: str) -> str:
+    """备用账号 failover 时的目标 CID（'' = 保持当前 target_cid 不变）。
+
+    CID 是账号私有的：别名 token 按备用账号重新解析（支持 `主CID|副CID`
+    映射），解析不出则用备用账号默认目录兜底（配合秒传回流主号）；
+    纯数字 CID 无法跨账号翻译，保持原值（可能在备用账号上失败，由结果反馈）。
+    """
+    token = (route_token or '').strip()
+    other = 'primary' if account == 'secondary' else 'secondary'
+    if token and not _normalize_115_cid(token).isdigit():
+        alt = _resolve_115_cid_token(token, config, other) or _offline_account_default_cid(config, other)
+        return alt if alt and alt != target_cid else ''
+    if token:
+        return ''
+    return _offline_alt_target_cid(config, account, target_cid, '')
 
 
 def _extract_guangya_folder_name(text: str) -> str:
@@ -1425,12 +1464,14 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
 
     event_text = (getattr(event, 'text', None) or '').strip()
     cid_token = _extract_115_cid_token(event_text)
-    explicit_cid_value = _resolve_115_cid_token(cid_token, config) if cid_token else ''
-    if cid_token and not explicit_cid_value:
+    if cid_token and not (
+            _resolve_115_cid_token(cid_token, config, 'primary')
+            or _resolve_115_cid_token(cid_token, config, 'secondary')):
         await event.reply(_unknown_115_cid_alias_reply(cid_token, config))
         return True
-    channel_cid = '' if explicit_cid_value else _offline_cid_from_forwarded_channel(
+    channel_token = '' if cid_token else _forwarded_channel_offline_cid_raw(
         config, getattr(event, 'message', None))
+    route_token = cid_token or channel_token
     first_type = _resource_link_type(offline_links[0])
     label = _resource_link_label(first_type)
     if len(offline_links) > 1:
@@ -1446,8 +1487,14 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
         )
         return True
 
-    target_cid = explicit_cid_value or channel_cid or _offline_account_default_cid(config, initial_account)
-    alt_target_cid = _offline_alt_target_cid(config, initial_account, target_cid, explicit_cid_value or channel_cid)
+    explicit_cid_value = _resolve_115_cid_token(route_token, config, initial_account) if route_token else ''
+    if route_token and not explicit_cid_value:
+        logger.warning(
+            "115 目录标记 %r 在 %s 账号下无映射，离线任务改用该账号默认目录",
+            route_token, initial_account,
+        )
+    target_cid = explicit_cid_value or _offline_account_default_cid(config, initial_account)
+    alt_target_cid = _route_alt_target_cid(config, initial_account, route_token, target_cid)
     if not target_cid:
         await event.reply(
             f"✅ 已解析到 {label} 链接:\n"
@@ -3232,13 +3279,22 @@ async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **k
     link_type = _resource_link_type(link)
     alt_target_cid = kwargs.pop('alt_target_cid', '')
     explicit_cid = kwargs.pop('explicit_cid', '')
+    cid_token = (kwargs.pop('cid_token', '') or '').strip()
     if link_type in ('ed2k', 'magnet'):
         start_client, start_account, _err = _pick_offline_start_client(config, 'primary')
         if start_client:
             client_115 = start_client
         else:
             start_account = 'primary'
-        if start_account != 'primary' and not explicit_cid:
+        if cid_token:
+            resolved = _resolve_115_cid_token(cid_token, config, start_account)
+            if resolved:
+                kwargs['target_cid'] = resolved
+            elif not _normalize_115_cid(cid_token).isdigit():
+                # 别名在该账号无映射：落该账号默认目录，配合秒传回流
+                kwargs['target_cid'] = _offline_account_default_cid(config, start_account) or (kwargs.get('target_cid') or '')
+            alt_target_cid = _route_alt_target_cid(config, start_account, cid_token, kwargs.get('target_cid') or '')
+        elif start_account != 'primary' and not explicit_cid:
             kwargs['target_cid'] = _offline_account_default_cid(config, start_account) or (kwargs.get('target_cid') or '')
             alt_target_cid = _offline_alt_target_cid(config, start_account, kwargs['target_cid'], '')
         result, account_label, failed_over, _client = await _receive_115_offline_with_account_failover(
@@ -3569,8 +3625,8 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
             if not selected_ids:
                 await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
                 return
-            target_cid = (_extract_explicit_115_cid(text, cfg)
-                          or _offline_cid_from_forwarded_channel(cfg, getattr(event, 'message', None))
+            target_cid = (_extract_explicit_115_cid(text, cfg, 'secondary')
+                          or _offline_cid_from_forwarded_channel(cfg, getattr(event, 'message', None), 'secondary')
                           or pending.get('target_cid') or '')
             if not target_cid:
                 await event.reply("❌ 需要指定目标 CID，例如：`cid=123456`")
@@ -3612,11 +3668,11 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
         if share_link:
             message_title = _transfer_log_title_from_message_text(text, share_link)
             cid_token = _extract_115_cid_token(text)
-            if cid_token and not _resolve_115_cid_token(cid_token, cfg):
+            if cid_token and not _resolve_115_cid_token(cid_token, cfg, 'secondary'):
                 await event.reply(_unknown_115_cid_alias_reply(cid_token, cfg))
                 return
-            target_cid = (_extract_explicit_115_cid(text, cfg)
-                          or _offline_cid_from_forwarded_channel(cfg, getattr(event, 'message', None))
+            target_cid = (_extract_explicit_115_cid(text, cfg, 'secondary')
+                          or _offline_cid_from_forwarded_channel(cfg, getattr(event, 'message', None), 'secondary')
                           or _offline_account_default_cid(cfg, 'secondary'))
             if not target_cid:
                 await event.reply("❌ 未配置副账号默认目标 CID，请在消息中带上 `cid=目标目录`。")
@@ -5019,6 +5075,8 @@ async def main():
             else:
                 lines.append("开始转存到 115 ...")
             await msg.edit("\n".join(lines))
+            hdhive_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
+                config, event.message)
             result = await _receive_hdhive_resolved_link(
                 client_115,
                 config,
@@ -5026,6 +5084,7 @@ async def main():
                 target_cid=target_cid,
                 alt_target_cid=hdhive_alt_cid,
                 explicit_cid=_extract_explicit_115_cid(text, config),
+                cid_token=hdhive_route_token,
             )
             if link_type == '115' and result.get('need_select'):
                 items = result.get('items') or []
