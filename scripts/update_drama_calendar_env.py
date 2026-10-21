@@ -530,6 +530,7 @@ def _resolve_tmdb_tv_identity_for_sync(
     timeout: int,
     year_tolerance: int,
     min_confidence_score: int,
+    reference_year: Optional[int] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     token = str(api_key or "").strip()
     raw_title = str(title or "").strip()
@@ -572,7 +573,7 @@ def _resolve_tmdb_tv_identity_for_sync(
         raw_title,
         results,
         preferred_region=(region or "CN"),
-        reference_year=None,
+        reference_year=reference_year,
         year_tolerance=year_tolerance,
     )
     if not picked:
@@ -615,6 +616,7 @@ def _resolve_tmdb_movie_identity_for_sync(
     timeout: int,
     year_tolerance: int,
     min_confidence_score: int,
+    reference_year: Optional[int] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
     token = str(api_key or "").strip()
     raw_title = str(title or "").strip()
@@ -657,7 +659,7 @@ def _resolve_tmdb_movie_identity_for_sync(
         raw_title,
         results,
         preferred_region=(region or "CN"),
-        reference_year=None,
+        reference_year=reference_year,
         year_tolerance=year_tolerance,
     )
     if not picked:
@@ -827,7 +829,13 @@ def _sync_moviepilot_subscriptions(
         # 总名单/清单已确认 tmdbid 的条目优先按 ID 取身份：同名老剧/翻拍按标题
         # 搜索会订错版本（如清单「深夜食堂(2009){tmdb-47008}」被撞成 2017 版）。
         hint = (tmdbid_hints or {}).get(_normalize_title_for_match(title))
+        hint_ref_year: Optional[int] = None
         tmdb_payload = None
+        if isinstance(hint, dict):
+            try:
+                hint_ref_year = int(str(hint.get("year") or "").strip()) or None
+            except Exception:
+                hint_ref_year = None
         if isinstance(hint, dict) and hint.get("tmdbid"):
             hint_media_type = "电影" if str(hint.get("media_type") or "") == "电影" else "电视剧"
             hint_payload, hint_note = _resolve_tmdb_identity_by_id_for_sync(
@@ -850,6 +858,7 @@ def _sync_moviepilot_subscriptions(
                 timeout=tmdb_timeout,
                 year_tolerance=tmdb_year_tolerance,
                 min_confidence_score=tmdb_min_score,
+                reference_year=hint_ref_year,
             )
         if isinstance(tmdb_payload, dict) and tmdb_payload.get("tmdbid"):
             payload["tmdbid"] = int(tmdb_payload.get("tmdbid"))
@@ -882,6 +891,7 @@ def _sync_moviepilot_subscriptions(
                 timeout=tmdb_timeout,
                 year_tolerance=tmdb_year_tolerance,
                 min_confidence_score=tmdb_min_score,
+                reference_year=hint_ref_year,
             )
             if isinstance(movie_payload, dict) and movie_payload.get("tmdbid"):
                 payload["type"] = "电影"
@@ -1168,7 +1178,14 @@ def _sync_moviepilot_all_seasons(
         # 很可能是同名老剧（如「好一个乖乖女」2025 老版 vs 清单 2026 续作），
         # known 复用会把新条目绑回老剧身份，标题搜索同理。
         hint = (tmdbid_hints or {}).get(title_norm)
+        hint_ref_year: Optional[int] = None
+        if isinstance(hint, dict):
+            try:
+                hint_ref_year = int(str(hint.get("year") or "").strip()) or None
+            except Exception:
+                hint_ref_year = None
         identity_from_hint = False
+        title_year_disambiguated = False
         if isinstance(hint, dict) and hint.get("tmdbid"):
             hint_media_type = "电影" if str(hint.get("media_type") or "") == "电影" else "电视剧"
             identity, _hint_note = _resolve_tmdb_identity_by_id_for_sync(
@@ -1180,14 +1197,30 @@ def _sync_moviepilot_all_seasons(
                 raise ValueError(f"总名单指定的 TMDB 身份拉取失败（tmdbid={hint['tmdbid']}），稍后重试")
             media_type = hint_media_type
             identity_from_hint = True
-        elif len(known) == 1:
-            (media_type, _), identity = next(iter(known.items()))
         else:
-            identity, note = _resolve_tmdb_tv_identity_for_sync(title, **options)
+            identity = None
             media_type = "电视剧"
-            if not identity and note == "tmdb_no_match":
-                identity, note = _resolve_tmdb_movie_identity_for_sync(title, **options)
-                media_type = "电影"
+            if len(known) == 1:
+                (known_type, _), candidate = next(iter(known.items()))
+                # 名单年份与同名库存/订阅年份差超容差 → 同名不同片（如名单是
+                # 豆瓣榜《双喜》2025、库里是 2010 老片），放弃复用改走年份加权搜索
+                candidate_year = str(candidate.get("year") or "").strip()
+                year_conflict = bool(
+                    hint_ref_year and candidate_year.isdigit()
+                    and abs(int(candidate_year) - hint_ref_year) > max(0, int(tmdb_year_tolerance or 0))
+                )
+                if year_conflict:
+                    title_year_disambiguated = True
+                else:
+                    media_type = known_type
+                    identity = candidate
+            if identity is None:
+                search_options = dict(options, reference_year=hint_ref_year)
+                identity, note = _resolve_tmdb_tv_identity_for_sync(title, **search_options)
+                media_type = "电视剧"
+                if not identity and note == "tmdb_no_match":
+                    identity, note = _resolve_tmdb_movie_identity_for_sync(title, **search_options)
+                    media_type = "电影"
         if not identity:
             # A transient metadata failure must never silently create S01.
             raise ValueError("TMDB 未能可靠识别媒体，稍后重试")
@@ -1221,9 +1254,9 @@ def _sync_moviepilot_all_seasons(
             if item_id == str(tmdbid):
                 matches.append(item)
             elif not item_id and _normalize_title_for_match(item.get("Name") or "") in title_norms:
-                if identity_from_hint:
-                    # 权威身份来自总名单/清单：同名无 ID 条目是另一部剧
-                    # （典型：老版已入库、清单订阅翻拍/续作），不算冲突。
+                if identity_from_hint or title_year_disambiguated:
+                    # 权威身份/年份已消歧：同名无 ID 条目是另一部剧
+                    # （典型：老版已入库、名单订阅翻拍/续作），不算冲突。
                     continue
                 # Same-title remakes are not interchangeable; without an ID the
                 # year must be present and agree before the library can qualify.
@@ -1234,7 +1267,7 @@ def _sync_moviepilot_all_seasons(
         # Emby 里明明存在同名条目，却没通过 TMDB 身份匹配（缺 ID、ID 与 TMDB
         # 解析结果不一致或年份不符）。此时若判为“库里没有”，每轮核对都会重新
         # 创建同一个订阅：MP 完成后移出活跃列表，下一轮又被当成缺集新建。
-        # 权威 hint 身份除外：同名条目就是另一部剧（老版/原版），不阻断新版本订阅。
+        # 权威 hint 身份/年份消歧除外：同名条目就是另一部剧（老版/原版），不阻断新版本订阅。
         same_name_items = []
         expected_type = "Series" if media_type == "电视剧" else "Movie"
         for item in inventory:
@@ -1242,7 +1275,7 @@ def _sync_moviepilot_all_seasons(
                 continue
             if _normalize_title_for_match(item.get("Name") or "") in title_norms:
                 same_name_items.append(item)
-        if not matches and same_name_items and not identity_from_hint:
+        if not matches and same_name_items and not (identity_from_hint or title_year_disambiguated):
             raise ValueError("Emby 已存在同名剧集但刮削身份不一致，已暂缓自动订阅")
         present = {}
         if media_type == "电视剧":
@@ -1917,6 +1950,23 @@ def _strip_trailing_series_season_suffix(title: str) -> str:
     if len(re.findall(r"[\u4e00-\u9fff]", base)) >= 2 and re.search(r"[\u4e00-\u9fff]$", base):
         return base
     return s
+
+
+def _season_suffix_preserve_movies(
+    titles: Sequence[str],
+    *meta_maps: Optional[Dict[str, Dict[str, Any]]],
+) -> List[str]:
+    """按 meta 类别挑出电影标题：结尾数字是续集编号（潜伏6/床下有人4/狱卒2），
+    季数后缀清理时必须保留原题——剥掉既会撞第一部老片，也会让榜单自带的
+    tmdb_id 元数据与入库标题脱钩（元数据按原题做键）。"""
+    preserved: List[str] = []
+    for title in titles or []:
+        for meta_map in meta_maps:
+            mv = (meta_map or {}).get(title)
+            if isinstance(mv, dict) and str(mv.get("category") or "") == "movie":
+                preserved.append(title)
+                break
+    return preserved
 
 
 def _normalize_series_season_suffix_titles(
@@ -4925,11 +4975,13 @@ def _collect_library_title_norms(path: str) -> Set[str]:
 
 
 def _collect_library_tmdbid_hints(path: str) -> Dict[str, Dict[str, Any]]:
-    """总名单中已确认 tmdbid 的条目（含别名）→ 归一化标题到身份的映射。
+    """总名单条目的身份提示（含别名）→ 归一化标题到 {tmdbid, media_type, year}。
 
-    MP 同步时优先使用该身份而不是按标题搜索：清单条目多为待播续集/翻拍，
+    MP 同步时优先使用名单身份而不是裸标题搜索：清单条目多为待播续集/翻拍，
     按标题解析会撞到同名老剧（如清单「好一个乖乖女(2026){tmdb-338103}」被
-    订成 2025 老版）。只收 active 条目；无 tmdbid（pending）的条目不产出提示。
+    订成 2025 老版）。tmdbid 缺失（pending）的条目只带 year：同名不同年的
+    条目（豆瓣榜《双喜》2025 vs 老片 2010）靠年份加权选对版本。
+    只收 active 条目。
     """
     if drama_library is None or not path or not os.path.exists(path):
         return {}
@@ -4941,13 +4993,19 @@ def _collect_library_tmdbid_hints(path: str) -> Dict[str, Dict[str, Any]]:
         try:
             tmdbid = int(item.get("tmdbid") or 0)
         except Exception:
-            continue
-        if tmdbid <= 0:
+            tmdbid = 0
+        year = str(item.get("year") or "").strip()
+        if not year:
+            date = _parse_iso_date(str(item.get("first_air_date") or ""))
+            if isinstance(date, datetime.date):
+                year = str(date.year)
+        if tmdbid <= 0 and not year:
             continue
         media_type = str(item.get("media_type") or "").strip().lower()
         if media_type not in ("movie", "tv"):
             media_type = "movie" if str(item.get("category") or "").strip() == "movie" else "tv"
-        hint = {"tmdbid": tmdbid, "media_type": "电影" if media_type == "movie" else "电视剧"}
+        hint = {"tmdbid": tmdbid, "media_type": "电影" if media_type == "movie" else "电视剧",
+                "year": year}
         for term in [item.get("title")] + list(item.get("aliases") or []):
             norm = _normalize_title_for_match(term)
             if norm and norm not in hints:
@@ -4977,6 +5035,20 @@ def _collect_library_source_norms(path: str, source_tags: Sequence[str]) -> Set[
     return norms
 
 
+def _meta_reference_year(meta: Optional[Dict[str, Any]]) -> Optional[int]:
+    """从来源 meta 提取参考年份：优先显式 year，其次 first_air_date 的年份部分。
+    同名不同年的条目（如豆瓣榜《双喜》2025 vs 老片 2010）靠它加权选对版本。"""
+    if not isinstance(meta, dict):
+        return None
+    raw = str(meta.get("year") or "").strip()
+    if raw.isdigit():
+        return int(raw)
+    date = _parse_iso_date(str(meta.get("first_air_date") or ""))
+    if isinstance(date, datetime.date):
+        return date.year
+    return None
+
+
 def _resolve_library_identity(
     title: str,
     category: str,
@@ -4988,12 +5060,19 @@ def _resolve_library_identity(
     tmdb_year_tolerance: int,
     tmdb_min_score: int,
     identity_cache: Dict[str, Any],
+    reference_year: Optional[int] = None,
 ) -> Tuple[Optional[Dict[str, Any]], str]:
-    """按分类解析 TMDB 身份，带 drama_library_tmdb_cache.json 缓存。"""
+    """按分类解析 TMDB 身份，带 drama_library_tmdb_cache.json 缓存。
+    reference_year（来源榜单/清单提供的年份）参与同名消歧，且计入缓存键：
+    同一标题不同年份是两个解析问题，也避免沿用无年份时代的错误缓存。"""
     if drama_library is None:
         return None, "drama_library_unavailable"
     media_type = drama_library.media_type_for_category(category)
-    cache_key = f"{media_type}|{title}"
+    try:
+        ref_year_key = int(reference_year or 0)
+    except Exception:
+        ref_year_key = 0
+    cache_key = f"{media_type}|{title}|{ref_year_key}"
     cached = identity_cache.get(cache_key)
     if isinstance(cached, dict) and "resolved" in cached:
         resolved_cached = cached.get("resolved")
@@ -5025,6 +5104,7 @@ def _resolve_library_identity(
         timeout=tmdb_timeout,
         year_tolerance=tmdb_year_tolerance,
         min_confidence_score=tmdb_min_score,
+        reference_year=reference_year,
     )
     identity_cache[cache_key] = {"resolved": resolved, "reason": reason, "ts": time.time()}
     return resolved, reason
@@ -5276,6 +5356,7 @@ def _update_drama_library_from_sources(
                     tmdb_year_tolerance=tmdb_year_tolerance,
                     tmdb_min_score=tmdb_min_score,
                     identity_cache=identity_cache,
+                    reference_year=_meta_reference_year(mv),
                 )
             except Exception as exc:
                 # 单个标题解析失败不能炸掉整轮写入（pool.map 会把异常抛回主线程）：
@@ -6603,7 +6684,10 @@ def main() -> int:
             # 猫眼包含电影榜，片名末尾数字可能是续集编号（如“年会不能停2”），
             # 不能套用电视剧的季数后缀清理。
             if name not in {"maoyan", "maoyan_web_movie"}:
-                source_titles, source_season_changes = _normalize_series_season_suffix_titles(source_titles)
+                movie_preserve = _season_suffix_preserve_movies(
+                    source_titles, mp_ranking_meta, calendar_list_meta)
+                source_titles, source_season_changes = _normalize_series_season_suffix_titles(
+                    source_titles, preserve_titles=movie_preserve)
                 source_season_suffix_normalized_count += source_season_changes
             source_title_map[name] = dedupe_titles_normalized(source_titles)
 

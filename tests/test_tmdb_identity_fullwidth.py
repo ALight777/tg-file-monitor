@@ -78,7 +78,7 @@ class IdentityNegativeCacheTtlTestCase(unittest.TestCase):
         )
 
     def test_stale_negative_cache_without_ts_retries(self):
-        cache = {'movie|坠落2：死点': {'resolved': None, 'reason': 'tmdb_movie_low_confidence(score=10)'}}
+        cache = {'movie|坠落2：死点|0': {'resolved': None, 'reason': 'tmdb_movie_low_confidence(score=10)'}}
         resolved_payload = {'tmdbid': 1101412, 'name': '坠落２：死点', 'year': '2026'}
         with patch.object(drama_env, '_resolve_tmdb_movie_identity_for_sync',
                           return_value=(resolved_payload, 'ok')) as mock_resolver:
@@ -86,10 +86,10 @@ class IdentityNegativeCacheTtlTestCase(unittest.TestCase):
         self.assertEqual(mock_resolver.call_count, 1)
         self.assertEqual(resolved['tmdbid'], 1101412)
         self.assertEqual(reason, 'ok')
-        self.assertIn('ts', cache['movie|坠落2：死点'])
+        self.assertIn('ts', cache['movie|坠落2：死点|0'])
 
     def test_fresh_negative_cache_hits(self):
-        cache = {'movie|坠落2：死点': {
+        cache = {'movie|坠落2：死点|0': {
             'resolved': None, 'reason': 'tmdb_movie_no_match', 'ts': time.time(),
         }}
         with patch.object(drama_env, '_resolve_tmdb_movie_identity_for_sync') as mock_resolver:
@@ -100,7 +100,7 @@ class IdentityNegativeCacheTtlTestCase(unittest.TestCase):
 
     def test_positive_cache_never_expires(self):
         payload = {'tmdbid': 1101412, 'name': '坠落２：死点', 'year': '2026'}
-        cache = {'movie|坠落2：死点': {'resolved': payload, 'reason': 'ok', 'ts': 1}}
+        cache = {'movie|坠落2：死点|0': {'resolved': payload, 'reason': 'ok', 'ts': 1}}
         with patch.object(drama_env, '_resolve_tmdb_movie_identity_for_sync') as mock_resolver:
             resolved, _reason = self._call(cache)
         self.assertEqual(mock_resolver.call_count, 0)
