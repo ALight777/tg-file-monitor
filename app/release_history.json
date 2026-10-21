@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.88",
+    "date": "2026-10-22",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.88",
+    "changes": [
+      "新增 115 离线任务双账号兜底：主账号云下载月配额用光导致 ed2k/磁力无法离线的场景，现在自动改用副账号（115_secondary_cookie）重试，双向兜底；切换后同批次后续链接直接走副号，TG 回复标注已切换账号；切副号时目标目录自动改用副号默认 CID，消息里显式 cid= 始终优先",
+      "新增副 Bot：配置副 Bot Token 后，发到副 Bot 的 ed2k/磁力/115 分享一律走 115 副账号和副号默认目录——发到哪个 bot 就进哪个账号/目录，配合既有跨账号秒传同步任务即可自动回流主号刮削目录；副 Bot 独立 session，启动失败不影响主 Bot"
+    ]
+  },
+  {
     "version": "0.11.86",
     "date": "2026-10-21",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.86",
