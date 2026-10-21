@@ -87,6 +87,8 @@ PENDING_115_SHARE = {}
 PENDING_GUANGYA_SHARE = {}
 CLIENT_115 = None
 CLIENT_115_COOKIE = None
+CLIENT_115_SECONDARY = None
+CLIENT_115_SECONDARY_COOKIE = None
 _OFFLINE_BATCH_RECENT = {}
 _OFFLINE_BATCH_DEDUP_SECONDS = 30
 CLIENT_GUANGYA = None
@@ -1296,6 +1298,8 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
     duplicate_count = 0
     failed = []
     retry_count = 0
+    failover_count = 0
+    client_115_account = 'primary'
     try:
         max_attempts = max(1, min(5, int((config or {}).get('115_offline_retry_attempts') or 3)))
     except Exception:
@@ -1303,17 +1307,25 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
     for idx, link in enumerate(offline_links, start=1):
         result = {}
         for attempt in range(1, max_attempts + 1):
-            result = await _receive_115_offline_link_with_timeout(
+            result, result_account, failed_over, result_client = await _receive_115_offline_with_account_failover(
                 client_115,
+                client_115_account,
                 config,
                 link,
                 target_cid=target_cid,
             )
+            if failed_over:
+                failover_count += 1
+                client_115 = result_client
+                client_115_account = result_account
             if not _is_retryable_115_offline_result(result) or attempt >= max_attempts:
                 break
             retry_count += 1
             await asyncio.sleep(min(10, 2 ** attempt))
-            refreshed_client, _ = get_115_client(config)
+            if client_115_account == 'secondary':
+                refreshed_client, _ = get_115_secondary_client(config)
+            else:
+                refreshed_client, _ = get_115_client(config)
             if refreshed_client is not None:
                 client_115 = refreshed_client
         if result.get('success'):
@@ -1324,9 +1336,12 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
             failed.append((idx, _offline_link_display_name(link), _friendly_115_offline_error(result)))
 
     if not failed and not duplicate_count:
-        await event.reply(f"✅ 115 离线任务已添加：{success_count} 条")
+        suffix = "（已切换副账号）" if failover_count and client_115_account == 'secondary' else ""
+        await event.reply(f"✅ 115 离线任务已添加：{success_count} 条{suffix}")
     else:
         lines = ["📥 115 离线任务处理完成", f"✅ 新增：{success_count} 条"]
+        if failover_count:
+            lines.append(f"🔀 主账号云下载配额不足，已自动切换副账号（{failover_count} 次）")
         if duplicate_count:
             lines.append(f"↩️ 已存在：{duplicate_count} 条（无需重复添加）")
         if failed:
@@ -2253,6 +2268,26 @@ def _format_cloud_items(items: list, max_items: int = 12) -> str:
     return _format_115_items(items, max_items=max_items)
 
 
+def _new_115_client(cookie: str):
+    """Create a Client115 with one retriable-connection retry. Returns (client, err_msg)."""
+    for attempt in range(2):
+        try:
+            return Client115(cookie=cookie), ""
+        except Exception as e:
+            if not _115_transfer_exception_is_retriable_connection(e):
+                logger.exception("115 client initialization failed")
+                return None, f"初始化 115 客户端失败: {e}"
+            logger.warning(
+                "115 client initialization connection failure (attempt %s/2)",
+                attempt + 1,
+                exc_info=True,
+            )
+            if attempt == 0:
+                continue
+            return None, "初始化 115 客户端时连接中断，自动重试仍失败，请稍后重试。"
+    return None, "初始化 115 客户端失败"
+
+
 def get_115_client(config: dict):
     global CLIENT_115, CLIENT_115_COOKIE
     if not Client115:
@@ -2261,29 +2296,37 @@ def get_115_client(config: dict):
     if not cookie:
         return None, "未配置 115 Cookie，请先在网页配置中保存"
     if CLIENT_115 is None or CLIENT_115_COOKIE != cookie:
-        for attempt in range(2):
-            try:
-                client = Client115(cookie=cookie)
-            except Exception as e:
-                if not _115_transfer_exception_is_retriable_connection(e):
-                    logger.exception("115 client initialization failed")
-                    return None, f"初始化 115 客户端失败: {e}"
-                logger.warning(
-                    "115 client initialization connection failure (attempt %s/2)",
-                    attempt + 1,
-                    exc_info=True,
-                )
-                if attempt == 0:
-                    continue
-                return None, "初始化 115 客户端时连接中断，自动重试仍失败，请稍后重试。"
-            CLIENT_115 = client
-            CLIENT_115_COOKIE = cookie
-            break
+        client, err_msg = _new_115_client(cookie)
+        if client is None:
+            return None, err_msg
+        CLIENT_115 = client
+        CLIENT_115_COOKIE = cookie
     return CLIENT_115, ""
+
+
+def get_115_secondary_client(config: dict):
+    """Return a cached Client115 for the secondary account (115_secondary_cookie)."""
+    global CLIENT_115_SECONDARY, CLIENT_115_SECONDARY_COOKIE
+    if not Client115:
+        return None, "115 组件未安装（p115client 不可用）"
+    cookie = _get_115_secondary_cookie(config)
+    if not cookie:
+        return None, "未配置 115 副账号 Cookie"
+    if CLIENT_115_SECONDARY is None or CLIENT_115_SECONDARY_COOKIE != cookie:
+        client, err_msg = _new_115_client(cookie)
+        if client is None:
+            return None, f"副账号{err_msg}"
+        CLIENT_115_SECONDARY = client
+        CLIENT_115_SECONDARY_COOKIE = cookie
+    return CLIENT_115_SECONDARY, ""
 
 
 def _get_115_cookie(config: dict) -> str:
     return ((config or {}).get('115_cookie') or (config or {}).get('web_115_cookie') or '').strip()
+
+
+def _get_115_secondary_cookie(config: dict) -> str:
+    return ((config or {}).get('115_secondary_cookie') or '').strip()
 
 
 def _close_115_client(client) -> None:
@@ -2297,14 +2340,19 @@ def _close_115_client(client) -> None:
 
 
 def _reset_115_client_cache(client=None) -> None:
-    global CLIENT_115, CLIENT_115_COOKIE
+    global CLIENT_115, CLIENT_115_COOKIE, CLIENT_115_SECONDARY, CLIENT_115_SECONDARY_COOKIE
     cached = CLIENT_115
-    if client is not None and cached is not None and client is not cached:
-        return
-    if cached is not None:
-        _close_115_client(cached)
-    CLIENT_115 = None
-    CLIENT_115_COOKIE = None
+    if client is None or cached is client:
+        if cached is not None:
+            _close_115_client(cached)
+        CLIENT_115 = None
+        CLIENT_115_COOKIE = None
+    cached_secondary = CLIENT_115_SECONDARY
+    if client is None or cached_secondary is client:
+        if cached_secondary is not None:
+            _close_115_client(cached_secondary)
+        CLIENT_115_SECONDARY = None
+        CLIENT_115_SECONDARY_COOKIE = None
 
 
 def _115_transfer_result_is_timeout(result: dict) -> bool:
@@ -2852,7 +2900,6 @@ async def _receive_guangya_share_link_auto_all(client_guangya, config: dict, lin
 
 
 async def _receive_115_offline_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
-    global CLIENT_115, CLIENT_115_COOKIE
     timeout_seconds = _get_115_transfer_timeout(config)
     method = getattr(client_115, 'receive_offline_link', None)
     if method is None:
@@ -2869,12 +2916,10 @@ async def _receive_115_offline_link_with_timeout(client_115, config: dict, link:
     try:
         result = await asyncio.wait_for(task, timeout=timeout_seconds)
         if isinstance(result, dict) and result.get('error') in ('OFFLINE_TIMEOUT', 'OFFLINE_EXCEPTION', 'OFFLINE_ADD_EXCEPTION'):
-            CLIENT_115 = None
-            CLIENT_115_COOKIE = None
+            _reset_115_client_cache(client_115)
         return result
     except asyncio.TimeoutError:
-        CLIENT_115 = None
-        CLIENT_115_COOKIE = None
+        _reset_115_client_cache(client_115)
         logger.warning("115 offline add timed out after %ss link=%s", timeout_seconds, link)
         return {
             "success": False,
@@ -2890,16 +2935,58 @@ async def _receive_115_offline_link_with_timeout(client_115, config: dict, link:
         }
 
 
+def _is_115_offline_quota_exceeded(result: dict) -> bool:
+    """Detect 115 cloud-download quota exhaustion from an offline-add result."""
+    if not isinstance(result, dict) or result.get('success'):
+        return False
+    parts = [str(result.get('message') or '')]
+    response = result.get('response')
+    if isinstance(response, dict):
+        data = response.get('data') if isinstance(response.get('data'), dict) else {}
+        parts.append(str(data.get('error_msg') or data.get('message') or ''))
+        parts.append(str(response.get('error_msg') or response.get('message') or ''))
+    blob = ' '.join(parts).lower()
+    return any(marker in blob for marker in ('配额', '额度', 'quota', '云下载次数', '次数已用完'))
+
+
+async def _receive_115_offline_with_account_failover(client_115, account_label: str, config: dict, link: str, **kwargs):
+    """Add an offline task; on quota exhaustion retry once with the alternate 115 account.
+
+    Returns (result, account_label, failed_over, client_used).
+    """
+    result = await _receive_115_offline_link_with_timeout(client_115, config, link, **kwargs)
+    if not _is_115_offline_quota_exceeded(result):
+        return result, account_label, False, client_115
+    if account_label == 'secondary':
+        alt_client, alt_err = get_115_client(config)
+        alt_label = 'primary'
+    else:
+        alt_client, alt_err = get_115_secondary_client(config)
+        alt_label = 'secondary'
+    if not alt_client:
+        logger.info("115 offline quota exhausted on %s account; no alternate account available (%s)", account_label, alt_err)
+        return result, account_label, False, client_115
+    logger.warning("115 offline quota exhausted on %s account, failing over to %s", account_label, alt_label)
+    alt_result = await _receive_115_offline_link_with_timeout(alt_client, config, link, **kwargs)
+    return alt_result, alt_label, True, alt_client
+
+
 async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **kwargs) -> dict:
     """Route a resolved HDHive link to 115 share receive or 115 offline add."""
     link_type = _resource_link_type(link)
     if link_type in ('ed2k', 'magnet'):
-        return await _receive_115_offline_link_with_timeout(
+        result, account_label, failed_over, _client = await _receive_115_offline_with_account_failover(
             client_115,
+            'primary',
             config,
             link,
             **kwargs,
         )
+        if failed_over and isinstance(result, dict) and account_label == 'secondary':
+            note = str(result.get('message') or '')
+            if result.get('success'):
+                result['message'] = (note + '（主账号配额不足，已切换副账号）').strip()
+        return result
     if link_type == '115':
         return await _receive_115_share_link_auto_all(
             client_115,
