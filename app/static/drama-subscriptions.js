@@ -32,6 +32,14 @@
         return (lib.count || 0) === 0;
     }
 
+    // 「完结已入库」判定：名单已标完结，且 Emby 查询结论为已全部入库。
+    function isFinishedInLibrary(item) {
+        if (item.status !== 'finished') return false;
+        const lib = item.library;
+        if (!lib || lib.state === 'unknown' || lib.state === 'loading') return false;
+        return lib.state === 'complete';
+    }
+
     // 地区匹配：item.region 多地区用 | 连接（大陆/港台/日韩/欧美/其他）。
     function matchesRegion(item, region) {
         if (!region) return true;
@@ -148,6 +156,7 @@
         if (self !== 'category' && filter !== 'all' && itemCategory(item) !== filter) return false;
         if (self !== 'region' && regionFilter && !matchesRegion(item, regionFilter)) return false;
         if (self !== 'library' && libraryFilter === 'missing' && !isNotInLibrary(item)) return false;
+        if (self !== 'library' && libraryFilter === 'finished_in_library' && !isFinishedInLibrary(item)) return false;
         return true;
     }
 
@@ -162,12 +171,13 @@
         });
         if (sourceFilters) {
             [...sourceFilters.querySelectorAll('button')].forEach(button => {
-                const isLibraryChip = button.dataset.libraryFilter === 'missing';
+                const libKind = button.dataset.libraryFilter || '';
                 const region = button.dataset.regionFilter || '';
                 let count, active;
-                if (isLibraryChip) {
-                    count = items.filter(item => matchesOtherDims(item, 'library') && isNotInLibrary(item)).length;
-                    active = libraryFilter === 'missing';
+                if (libKind) {
+                    const pred = libKind === 'missing' ? isNotInLibrary : isFinishedInLibrary;
+                    count = items.filter(item => matchesOtherDims(item, 'library') && pred(item)).length;
+                    active = libraryFilter === libKind;
                 } else {
                     count = items.filter(item => matchesOtherDims(item, 'region') && matchesRegion(item, region)).length;
                     active = region === regionFilter;
@@ -179,7 +189,7 @@
         }
         const visible = items.filter(item =>
             (filter === 'all' || itemCategory(item) === filter) &&
-            (libraryFilter === 'missing' ? isNotInLibrary(item) : true) &&
+            (libraryFilter === 'missing' ? isNotInLibrary(item) : libraryFilter === 'finished_in_library' ? isFinishedInLibrary(item) : true) &&
             matchesRegion(item, regionFilter) &&
             item.title.toLocaleLowerCase().includes(query));
         grid.replaceChildren();
@@ -510,6 +520,19 @@
                     render();
                 });
                 sourceFilters.append(missingButton);
+                // 「完结已入库」筛选：已标完结且 Emby 判定已齐，方便清点可归档/可清理的条目
+                const finishedButton = element('button', libraryFilter === 'finished_in_library' ? 'active' : '');
+                finishedButton.type = 'button';
+                finishedButton.dataset.libraryFilter = 'finished_in_library';
+                finishedButton.title = '只看已完结且 Emby 已全部入库的条目（查询完成后计数自动更新）';
+                finishedButton.setAttribute('aria-pressed', String(libraryFilter === 'finished_in_library'));
+                finishedButton.append(document.createTextNode('完结已入库 '), element('span', '', '0'));
+                finishedButton.addEventListener('click', () => {
+                    libraryFilter = libraryFilter === 'finished_in_library' ? '' : 'finished_in_library';
+                    if (items.some(item => !item.library)) loadLibrary();
+                    render();
+                });
+                sourceFilters.append(finishedButton);
             }
             showMessage(data.message || '');
             render();

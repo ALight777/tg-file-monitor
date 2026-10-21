@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.11.80",
+  "date": "2026-10-21",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.80",
+  "changes": [
+   "Emby 入库比对新增路径白名单：Emby 把多网盘（115/光鸭等）合并成同一部剧时，其它盘的集数不再被算作已入库——emby_gap_fill 新增 path_prefixes 配置（Emby 管理页「入库比对路径白名单」，逗号分隔，留空不过滤），追剧日历、查漏补缺调度、订阅角标三处统一按文件路径前缀过滤，Path 缺失的条目保守保留不误判缺失；只统计 115 填 /CloudNAS/115open/",
+   "追剧大名单新增「完结已入库」筛选标签：一键筛出已标完结且 Emby 已全部入库的条目，方便清点可归档/待清理对象，计数随 Emby 查询完成自动更新"
+  ]
+ },
+ {
   "version": "0.11.69",
   "date": "2026-10-21",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.69",
