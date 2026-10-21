@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.11.81",
+  "date": "2026-10-21",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.81",
+  "changes": [
+   "追剧配置页「执行写入 / 清空」确认弹窗还写着旧存储 tvchannel_filters.json，容易误以为提取结果没进大名单——实际后端早已写入 drama_library.json，弹窗与按钮文案改为追剧大名单（纯文案，写入行为不变）",
+   "追剧配置页残留旧叫法统一：白名单编辑 → 大名单编辑、回填分类提示、MoviePilot 联动「白名单同步」说明、页面顶部简介等同步改为大名单表述"
+  ]
+ },
+ {
   "version": "0.11.80",
   "date": "2026-10-21",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.80",
