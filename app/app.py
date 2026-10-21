@@ -19760,7 +19760,7 @@ def _parse_emby_library_ids(raw) -> list:
     if isinstance(raw, (list, tuple, set)):
         items = [str(v or "") for v in raw]
     else:
-        items = re.split(r"[\n,;]+", str(raw))
+        items = re.split(r"[\n,;，；]+", str(raw))
     result = []
     seen = set()
     for item in items:

@@ -26,6 +26,16 @@ def test_path_allowed_multiple_prefixes():
     assert drama_subscriptions._emby_path_allowed({"Path": "/mnt/115/x.mkv"}, prefixes)
 
 
+def test_parse_prefixes_accepts_fullwidth_comma():
+    """全角逗号/分号分隔也要能拆成多条前缀（用户中文输入习惯）。"""
+    import app.app as app_mod
+
+    parsed = app_mod._parse_emby_library_ids("/media/电影，/media/电视剧")
+    assert parsed == ["/media/电影", "/media/电视剧"]
+    parsed2 = app_mod._parse_emby_library_ids("/a;/b；/c,/d")
+    assert parsed2 == ["/a", "/b", "/c", "/d"]
+
+
 def test_path_allowed_falls_back_to_last_segment():
     """Emby 容器挂载根与本机填写根不同：按前缀最后一段目录名整段匹配。"""
     prefixes = ["/CloudNAS/115open"]
