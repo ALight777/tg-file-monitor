@@ -246,6 +246,8 @@ app.jinja_env.auto_reload = True
 
 
 def _jinja_cid_alias_lines(value) -> str:
+    if isinstance(value, str):
+        return value
     if not isinstance(value, dict):
         return ""
     return "\n".join(f"{k}={v}" for k, v in value.items() if str(k).strip())
@@ -15268,12 +15270,17 @@ def _get_115_target_cid(data: Optional[dict]) -> str:
 
 
 def _parse_115_cid_aliases_form(raw: str) -> dict:
-    """解析配置页 115 目录别名 textarea：每行 '别名=CID'（也接受冒号分隔）。"""
+    """解析配置页 115 目录别名 textarea：每行 '别名=CID'。
+
+    兼容冒号/全角等号冒号分隔；值支持 '主CID|副CID'（任一侧可留空），
+    各段允许 U_ 前缀；无法解析为数字段的行跳过。
+    """
     aliases: dict = {}
     for line in str(raw or "").splitlines():
         line = line.strip()
         if not line or line.startswith('#'):
             continue
+        line = line.replace('＝', '=').replace('：', ':')
         name = ""
         cid = ""
         for sep in ('=', ':'):
@@ -15281,11 +15288,24 @@ def _parse_115_cid_aliases_form(raw: str) -> dict:
                 name, _, cid = line.partition(sep)
                 break
         name = name.strip()
-        cid = cid.strip()
-        if cid.startswith('U_'):
-            cid = cid.split('_')[-1]
-        if name and cid and cid.isdigit():
-            aliases[name] = cid
+        cid = cid.strip().replace('｜', '|')
+        parts = [p.strip() for p in cid.split('|')]
+        if len(parts) > 2:
+            continue
+        normed = []
+        valid = True
+        for part in parts:
+            if part.upper().startswith('U_'):
+                part = part.split('_')[-1]
+            if part and not part.isdigit():
+                valid = False
+                break
+            normed.append(part)
+        if not valid or not any(normed):
+            continue
+        value = '|'.join(normed) if len(normed) == 2 else normed[0]
+        if name:
+            aliases[name] = value
     return aliases
 
 

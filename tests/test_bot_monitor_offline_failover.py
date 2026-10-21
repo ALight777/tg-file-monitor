@@ -485,6 +485,32 @@ class CidAliasFormParseTestCase(unittest.TestCase):
         self.assertEqual(app_module._parse_115_cid_aliases_form(""), {})
         self.assertEqual(app_module._parse_115_cid_aliases_form(None), {})
 
+    def test_parse_form_pipe_dual_account(self):
+        import app.app as app_module
+        raw = "综艺=111222|444555\n抢先=|777888\n主号专属=999000|\n"
+        aliases = app_module._parse_115_cid_aliases_form(raw)
+        self.assertEqual(aliases, {
+            "综艺": "111222|444555",
+            "抢先": "|777888",
+            "主号专属": "999000|",
+        })
+
+    def test_parse_form_fullwidth_separators(self):
+        import app.app as app_module
+        raw = "电影＝111222\n剧集：333444\n综艺＝111222｜444555\n"
+        aliases = app_module._parse_115_cid_aliases_form(raw)
+        self.assertEqual(aliases, {
+            "电影": "111222",
+            "剧集": "333444",
+            "综艺": "111222|444555",
+        })
+
+    def test_parse_form_rejects_non_digit_parts(self):
+        import app.app as app_module
+        raw = "坏=abc\n更坏=111|abc\n三段=1|2|3\n好=U_1_555666\n"
+        aliases = app_module._parse_115_cid_aliases_form(raw)
+        self.assertEqual(aliases, {"好": "555666"})
+
 
 def _forwarded_msg(channel_id):
     return SimpleNamespace(
