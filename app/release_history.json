@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.90",
+    "date": "2026-10-22",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.90",
+    "changes": [
+      "新增配置页 115 目录浏览器：默认目标 CID、副账号 CID、定时清理 CID 三个输入框旁新增「浏览目录选 CID」按钮，从根目录逐层点选、选此目录一键填入，主/副账号按各自 Cookie 浏览各自的目录树，不用再登录 115 网页版从地址栏抄 CID",
+      "浏览器优先使用表单里当前填写的 Cookie（未保存也能先浏览验证），只列目录并按名称排序，Cookie 失效明确提示"
+    ]
+  },
+  {
     "version": "0.11.89",
     "date": "2026-10-22",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.89",
