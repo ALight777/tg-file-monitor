@@ -712,10 +712,51 @@ def _unknown_115_cid_alias_reply(token: str, config: dict) -> str:
     return f"❌ 未识别的目录 `{token}`。可用别名：{hint}；或直接用数字 `cid=123456`。"
 
 
-def _extract_115_target_cid(text: str, config: dict) -> str:
+def _offline_cid_from_forwarded_channel(config: dict, message) -> str:
+    """Per-monitor-channel target CID ('' when unmatched/unset).
+
+    Monitored channel messages forwarded to the bot keep their source channel
+    in Telegram's forward metadata; match it against restricted_channels and
+    resolve the entry's offline_target_cid (numeric CID or alias).
+    """
+    if message is None:
+        return ''
+    source_id = _forwarded_source_channel_id(message)
+    if source_id is None:
+        return ''
+    try:
+        source_aliases = _telegram_channel_id_aliases(source_id)
+    except Exception:
+        source_aliases = {source_id}
+    for entry in (config or {}).get('restricted_channels', []) or []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            entry_aliases = _telegram_channel_id_aliases(entry.get('channel_id'))
+        except Exception:
+            entry_aliases = set()
+        if not source_aliases.intersection(entry_aliases):
+            continue
+        raw = str(entry.get('offline_target_cid') or '').strip()
+        if not raw:
+            return ''
+        resolved = _resolve_115_cid_token(raw, config)
+        if not resolved:
+            logger.warning(
+                "restricted channel %s offline_target_cid=%r 无法解析为 CID/别名，忽略",
+                entry.get('channel_id'), raw,
+            )
+        return resolved
+    return ''
+
+
+def _extract_115_target_cid(text: str, config: dict, message=None) -> str:
     cid = _resolve_115_cid_token(_extract_115_cid_token(text), config)
     if cid:
         return cid
+    channel_cid = _offline_cid_from_forwarded_channel(config, message)
+    if channel_cid:
+        return channel_cid
     return (config.get('115_target_cid') or '').strip()
 
 
@@ -1388,6 +1429,8 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
     if cid_token and not explicit_cid_value:
         await event.reply(_unknown_115_cid_alias_reply(cid_token, config))
         return True
+    channel_cid = '' if explicit_cid_value else _offline_cid_from_forwarded_channel(
+        config, getattr(event, 'message', None))
     first_type = _resource_link_type(offline_links[0])
     label = _resource_link_label(first_type)
     if len(offline_links) > 1:
@@ -1403,8 +1446,8 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
         )
         return True
 
-    target_cid = explicit_cid_value or _offline_account_default_cid(config, initial_account)
-    alt_target_cid = _offline_alt_target_cid(config, initial_account, target_cid, explicit_cid_value)
+    target_cid = explicit_cid_value or channel_cid or _offline_account_default_cid(config, initial_account)
+    alt_target_cid = _offline_alt_target_cid(config, initial_account, target_cid, explicit_cid_value or channel_cid)
     if not target_cid:
         await event.reply(
             f"✅ 已解析到 {label} 链接:\n"
@@ -3526,7 +3569,9 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
             if not selected_ids:
                 await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
                 return
-            target_cid = _extract_explicit_115_cid(text, cfg) or pending.get('target_cid') or ''
+            target_cid = (_extract_explicit_115_cid(text, cfg)
+                          or _offline_cid_from_forwarded_channel(cfg, getattr(event, 'message', None))
+                          or pending.get('target_cid') or '')
             if not target_cid:
                 await event.reply("❌ 需要指定目标 CID，例如：`cid=123456`")
                 return
@@ -3570,7 +3615,9 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
             if cid_token and not _resolve_115_cid_token(cid_token, cfg):
                 await event.reply(_unknown_115_cid_alias_reply(cid_token, cfg))
                 return
-            target_cid = _extract_explicit_115_cid(text, cfg) or _offline_account_default_cid(cfg, 'secondary')
+            target_cid = (_extract_explicit_115_cid(text, cfg)
+                          or _offline_cid_from_forwarded_channel(cfg, getattr(event, 'message', None))
+                          or _offline_account_default_cid(cfg, 'secondary'))
             if not target_cid:
                 await event.reply("❌ 未配置副账号默认目标 CID，请在消息中带上 `cid=目标目录`。")
                 return
@@ -4693,7 +4740,8 @@ async def main():
                     await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
                     return
 
-                target_cid = _extract_115_target_cid(text, config) or pending.get('target_cid') or ''
+                target_cid = (_extract_115_target_cid(text, config, event.message)
+                              or pending.get('target_cid') or '')
                 if not target_cid:
                     await event.reply("❌ 需要指定目标 CID，例如：`cid=123456`")
                     return
@@ -4741,7 +4789,7 @@ async def main():
         share_link = _extract_115_share_link_from_message(event.message)
         if share_link:
             message_title = _transfer_log_title_from_message_text(text, share_link)
-            target_cid = _extract_115_target_cid(text, config)
+            target_cid = _extract_115_target_cid(text, config, event.message)
             if not target_cid:
                 await event.reply("❌ 请在消息中带上目标目录 CID，例如：`cid=123456`")
                 return
@@ -4840,7 +4888,7 @@ async def main():
         )
         if lsp115_link:
             message_title = _transfer_log_title_from_message_text(text, lsp115_link, lsp115_source_url)
-            target_cid = _extract_115_target_cid(text, config)
+            target_cid = _extract_115_target_cid(text, config, event.message)
             client_115, err_msg = get_115_client(config)
             if not client_115:
                 await event.reply(
@@ -4916,8 +4964,10 @@ async def main():
         hdhive_link = _extract_hdhive_link_from_message(event.message)
         if hdhive_link:
             message_title = _transfer_log_title_from_message_text(text, hdhive_link)
-            target_cid = _extract_115_target_cid(text, config)
-            hdhive_alt_cid = _offline_failover_target_cid(config, target_cid, _has_explicit_115_cid(text))
+            target_cid = _extract_115_target_cid(text, config, event.message)
+            hdhive_alt_cid = _offline_failover_target_cid(
+                config, target_cid, _has_explicit_115_cid(text) or bool(
+                    _offline_cid_from_forwarded_channel(config, event.message)))
             msg = await event.reply("检测到影巢链接，正在解析资源直链...")
 
             real_url, note = await _resolve_hdhive_115_link(hdhive_link, config)

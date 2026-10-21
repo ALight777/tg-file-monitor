@@ -625,6 +625,29 @@ HDHIVE_115_URL_RE = re.compile(
 TELEGRAM_MEDIA_CAPTION_MAX_LENGTH = 1024
 TELEGRAM_TEXT_MESSAGE_MAX_LENGTH = 4096
 
+# Resource links that may trigger a bot-side 115 transfer/offline task.
+# Used to decide whether a per-channel offline_target_cid marker line
+# (`cid=...`) should be appended to the copied text so the bot can route
+# the download even when the copy loses Telegram's forward metadata.
+RESOURCE_LINK_FOR_CID_MARKER_RE = re.compile(
+    r"(?:ed2k://|magnet:\?|115\.com/s/|115cdn(?:\d+)?\.|115\.com/upload|anxia\.com)",
+    re.IGNORECASE,
+)
+
+
+def _append_offline_cid_marker(text: str, restricted_entry: dict) -> str:
+    """Append a `cid=<值>` marker line for the bot when the channel entry
+    configures offline_target_cid and the message carries a resource link."""
+    marker = str((restricted_entry or {}).get('offline_target_cid') or '').strip()
+    if not marker:
+        return text
+    body = str(text or '')
+    if not RESOURCE_LINK_FOR_CID_MARKER_RE.search(body):
+        return text
+    if re.search(rf"(?:cid|目录|目标)\s*[:=]\s*{re.escape(marker)}", body, re.IGNORECASE):
+        return text
+    return body.rstrip() + f"\ncid={marker}"
+
 
 @dataclass(frozen=True)
 class HdhiveLinkHit:
@@ -5619,6 +5642,7 @@ async def new_message_handler(event, *, backfill: bool = False):
                     final_msg_text, has_button_links = _append_message_button_links(
                         msg, final_msg_text, resolved_hdhive=has_hdhive,
                     )
+                    final_msg_text = _append_offline_cid_marker(final_msg_text, restricted_entry)
                     convert_hdhive_enabled = bool(restricted_entry.get('convert_hdhive', False))
                     should_send_copy = _should_send_copy_instead_of_forward(
                         media_type_detected,

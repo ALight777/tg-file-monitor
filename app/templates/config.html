@@ -1638,6 +1638,14 @@
                                                             <div class="form-text small">关闭后，该监控频道的光鸭分享保留原目录和文件名。</div>
                                                         </div>
                                                     </div>
+                                                    <div class="col-md-12 mb-2">
+                                                        <label for="offline_target_cid" class="form-label small">115 转存/离线目标目录 <span
+                                                                class="badge bg-light text-dark fw-normal border"
+                                                                style="font-size: 0.65rem;">可填别名</span>:</label>
+                                                        <input type="text" class="form-control form-control-sm" id="offline_target_cid"
+                                                            name="offline_target_cid" placeholder="数字 CID 或目录别名（如：电影），留空用全局默认">
+                                                        <div class="form-text small">该频道监控到的 115 分享 / ed2k / 磁力链接转存到此目录；别名在扩展配置的「115 目录别名」里维护。消息里显式 <code>cid=</code> 优先于本设置。</div>
+                                                    </div>
                                                     <div class="col-md-6 mb-2">
                                                         <div class="form-check pt-2">
                                                             <input type="checkbox" class="form-check-input" id="download_video"
@@ -2606,6 +2614,7 @@
 	        safeSetValue('target_user_ids_restricted', (data.target_user_ids || []).join(', '));
         safeSetChecked('use_drama_library', data.use_drama_library !== false);
         safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
+        safeSetValue('offline_target_cid', data.offline_target_cid || '');
 
         safeSetChecked('download_video', data.download_video);
         safeSetChecked('keep_video_message', data.keep_video_message);
@@ -2741,6 +2750,7 @@
         safeSetChecked('use_drama_library', true);
         safeReset('guangya_use_message_title_channel');
         safeSetChecked('guangya_use_message_title_channel', true);
+        safeReset('offline_target_cid');
         safeReset('download_video');
         safeReset('keep_video_message');
         safeReset('force_forward_all');

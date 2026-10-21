@@ -486,5 +486,171 @@ class CidAliasFormParseTestCase(unittest.TestCase):
         self.assertEqual(app_module._parse_115_cid_aliases_form(None), {})
 
 
+def _forwarded_msg(channel_id):
+    return SimpleNamespace(
+        fwd_from=SimpleNamespace(
+            from_id=SimpleNamespace(channel_id=channel_id),
+            peer=None,
+            saved_from_peer=None,
+        ),
+        forward=None,
+    )
+
+
+class ChannelCidMappingTestCase(unittest.TestCase):
+    def test_channel_mapping_numeric(self):
+        config = {"restricted_channels": [
+            {"channel_id": -1001234567890, "offline_target_cid": "555666"},
+        ]}
+        msg = _forwarded_msg(1234567890)
+        self.assertEqual(bot_monitor._offline_cid_from_forwarded_channel(config, msg), "555666")
+
+    def test_channel_mapping_alias(self):
+        config = {
+            "restricted_channels": [
+                {"channel_id": -1001234567890, "offline_target_cid": "电影"},
+            ],
+            "115_cid_aliases": {"电影": "111222"},
+        }
+        msg = _forwarded_msg(1234567890)
+        self.assertEqual(bot_monitor._offline_cid_from_forwarded_channel(config, msg), "111222")
+
+    def test_channel_mapping_unmatched_or_unset(self):
+        config = {"restricted_channels": [
+            {"channel_id": -1001234567890, "offline_target_cid": "555666"},
+        ]}
+        self.assertEqual(
+            bot_monitor._offline_cid_from_forwarded_channel(config, _forwarded_msg(999)), "")
+        config2 = {"restricted_channels": [{"channel_id": -1001234567890}]}
+        self.assertEqual(
+            bot_monitor._offline_cid_from_forwarded_channel(config2, _forwarded_msg(1234567890)), "")
+        self.assertEqual(bot_monitor._offline_cid_from_forwarded_channel(config, None), "")
+        plain_msg = SimpleNamespace(fwd_from=None, forward=None)
+        self.assertEqual(bot_monitor._offline_cid_from_forwarded_channel(config, plain_msg), "")
+
+    def test_channel_mapping_unknown_alias_ignored(self):
+        config = {"restricted_channels": [
+            {"channel_id": -1001234567890, "offline_target_cid": "不存在"},
+        ]}
+        with self.assertLogs(bot_monitor.logger, level="WARNING"):
+            self.assertEqual(
+                bot_monitor._offline_cid_from_forwarded_channel(config, _forwarded_msg(1234567890)), "")
+
+    def test_target_cid_priority_text_over_channel(self):
+        config = {
+            "115_target_cid": "999",
+            "restricted_channels": [
+                {"channel_id": -1001234567890, "offline_target_cid": "555666"},
+            ],
+        }
+        msg = _forwarded_msg(1234567890)
+        self.assertEqual(bot_monitor._extract_115_target_cid("cid=777", config, msg), "777")
+
+    def test_target_cid_channel_over_default(self):
+        config = {
+            "115_target_cid": "999",
+            "restricted_channels": [
+                {"channel_id": -1001234567890, "offline_target_cid": "555666"},
+            ],
+        }
+        msg = _forwarded_msg(1234567890)
+        self.assertEqual(bot_monitor._extract_115_target_cid("没标记", config, msg), "555666")
+        self.assertEqual(bot_monitor._extract_115_target_cid("没标记", config, None), "999")
+
+    def test_channel_cid_treated_as_explicit_on_failover(self):
+        # alt_cid 为空 = failover 不切目录，频道映射 CID 保持生效
+        alt = bot_monitor._offline_alt_target_cid({}, 'primary', '555666', '555666')
+        self.assertEqual(alt, "")
+
+
+class OfflineChannelCidFlowTestCase(unittest.TestCase):
+    def test_offline_reply_uses_channel_cid(self):
+        config = {
+            "115_cookie": "UID=main",
+            "115_target_cid": "999",
+            "restricted_channels": [
+                {"channel_id": -1001234567890, "offline_target_cid": "555666"},
+            ],
+        }
+        client = object()
+        event = SimpleNamespace(
+            text="magnet:?xt=urn:btih:abcdef",
+            message=_forwarded_msg(1234567890),
+            sender_id=0,
+            reply=AsyncMock(),
+        )
+        captured = {}
+
+        async def fake_failover(client_115, account_label, cfg, link, **kwargs):
+            captured.update(kwargs)
+            return {"success": True, "message": "ok"}, account_label, False, client_115
+
+        with patch.object(bot_monitor, "_pick_offline_start_client",
+                          return_value=(client, 'primary', '')), \
+             patch.object(bot_monitor, "_receive_115_offline_with_account_failover",
+                          side_effect=fake_failover):
+            handled = _run(bot_monitor._add_115_offline_links_reply(
+                event, config, ["magnet:?xt=urn:btih:abcdef"]))
+        self.assertTrue(handled)
+        self.assertEqual(captured.get("target_cid"), "555666")
+        self.assertEqual(captured.get("alt_target_cid"), "")
+
+    def test_offline_reply_explicit_cid_beats_channel(self):
+        config = {
+            "115_cookie": "UID=main",
+            "115_target_cid": "999",
+            "restricted_channels": [
+                {"channel_id": -1001234567890, "offline_target_cid": "555666"},
+            ],
+        }
+        client = object()
+        event = SimpleNamespace(
+            text="cid=777 magnet:?xt=urn:btih:abcdef",
+            message=_forwarded_msg(1234567890),
+            sender_id=0,
+            reply=AsyncMock(),
+        )
+        captured = {}
+
+        async def fake_failover(client_115, account_label, cfg, link, **kwargs):
+            captured.update(kwargs)
+            return {"success": True, "message": "ok"}, account_label, False, client_115
+
+        with patch.object(bot_monitor, "_pick_offline_start_client",
+                          return_value=(client, 'primary', '')), \
+             patch.object(bot_monitor, "_receive_115_offline_with_account_failover",
+                          side_effect=fake_failover):
+            handled = _run(bot_monitor._add_115_offline_links_reply(
+                event, config, ["magnet:?xt=urn:btih:abcdef"]))
+        self.assertTrue(handled)
+        self.assertEqual(captured.get("target_cid"), "777")
+
+
+class MonitorCidMarkerTestCase(unittest.TestCase):
+    def test_marker_appended_for_resource_link(self):
+        import telegram_monitor
+        entry = {"offline_target_cid": "电影"}
+        out = telegram_monitor._append_offline_cid_marker(
+            "片名\nmagnet:?xt=urn:btih:abc", entry)
+        self.assertTrue(out.endswith("\ncid=电影"))
+
+    def test_marker_skipped_without_link_or_config(self):
+        import telegram_monitor
+        self.assertEqual(
+            telegram_monitor._append_offline_cid_marker("普通文本", {"offline_target_cid": "电影"}),
+            "普通文本")
+        self.assertEqual(
+            telegram_monitor._append_offline_cid_marker("magnet:?xt=urn:btih:abc", {}),
+            "magnet:?xt=urn:btih:abc")
+        self.assertEqual(
+            telegram_monitor._append_offline_cid_marker("", {"offline_target_cid": "电影"}), "")
+
+    def test_marker_not_duplicated(self):
+        import telegram_monitor
+        entry = {"offline_target_cid": "电影"}
+        text = "magnet:?xt=urn:btih:abc\ncid=电影"
+        self.assertEqual(telegram_monitor._append_offline_cid_marker(text, entry), text)
+
+
 if __name__ == '__main__':
     unittest.main()

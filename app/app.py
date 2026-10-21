@@ -39583,6 +39583,7 @@ def manage_config():
             whitelist_keywords = [k.strip() for k in request.form.get('whitelist_keywords', '').split(',') if k.strip()]
             use_drama_library = request.form.get('use_drama_library') == 'on'
             guangya_use_message_title_channel = request.form.get('guangya_use_message_title_channel') == 'on'
+            offline_target_cid = (request.form.get('offline_target_cid') or '').strip()
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
             forward_enabled = keep_video_message or force_forward_all
@@ -39638,6 +39639,7 @@ def manage_config():
                             entry.pop('use_tvchannel_filters', None)
                             entry['use_drama_library'] = use_drama_library
                             entry['guangya_use_message_title'] = guangya_use_message_title_channel
+                            entry['offline_target_cid'] = offline_target_cid
                             entry['monitor_types'] = monitor_types
                             entry['forward_only'] = forward_only
                             # Keep the task's explicit pause state when editing
@@ -39676,6 +39678,7 @@ def manage_config():
                         "whitelist_keywords": whitelist_keywords,
                         "use_drama_library": use_drama_library,
                         "guangya_use_message_title": guangya_use_message_title_channel,
+                        "offline_target_cid": offline_target_cid,
                         "monitor_types": monitor_types,
                         "forward_only": forward_only,
                         "enabled": True,
