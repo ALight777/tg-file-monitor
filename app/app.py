@@ -44145,10 +44145,21 @@ def emby_manage():
             return redirect(url_for("emby_manage", tab="dashboard"))
         if action == "update_emby_gap_fill_settings":
             drama_cfg = config.setdefault("drama_calendar", {})
+            old_path_prefixes = str(((drama_cfg.get("emby_gap_fill") or {})).get("path_prefixes") or "").strip()
             drama_cfg["emby_gap_fill"] = _emby_gap_fill_cfg_from_form(drama_cfg.get("emby_gap_fill"))
             config["drama_calendar"] = drama_cfg
             save_config(config)
             _ensure_emby_gap_fill_scheduler_started()
+            new_path_prefixes = str((drama_cfg["emby_gap_fill"] or {}).get("path_prefixes") or "").strip()
+            if new_path_prefixes != old_path_prefixes:
+                # 比对口径变了：角标缓存签名随之失效，后台立刻全量重查，
+                # 否则页面要干等下一轮调度（小时级）才摆脱「—」。
+                threading.Thread(
+                    target=_queue_emby_badge_refresh_all,
+                    kwargs={"force": True},
+                    name="emby-badge-refresh-on-cfg",
+                    daemon=True,
+                ).start()
             _append_emby_manage_log([
                 _emby_manage_log_line("INFO", "gap_fill", "查漏补缺配置已保存")
             ])
