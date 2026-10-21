@@ -121,3 +121,5 @@ config/emby_poster_save.lock
 # 本地工具数据与生成的预览截图（不参与同步）
 .workbuddy/
 docs/ui-preview/
+config/115_offline_quota_state.json
+config/bot_session_secondary.session*

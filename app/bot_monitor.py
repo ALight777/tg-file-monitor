@@ -1319,17 +1319,12 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
 
     event_text = (getattr(event, 'text', None) or '').strip()
     explicit_cid_value = _extract_explicit_115_cid(event_text)
-    target_cid = explicit_cid_value or _offline_account_default_cid(config, account)
-    alt_target_cid = _offline_alt_target_cid(config, account, target_cid, explicit_cid_value)
     first_type = _resource_link_type(offline_links[0])
     label = _resource_link_label(first_type)
     if len(offline_links) > 1:
         label = f"{label} 等 {len(offline_links)} 条"
 
-    if account == 'secondary':
-        client_115, err_msg = get_115_secondary_client(config)
-    else:
-        client_115, err_msg = get_115_client(config)
+    client_115, initial_account, err_msg = _pick_offline_start_client(config, account)
     if not client_115:
         await event.reply(
             f"✅ 已解析到 {label} 链接:\n"
@@ -1339,6 +1334,8 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
         )
         return True
 
+    target_cid = explicit_cid_value or _offline_account_default_cid(config, initial_account)
+    alt_target_cid = _offline_alt_target_cid(config, initial_account, target_cid, explicit_cid_value)
     if not target_cid:
         await event.reply(
             f"✅ 已解析到 {label} 链接:\n"
@@ -1347,14 +1344,16 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
         )
         return True
 
-    account_tag = "（副账号）" if account == 'secondary' else ""
+    account_tag = "（副账号）" if initial_account == 'secondary' else ""
+    if initial_account != account:
+        account_tag = "（主号今日配额已尽，直接用副账号）" if initial_account == 'secondary' else "（副号今日配额已尽，直接用主账号）"
     await event.reply(f"检测到 {label} 资源，正在添加到 115 离线任务{account_tag}...")
     success_count = 0
     duplicate_count = 0
     failed = []
     retry_count = 0
     failover_count = 0
-    client_115_account = account
+    client_115_account = initial_account
     try:
         max_attempts = max(1, min(5, int((config or {}).get('115_offline_retry_attempts') or 3)))
     except Exception:
@@ -1393,7 +1392,7 @@ async def _add_115_offline_links_reply(event, config: dict, links: List[str], so
 
     if not failed and not duplicate_count:
         suffix = ""
-        if failover_count and client_115_account != account:
+        if failover_count and client_115_account != initial_account:
             suffix = "（已切换副账号）" if client_115_account == 'secondary' else "（已切换主账号）"
         await event.reply(f"✅ 115 离线任务已添加：{success_count} 条{suffix}")
     else:
@@ -3008,6 +3007,80 @@ def _is_115_offline_quota_exceeded(result: dict) -> bool:
     return any(marker in blob for marker in ('配额', '额度', 'quota', '云下载次数', '次数已用完'))
 
 
+_115_OFFLINE_QUOTA_STATE_FILE = os.path.join(CONFIG_DIR, '115_offline_quota_state.json')
+_115_OFFLINE_QUOTA_STATE_CACHE = None
+
+
+def _load_115_offline_quota_state() -> dict:
+    """Load per-account quota-exhaustion marks: {account: 'YYYY-MM-DD'}."""
+    global _115_OFFLINE_QUOTA_STATE_CACHE
+    if _115_OFFLINE_QUOTA_STATE_CACHE is not None:
+        return _115_OFFLINE_QUOTA_STATE_CACHE
+    state = {}
+    try:
+        with open(_115_OFFLINE_QUOTA_STATE_FILE, 'r', encoding='utf-8') as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            state = {str(k): str(v) for k, v in raw.items() if v}
+    except Exception:
+        state = {}
+    _115_OFFLINE_QUOTA_STATE_CACHE = state
+    return state
+
+
+def _save_115_offline_quota_state(state: dict) -> None:
+    global _115_OFFLINE_QUOTA_STATE_CACHE
+    _115_OFFLINE_QUOTA_STATE_CACHE = dict(state)
+    try:
+        with open(_115_OFFLINE_QUOTA_STATE_FILE, 'w', encoding='utf-8') as f:
+            json.dump(_115_OFFLINE_QUOTA_STATE_CACHE, f, ensure_ascii=False)
+    except Exception:
+        logger.warning("failed to persist 115 offline quota state", exc_info=True)
+
+
+def _mark_115_offline_quota_exhausted(account: str) -> None:
+    state = _load_115_offline_quota_state()
+    today = time.strftime('%Y-%m-%d')
+    if state.get(account) != today:
+        state[account] = today
+        _save_115_offline_quota_state(state)
+        logger.warning("115 offline quota marked exhausted today account=%s", account)
+
+
+def _clear_115_offline_quota_exhausted(account: str) -> None:
+    state = _load_115_offline_quota_state()
+    if account in state:
+        state.pop(account, None)
+        _save_115_offline_quota_state(state)
+        logger.info("115 offline quota exhaustion mark cleared account=%s", account)
+
+
+def _offline_quota_exhausted_today(account: str) -> bool:
+    return _load_115_offline_quota_state().get(account) == time.strftime('%Y-%m-%d')
+
+
+def _pick_offline_start_client(config: dict, preferred: str = 'primary'):
+    """Pick the starting 115 client for offline adds.
+
+    Skips an account whose quota was already exhausted today (once per day the
+    preferred account is probed again, so a monthly quota reset self-heals).
+    Returns (client, account_label, err_msg).
+    """
+    other = 'primary' if preferred == 'secondary' else 'secondary'
+    if _offline_quota_exhausted_today(preferred):
+        cookie = _get_115_secondary_cookie(config) if other == 'secondary' else _get_115_cookie(config)
+        if cookie:
+            client, err_msg = (get_115_secondary_client(config) if other == 'secondary' else get_115_client(config))
+            if client:
+                logger.info("115 offline: %s quota was exhausted today, starting directly on %s", preferred, other)
+                return client, other, ''
+    if preferred == 'secondary':
+        client, err_msg = get_115_secondary_client(config)
+    else:
+        client, err_msg = get_115_client(config)
+    return client, preferred, err_msg
+
+
 async def _receive_115_offline_with_account_failover(client_115, account_label: str, config: dict, link: str, alt_target_cid: str = '', **kwargs):
     """Add an offline task; on quota exhaustion retry once with the alternate 115 account.
 
@@ -3017,7 +3090,10 @@ async def _receive_115_offline_with_account_failover(client_115, account_label: 
     """
     result = await _receive_115_offline_link_with_timeout(client_115, config, link, **kwargs)
     if not _is_115_offline_quota_exceeded(result):
+        if isinstance(result, dict) and result.get('success'):
+            _clear_115_offline_quota_exhausted(account_label)
         return result, account_label, False, client_115
+    _mark_115_offline_quota_exhausted(account_label)
     if account_label == 'secondary':
         alt_client, alt_err = get_115_client(config)
         alt_label = 'primary'
@@ -3032,6 +3108,10 @@ async def _receive_115_offline_with_account_failover(client_115, account_label: 
     if alt_target_cid:
         alt_kwargs['target_cid'] = alt_target_cid
     alt_result = await _receive_115_offline_link_with_timeout(alt_client, config, link, **alt_kwargs)
+    if isinstance(alt_result, dict) and alt_result.get('success'):
+        _clear_115_offline_quota_exhausted(alt_label)
+    elif _is_115_offline_quota_exceeded(alt_result):
+        _mark_115_offline_quota_exhausted(alt_label)
     return alt_result, alt_label, True, alt_client
 
 
@@ -3039,10 +3119,19 @@ async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **k
     """Route a resolved HDHive link to 115 share receive or 115 offline add."""
     link_type = _resource_link_type(link)
     alt_target_cid = kwargs.pop('alt_target_cid', '')
+    explicit_cid = kwargs.pop('explicit_cid', '')
     if link_type in ('ed2k', 'magnet'):
+        start_client, start_account, _err = _pick_offline_start_client(config, 'primary')
+        if start_client:
+            client_115 = start_client
+        else:
+            start_account = 'primary'
+        if start_account != 'primary' and not explicit_cid:
+            kwargs['target_cid'] = _offline_account_default_cid(config, start_account) or (kwargs.get('target_cid') or '')
+            alt_target_cid = _offline_alt_target_cid(config, start_account, kwargs['target_cid'], '')
         result, account_label, failed_over, _client = await _receive_115_offline_with_account_failover(
             client_115,
-            'primary',
+            start_account,
             config,
             link,
             alt_target_cid=alt_target_cid,
@@ -4813,6 +4902,7 @@ async def main():
                 reply_link,
                 target_cid=target_cid,
                 alt_target_cid=hdhive_alt_cid,
+                explicit_cid=_extract_explicit_115_cid(text),
             )
             if link_type == '115' and result.get('need_select'):
                 items = result.get('items') or []

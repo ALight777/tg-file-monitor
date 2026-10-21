@@ -1,4 +1,5 @@
 import asyncio
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -332,6 +333,94 @@ class SecondaryAccountBatchTestCase(unittest.TestCase):
                 event, config, ["magnet:?xt=urn:btih:abcdef"], account='secondary'))
         self.assertTrue(handled)
         self.assertEqual(seen["target_cid"], "555")
+
+
+class QuotaStateMemoryTestCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.NamedTemporaryFile(suffix='.json', delete=True)
+        self._patcher = patch.object(
+            bot_monitor, '_115_OFFLINE_QUOTA_STATE_FILE', self._tmp.name)
+        self._patcher.start()
+        bot_monitor._115_OFFLINE_QUOTA_STATE_CACHE = None
+
+    def tearDown(self):
+        self._patcher.stop()
+        bot_monitor._115_OFFLINE_QUOTA_STATE_CACHE = None
+        self._tmp.close()
+
+    def test_mark_and_clear(self):
+        self.assertFalse(bot_monitor._offline_quota_exhausted_today('primary'))
+        bot_monitor._mark_115_offline_quota_exhausted('primary')
+        self.assertTrue(bot_monitor._offline_quota_exhausted_today('primary'))
+        self.assertFalse(bot_monitor._offline_quota_exhausted_today('secondary'))
+        bot_monitor._clear_115_offline_quota_exhausted('primary')
+        self.assertFalse(bot_monitor._offline_quota_exhausted_today('primary'))
+
+    def test_state_persists_across_cache_reset(self):
+        bot_monitor._mark_115_offline_quota_exhausted('primary')
+        bot_monitor._115_OFFLINE_QUOTA_STATE_CACHE = None
+        self.assertTrue(bot_monitor._offline_quota_exhausted_today('primary'))
+
+    def test_stale_mark_from_yesterday_not_exhausted_today(self):
+        state = bot_monitor._load_115_offline_quota_state()
+        state['primary'] = '2000-01-01'
+        bot_monitor._save_115_offline_quota_state(state)
+        self.assertFalse(bot_monitor._offline_quota_exhausted_today('primary'))
+
+    def test_pick_skips_exhausted_primary_when_secondary_available(self):
+        bot_monitor._mark_115_offline_quota_exhausted('primary')
+        secondary = object()
+        config = {"115_cookie": "UID=main", "115_secondary_cookie": "UID=sub"}
+        with patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary, "")), \
+             patch.object(bot_monitor, "get_115_client") as mock_primary:
+            client, account, err = bot_monitor._pick_offline_start_client(config, 'primary')
+        self.assertIs(client, secondary)
+        self.assertEqual(account, 'secondary')
+        self.assertEqual(err, "")
+        mock_primary.assert_not_called()
+
+    def test_pick_stays_primary_when_no_secondary_cookie(self):
+        bot_monitor._mark_115_offline_quota_exhausted('primary')
+        primary = object()
+        with patch.object(bot_monitor, "get_115_client",
+                          return_value=(primary, "")):
+            client, account, _ = bot_monitor._pick_offline_start_client(
+                {"115_cookie": "UID=main"}, 'primary')
+        self.assertIs(client, primary)
+        self.assertEqual(account, 'primary')
+
+    def test_pick_probes_again_next_day(self):
+        state = bot_monitor._load_115_offline_quota_state()
+        state['primary'] = '2000-01-01'
+        bot_monitor._save_115_offline_quota_state(state)
+        primary = object()
+        with patch.object(bot_monitor, "get_115_client",
+                          return_value=(primary, "")):
+            client, account, _ = bot_monitor._pick_offline_start_client(
+                {"115_cookie": "UID=main", "115_secondary_cookie": "UID=sub"}, 'primary')
+        self.assertIs(client, primary)
+        self.assertEqual(account, 'primary')
+
+    def test_failover_marks_and_clears_quota_state(self):
+        primary = object()
+        secondary = object()
+        quota_err = {"success": False, "message": "云下载配额不足"}
+        ok = {"success": True, "message": "ok"}
+
+        async def fake_recv(client, config, link, **kwargs):
+            return quota_err if client is primary else ok
+
+        with patch.object(bot_monitor, "_receive_115_offline_link_with_timeout",
+                          side_effect=fake_recv), \
+             patch.object(bot_monitor, "get_115_secondary_client",
+                          return_value=(secondary, "")):
+            result, account, failed_over, _ = _run(
+                bot_monitor._receive_115_offline_with_account_failover(
+                    primary, 'primary', {}, 'magnet:?xt=urn:btih:abc'))
+        self.assertTrue(failed_over)
+        self.assertTrue(bot_monitor._offline_quota_exhausted_today('primary'))
+        self.assertFalse(bot_monitor._offline_quota_exhausted_today('secondary'))
 
 
 if __name__ == '__main__':
