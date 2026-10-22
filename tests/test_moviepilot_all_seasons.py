@@ -30,6 +30,8 @@ class AllSeasonsSyncTests(unittest.TestCase):
             return response(self.subscriptions)
         if url.endswith("/subscribe/history/电视剧"):
             return response(getattr(self, "history", []))
+        if url.endswith("/subscribe/history/电影"):
+            return response(getattr(self, "movie_history", []))
         if "api.themoviedb.org" in url:
             return response({"id": 283297, "seasons": self.seasons, "status": "Returning Series"})
         if "/Users/" in url:
@@ -319,3 +321,78 @@ class PaginationTests(unittest.TestCase):
             rows = sync._sync_emby_items("http://emby", "key", "/Items", {})
         self.assertEqual(len(rows), 2)
         self.assertEqual(get.call_args.kwargs["params"]["StartIndex"], 1)
+
+
+class MovieHistoryGuardTests(unittest.TestCase):
+    """电影已完成订阅被 MP 移出活跃列表后转入 history/电影；不读电影历史会每轮重建。"""
+
+    def setUp(self):
+        self.subscriptions = []
+        self.movie_history = []
+        self.series = [{"Id": "unrelated", "Name": "无关剧集", "Type": "Series",
+                        "Status": "Continuing", "ProviderIds": {"Tmdb": "1"}}]
+        self.error_url = ""
+        self.kwargs = dict(enabled=True, base_url="http://mp", api_token="mp-secret",
+                           tmdb_api_key="tmdb-secret", all_seasons=True,
+                           emby_base_url="http://emby", emby_api_key="emby-secret",
+                           emby_user_id="a" * 32, emby_library_ids="55")
+
+    def get(self, url, **kwargs):
+        if self.error_url and self.error_url in url:
+            raise requests.Timeout("credential-bearing URL must not be logged")
+        if url.endswith("/subscribe/list"):
+            return response(self.subscriptions)
+        if url.endswith("/subscribe/history/电视剧"):
+            return response([])
+        if url.endswith("/subscribe/history/电影"):
+            return response(self.movie_history)
+        if "/Users/" in url:
+            return response({"Items": self.series, "TotalRecordCount": len(self.series)})
+        self.fail(url)
+
+    def run_sync(self, title="复仇者联盟5"):
+        movie_identity = {"tmdbid": 1003298, "name": title, "year": "2026"}
+        with (
+            patch.object(sync, "_resolve_tmdb_tv_identity_for_sync",
+                         return_value=(None, "tmdb_no_match")),
+            patch.object(sync, "_resolve_tmdb_movie_identity_for_sync",
+                         return_value=(movie_identity, "ok")),
+            patch.object(sync.requests, "get", side_effect=self.get),
+            patch.object(sync.requests, "post",
+                         return_value=response({"success": True})) as post,
+        ):
+            result = sync._sync_moviepilot_subscriptions([title], **self.kwargs)
+        return result, post
+
+    def test_completed_movie_in_history_not_readded(self):
+        self.movie_history = [{"type": "电影", "tmdbid": 1003298, "name": "复仇者联盟5",
+                               "season": 0}]
+        result, post = self.run_sync()
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["history_complete"], 1)
+        self.assertEqual(post.call_count, 0)
+
+    def test_movie_not_in_history_still_added(self):
+        result, post = self.run_sync()
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(post.call_args.kwargs["json"]["type"], "电影")
+
+    def test_movie_history_fetch_failure_defers_library_match(self):
+        self.error_url = "/subscribe/history/电影"
+        self.series.append({"Id": "movie-1", "Name": "复仇者联盟5", "Type": "Movie",
+                            "ProductionYear": 2026, "ProviderIds": {"Tmdb": "1003298"}})
+        result, post = self.run_sync()
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["deferred"], 1)
+        self.assertEqual(post.call_count, 0)
+        self.assertTrue(result["movie_history_error"])
+
+    def test_tv_history_failure_does_not_defer_movies(self):
+        """电视剧历史挂了不该连坐电影：电影历史正常时电影仍可判重/新增。"""
+        self.error_url = "/subscribe/history/电视剧"
+        self.movie_history = [{"type": "电影", "tmdbid": 1003298, "name": "复仇者联盟5",
+                               "season": 0}]
+        result, post = self.run_sync()
+        self.assertEqual(result["history_complete"], 1)
+        self.assertEqual(post.call_count, 0)

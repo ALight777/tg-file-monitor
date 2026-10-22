@@ -188,6 +188,8 @@ class AllSeasonsTmdbidHintTestCase(unittest.TestCase):
             return _response(self.subscriptions)
         if url.endswith("/subscribe/history/电视剧"):
             return _response(self.history)
+        if url.endswith("/subscribe/history/电影"):
+            return _response(getattr(self, "movie_history", []))
         if "api.themoviedb.org" in url:
             # plan_title 按 hint 身份拉季列表：id 必须与 hint 一致
             return _response({"id": 338103,
@@ -369,6 +371,8 @@ class AllSeasonsYearHintTestCase(unittest.TestCase):
             return _response(self.subscriptions)
         if url.endswith("/subscribe/history/电视剧"):
             return _response(self.history)
+        if url.endswith("/subscribe/history/电影"):
+            return _response(getattr(self, "movie_history", []))
         if "/Users/" in url:
             return _response({"Items": self.series, "TotalRecordCount": len(self.series)})
         self.fail(url)

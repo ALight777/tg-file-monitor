@@ -5760,6 +5760,15 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
             f'订阅历史不可用（{detail}；条目 {history_items}/可识别 {history_keyed}），'
             f'本轮已暂缓 {int(result.get("history_unavailable") or 0)} 个无法确认是否已完成的季，避免重复建订阅'
         )
+    movie_history_items = int(result.get("movie_history_items") or 0)
+    movie_history_keyed = int(result.get("movie_history_keyed") or 0)
+    if result.get("movie_history_error") or (movie_history_items > 0 and movie_history_keyed == 0):
+        detail = result.get("movie_history_error") or "电影订阅历史条目无法识别身份字段"
+        log_lines.append(
+            f'[{ts}] [WARN] [DRAMA][MP-ADD] trigger={trigger} '
+            f'电影订阅历史不可用（{detail}；条目 {movie_history_items}/可识别 {movie_history_keyed}），'
+            f'已完成的电影可能无法判重，请检查 MoviePilot 历史接口'
+        )
     for item in (result.get("failures") or [])[:40]:
         log_lines.append(f'[{ts}] [WARN] [DRAMA][MP-ADD] {item}')
     _append_drama_calendar_log(log_lines)
