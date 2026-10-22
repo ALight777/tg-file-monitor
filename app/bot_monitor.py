@@ -2940,9 +2940,21 @@ def _get_guangya_transfer_timeout(config: dict) -> int:
     return 90
 
 
+def _get_115_share_snap_max_attempts(config: dict) -> int:
+    """分享列表读取的最大尝试次数（含首次），超时/连接抖动才重试，默认 2（重试 1 次）。"""
+    try:
+        value = int((config or {}).get("115_share_snap_max_attempts") or 0)
+    except Exception:
+        value = 0
+    if value > 0:
+        return max(1, min(4, value))
+    return 2
+
+
 async def _receive_115_share_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
     timeout_seconds = _get_115_transfer_timeout(config)
     kwargs.setdefault("api_timeout_seconds", _get_115_share_api_timeout(config, timeout_seconds))
+    kwargs.setdefault("share_snap_max_attempts", _get_115_share_snap_max_attempts(config))
 
     async def _receive_once(active_client):
         if _should_process_isolate_115_share(active_client, config):

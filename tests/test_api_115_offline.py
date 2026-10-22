@@ -703,6 +703,122 @@ class Client115OfflineTestCase(unittest.TestCase):
         self.assertEqual(session.calls[0][2]["timeout"], 12)
         self.assertEqual(fake.share_receive_calls[0][0].get("file_id"), "dir-1")
 
+    def test_receive_share_link_retries_share_snap_on_timeout_then_succeeds(self):
+        """分享列表读取超时属于抖动，应自动重试而不是直接报失败让用户重发链接。"""
+
+        class FlakySnapClient(_ShareP115Client):
+            def share_snap(self, payload, **kwargs):
+                self.share_snap_calls.append((dict(payload), dict(kwargs)))
+                if len(self.share_snap_calls) == 1:
+                    raise FuturesTimeoutError("timed out")
+                return {
+                    "state": True,
+                    "data": {"list": [{"file_id": "file-1", "file_name": "Example.mkv", "file_size": 123}]},
+                }
+
+        client = Client115(cookie="")
+        fake = FlakySnapClient()
+        client.p115_client = fake
+
+        with patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ), patch("app.api_115.time.sleep") as sleep_mock:
+            result = client.receive_share_link(
+                "https://115.com/s/share-code?password=abcd",
+                target_cid="123",
+                accept_all=True,
+                api_timeout_seconds=12,
+            )
+
+        self.assertTrue(result.get("success"))
+        self.assertEqual(len(fake.share_snap_calls), 2)
+        sleep_mock.assert_called_once()
+
+    def test_receive_share_link_share_snap_timeout_reports_retry_count(self):
+        class AlwaysTimeoutSnapClient(_ShareP115Client):
+            def share_snap(self, payload, **kwargs):
+                self.share_snap_calls.append((dict(payload), dict(kwargs)))
+                raise FuturesTimeoutError("timed out")
+
+        client = Client115(cookie="")
+        fake = AlwaysTimeoutSnapClient()
+        client.p115_client = fake
+
+        with patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ), patch("app.api_115.time.sleep"):
+            result = client.receive_share_link(
+                "https://115.com/s/share-code?password=abcd",
+                target_cid="123",
+                accept_all=True,
+                api_timeout_seconds=12,
+                share_snap_max_attempts=3,
+            )
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "SHARE_SNAP_TIMEOUT")
+        self.assertIn("已自动重试2次", result.get("message") or "")
+        self.assertEqual(len(fake.share_snap_calls), 3)
+        self.assertEqual(fake.share_receive_calls, [])
+
+    def test_receive_share_link_share_snap_business_error_never_retries(self):
+        """业务失败（如提取码错误抛异常）不重试，避免无谓拖延。"""
+
+        class BusinessErrorSnapClient(_ShareP115Client):
+            def share_snap(self, payload, **kwargs):
+                self.share_snap_calls.append((dict(payload), dict(kwargs)))
+                raise ValueError("提取码错误")
+
+        client = Client115(cookie="")
+        fake = BusinessErrorSnapClient()
+        client.p115_client = fake
+
+        with patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ), patch("app.api_115.time.sleep") as sleep_mock:
+            result = client.receive_share_link(
+                "https://115.com/s/share-code?password=abcd",
+                target_cid="123",
+                accept_all=True,
+                api_timeout_seconds=12,
+            )
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "SHARE_SNAP_FAILED")
+        self.assertEqual(len(fake.share_snap_calls), 1)
+        sleep_mock.assert_not_called()
+
+    def test_receive_share_link_share_snap_max_attempts_one_disables_retry(self):
+        class AlwaysTimeoutSnapClient(_ShareP115Client):
+            def share_snap(self, payload, **kwargs):
+                self.share_snap_calls.append((dict(payload), dict(kwargs)))
+                raise FuturesTimeoutError("timed out")
+
+        client = Client115(cookie="")
+        fake = AlwaysTimeoutSnapClient()
+        client.p115_client = fake
+
+        with patch(
+            "app.api_115.share_extract_payload",
+            return_value={"share_code": "share-code", "receive_code": "abcd"},
+        ), patch("app.api_115.time.sleep") as sleep_mock:
+            result = client.receive_share_link(
+                "https://115.com/s/share-code?password=abcd",
+                target_cid="123",
+                accept_all=True,
+                api_timeout_seconds=12,
+                share_snap_max_attempts=1,
+            )
+
+        self.assertFalse(result.get("success"))
+        self.assertEqual(result.get("error"), "SHARE_SNAP_TIMEOUT")
+        self.assertNotIn("已自动重试", result.get("message") or "")
+        self.assertEqual(len(fake.share_snap_calls), 1)
+        sleep_mock.assert_not_called()
+
     def test_receive_share_link_resets_session_when_direct_webapi_also_returns_405_once(self):
         class ShareSnap405Client(_ShareP115Client):
             def share_snap(self, payload, **kwargs):

@@ -34,6 +34,8 @@ _P115_OPERATION_LOCK_FILE = os.environ.get("P115_OPERATION_LOCK_FILE", "/tmp/tg-
 _P115_OPERATION_LOCK_WAIT_SECONDS = max(1, int(os.environ.get("P115_OPERATION_LOCK_WAIT_SECONDS", "120") or "120"))
 _P115_API_CALL_TIMEOUT_SECONDS = max(5, int(os.environ.get("P115_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
 _P115_SHARE_API_CALL_TIMEOUT_SECONDS = max(10, int(os.environ.get("P115_SHARE_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
+_P115_SHARE_SNAP_MAX_ATTEMPTS = max(1, min(4, int(os.environ.get("P115_SHARE_SNAP_MAX_ATTEMPTS", "2") or "2")))
+_P115_SHARE_SNAP_RETRY_DELAY_SECONDS = max(0.0, float(os.environ.get("P115_SHARE_SNAP_RETRY_DELAY_SECONDS", "5") or "5"))
 _P115_SHARE_USE_OPERATION_LOCK = os.environ.get("P115_SHARE_USE_OPERATION_LOCK", "").lower() in ("1", "true", "yes", "on")
 _P115_UPLOAD_INIT_RESTRICTED = "UPLOAD_INIT_RESTRICTED"
 _P115_DEFAULT_APP_VERSION = "36.2.28"
@@ -64,6 +66,27 @@ def _create_p115_client(cookie: str):
 def _p115_looks_like_timeout(exc: Exception) -> bool:
     text = f"{type(exc).__name__}: {exc}".lower()
     return isinstance(exc, (TimeoutError, FuturesTimeoutError)) or "timeout" in text or "timed out" in text
+
+
+def _p115_looks_like_transient_network(exc: Exception) -> bool:
+    """超时或连接层抖动（connection reset/aborted 等），值得自动重试；
+    业务失败（提取码错误、权限不足等）不在此列。"""
+    if _p115_looks_like_timeout(exc):
+        return True
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return any(token in text for token in (
+        "connectionerror", "connection aborted", "connection reset",
+        "connection refused", "connecttimeout", "readtimeout",
+    ))
+
+
+class P115ShareSnapReadTimeout(TimeoutError):
+    """share_snap 读取多次重试后仍超时；附带 attempts 供上层提示。"""
+
+    def __init__(self, original: Exception, attempts: int):
+        super().__init__(str(original))
+        self.original = original
+        self.attempts = attempts
 
 
 def _p115_looks_like_http_status(exc: Exception, status_code: int) -> bool:
@@ -1499,11 +1522,42 @@ class Client115:
                 receive_code = match.group(1).strip()
         return {"share_code": share_code, "receive_code": receive_code}
 
+    def _coerce_share_snap_max_attempts(self, attempts: int = None) -> int:
+        try:
+            value = int(attempts or _P115_SHARE_SNAP_MAX_ATTEMPTS)
+        except Exception:
+            value = _P115_SHARE_SNAP_MAX_ATTEMPTS
+        return max(1, min(4, value))
+
+    def _share_snap_with_retry(self, snap_payload: dict, api_timeout_seconds: int,
+                               max_attempts: int = None):
+        """读取分享列表；超时/连接抖动按次数自动重试（指数间隔），重试耗尽后
+        抛出带 attempts 的 P115ShareSnapReadTimeout（超时类）或原异常。"""
+        attempts_budget = self._coerce_share_snap_max_attempts(max_attempts)
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                share_snap = getattr(self.p115_client, "share_snap", None) if self.p115_client else None
+                if callable(share_snap):
+                    return self._call_share_api("share_snap", share_snap, snap_payload, api_timeout_seconds)
+                return self._call_share_api_direct("share_snap", snap_payload, api_timeout_seconds)
+            except Exception as e:
+                if attempt >= attempts_budget or not _p115_looks_like_transient_network(e):
+                    if _p115_looks_like_timeout(e) and attempts_budget > 1:
+                        raise P115ShareSnapReadTimeout(e, attempt) from e
+                    raise
+                delay = _P115_SHARE_SNAP_RETRY_DELAY_SECONDS * attempt
+                print(f"[P115Client] share_snap attempt {attempt}/{attempts_budget} failed "
+                      f"({type(e).__name__}: {e}), retrying in {delay:.0f}s")
+                time.sleep(delay)
+
     def inspect_share_link(
         self,
         link: str,
         list_limit: int = 20,
         api_timeout_seconds: int = None,
+        share_snap_max_attempts: int = None,
     ) -> Dict[str, Any]:
         try:
             payload = self._extract_share_payload(link)
@@ -1532,20 +1586,8 @@ class Client115:
             "offset": 0,
         }
         try:
-            share_snap = getattr(self.p115_client, "share_snap", None) if self.p115_client else None
-            if callable(share_snap):
-                snap_resp = self._call_share_api(
-                    "share_snap",
-                    share_snap,
-                    snap_payload,
-                    api_timeout_seconds,
-                )
-            else:
-                snap_resp = self._call_share_api_direct(
-                    "share_snap",
-                    snap_payload,
-                    api_timeout_seconds,
-                )
+            snap_resp = self._share_snap_with_retry(snap_payload, api_timeout_seconds,
+                                                    max_attempts=share_snap_max_attempts)
             items = self._extract_share_items(snap_resp)
             failure_message = self._share_api_failure_message(snap_resp)
             if failure_message and not items:
@@ -1566,9 +1608,11 @@ class Client115:
             }
         except Exception as e:
             if _p115_looks_like_timeout(e):
+                attempts = getattr(e, "attempts", 1)
+                retry_note = f"，已自动重试{attempts - 1}次" if attempts > 1 else ""
                 return {
                     "success": False,
-                    "message": f"读取分享列表超时（{api_timeout_seconds}秒）",
+                    "message": f"读取分享列表超时（{api_timeout_seconds}秒{retry_note}）",
                     "error": "SHARE_SNAP_TIMEOUT",
                 }
             return {
@@ -1648,6 +1692,7 @@ class Client115:
         accept_all: bool = False,
         list_limit: int = 200,
         api_timeout_seconds: int = None,
+        share_snap_max_attempts: int = None,
     ) -> Dict[str, Any]:
         if not self.p115_client:
             return {
@@ -1685,9 +1730,7 @@ class Client115:
         items = []
         if not selected_ids:
             try:
-                snap_resp = self._call_share_api(
-                    "share_snap",
-                    self.p115_client.share_snap,
+                snap_resp = self._share_snap_with_retry(
                     {
                         'share_code': share_code,
                         'receive_code': receive_code,
@@ -1696,6 +1739,7 @@ class Client115:
                         'offset': 0,
                     },
                     api_timeout_seconds,
+                    max_attempts=share_snap_max_attempts,
                 )
                 items = self._extract_share_items(snap_resp)
                 failure_message = self._share_api_failure_message(snap_resp)
@@ -1708,9 +1752,11 @@ class Client115:
                     }
             except Exception as e:
                 if _p115_looks_like_timeout(e):
+                    attempts = getattr(e, "attempts", 1)
+                    retry_note = f"，已自动重试{attempts - 1}次" if attempts > 1 else ""
                     return {
                         'success': False,
-                        'message': f'读取分享列表超时（{api_timeout_seconds}秒），请稍后重试',
+                        'message': f'读取分享列表超时（{api_timeout_seconds}秒{retry_note}），请稍后重试',
                         'error': 'SHARE_SNAP_TIMEOUT'
                     }
                 return {
