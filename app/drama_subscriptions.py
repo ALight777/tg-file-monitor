@@ -152,6 +152,10 @@ def _emby_path_allowed(entry, path_prefixes):
        Emby 容器内的挂载根常与本机填写根不同（如本机 /CloudNAS/115open
        而 Emby 里是 /media/115open），按整段目录名匹配可兼容这种差异，
        同时避免误中同名子串（如 115open-backup 不会命中 115open）。
+       该兜底仅对含字母/数字的「有辨识度」段名启用：纯中文通用库名
+       （电影/电视剧/剧集 等）在每个网盘下都会重复出现（如
+       /media/光鸭/电视剧/...），整段匹配会把其它盘的文件误判成已入库，
+       这类前缀只走规则 1 的严格前缀匹配。
     """
     if not path_prefixes:
         return True
@@ -169,7 +173,7 @@ def _emby_path_allowed(entry, path_prefixes):
         if path == prefix.rstrip('/') or path.startswith(head):
             return True
         last_seg = prefix.rstrip('/').rsplit('/', 1)[-1]
-        if last_seg and f"/{last_seg}/" in path_padded:
+        if last_seg and re.search(r'[A-Za-z0-9]', last_seg) and f"/{last_seg}/" in path_padded:
             return True
     return False
 

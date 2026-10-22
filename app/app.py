@@ -5730,6 +5730,7 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
             emby_api_key=str(emby_cfg.get('api_key') or ''),
             emby_user_id=str(emby_cfg.get('user_id') or ''),
             emby_library_ids=str(emby_cfg.get('library_ids') or emby_cfg.get('gap_fill_library_ids') or ''),
+            emby_path_prefixes=str(emby_cfg.get('path_prefixes') or ''),
             # 总名单里已确认 tmdbid 的条目按 ID 订，避免同名老剧/翻拍订错版本
             tmdbid_hints=drama_env._collect_library_tmdbid_hints(DRAMA_LIBRARY_FILE),
         )
@@ -8766,6 +8767,10 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
             cmd.extend([
                 '--emby-library-ids',
                 str(emby_gap_fill_cfg.get('library_ids') or emby_gap_fill_cfg.get('gap_fill_library_ids') or '').strip(),
+            ])
+            cmd.extend([
+                '--emby-path-prefixes',
+                str(emby_gap_fill_cfg.get('path_prefixes') or '').strip(),
             ])
 
     post_url = (drama_cfg.get('post_url') or '').strip()

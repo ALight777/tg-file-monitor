@@ -41,12 +41,13 @@ class AllSeasonsSyncTests(unittest.TestCase):
             return response({"Items": items, "TotalRecordCount": len(items)})
         self.fail(url)
 
-    def library(self, numbers, season=1, series_id="series", tmdbid="283297"):
+    def library(self, numbers, season=1, series_id="series", tmdbid="283297", path=None):
         if not any(item["Id"] == series_id for item in self.series):
             self.series.append({"Id": series_id, "Name": "斯特林角", "Type": "Series",
                                 "Status": "Continuing", "ProviderIds": {"Tmdb": tmdbid}})
         self.episodes.setdefault(series_id, []).extend(
-            {"Id": f"{series_id}-{season}-{n}", "ParentIndexNumber": season, "IndexNumber": n}
+            {"Id": f"{series_id}-{season}-{n}", "ParentIndexNumber": season, "IndexNumber": n,
+             **({"Path": path.format(n=n, season=season)} if path else {})}
             for n in numbers
         )
 
@@ -285,6 +286,44 @@ class AllSeasonsSyncTests(unittest.TestCase):
         self.assertEqual(result["history_keyed"], 0)
         self.assertEqual(result["history_unavailable"], 1)
         self.assertEqual(result["deferred"], 1)
+        post.assert_not_called()
+
+    def test_path_prefixes_ignore_episodes_on_other_disks(self):
+        """警之光案例：光鸭盘 .strm 把 S04 凑成 6/6，但白名单只认 115 路径时必须判缺。"""
+        self.library(range(1, 9), path="/media/光鸭/电视剧/斯特林角/S01E{n}.strm")
+        result, post, _ = self.run_sync(emby_path_prefixes="/media/电视剧,/media/电影")
+        self.assertEqual(result["library_complete"], 0)
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(result["decisions"][0]["in_library"], 0)
+        self.assertEqual(result["path_prefix_filtered"], 8)
+        post.assert_called_once()
+
+    def test_path_prefixes_keep_matching_episodes(self):
+        self.library(range(1, 9), path="/media/电视剧/欧美剧/斯特林角/S01E{n}.strm")
+        result, post, _ = self.run_sync(emby_path_prefixes="/media/电视剧,/media/电影")
+        self.assertEqual(result["library_complete"], 1)
+        self.assertEqual(result["path_prefix_filtered"], 0)
+        post.assert_not_called()
+
+    def test_path_prefixes_keep_episodes_without_path(self):
+        """Path 缺失的条目保守保留，避免误判缺失触发重复下载。"""
+        self.library(range(1, 9))
+        result, post, _ = self.run_sync(emby_path_prefixes="/media/电视剧")
+        self.assertEqual(result["library_complete"], 1)
+        self.assertEqual(result["path_prefix_filtered"], 0)
+        post.assert_not_called()
+
+    def test_path_prefixes_match_by_last_dir_segment(self):
+        """容器挂载根与填写根不同（/CloudNAS/115open vs /media/115open）按目录段匹配。"""
+        self.library(range(1, 9), path="/media/115open/电视剧/斯特林角/S01E{n}.strm")
+        result, post, _ = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["library_complete"], 1)
+        post.assert_not_called()
+
+    def test_path_prefixes_empty_means_no_filter(self):
+        self.library(range(1, 9), path="/media/光鸭/电视剧/斯特林角/S01E{n}.strm")
+        result, post, _ = self.run_sync()
+        self.assertEqual(result["library_complete"], 1)
         post.assert_not_called()
 
 

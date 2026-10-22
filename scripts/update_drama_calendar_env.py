@@ -767,6 +767,7 @@ def _sync_moviepilot_subscriptions(
     emby_library_ids: str = "",
     dry_run: bool = False,
     tmdbid_hints: Optional[Dict[str, Dict[str, Any]]] = None,
+    emby_path_prefixes: str = "",
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "enabled": bool(enabled),
@@ -811,7 +812,7 @@ def _sync_moviepilot_subscriptions(
             tmdb_min_score=tmdb_min_score, emby_base_url=emby_base_url,
             emby_api_key=emby_api_key, emby_user_id=emby_user_id,
             emby_library_ids=emby_library_ids, dry_run=dry_run,
-            tmdbid_hints=tmdbid_hints,
+            tmdbid_hints=tmdbid_hints, emby_path_prefixes=emby_path_prefixes,
         )
 
     try:
@@ -1044,6 +1045,38 @@ def _sync_emby_inventory(base: str, key: str, user: str, library_ids: str):
     return user, series
 
 
+def _sync_emby_path_allowed(entry: Any, path_prefixes: Sequence[str]) -> bool:
+    """配置了路径白名单时只统计 Path 命中前缀的条目；Path 缺失的条目保守保留，
+    避免个别条目不带 Path 时被误判缺失而触发重复下载。
+    前缀不匹配时按最后一段目录名整段匹配，兼容 Emby 容器挂载根与填写根不同；
+    该兜底仅对含字母/数字的有辨识度段名启用——纯中文通用库名（电影/电视剧）
+    在每个网盘下都会重复出现，整段匹配会把其它盘文件误判成已入库。
+    （与 app/drama_subscriptions._emby_path_allowed 同一规则，脚本独立实现）"""
+    if not path_prefixes:
+        return True
+    if not isinstance(entry, dict):
+        return False
+    path = str(entry.get("Path") or "").strip().replace("\\", "/")
+    if not path:
+        return True
+    path_padded = f"/{path.strip('/')}/"
+    for raw in path_prefixes:
+        prefix = str(raw or "").strip().replace("\\", "/")
+        if not prefix:
+            continue
+        head = prefix if prefix.endswith("/") else prefix + "/"
+        if path == prefix.rstrip("/") or path.startswith(head):
+            return True
+        last_seg = prefix.rstrip("/").rsplit("/", 1)[-1]
+        if last_seg and re.search(r"[A-Za-z0-9]", last_seg) and f"/{last_seg}/" in path_padded:
+            return True
+    return False
+
+
+def _sync_parse_path_prefixes(raw: Any) -> List[str]:
+    return [value for value in re.split(r"[,;\n]+", str(raw or "")) if value.strip()]
+
+
 def _sync_emby_season_numbers(episodes: list) -> Dict[int, Set[int]]:
     numbers: Dict[int, Set[int]] = {}
     for item in episodes:
@@ -1072,12 +1105,15 @@ def _sync_moviepilot_all_seasons(
     tmdb_year_tolerance: int, tmdb_min_score: int, emby_base_url: str,
     emby_api_key: str, emby_user_id: str, emby_library_ids: str, dry_run: bool = False,
     tmdbid_hints: Optional[Dict[str, Dict[str, Any]]] = None,
+    emby_path_prefixes: str = "",
 ) -> Dict[str, Any]:
     """Expand a whitelist into explicit seasons, comparing the same season in Emby."""
+    path_prefixes = _sync_parse_path_prefixes(emby_path_prefixes)
     result = dict(enabled=True, skipped=False, message="", attempted=0, added=0, existing=0,
                   failed=0, tmdb_enriched=0, tmdb_miss=0, library_complete=0, history_complete=0, deferred=0,
                   history_error="", history_unavailable=0, history_items=0, history_keyed=0,
                   movie_history_error="", movie_history_items=0, movie_history_keyed=0,
+                  path_prefix_filtered=0,
                   failures=[], decisions=[], planned=0, dry_run=dry_run)
     params = {"token": api_token}
     base = emby_base_url.strip().rstrip("/")
@@ -1318,8 +1354,14 @@ def _sync_moviepilot_all_seasons(
         if media_type == "电视剧":
             for item in matches:
                 episodes = _sync_emby_items(base, emby_api_key, f"/Shows/{item['Id']}/Episodes", {
-                    "UserId": user, "Fields": "ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing",
+                    "UserId": user, "Fields": "ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path",
                 })
+                if path_prefixes:
+                    # 入库比对路径白名单：Emby 合并多网盘（115/光鸭等）同一部剧时，
+                    # 只统计白名单前缀下的集数，其它盘的文件不算已入库。
+                    kept = [ep for ep in episodes if _sync_emby_path_allowed(ep, path_prefixes)]
+                    result["path_prefix_filtered"] += len(episodes) - len(kept)
+                    episodes = kept
                 for season, numbers in _sync_emby_season_numbers(episodes).items():
                     present.setdefault(season, set()).update(numbers)
         actions = []
@@ -5841,6 +5883,7 @@ def _sync_moviepilot_whitelist_from_args(
         all_seasons=True, emby_base_url=args.emby_url or "",
         emby_api_key=args.emby_api_key or "", emby_user_id=args.emby_user_id or "",
         emby_library_ids=args.emby_library_ids or "",
+        emby_path_prefixes=getattr(args, "emby_path_prefixes", "") or "",
         tmdbid_hints=tmdbid_hints,
     )
 
@@ -5964,6 +6007,7 @@ def main() -> int:
     parser.add_argument("--emby-api-key", default="", help="Emby API Key，用于白名单同步前置去重")
     parser.add_argument("--emby-user-id", default="", help="Emby 用户 ID，用于白名单同步前置去重")
     parser.add_argument("--emby-library-ids", default="", help="Emby 媒体库 ID，用于白名单同步前置去重")
+    parser.add_argument("--emby-path-prefixes", default="", help="Emby 入库比对路径白名单（逗号分隔，留空不过滤）：只统计命中前缀的集数，其它网盘的同名集不算已入库")
     parser.add_argument("--no-short-drama-online-verify", action="store_true", help="关闭短剧剔除前的豆瓣线上复核")
     parser.add_argument("--dump-source-titles", default="", help="输出按来源拆分的剧名 JSON（用于回填分类）")
     args = parser.parse_args()

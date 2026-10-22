@@ -47,6 +47,19 @@ def test_path_allowed_falls_back_to_last_segment():
     assert not drama_subscriptions._emby_path_allowed({"Path": "/media/115open-backup/x.mkv"}, prefixes)
 
 
+def test_path_allowed_generic_cjk_segment_never_falls_back():
+    """纯中文通用库名（电影/电视剧）在每个网盘下都有同名目录，整段兜底会把
+    其它盘的文件误判成已入库（警之光 S04 被光鸭 strm 凑满即由此引发），
+    这类前缀只走严格前缀匹配。"""
+    prefixes = ["/media/电影", "/media/电视剧"]
+    assert drama_subscriptions._emby_path_allowed({"Path": "/media/电视剧/欧美剧/a/S01E01.strm"}, prefixes)
+    assert not drama_subscriptions._emby_path_allowed({"Path": "/media/光鸭/电视剧/欧美剧/a/S01E01.strm"}, prefixes)
+    assert not drama_subscriptions._emby_path_allowed({"Path": "/media/123云盘/电影/b.mkv"}, prefixes)
+    # 含数字的网盘目录名（123云盘/115open）仍可享受整段兜底
+    prefixes2 = ["/CloudNAS/123云盘"]
+    assert drama_subscriptions._emby_path_allowed({"Path": "/media/123云盘/电影/b.mkv"}, prefixes2)
+
+
 def test_build_tv_status_filters_episodes_by_path(monkeypatch):
     episodes = [
         {"IndexNumber": 1, "ParentIndexNumber": 1, "Path": "/CloudNAS/115open/tv/a/S01E01.mkv"},
