@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.98",
+    "date": "2026-10-23",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.98",
+    "changes": [
+      "自动点击新增夜间免打扰时段（HH:MM，支持跨天）：时段内不点按钮，统一推迟到结束后再随机磨蹭 1~30 分钟补点，避免凌晨秒点暴露机器人身份",
+      "自动点击新增全天随机分散模式：每条消息的点击时间随机撒在今天之内（配了免打扰则避开夜间、撒到当晚免打扰开始前），当天消息当天点完且全天无规律，更像真人全天随手点"
+    ]
+  },
+  {
     "version": "0.11.96",
     "date": "2026-10-23",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.96",
