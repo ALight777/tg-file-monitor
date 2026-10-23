@@ -56,7 +56,9 @@ class AutoClickButtonsTest(unittest.TestCase):
         async def _fake_sleep(seconds):
             slept.append(seconds)
 
-        with patch.object(tm.asyncio, "sleep", side_effect=_fake_sleep):
+        with patch.object(tm.asyncio, "sleep", side_effect=_fake_sleep), \
+             patch.object(tm, "_auto_click_pending_add"), \
+             patch.object(tm, "_auto_click_pending_remove"):
             asyncio.run(tm._delayed_auto_click(msg, ["获取资源"], -1001, 2, 8))
         self.assertEqual(msg.clicked, [(0, 0)])
         self.assertEqual(len(slept), 1)
@@ -70,9 +72,69 @@ class AutoClickButtonsTest(unittest.TestCase):
         async def _fake_sleep(seconds):
             slept.append(seconds)
 
-        with patch.object(tm.asyncio, "sleep", side_effect=_fake_sleep):
+        with patch.object(tm.asyncio, "sleep", side_effect=_fake_sleep), \
+             patch.object(tm, "_auto_click_pending_add"), \
+             patch.object(tm, "_auto_click_pending_remove"):
             asyncio.run(tm._delayed_auto_click(msg, ["获取资源"], -1001, 10, 3))
         self.assertEqual(slept, [10.0])
+
+
+class AutoClickPendingPersistenceTest(unittest.TestCase):
+    def test_add_remove_roundtrip(self):
+        writes = []
+        state = {"items": []}
+
+        def _load():
+            return [dict(i) for i in state["items"]]
+
+        def _save(items):
+            state["items"] = [dict(i) for i in items]
+            writes.append(len(items))
+
+        with patch.object(tm, "_load_auto_click_pending", side_effect=_load), \
+             patch.object(tm, "_save_auto_click_pending", side_effect=_save):
+            tm._auto_click_pending_add(-1001, 5, ["获取资源链接"], 123.0)
+            tm._auto_click_pending_add(-1001, 6, ["获取资源链接"], 124.0)
+            tm._auto_click_pending_add(-1001, 5, ["获取资源链接"], 200.0)  # 覆盖同 key
+            self.assertEqual(len(state["items"]), 2)
+            keyed = {(i["channel_id"], i["msg_id"]): i for i in state["items"]}
+            self.assertEqual(keyed[(-1001, 5)]["planned_at"], 200.0)
+            tm._auto_click_pending_remove(-1001, 5)
+            self.assertEqual(len(state["items"]), 1)
+            tm._auto_click_pending_remove(-1001, 999)  # 不存在不影响
+            self.assertEqual(len(state["items"]), 1)
+
+    def test_resume_schedules_remaining_delay(self):
+        tm._AUTO_CLICK_DONE.clear()
+        msg = _FakeMsg(msg_id=7, buttons=[[_FakeButton("获取资源链接")]])
+        pending = [{
+            "channel_id": -1001,
+            "msg_id": 7,
+            "button_texts": ["获取资源链接"],
+            "planned_at": tm.time.time() - 60,  # 已过期 → 1~5s 内补点
+        }]
+        fake_client = SimpleNamespace(get_messages=AsyncMock(return_value=msg))
+        slept = []
+
+        async def _fake_sleep(seconds):
+            slept.append(seconds)
+
+        async def _run():
+            with patch.object(tm, "_load_auto_click_pending", return_value=pending), \
+                 patch.object(tm, "client", fake_client), \
+                 patch.object(tm.asyncio, "sleep", side_effect=_fake_sleep), \
+                 patch.object(tm, "_auto_click_pending_add"), \
+                 patch.object(tm, "_auto_click_pending_remove"):
+                await tm._resume_pending_auto_clicks()
+                tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+                if tasks:
+                    await asyncio.gather(*tasks)
+
+        asyncio.run(_run())
+        self.assertEqual(msg.clicked, [(0, 0)])
+        self.assertEqual(len(slept), 1)
+        self.assertGreaterEqual(slept[0], 1.0)
+        self.assertLessEqual(slept[0], 5.0)
 
 
 class AutoClickBotReplyTest(unittest.TestCase):

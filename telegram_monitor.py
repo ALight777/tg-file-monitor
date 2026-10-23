@@ -661,26 +661,116 @@ _AUTO_CLICK_DONE_MAX = 5000
 # 秒点特征太明显，默认随机等 5~30 秒再点，可在频道配置里调。
 AUTO_CLICK_DELAY_MIN_DEFAULT = 5.0
 AUTO_CLICK_DELAY_MAX_DEFAULT = 30.0
+# 待点击任务持久化：进程重启时正在睡觉的任务不会丢，启动后按剩余时间补点。
+_AUTO_CLICK_PENDING_FILE = os.path.join(CONFIG_DIR, 'auto_click_pending.json')
+
+
+def _load_auto_click_pending() -> list:
+    try:
+        with open(_AUTO_CLICK_PENDING_FILE, 'r', encoding='utf-8') as f:
+            raw = json.load(f)
+        if isinstance(raw, list):
+            return [item for item in raw if isinstance(item, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def _save_auto_click_pending(items: list) -> None:
+    try:
+        with open(_AUTO_CLICK_PENDING_FILE, 'w', encoding='utf-8') as f:
+            json.dump(items, f, ensure_ascii=False)
+    except Exception as e:
+        debug_log(f" 保存待点击任务失败: {e}")
+
+
+def _auto_click_pending_add(channel_id, msg_id, button_texts, planned_at) -> None:
+    items = _load_auto_click_pending()
+    key = (int(channel_id), int(msg_id))
+    items = [i for i in items
+             if (int(i.get('channel_id') or 0), int(i.get('msg_id') or 0)) != key]
+    items.append({
+        'channel_id': int(channel_id),
+        'msg_id': int(msg_id),
+        'button_texts': [str(t) for t in (button_texts or []) if str(t).strip()],
+        'planned_at': float(planned_at),
+    })
+    _save_auto_click_pending(items)
+
+
+def _auto_click_pending_remove(channel_id, msg_id) -> None:
+    items = _load_auto_click_pending()
+    key = (int(channel_id), int(msg_id))
+    kept = [i for i in items
+            if (int(i.get('channel_id') or 0), int(i.get('msg_id') or 0)) != key]
+    if len(kept) != len(items):
+        _save_auto_click_pending(kept)
+
+
+async def _execute_delayed_auto_click(msg, button_texts, channel_id, delay, *, persist=True) -> None:
+    """Sleep the given delay then click; persisted so a restart can resume it."""
+    msg_id = int(getattr(msg, 'id', 0) or 0)
+    if persist:
+        _auto_click_pending_add(channel_id, msg_id, button_texts, time.time() + delay)
+    try:
+        debug_log(
+            f" 自动点击等待 {delay:.1f}s 后执行 ch={channel_id} msg={msg_id}"
+        )
+        await asyncio.sleep(max(0.0, delay))
+        await _auto_click_message_buttons(msg, button_texts, channel_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log_message(f"延迟自动点击执行失败 ch={channel_id} msg={msg_id}: {e}")
+    finally:
+        _auto_click_pending_remove(channel_id, msg_id)
 
 
 async def _delayed_auto_click(msg, button_texts, channel_id, delay_min, delay_max) -> None:
-    """Sleep a random human-like delay, then click the matching button."""
+    """Pick a random human-like delay in [delay_min, delay_max], then click."""
     try:
         lo = max(0.0, float(delay_min))
         hi = max(lo, float(delay_max))
     except (TypeError, ValueError):
         lo, hi = AUTO_CLICK_DELAY_MIN_DEFAULT, AUTO_CLICK_DELAY_MAX_DEFAULT
-    delay = random.uniform(lo, hi)
-    debug_log(
-        f" 自动点击等待 {delay:.1f}s 后执行 ch={channel_id} msg={getattr(msg, 'id', '-')}"
-    )
-    await asyncio.sleep(delay)
-    try:
-        await _auto_click_message_buttons(msg, button_texts, channel_id)
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:
-        log_message(f"延迟自动点击执行失败 ch={channel_id} msg={getattr(msg, 'id', '-')}: {e}")
+    await _execute_delayed_auto_click(msg, button_texts, channel_id, random.uniform(lo, hi))
+
+
+async def _resume_pending_auto_clicks() -> None:
+    """Re-schedule clicks that were pending when the process last stopped."""
+    pending = _load_auto_click_pending()
+    if not pending:
+        return
+    log_message(f"恢复 {len(pending)} 条待执行的自动点击任务。")
+    for item in pending:
+        try:
+            channel_id = int(item.get('channel_id'))
+            msg_id = int(item.get('msg_id'))
+        except (TypeError, ValueError):
+            continue
+        texts = [str(t) for t in (item.get('button_texts') or []) if str(t).strip()]
+        if not texts:
+            _auto_click_pending_remove(channel_id, msg_id)
+            continue
+        try:
+            msg = await client.get_messages(channel_id, ids=msg_id)
+        except Exception as e:
+            log_message(f"恢复自动点击时拉取消息失败 ch={channel_id} msg={msg_id}: {e}，丢弃该任务。")
+            _auto_click_pending_remove(channel_id, msg_id)
+            continue
+        if not msg:
+            _auto_click_pending_remove(channel_id, msg_id)
+            continue
+        try:
+            planned_at = float(item.get('planned_at') or 0)
+        except (TypeError, ValueError):
+            planned_at = 0.0
+        remaining = planned_at - time.time()
+        if remaining < 0:
+            remaining = random.uniform(1.0, 5.0)
+        asyncio.create_task(
+            _execute_delayed_auto_click(msg, texts, channel_id, remaining, persist=False)
+        )
 
 
 async def _auto_click_message_buttons(msg, button_texts, channel_id) -> bool:
@@ -6048,6 +6138,10 @@ async def main():
             log_message(f"保存更新后的配置失败: {e}")
 
     log_message(f"开始监控 {len(current_config.get('restricted_channels', []))} 个频道。")
+    try:
+        await _resume_pending_auto_clicks()
+    except Exception as e:
+        log_message(f"恢复待执行自动点击任务失败: {e}")
     startup_scan_limit = _resolve_startup_tv_whitelist_scan_limit(current_config)
     if startup_scan_limit > 0:
         log_message(f"启动回溯检测：最近 {startup_scan_limit} 条 TV 白名单消息（仅限启用 TV 过滤的频道）")
