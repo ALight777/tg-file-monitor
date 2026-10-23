@@ -1684,6 +1684,16 @@
                                                             name="auto_click_quiet_end" placeholder="如 08:00">
                                                         <div class="form-text small">时段内（支持跨天）不点按钮，推迟到结束时间后再随机磨蹭 1~30 分钟补点——凌晨秒点太像机器人。</div>
                                                     </div>
+                                                    <div class="col-md-12 mb-2">
+                                                        <div class="form-check">
+                                                            <input class="form-check-input" type="checkbox" id="auto_click_spread_day"
+                                                                name="auto_click_spread_day">
+                                                            <label class="form-check-label small" for="auto_click_spread_day">
+                                                                全天随机分散点击
+                                                            </label>
+                                                            <div class="form-text small">开启后忽略上面的固定延迟区间：每条消息的点击时间随机撒在「现在 ~ 今日截止」之间（配了免打扰则撒到当晚免打扰开始；夜间消息从早上醒来撒到下一个免打扰开始），保证当天消息当天点完，全天无规律更像真人。</div>
+                                                        </div>
+                                                    </div>
                                                     <div class="col-md-6 mb-2">
                                                         <div class="form-check pt-2">
                                                             <input type="checkbox" class="form-check-input" id="download_video"
@@ -2659,6 +2669,7 @@
         safeSetValue('auto_click_delay_max', data.auto_click_delay_max ?? '');
         safeSetValue('auto_click_quiet_start', data.auto_click_quiet_start || '');
         safeSetValue('auto_click_quiet_end', data.auto_click_quiet_end || '');
+        safeSetChecked('auto_click_spread_day', !!data.auto_click_spread_day);
 
         safeSetChecked('download_video', data.download_video);
         safeSetChecked('keep_video_message', data.keep_video_message);
@@ -2801,6 +2812,7 @@
         safeReset('auto_click_delay_max');
         safeReset('auto_click_quiet_start');
         safeReset('auto_click_quiet_end');
+        safeSetChecked('auto_click_spread_day', false);
         safeReset('download_video');
         safeReset('keep_video_message');
         safeReset('force_forward_all');

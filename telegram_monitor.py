@@ -773,8 +773,52 @@ def _auto_click_quiet_defer_seconds(entry: dict) -> float:
     return minutes_to_end * 60 + random.uniform(60, 1800)
 
 
+def _auto_click_spread_day_delay(entry: dict) -> float:
+    """全天随机分散：把点击时间随机撒到「现在 ~ 今日截止」之间，当天消息
+    当天点完。配了夜间免打扰时截止=当晚 quiet_start；正处于免打扰时段时
+    从早上醒来（quiet_end + 磨蹭）撒到下一个 quiet_start。未配免打扰时
+    截止=午夜。无规律长延迟更像真人全天随手点。"""
+    now = time.localtime()
+    now_min = now.tm_hour * 60 + now.tm_min + now.tm_sec / 60.0
+    quiet_start = _parse_hhmm(entry.get('auto_click_quiet_start'))
+    quiet_end = _parse_hhmm(entry.get('auto_click_quiet_end'))
+    quiet_ok = quiet_start is not None and quiet_end is not None and quiet_start != quiet_end
+
+    base_seconds = random.uniform(0, 300)  # 最早：几分钟内
+    if quiet_ok:
+        if quiet_start < quiet_end:
+            in_quiet = quiet_start <= now_min < quiet_end
+        else:
+            in_quiet = now_min >= quiet_start or now_min < quiet_end
+        if in_quiet:
+            # 睡到免打扰结束 + 磨蹭 1~30 分钟，撒到下一个 quiet_start
+            if quiet_start < quiet_end:
+                wake_min = quiet_end - now_min
+                span_min = 1440 - quiet_end + quiet_start
+            else:
+                if now_min >= quiet_start:
+                    wake_min = (1440 - now_min) + quiet_end
+                else:
+                    wake_min = quiet_end - now_min
+                span_min = quiet_start - quiet_end
+            base_seconds = wake_min * 60 + random.uniform(60, 1800)
+            deadline_seconds = base_seconds + max(0.0, span_min * 60)
+        else:
+            # 撒到当晚 quiet_start
+            deadline_min = quiet_start - now_min if now_min < quiet_start else (1440 - now_min) + quiet_start
+            deadline_seconds = deadline_min * 60
+    else:
+        # 撒到午夜
+        deadline_seconds = (1440 - now_min) * 60
+    if deadline_seconds <= base_seconds:
+        return max(base_seconds, 0.0)
+    return random.uniform(base_seconds, deadline_seconds)
+
+
 def _auto_click_pick_delay(entry: dict) -> float:
     """Final click delay: quiet hours defer to wake-up, else random in range."""
+    if (entry or {}).get('auto_click_spread_day'):
+        return _auto_click_spread_day_delay(entry)
     quiet = _auto_click_quiet_defer_seconds(entry or {})
     if quiet > 0:
         return quiet

@@ -39638,6 +39638,7 @@ def manage_config():
                 auto_click_quiet_start = ''
             if auto_click_quiet_end and not hhmm_re.match(auto_click_quiet_end):
                 auto_click_quiet_end = ''
+            auto_click_spread_day = request.form.get('auto_click_spread_day') == 'on'
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
             forward_enabled = keep_video_message or force_forward_all
@@ -39700,6 +39701,7 @@ def manage_config():
                             entry['auto_click_delay_max'] = auto_click_delay_max
                             entry['auto_click_quiet_start'] = auto_click_quiet_start
                             entry['auto_click_quiet_end'] = auto_click_quiet_end
+                            entry['auto_click_spread_day'] = auto_click_spread_day
                             entry['monitor_types'] = monitor_types
                             entry['forward_only'] = forward_only
                             # Keep the task's explicit pause state when editing
@@ -39745,6 +39747,7 @@ def manage_config():
                         "auto_click_delay_max": auto_click_delay_max,
                         "auto_click_quiet_start": auto_click_quiet_start,
                         "auto_click_quiet_end": auto_click_quiet_end,
+                        "auto_click_spread_day": auto_click_spread_day,
                         "monitor_types": monitor_types,
                         "forward_only": forward_only,
                         "enabled": True,

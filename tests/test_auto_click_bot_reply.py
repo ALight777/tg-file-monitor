@@ -121,6 +121,53 @@ class AutoClickQuietHoursTest(unittest.TestCase):
         self.assertGreater(delay, 3600)  # 远大于普通区间上限 30s
 
 
+class AutoClickSpreadDayTest(unittest.TestCase):
+    def _now_at(self, hour, minute=0):
+        return tm.time.struct_time((2026, 10, 23, hour, minute, 0, 4, 296, -1))
+
+    def test_spread_within_today_without_quiet(self):
+        entry = {"auto_click_spread_day": True}
+        with patch.object(tm.time, "localtime", return_value=self._now_at(10, 0)):
+            for _ in range(20):
+                delay = tm._auto_click_spread_day_delay(entry)
+                # 10:00 → 午夜 = 14h 内
+                self.assertGreaterEqual(delay, 0)
+                self.assertLessEqual(delay, 14 * 3600 + 300)
+
+    def test_spread_stops_at_quiet_start(self):
+        entry = {
+            "auto_click_spread_day": True,
+            "auto_click_quiet_start": "01:00", "auto_click_quiet_end": "08:00",
+        }
+        with patch.object(tm.time, "localtime", return_value=self._now_at(20, 0)):
+            for _ in range(20):
+                delay = tm._auto_click_spread_day_delay(entry)
+                # 20:00 → 01:00 = 5h 内（+5 分钟 base 余量）
+                self.assertLessEqual(delay, 5 * 3600 + 300)
+
+    def test_spread_during_quiet_defers_and_spreads_next_day(self):
+        entry = {
+            "auto_click_spread_day": True,
+            "auto_click_quiet_start": "01:00", "auto_click_quiet_end": "08:00",
+        }
+        with patch.object(tm.time, "localtime", return_value=self._now_at(3, 0)):
+            for _ in range(20):
+                delay = tm._auto_click_spread_day_delay(entry)
+                # 至少睡到 08:00（5h+1min 磨蹭），最晚撒到次日 01:00
+                self.assertGreaterEqual(delay, 5 * 3600 + 60)
+                self.assertLessEqual(delay, 22 * 3600 + 1800)
+
+    def test_pick_delay_spread_overrides_range(self):
+        entry = {
+            "auto_click_spread_day": True,
+            "auto_click_delay_min": 5, "auto_click_delay_max": 10,
+        }
+        with patch.object(tm.time, "localtime", return_value=self._now_at(8, 0)):
+            delays = [tm._auto_click_pick_delay(entry) for _ in range(50)]
+        # 撒全天应出现远超 10s 上限的延迟
+        self.assertGreater(max(delays), 3600)
+
+
 class AutoClickPendingPersistenceTest(unittest.TestCase):
     def test_add_remove_roundtrip(self):
         writes = []
