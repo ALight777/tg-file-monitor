@@ -5660,7 +5660,13 @@ async def new_message_handler(event, *, backfill: bool = False):
                         and _message_contains_guangya_link(msg, final_msg_text)
                     ):
                         should_send_copy = False
-                    
+                    # 禁止转发（noforwards）的频道里 forward_messages 必抛
+                    # "protected chat"，直接改走复制模式重发媒体/文本。
+                    # 该判定放在 Guangya 保留转发逻辑之后，优先级最高。
+                    if not should_send_copy and getattr(msg, 'noforwards', False):
+                        should_send_copy = True
+                        debug_log(f" 消息 {msg.id} 来自禁止转发频道，改用复制模式发送。")
+
                     for user_id in target_user_ids:
                         try:
                             target_entity = await client.get_entity(user_id)
