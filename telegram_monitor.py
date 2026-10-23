@@ -736,6 +736,56 @@ async def _delayed_auto_click(msg, button_texts, channel_id, delay_min, delay_ma
     await _execute_delayed_auto_click(msg, button_texts, channel_id, random.uniform(lo, hi))
 
 
+def _parse_hhmm(value) -> Optional[int]:
+    """Parse 'HH:MM' to minutes-of-day; None when invalid."""
+    m = re.match(r'^\s*(\d{1,2}):(\d{2})\s*$', str(value or ''))
+    if not m:
+        return None
+    hh, mm = int(m.group(1)), int(m.group(2))
+    if hh > 23 or mm > 59:
+        return None
+    return hh * 60 + mm
+
+
+def _auto_click_quiet_defer_seconds(entry: dict) -> float:
+    """夜间免打扰：当前处于 quiet_start~quiet_end（支持跨天）时，返回推迟到
+    时段结束后再随机磨蹭 1~30 分钟的总秒数；不在时段内返回 0。
+    凌晨点按钮太像机器人，真人都是睡醒才点。"""
+    start = _parse_hhmm(entry.get('auto_click_quiet_start'))
+    end = _parse_hhmm(entry.get('auto_click_quiet_end'))
+    if start is None or end is None or start == end:
+        return 0.0
+    now = time.localtime()
+    now_min = now.tm_hour * 60 + now.tm_min + now.tm_sec / 60.0
+    if start < end:
+        in_quiet = start <= now_min < end
+        minutes_to_end = end - now_min if in_quiet else 0.0
+    else:
+        in_quiet = now_min >= start or now_min < end
+        if not in_quiet:
+            minutes_to_end = 0.0
+        elif now_min >= start:
+            minutes_to_end = (1440 - now_min) + end
+        else:
+            minutes_to_end = end - now_min
+    if not in_quiet:
+        return 0.0
+    return minutes_to_end * 60 + random.uniform(60, 1800)
+
+
+def _auto_click_pick_delay(entry: dict) -> float:
+    """Final click delay: quiet hours defer to wake-up, else random in range."""
+    quiet = _auto_click_quiet_defer_seconds(entry or {})
+    if quiet > 0:
+        return quiet
+    try:
+        lo = max(0.0, float(entry.get('auto_click_delay_min', AUTO_CLICK_DELAY_MIN_DEFAULT)))
+        hi = max(lo, float(entry.get('auto_click_delay_max', AUTO_CLICK_DELAY_MAX_DEFAULT)))
+    except (TypeError, ValueError):
+        lo, hi = AUTO_CLICK_DELAY_MIN_DEFAULT, AUTO_CLICK_DELAY_MAX_DEFAULT
+    return random.uniform(lo, hi)
+
+
 async def _resume_pending_auto_clicks() -> None:
     """Re-schedule clicks that were pending when the process last stopped."""
     pending = _load_auto_click_pending()
@@ -5849,11 +5899,15 @@ async def new_message_handler(event, *, backfill: bool = False):
                 if str(t).strip()
             ]
             if auto_click_texts and not backfill and getattr(msg, 'buttons', None):
-                delay_min = restricted_entry.get('auto_click_delay_min', AUTO_CLICK_DELAY_MIN_DEFAULT)
-                delay_max = restricted_entry.get('auto_click_delay_max', AUTO_CLICK_DELAY_MAX_DEFAULT)
+                delay = _auto_click_pick_delay(restricted_entry)
+                if delay > max(0.0, float(restricted_entry.get('auto_click_delay_max', AUTO_CLICK_DELAY_MAX_DEFAULT) or AUTO_CLICK_DELAY_MAX_DEFAULT)) + 60:
+                    log_message(
+                        f"夜间免打扰时段，按钮点击推迟 {delay/60:.0f} 分钟后执行 "
+                        f"ch={restricted_channel_id} msg={msg.id}"
+                    )
                 # 后台随机延迟点击，不阻塞消息处理；卡片本身不再下载/转发
                 asyncio.create_task(
-                    _delayed_auto_click(msg, auto_click_texts, restricted_channel_id, delay_min, delay_max)
+                    _execute_delayed_auto_click(msg, auto_click_texts, restricted_channel_id, delay)
                 )
                 return
             # Use the flags we already determined based on monitor_type

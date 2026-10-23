@@ -1674,6 +1674,17 @@
                                                         <div class="form-text small">在上下限之间随机等待后再点击，模拟真人操作，防止被频道反机器人机制识别。留空默认 5~30 秒。</div>
                                                     </div>
                                                     <div class="col-md-6 mb-2">
+                                                        <label for="auto_click_quiet_start" class="form-label small">夜间免打扰开始 <span style="font-size:0.65rem;" class="badge bg-light text-dark fw-normal border">HH:MM</span>:</label>
+                                                        <input type="text" class="form-control form-control-sm" id="auto_click_quiet_start"
+                                                            name="auto_click_quiet_start" placeholder="如 01:00，留空不启用">
+                                                    </div>
+                                                    <div class="col-md-6 mb-2">
+                                                        <label for="auto_click_quiet_end" class="form-label small">夜间免打扰结束 <span style="font-size:0.65rem;" class="badge bg-light text-dark fw-normal border">HH:MM</span>:</label>
+                                                        <input type="text" class="form-control form-control-sm" id="auto_click_quiet_end"
+                                                            name="auto_click_quiet_end" placeholder="如 08:00">
+                                                        <div class="form-text small">时段内（支持跨天）不点按钮，推迟到结束时间后再随机磨蹭 1~30 分钟补点——凌晨秒点太像机器人。</div>
+                                                    </div>
+                                                    <div class="col-md-6 mb-2">
                                                         <div class="form-check pt-2">
                                                             <input type="checkbox" class="form-check-input" id="download_video"
                                                                 name="download_video">
@@ -2646,6 +2657,8 @@
         safeSetValue('auto_click_bot', data.auto_click_bot || '');
         safeSetValue('auto_click_delay_min', data.auto_click_delay_min ?? '');
         safeSetValue('auto_click_delay_max', data.auto_click_delay_max ?? '');
+        safeSetValue('auto_click_quiet_start', data.auto_click_quiet_start || '');
+        safeSetValue('auto_click_quiet_end', data.auto_click_quiet_end || '');
 
         safeSetChecked('download_video', data.download_video);
         safeSetChecked('keep_video_message', data.keep_video_message);
@@ -2786,6 +2799,8 @@
         safeReset('auto_click_bot');
         safeReset('auto_click_delay_min');
         safeReset('auto_click_delay_max');
+        safeReset('auto_click_quiet_start');
+        safeReset('auto_click_quiet_end');
         safeReset('download_video');
         safeReset('keep_video_message');
         safeReset('force_forward_all');

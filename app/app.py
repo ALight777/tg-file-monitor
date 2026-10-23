@@ -39631,6 +39631,13 @@ def manage_config():
                 auto_click_delay_max = max(auto_click_delay_min, float(request.form.get('auto_click_delay_max') or 30))
             except (TypeError, ValueError):
                 auto_click_delay_max = 30.0
+            auto_click_quiet_start = (request.form.get('auto_click_quiet_start') or '').strip()
+            auto_click_quiet_end = (request.form.get('auto_click_quiet_end') or '').strip()
+            hhmm_re = re.compile(r'^\d{1,2}:\d{2}$')
+            if auto_click_quiet_start and not hhmm_re.match(auto_click_quiet_start):
+                auto_click_quiet_start = ''
+            if auto_click_quiet_end and not hhmm_re.match(auto_click_quiet_end):
+                auto_click_quiet_end = ''
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
             forward_enabled = keep_video_message or force_forward_all
@@ -39691,6 +39698,8 @@ def manage_config():
                             entry['auto_click_bot'] = auto_click_bot
                             entry['auto_click_delay_min'] = auto_click_delay_min
                             entry['auto_click_delay_max'] = auto_click_delay_max
+                            entry['auto_click_quiet_start'] = auto_click_quiet_start
+                            entry['auto_click_quiet_end'] = auto_click_quiet_end
                             entry['monitor_types'] = monitor_types
                             entry['forward_only'] = forward_only
                             # Keep the task's explicit pause state when editing
@@ -39734,6 +39743,8 @@ def manage_config():
                         "auto_click_bot": auto_click_bot,
                         "auto_click_delay_min": auto_click_delay_min,
                         "auto_click_delay_max": auto_click_delay_max,
+                        "auto_click_quiet_start": auto_click_quiet_start,
+                        "auto_click_quiet_end": auto_click_quiet_end,
                         "monitor_types": monitor_types,
                         "forward_only": forward_only,
                         "enabled": True,

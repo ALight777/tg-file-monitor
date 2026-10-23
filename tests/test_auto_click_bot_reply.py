@@ -79,6 +79,48 @@ class AutoClickButtonsTest(unittest.TestCase):
         self.assertEqual(slept, [10.0])
 
 
+class AutoClickQuietHoursTest(unittest.TestCase):
+    def _now_at(self, hour, minute=0):
+        return tm.time.struct_time((2026, 10, 23, hour, minute, 0, 4, 296, -1))
+
+    def test_outside_quiet_hours_no_defer(self):
+        entry = {"auto_click_quiet_start": "01:00", "auto_click_quiet_end": "08:00"}
+        with patch.object(tm.time, "localtime", return_value=self._now_at(21, 30)):
+            self.assertEqual(tm._auto_click_quiet_defer_seconds(entry), 0.0)
+
+    def test_overnight_quiet_defers_to_morning(self):
+        entry = {"auto_click_quiet_start": "01:00", "auto_click_quiet_end": "08:00"}
+        with patch.object(tm.time, "localtime", return_value=self._now_at(3, 0)):
+            defer = tm._auto_click_quiet_defer_seconds(entry)
+        # 03:00 → 08:00 = 5h，加 1~30 分钟磨蹭
+        self.assertGreaterEqual(defer, 5 * 3600 + 60)
+        self.assertLessEqual(defer, 5 * 3600 + 1800)
+
+    def test_late_night_wraps_to_next_morning(self):
+        entry = {"auto_click_quiet_start": "23:00", "auto_click_quiet_end": "07:30"}
+        with patch.object(tm.time, "localtime", return_value=self._now_at(23, 30)):
+            defer = tm._auto_click_quiet_defer_seconds(entry)
+        # 23:30 → 次日 07:30 = 8h
+        self.assertGreaterEqual(defer, 8 * 3600 + 60)
+        self.assertLessEqual(defer, 8 * 3600 + 1800)
+
+    def test_invalid_or_unset_config_disabled(self):
+        self.assertEqual(tm._auto_click_quiet_defer_seconds({}), 0.0)
+        self.assertEqual(tm._auto_click_quiet_defer_seconds(
+            {"auto_click_quiet_start": "x", "auto_click_quiet_end": "08:00"}), 0.0)
+        self.assertEqual(tm._auto_click_quiet_defer_seconds(
+            {"auto_click_quiet_start": "08:00", "auto_click_quiet_end": "08:00"}), 0.0)
+
+    def test_pick_delay_uses_quiet_defer(self):
+        entry = {
+            "auto_click_quiet_start": "01:00", "auto_click_quiet_end": "08:00",
+            "auto_click_delay_min": 5, "auto_click_delay_max": 30,
+        }
+        with patch.object(tm.time, "localtime", return_value=self._now_at(2, 0)):
+            delay = tm._auto_click_pick_delay(entry)
+        self.assertGreater(delay, 3600)  # 远大于普通区间上限 30s
+
+
 class AutoClickPendingPersistenceTest(unittest.TestCase):
     def test_add_remove_roundtrip(self):
         writes = []
