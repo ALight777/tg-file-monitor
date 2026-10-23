@@ -649,6 +649,134 @@ def _append_offline_cid_marker(text: str, restricted_entry: dict) -> str:
     return body.rstrip() + f"\ncid={marker}"
 
 
+# --- 按钮自动点击 + 机器人回链回收 ---
+# 部分受限频道改成按钮交互：卡片消息带「获取资源链接」回调按钮，点击后
+# 频道机器人会私聊监控账号发真正的资源链接。auto_click_button_texts
+# 配置要点击的按钮文字（子串匹配），auto_click_bot 配置回链机器人
+# （用户名或数字 ID），收到的链接文本追加 cid 标记后发给转发目标。
+_AUTO_CLICK_DONE = set()
+_AUTO_CLICK_DONE_MAX = 5000
+
+
+async def _auto_click_message_buttons(msg, button_texts, channel_id) -> bool:
+    """Click the first inline callback button whose text matches one of the
+    configured strings. Returns True when a click was performed."""
+    targets = [str(t).strip().lower() for t in (button_texts or []) if str(t).strip()]
+    if not targets:
+        return False
+    buttons = getattr(msg, 'buttons', None)
+    if not buttons:
+        return False
+    key = (int(channel_id), int(getattr(msg, 'id', 0) or 0))
+    if key in _AUTO_CLICK_DONE:
+        return False
+    for r, row in enumerate(buttons):
+        for c, button in enumerate(row or []):
+            text = str(getattr(button, 'text', '') or '').lower()
+            if not text or not any(t in text for t in targets):
+                continue
+            try:
+                await msg.click(i=r, j=c)
+            except Exception as e:
+                log_message(
+                    f"自动点击按钮失败 ch={channel_id} msg={getattr(msg, 'id', '-')} "
+                    f"text={text!r}: {e}"
+                )
+                continue
+            if len(_AUTO_CLICK_DONE) >= _AUTO_CLICK_DONE_MAX:
+                _AUTO_CLICK_DONE.clear()
+            _AUTO_CLICK_DONE.add(key)
+            log_message(
+                f"已自动点击按钮 ch={channel_id} msg={getattr(msg, 'id', '-')} text={text!r}"
+            )
+            return True
+    return False
+
+
+def _auto_click_bot_entries() -> list:
+    """Restricted channel entries that enabled button auto-click with a bot."""
+    return [
+        entry for entry in (current_config.get('restricted_channels') or [])
+        if str(entry.get('auto_click_bot') or '').strip()
+        and entry.get('enabled', True) is not False
+    ]
+
+
+async def _handle_auto_click_bot_reply(event, msg) -> bool:
+    """Relay a resource-link private reply from an auto-click bot to the
+    channel's forward targets, appending the offline_target_cid marker so
+    the bot routes the download. Returns True when the message was handled."""
+    if not getattr(event, 'is_private', False):
+        return False
+    entries = _auto_click_bot_entries()
+    if not entries:
+        return False
+
+    sender_id = getattr(msg, 'sender_id', None)
+    sender = getattr(msg, 'sender', None)
+    sender_username = str(getattr(sender, 'username', '') or '').lower()
+
+    def _match(entry) -> bool:
+        ref = str(entry.get('auto_click_bot') or '').strip().lstrip('@').lower()
+        if not ref:
+            return False
+        if ref.isdigit():
+            return sender_id is not None and str(sender_id) == ref
+        return bool(sender_username) and sender_username == ref
+
+    matched = None
+    for entry in entries:
+        if _match(entry):
+            matched = entry
+            break
+    if matched is None and sender is None:
+        # 需要按用户名比对但 sender 未缓存时，拉取一次再比对。
+        try:
+            sender = await event.get_sender()
+            sender_username = str(getattr(sender, 'username', '') or '').lower()
+        except Exception:
+            sender_username = ''
+        for entry in entries:
+            if _match(entry):
+                matched = entry
+                break
+    if matched is None:
+        return False
+
+    text = str(getattr(msg, 'message', '') or '').strip()
+    if not text or not RESOURCE_LINK_FOR_CID_MARKER_RE.search(text):
+        debug_log(
+            f" 自动点击机器人 {matched.get('auto_click_bot')} 的私聊消息不含资源链接，忽略 msg={getattr(msg, 'id', '-')}"
+        )
+        return True
+
+    targets = matched.get('target_user_ids') or []
+    if not targets:
+        log_message(
+            f"机器人 {matched.get('auto_click_bot')} 回复了资源链接，但频道 "
+            f"{matched.get('channel_id')} 未配置转发目标，跳过。"
+        )
+        return True
+
+    out_text = _append_offline_cid_marker(text, matched)
+    for target in targets:
+        try:
+            target_entity = await client.get_entity(target)
+            await reliable_action(
+                f"转发机器人回链到 {target}",
+                client.send_message,
+                target_entity,
+                out_text,
+            )
+            log_message(
+                f"已将机器人 {matched.get('auto_click_bot')} 的资源链接转发到 {target} "
+                f"（频道 {matched.get('channel_id')}，cid 标记: {matched.get('offline_target_cid') or '无'}）。"
+            )
+        except Exception as e:
+            log_message(f"转发机器人回链到 {target} 失败: {e}")
+    return True
+
+
 @dataclass(frozen=True)
 class HdhiveLinkHit:
     hdhive_url: str
@@ -5373,6 +5501,14 @@ async def new_message_handler(event, *, backfill: bool = False):
         debug_log(" 消息内容为空，忽略")
         return
 
+    # 自动点击机器人的私聊回链（按钮交互频道）：优先于其它处理
+    if not backfill:
+        try:
+            if await _handle_auto_click_bot_reply(event, msg):
+                return
+        except Exception as e:
+            log_message(f"处理机器人回链失败: {e}")
+
     # --- 全局黑名单检查 ---
     global_blacklist = current_config.get('global_blacklist_keywords', [])
     if global_blacklist and msg.message:
@@ -5590,6 +5726,17 @@ async def new_message_handler(event, *, backfill: bool = False):
                 )
             
             # --- Decision Logic ---
+            # 按钮交互频道：命中过滤后自动点击「获取资源链接」类按钮，
+            # 真正的资源链接由频道机器人私聊发回（见 _handle_auto_click_bot_reply），
+            # 卡片本身不再下载/转发。
+            auto_click_texts = [
+                str(t).strip() for t in (restricted_entry.get('auto_click_button_texts') or [])
+                if str(t).strip()
+            ]
+            if auto_click_texts and not backfill:
+                clicked = await _auto_click_message_buttons(msg, auto_click_texts, restricted_channel_id)
+                if clicked:
+                    return
             # Use the flags we already determined based on monitor_type
             is_monitored = True # We already filtered by monitor_type above
 
