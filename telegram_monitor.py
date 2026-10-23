@@ -1,6 +1,7 @@
 import os
 import json
 import asyncio
+import random
 import time
 import threading
 import traceback
@@ -656,6 +657,30 @@ def _append_offline_cid_marker(text: str, restricted_entry: dict) -> str:
 # （用户名或数字 ID），收到的链接文本追加 cid 标记后发给转发目标。
 _AUTO_CLICK_DONE = set()
 _AUTO_CLICK_DONE_MAX = 5000
+# 拟人化默认点击延迟区间（秒）：管理员上按钮机制就是防机器人，
+# 秒点特征太明显，默认随机等 5~30 秒再点，可在频道配置里调。
+AUTO_CLICK_DELAY_MIN_DEFAULT = 5.0
+AUTO_CLICK_DELAY_MAX_DEFAULT = 30.0
+
+
+async def _delayed_auto_click(msg, button_texts, channel_id, delay_min, delay_max) -> None:
+    """Sleep a random human-like delay, then click the matching button."""
+    try:
+        lo = max(0.0, float(delay_min))
+        hi = max(lo, float(delay_max))
+    except (TypeError, ValueError):
+        lo, hi = AUTO_CLICK_DELAY_MIN_DEFAULT, AUTO_CLICK_DELAY_MAX_DEFAULT
+    delay = random.uniform(lo, hi)
+    debug_log(
+        f" 自动点击等待 {delay:.1f}s 后执行 ch={channel_id} msg={getattr(msg, 'id', '-')}"
+    )
+    await asyncio.sleep(delay)
+    try:
+        await _auto_click_message_buttons(msg, button_texts, channel_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log_message(f"延迟自动点击执行失败 ch={channel_id} msg={getattr(msg, 'id', '-')}: {e}")
 
 
 async def _auto_click_message_buttons(msg, button_texts, channel_id) -> bool:
@@ -5733,10 +5758,14 @@ async def new_message_handler(event, *, backfill: bool = False):
                 str(t).strip() for t in (restricted_entry.get('auto_click_button_texts') or [])
                 if str(t).strip()
             ]
-            if auto_click_texts and not backfill:
-                clicked = await _auto_click_message_buttons(msg, auto_click_texts, restricted_channel_id)
-                if clicked:
-                    return
+            if auto_click_texts and not backfill and getattr(msg, 'buttons', None):
+                delay_min = restricted_entry.get('auto_click_delay_min', AUTO_CLICK_DELAY_MIN_DEFAULT)
+                delay_max = restricted_entry.get('auto_click_delay_max', AUTO_CLICK_DELAY_MAX_DEFAULT)
+                # 后台随机延迟点击，不阻塞消息处理；卡片本身不再下载/转发
+                asyncio.create_task(
+                    _delayed_auto_click(msg, auto_click_texts, restricted_channel_id, delay_min, delay_max)
+                )
+                return
             # Use the flags we already determined based on monitor_type
             is_monitored = True # We already filtered by monitor_type above
 

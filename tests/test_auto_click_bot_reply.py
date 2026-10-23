@@ -49,6 +49,31 @@ class AutoClickButtonsTest(unittest.TestCase):
         self.assertFalse(hit)
         self.assertEqual(len(msg.clicked), 1)
 
+    def test_delayed_click_within_range(self):
+        msg = _FakeMsg(buttons=[[_FakeButton("获取资源链接")]])
+        slept = []
+
+        async def _fake_sleep(seconds):
+            slept.append(seconds)
+
+        with patch.object(tm.asyncio, "sleep", side_effect=_fake_sleep):
+            asyncio.run(tm._delayed_auto_click(msg, ["获取资源"], -1001, 2, 8))
+        self.assertEqual(msg.clicked, [(0, 0)])
+        self.assertEqual(len(slept), 1)
+        self.assertGreaterEqual(slept[0], 2)
+        self.assertLessEqual(slept[0], 8)
+
+    def test_delayed_click_swaps_inverted_range(self):
+        msg = _FakeMsg(buttons=[[_FakeButton("获取资源链接")]])
+        slept = []
+
+        async def _fake_sleep(seconds):
+            slept.append(seconds)
+
+        with patch.object(tm.asyncio, "sleep", side_effect=_fake_sleep):
+            asyncio.run(tm._delayed_auto_click(msg, ["获取资源"], -1001, 10, 3))
+        self.assertEqual(slept, [10.0])
+
 
 class AutoClickBotReplyTest(unittest.TestCase):
     def setUp(self):
