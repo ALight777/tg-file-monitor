@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.11.99",
+    "date": "2026-10-24",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.99",
+    "changes": [
+      "修复 MoviePilot 重复订阅刷屏：MP 偶发把订阅存成 tmdbid 为空（识别未完成），判重索引永远匹配不到，每轮调度/重启都重新添加订阅并反复推送「已添加订阅」通知（典型：阿姆鲁姆）；现在对无身份订阅按 类型+名称+年份 兜底判重，命中不再重订",
+      "兜底判重带防误判保护：年份不符视为同名另一部片仍会新增；无身份订阅不参与「已完成自动删除」，身份未确认前不动它"
+    ]
+  },
+  {
     "version": "0.11.98",
     "date": "2026-10-23",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.98",
