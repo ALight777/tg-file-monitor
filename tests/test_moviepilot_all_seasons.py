@@ -435,3 +435,21 @@ class MovieHistoryGuardTests(unittest.TestCase):
         result, post = self.run_sync()
         self.assertEqual(result["history_complete"], 1)
         self.assertEqual(post.call_count, 0)
+
+    def test_active_subscription_without_tmdbid_matches_by_name_year(self):
+        """阿姆鲁姆案例：MP 把订阅存成 tmdbid=null（识别未完成），
+        按 名称+年份 兜底判 existing，每轮同步不再重复 subscribe/add 刷屏。"""
+        self.subscriptions = [{"id": 2402, "name": "复仇者联盟5", "year": "2026",
+                               "tmdbid": None, "type": "电影", "season": None, "state": "N"}]
+        result, post = self.run_sync()
+        self.assertEqual(result["existing"], 1)
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(post.call_count, 0)
+
+    def test_active_subscription_without_tmdbid_year_mismatch_still_adds(self):
+        """无身份订阅年份与名单身份不符 = 同名另一部片，不能误判 existing。"""
+        self.subscriptions = [{"id": 2402, "name": "复仇者联盟5", "year": "1998",
+                               "tmdbid": None, "type": "电影", "season": None, "state": "N"}]
+        result, post = self.run_sync()
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(post.call_count, 1)

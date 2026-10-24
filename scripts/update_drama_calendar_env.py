@@ -1199,6 +1199,24 @@ def _sync_moviepilot_all_seasons(
         except (TypeError, ValueError):
             continue
         existing_by_key[key] = item
+    # MP 偶发把订阅存成 tmdbid 为空（识别待完成或失败，如「阿姆鲁姆」），
+    # existing_by_key 永远匹配不到它，每轮核对都会重复 subscribe/add 刷屏通知。
+    # 对这类无身份条目按 类型+名称+年份 建兜底索引，判为 existing 不再重订。
+    existing_by_name = {}
+    for item in subscriptions:
+        if not isinstance(item, dict):
+            continue
+        if moviepilot_media_id(item):
+            continue
+        name_norm = _normalize_title_for_match(str(item.get("name") or ""))
+        if not name_norm:
+            continue
+        try:
+            name_key = (str(item.get("type") or ""), name_norm,
+                        str(item.get("year") or "").strip(), int(item.get("season") or 0))
+        except (TypeError, ValueError):
+            continue
+        existing_by_name[name_key] = item
     history_keys = set()
     history_items = 0
     history_tv_items = 0
@@ -1370,10 +1388,22 @@ def _sync_moviepilot_all_seasons(
             numbers = present.get(season, set()) & set(range(1, count + 1))
             decision = dict(title=title, name=identity.get("name") or title, tmdbid=tmdbid,
                             type=media_type, season=season, total=count, in_library=len(numbers))
-            if key in existing_by_key:
-                subscription = existing_by_key[key]
+            subscription = existing_by_key.get(key)
+            if subscription is None:
+                # 无 tmdbid 订阅的名称+年份兜底（identity 年份缺失时退化为仅名称）。
+                identity_year = str(identity.get("year") or "").strip()
+                for cand_norm in title_norms:
+                    if not cand_norm:
+                        continue
+                    candidate = existing_by_name.get((media_type, cand_norm, identity_year, season))
+                    if candidate is None and not identity_year:
+                        candidate = existing_by_name.get((media_type, cand_norm, "", season))
+                    if candidate is not None:
+                        subscription = candidate
+                        break
+            if subscription is not None:
                 wash_enabled = subscription.get("best_version") in (True, 1, "1", "true", "True", "on")
-                if len(numbers) == count and not wash_enabled:
+                if len(numbers) == count and not wash_enabled and moviepilot_media_id(subscription):
                     decision["action"] = "delete_complete"
                     decision["subscription_id"] = subscription.get("id")
                 else:
