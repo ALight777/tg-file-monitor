@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.00",
+    "date": "2026-10-25",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.00",
+    "changes": [
+      "修复无 115 Cookie 实例同步 115 挂载全灭：未配置 115 Cookie 的机器（如纯录播转发机）往 /CloudNAS/115 挂载同步时，此前强制要求 115 API 确认上传、直接报「未提供 115 客户端」硬失败，文件永远卡本地（抖音直播同步全灭案例）；现在降级为挂载视图确认（与 123云盘等非 115 挂载同一兜底），同步恢复正常",
+      "上传持久化等待逻辑放宽：无 115 客户端时不再立即判负，允许轮询等待挂载视图上的暂存文件转为可见；配置 115 Cookie 的实例不受影响，仍走 API 级大小+SHA1 确认"
+    ]
+  },
+  {
     "version": "0.11.99",
     "date": "2026-10-24",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.99",
