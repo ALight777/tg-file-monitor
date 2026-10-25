@@ -1130,7 +1130,9 @@ def _confirm_cloudfs_staging_persistence(client_115, mount_root, staging_path, e
         # 这些路径，必须改用挂载级校验。
         return _confirm_cloudfs_mount_staging_persistence(staging_path, expected_files)
     if client_115 is None:
-        return False, "未配置 115 客户端，无法确认 CloudDrive 后端持久化"
+        # 115 挂载但本实例没有 115 Cookie：API 确认不可用，退化为挂载视图校验，
+        # 否则这类部署的同步会永远停在“等待云端上传完成”。
+        return _confirm_cloudfs_mount_staging_persistence(staging_path, expected_files)
     remote_path = _remote_persistence_path(mount_root, staging_path)
     if not remote_path:
         return False, "无法把 CloudFS 暂存路径转换为 115 目录路径"
@@ -1264,7 +1266,9 @@ def _wait_for_cloudfs_staging_persistence(
         if confirmed:
             return True, f"{last_detail}（第 {attempt} 次确认）"
         # These cannot recover merely by waiting for an asynchronous upload.
-        if client_115 is None or "不支持 fs_dir_getid" in last_detail:
+        # client_115 is None now falls back to mount-view confirmation, which
+        # can legitimately flip to visible after a poll, so keep waiting.
+        if "不支持 fs_dir_getid" in last_detail:
             return False, last_detail
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -3014,12 +3018,12 @@ def _publish_cloudfs_file(source, filename, destination_dir, handle_duplicate, c
     # Stage inside the destination account, outside its watched inbox.
     account_root = _cloudfs_account_root(destination_dir)
     if client_115 is None and _cloudfs_mount_is_115(account_root):
-        # Wording matters here: this is a caller-side wiring problem (the code
-        # path forgot to hand over the client), not a missing 115 login.  The
-        # old text sent users hunting through their credentials for nothing.
-        raise RuntimeError(
-            '本次同步路径未提供 115 客户端，无法通过 115 API 确认上传完成'
-            '（与 115 账号配置无关，属程序调用缺参），已保留源文件'
+        # 该实例未配置 115 Cookie（例如纯录播转发机），API 确认无从谈起。
+        # 历史行为是硬抛错导致文件永远卡住在本地；改为告警并走挂载视图兜底，
+        # 与 123云盘 / 光鸭云盘 等非 115 挂载同一条确认路径。
+        log_message(
+            f'⚠️ 未配置 115 Cookie，无法走 115 API 确认，改用挂载视图确认上传完成: {filename}',
+            level='WARN',
         )
     destination = os.path.join(destination_dir, filename)
     key, state = _cloudfs_file_stage_state(source, destination)

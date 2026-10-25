@@ -85,11 +85,19 @@ def test_conflict_during_upload_does_not_overwrite(staging):
     assert (inbox / source.name).read_bytes() == b'other media'
 
 
-def test_no_client_never_exposes_unverified_upload(staging):
+def test_no_client_falls_back_to_mount_view_confirmation(staging):
+    """Instances without a 115 cookie must not stall forever.
+
+    The old behaviour hard-failed every transfer on a 115 mount when no
+    client was wired.  The mount-view fallback (same path as non-115 mounts)
+    confirms the staged copy is visible with the expected size and publishes.
+    """
     source, account, inbox, _ = staging
-    assert not fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename')
-    assert not (account / '.tg-file-monitor-staging').exists()
+    assert fm.perform_local_action(str(source), source.name, str(inbox), 'copy', 'rename')
+    assert (inbox / source.name).read_bytes() == source.read_bytes()
+    # copy keeps the source; staging is cleaned up after publishing.
     assert source.exists()
+    assert not list((account / '.tg-file-monitor-staging').rglob('*.mp4'))
 
 
 def test_source_change_during_confirmation_is_not_published(staging):
