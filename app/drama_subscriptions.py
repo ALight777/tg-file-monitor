@@ -214,6 +214,33 @@ def emby_library_status(request_json, base_url, api_key, user_id, item, path_pre
         return unknown
 
 
+def _numbers_have_gap(numbers):
+    """集号中间是否有空洞：存在缺集 k，但后面还有更大的集号（如 1..6,9..20 缺 7/8）。
+
+    只认「max 以内的中间缺集」：连续更到 max 不算，只更了头几集也不算。
+    这种空洞通常是 strm 重命名窗口里 Emby 瞬时看不到某几集造成的漏统计，
+    调用方据此安排一次短延时复核。
+    """
+    if not numbers:
+        return False
+    mx = max(numbers)
+    if mx < 2:
+        return False
+    for k in range(1, mx):
+        if k not in numbers:
+            return True
+    return False
+
+
+def _tv_numbers_have_gap(numbers, whole_series):
+    if whole_series:
+        by_season = {}
+        for s, n in numbers:
+            by_season.setdefault(s, set()).add(n)
+        return any(_numbers_have_gap(nums) for nums in by_season.values())
+    return _numbers_have_gap(numbers)
+
+
 def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches, path_prefixes=None):
     """由已匹配的 Emby 条目构建入库状态。电视剧 season=0 表示整剧聚合。"""
     season = positive_int(item.get('season'))
@@ -266,6 +293,7 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
         return {"state": state, "label": label,
                 "episodes": sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
                 "count": count, "total": total,
+                "gap_suspect": _tv_numbers_have_gap(numbers, True),
                 "total_missing": bool(item.get('_series_total_missing')) and not total}
     complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
     state = 'complete' if complete else 'partial' if numbers else 'none'
@@ -274,7 +302,9 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
         label += ' · 已齐'
     if not numbers:
         label = 'Emby 未入库'
-    return {"state": state, "label": label, "episodes": sorted(numbers), "count": len(numbers), "total": total}
+    return {"state": state, "label": label, "episodes": sorted(numbers),
+            "count": len(numbers), "total": total,
+            "gap_suspect": _numbers_have_gap(numbers)}
 
 
 def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, series_total_resolver=None, path_prefixes=None):

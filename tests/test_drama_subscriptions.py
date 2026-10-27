@@ -452,6 +452,78 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(states['tv:10:0']['state'], 'partial')
         self.assertEqual(states['movie:88:0']['state'], 'none')
 
+    def test_numbers_have_gap(self):
+        from app.drama_subscriptions import _numbers_have_gap, _tv_numbers_have_gap
+        self.assertFalse(_numbers_have_gap(set()))
+        self.assertFalse(_numbers_have_gap({1, 2, 3}))
+        self.assertFalse(_numbers_have_gap({1, 2, 3, 4, 5, 6}))  # 连续更到 6，无空洞
+        self.assertFalse(_numbers_have_gap({1}))  # 单集
+        self.assertTrue(_numbers_have_gap({1, 2, 3, 4, 5, 6, 9, 10}))  # 缺 7/8 但更到 10
+        self.assertTrue(_numbers_have_gap({2, 3}))  # 缺 1
+        # 整剧多季：S1 完整、S2 有空洞
+        self.assertTrue(_tv_numbers_have_gap({(1, 1), (1, 2), (1, 3), (2, 1), (2, 3)}, True))
+        self.assertFalse(_tv_numbers_have_gap({(1, 1), (1, 2), (1, 3), (2, 1), (2, 2)}, True))
+
+    def test_bulk_gap_suspect_flagged_for_mid_gap(self):
+        """嫁金钗场景：E01~E06 + E09~E20（缺 E07/E08）→ gap_suspect=True；
+        连续无空洞 → False。"""
+        items = [{'media_type': 'tv', 'tmdb_id': 300146, 'season': 0, 'total_episode': 30, 'title': '嫁金钗'}]
+        series = [{'Id': 's1', 'Type': 'Series', 'Name': '嫁金钗', 'ProviderIds': {'Tmdb': '300146'}}]
+        gap_episodes = [
+            {'Id': f'e{n}', 'ParentIndexNumber': 1, 'IndexNumber': n,
+             'Path': f'/media/电视剧/国产剧/嫁金钗/S01E{n:02d}.strm'}
+            for n in [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        ]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            if path == '/Items' and (params or {}).get('IncludeItemTypes') == 'Series':
+                return True, {'Items': series, 'TotalRecordCount': 1}, ''
+            if path == '/Shows/s1/Episodes':
+                return True, {'Items': gap_episodes, 'TotalRecordCount': 18}, ''
+            raise AssertionError(f'unexpected {path}')
+
+        states = subscriptions.emby_library_status_bulk(
+            fake_request, 'http://emby', 'key', '', items, path_prefixes=['/media/电视剧'])
+        st = states['tv:300146:0']
+        self.assertEqual(st['count'], 18)
+        self.assertEqual(st['state'], 'partial')
+        self.assertTrue(st['gap_suspect'])
+
+        # 连续 1..20 无空洞
+        full_episodes = [
+            {'Id': f'e{n}', 'ParentIndexNumber': 1, 'IndexNumber': n,
+             'Path': f'/media/电视剧/国产剧/嫁金钗/S01E{n:02d}.strm'}
+            for n in range(1, 21)
+        ]
+
+        def fake_request2(base, key, path, params=None, timeout=15):
+            if path == '/Items' and (params or {}).get('IncludeItemTypes') == 'Series':
+                return True, {'Items': series, 'TotalRecordCount': 1}, ''
+            if path == '/Shows/s1/Episodes':
+                return True, {'Items': full_episodes, 'TotalRecordCount': 20}, ''
+            raise AssertionError(f'unexpected {path}')
+
+        states2 = subscriptions.emby_library_status_bulk(
+            fake_request2, 'http://emby', 'key', '', items, path_prefixes=['/media/电视剧'])
+        self.assertFalse(states2['tv:300146:0']['gap_suspect'])
+
+    def test_gap_recheck_dedup(self):
+        """集号空洞复核：同一缓存键只安排一次（去重），防真实缺集反复空转。"""
+        app_module._EMBY_GAP_RECHECKED.clear()
+        threads = []
+        item = {'media_type': 'tv', 'tmdb_id': 1}
+        ck = ('emby-library', 'sig', 'tv:1:0')
+        ck2 = ('emby-library', 'sig', 'tv:2:0')
+        with patch.object(app_module.time, 'sleep'), \
+             patch.object(app_module.threading, 'Thread',
+                          side_effect=lambda **kw: (threads.append(kw) or Mock())):
+            app_module._schedule_gap_recheck('http://emby', 'k', '', item, 'tv:1:0', ck, '', 'zh-CN')
+            app_module._schedule_gap_recheck('http://emby', 'k', '', item, 'tv:1:0', ck, '', 'zh-CN')  # 去重跳过
+            app_module._schedule_gap_recheck('http://emby', 'k', '', item, 'tv:2:0', ck2, '', 'zh-CN')
+        self.assertEqual(len(threads), 2)  # 两次不同 key 各起一个线程，重复的第二次跳过
+        self.assertEqual(threads[0]['name'], 'emby-gap-recheck')
+        app_module._EMBY_GAP_RECHECKED.clear()
+
     def test_targeted_invalidation_maps_emby_items_to_library_keys(self):
         """新入库条目映射角标键：单集按 SeriesName 归一化命中名单（集级 TMDB ID 不可用），
         不在名单的条目不产生失效目标。"""

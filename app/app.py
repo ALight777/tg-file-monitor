@@ -450,6 +450,9 @@ _EMBY_STATUS_PREFETCH_QUEUE = queue.Queue()
 _EMBY_STATUS_PREFETCH_PENDING = set()
 _EMBY_STATUS_PREFETCH_LOCK = threading.Lock()
 _EMBY_STATUS_PREFETCH_STARTED = False
+# 集号空洞复核：已安排过短延时复核的角标缓存键，防止同一空洞反复触发复核打 Emby。
+_EMBY_GAP_RECHECKED = set()
+_EMBY_GAP_RECHECK_LOCK = threading.Lock()
 _OPEN_API_RESOURCES_CACHE = {}
 _OPEN_API_RESOURCES_NEGATIVE_CACHE = {}
 _HDHIVE_UNLOCK_RESULT_CACHE = {}
@@ -42350,6 +42353,30 @@ def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=F
     return bool(jobs)
 
 
+def _schedule_gap_recheck(base_url, api_key, user_id_cfg, item, key, cache_key,
+                          tmdb_api_key, tmdb_language, delay=60):
+    """集号空洞复核：strm 重命名窗口里 Emby 瞬时漏掉某几集，会让角标少算；
+    短延时后把该条目重新入队重查一次，把漏集兜回来。
+
+    每个缓存键（含 path_prefixes 签名）只复核一次，防止真实缺集场景反复空转。
+    """
+    with _EMBY_GAP_RECHECK_LOCK:
+        if cache_key in _EMBY_GAP_RECHECKED:
+            return
+        _EMBY_GAP_RECHECKED.add(cache_key)
+
+    def _run():
+        time.sleep(delay)
+        try:
+            _queue_emby_status_prefetch(
+                base_url, api_key, user_id_cfg, [(item, key, cache_key)],
+                force=False, tmdb_api_key=tmdb_api_key, tmdb_language=tmdb_language)
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, name='emby-gap-recheck', daemon=True).start()
+
+
 def _emby_status_prefetch_worker():
     """单后台线程成批查 Emby：剧集整批清单匹配，电影逐条定向查，结果随到随缓存。"""
     user_id_cache = {}
@@ -42406,6 +42433,11 @@ def _emby_status_prefetch_worker():
                 for item, key, cache_key in tv_entries:
                     status = statuses.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
                     _cache_status(cache_key, status)
+                    if status.get('gap_suspect'):
+                        # 集号中间有空洞（如 1..6,9..20 缺 7/8）：多半是 strm 重命名窗口
+                        # 瞬时漏集，短延时复核一次把漏集兜回来。
+                        _schedule_gap_recheck(base_url, api_key, user_id_cfg, item, key, cache_key,
+                                              tmdb_api_key, tmdb_language)
                 _append_drama_calendar_log([
                     f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 剧集批完成 {len(statuses)} 条，耗时 {time.time()-started_at:.1f}s"])
                 try:
