@@ -1073,6 +1073,13 @@
                                         有效 {{ (symedia_relay_stats or {}).get('client_count', 0) }} 个，已撤销 {{ (symedia_relay_stats or {}).get('revoked_count', 0) }} 个
                                     </div>
                                 </div>
+                                <div class="col-md-6">
+                                    <label for="hdhive_symedia_bridge_relay_max_score_cap" class="form-label">网关解锁积分强制封顶</label>
+                                    <input type="number" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_max_score_cap"
+                                        name="hdhive_symedia_bridge_relay_max_score_cap" min="0" step="1"
+                                        value="{{ config.get('hdhive_symedia_bridge_relay_max_score_cap', 0) }}">
+                                    <div class="form-text">0 = 不封顶；大于 0 时经本网关的所有解锁上限都不超过该值。自助解析请求自带豁免标记，不受此限制。</div>
+                                </div>
                                 <div class="col-md-5">
                                     <label for="hdhive_symedia_bridge_relay_token_label" class="form-label">新客户端备注</label>
                                     <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_token_label"
