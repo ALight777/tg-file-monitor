@@ -434,7 +434,7 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
 
         self.assertEqual(resolved, ed2k_url)
         self.assertIn("Open API：免费资源", note)
-        open_api_unlock.assert_called_once_with("https://hdhive.com", "api-key", "ABCDEFGHIJKLMNOP")
+        open_api_unlock.assert_called_once_with("https://hdhive.com", "api-key", "ABCDEFGHIJKLMNOP", max_score=0)
 
     def test_resolve_with_note_coalesces_concurrent_unlock_for_same_slug(self):
         source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
@@ -475,7 +475,7 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
 
         self.assertEqual(first_result[0], real_url)
         self.assertEqual(second_result[0], real_url)
-        open_api_unlock.assert_called_once_with("https://hdhive.com", "api-key", "ABCDEFGHIJKLMNOP")
+        open_api_unlock.assert_called_once_with("https://hdhive.com", "api-key", "ABCDEFGHIJKLMNOP", max_score=0)
 
     def test_resolve_with_note_uses_public_ed2k_before_unlock_fallback(self):
         source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
@@ -735,7 +735,7 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         self.assertEqual(resolved, "https://115cdn.com/s/open-api-unlock?password=abcd")
         self.assertNotIn("未解析到公开直链", note)
         self.assertIn("Open API：免费资源", note)
-        open_api_unlock.assert_called_once_with("https://hdhive.com", "api-key", "ABCDEFGHIJKLMNOP")
+        open_api_unlock.assert_called_once_with("https://hdhive.com", "api-key", "ABCDEFGHIJKLMNOP", max_score=0)
 
     def test_resolve_with_note_uses_open_api_relay_when_public_link_missing(self):
         source_url = "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP"
@@ -768,7 +768,7 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
 
         self.assertEqual(resolved, "https://115cdn.com/s/relay-unlock?password=abcd")
         self.assertIn("Open API 中转", note)
-        relay_unlock.assert_called_once_with("https://relay.example", "relay-token", "ABCDEFGHIJKLMNOP")
+        relay_unlock.assert_called_once_with("https://relay.example", "relay-token", "ABCDEFGHIJKLMNOP", max_score=0)
         direct_unlock.assert_not_called()
 
     def test_resolve_with_note_uses_symedia_bridge_when_public_link_missing(self):

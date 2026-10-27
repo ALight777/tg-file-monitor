@@ -1855,6 +1855,15 @@
                                                             <label class="form-check-label small" for="hdhive_open_api_direct_unlock">允许 Open API 直链解锁</label>
                                                             <div class="form-text">开启后会优先查询积分再决定是否解锁；若无法获取积分信息，将跳过解锁。</div>
                                                         </div>
+                                                        <div class="row g-2 mb-2">
+                                                            <div class="col-sm-6">
+                                                                <label for="hdhive_auto_unlock_max_points" class="form-label small">监控自动解锁积分上限:</label>
+                                                                <input type="number" class="form-control form-control-sm" id="hdhive_auto_unlock_max_points"
+                                                                    name="hdhive_auto_unlock_max_points" min="0" step="1"
+                                                                    value="{{ config.get('hdhive_auto_unlock_max_points', 0) }}">
+                                                                <div class="form-text">0 = 不限制；大于 0 时监控频道触发的自动解锁最多消耗该积分，超出直接跳过。自助解析不受此限制。</div>
+                                                            </div>
+                                                        </div>
                                                         <div class="border-top pt-2 mt-2">
                                                             <div class="hdhive-pane-title">Open API 中转站</div>
                                                             <div class="form-check form-switch mb-2">

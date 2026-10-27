@@ -276,6 +276,7 @@ def load_config() -> dict:
         "hdhive_open_api_access_token": "",
         "hdhive_open_api_refresh_token": "",
         "hdhive_open_api_direct_unlock": False,
+        "hdhive_auto_unlock_max_points": 0,
         "hdhive_open_api_relay_enabled": False,
         "hdhive_open_api_relay_base_url": "",
         "hdhive_open_api_relay_token": "",
@@ -382,6 +383,9 @@ def load_config() -> dict:
             config['hdhive_open_api_refresh_token'] = ''
         if 'hdhive_open_api_direct_unlock' not in config:
             config['hdhive_open_api_direct_unlock'] = False
+        config['hdhive_auto_unlock_max_points'] = _normalize_hdhive_auto_unlock_max_points(
+            config.get('hdhive_auto_unlock_max_points'),
+        )
         for hdhive_key in (
             'hdhive_open_api_relay_enabled',
             'hdhive_open_api_relay_base_url',
@@ -1894,6 +1898,21 @@ def _get_hdhive_runtime_config(config_obj: Optional[dict] = None) -> dict:
     return load_config()
 
 
+def _normalize_hdhive_auto_unlock_max_points(raw, default: int = 0) -> int:
+    """影巢自动解锁积分上限：0 = 不限制；>0 时解锁请求携带 max_score 封顶。
+    仅作用于监控频道的自动解锁；自助解析（app.py）不走此限制。"""
+    try:
+        value = int(raw if raw not in (None, "") else default)
+    except Exception:
+        value = int(default or 0)
+    return max(0, min(value, 100000))
+
+
+def _get_hdhive_auto_unlock_max_points(config_obj: Optional[dict] = None) -> int:
+    cfg = _get_hdhive_runtime_config(config_obj)
+    return _normalize_hdhive_auto_unlock_max_points((cfg or {}).get("hdhive_auto_unlock_max_points"))
+
+
 _HDHIVE_OPEN_API_META_PATHS = frozenset({
     "/api/open/ping",
     "/api/open/quota",
@@ -2166,10 +2185,13 @@ def _hdhive_open_api_request(
     return {"success": False, "code": "429", "message": "Open API 请求过于频繁，请稍后重试"}
 
 
-def _hdhive_open_api_unlock(base_url: str, api_key: str, slug: str) -> dict:
+def _hdhive_open_api_unlock(base_url: str, api_key: str, slug: str, *, max_score: int = 0) -> dict:
     api_base = base_url.rstrip("/") + "/api/open"
     url = f"{api_base}/resources/unlock"
-    return _hdhive_open_api_request("POST", url, api_key, json_body={"slug": slug})
+    json_body = {"slug": slug}
+    if max_score and int(max_score) > 0:
+        json_body["max_score"] = int(max_score)
+    return _hdhive_open_api_request("POST", url, api_key, json_body=json_body)
 
 
 def _normalize_hdhive_open_api_relay_base_url(raw_base_url: str) -> str:
@@ -2399,16 +2421,19 @@ def _hdhive_open_api_relay_request(
     return result
 
 
-def _hdhive_open_api_relay_unlock(relay_base_url: str, relay_token: str, slug: str) -> dict:
+def _hdhive_open_api_relay_unlock(relay_base_url: str, relay_token: str, slug: str, *, max_score: int = 0) -> dict:
     clean_slug = _extract_hdhive_slug(str(slug or "")) or str(slug or "").strip()
     if not clean_slug:
         return {"success": False, "code": "400", "message": "Open API 中转解锁参数无效，缺少资源 slug", "local_validation": True}
+    json_body = {"slug": clean_slug}
+    if max_score and int(max_score) > 0:
+        json_body["max_score"] = int(max_score)
     return _hdhive_open_api_relay_request(
         relay_base_url,
         relay_token,
         "POST",
         "/unlock",
-        json_body={"slug": clean_slug},
+        json_body=json_body,
     )
 
 
@@ -2898,6 +2923,7 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
     *,
     config_obj: Optional[dict] = None,
     title: str = "",
+    max_score: int = 0,
 ) -> dict:
     cfg = _get_hdhive_runtime_config(config_obj)
     bridge = _get_hdhive_symedia_bridge_config(cfg)
@@ -2925,6 +2951,8 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
         "cloud_type": bridge.get("cloud_type") or "channel_115",
         "target": "hdhive",
     }
+    if max_score and int(max_score) > 0:
+        body["max_score"] = int(max_score)
     clean_slug = _extract_hdhive_slug(target_url)
     if clean_slug:
         body["slug"] = clean_slug
@@ -3672,11 +3700,16 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
 
         failure_notes: List[str] = []
 
+        # 监控自动解锁积分上限（自助解析不受影响）：>0 时把 max_score 带给
+        # 各解锁通道，积分花费超过上限时由服务端拒绝解锁，避免高额消耗。
+        auto_unlock_max_points = _get_hdhive_auto_unlock_max_points()
+
         if relay_ready:
             resp = _hdhive_open_api_relay_unlock(
                 relay_cfg.get("base_url") or "",
                 relay_cfg.get("token") or "",
                 slug,
+                max_score=auto_unlock_max_points,
             )
             real, note = _result_from_unlock_response(resp, "Open API 中转")
             if real:
@@ -3692,6 +3725,7 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
                     pan_type=symedia_cfg.get("storage") or "115",
                 ),
                 title=episode_title or episode_hint_text,
+                max_score=auto_unlock_max_points,
             )
             real, note = _result_from_unlock_response(resp, "Symedia 桥接")
             if real:
@@ -3707,7 +3741,7 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
             missing_note = "未配置 HDHive Open API OAuth Token"
             return None, _with_reason(missing_note)
 
-        resp = _hdhive_open_api_unlock(base_url, open_api_key, slug)
+        resp = _hdhive_open_api_unlock(base_url, open_api_key, slug, max_score=auto_unlock_max_points)
         real, note = _result_from_unlock_response(resp, "Open API")
         if real:
             return real, note

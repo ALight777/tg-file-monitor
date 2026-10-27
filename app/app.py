@@ -540,6 +540,15 @@ def _normalize_hdhive_open_api_relay_status_interval_minutes(raw, default: int =
     return max(1, min(value, 7 * 24 * 60))
 
 
+def _normalize_hdhive_auto_unlock_max_points(raw, default: int = 0) -> int:
+    """影巢自动解锁积分上限：0 = 不限制；>0 时解锁请求携带 max_score 封顶。"""
+    try:
+        value = int(raw if raw not in (None, "") else default)
+    except Exception:
+        value = int(default or 0)
+    return max(0, min(value, 100000))
+
+
 def _parse_config_bool(value, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
@@ -1267,6 +1276,7 @@ def load_config():
         "hdhive_open_api_access_token": "",
         "hdhive_open_api_refresh_token": "",
         "hdhive_open_api_direct_unlock": False,
+        "hdhive_auto_unlock_max_points": 0,
         "hdhive_open_api_relay_server_enabled": False,
         "hdhive_open_api_relay_public_base_url": "",
         "hdhive_open_api_relay_invite_key": "",
@@ -1567,6 +1577,10 @@ def load_config():
                         config.get("hdhive_open_api_direct_unlock"),
                         default=default_config["hdhive_open_api_direct_unlock"],
                     )
+                config["hdhive_auto_unlock_max_points"] = _normalize_hdhive_auto_unlock_max_points(
+                    config.get("hdhive_auto_unlock_max_points"),
+                    default=default_config["hdhive_auto_unlock_max_points"],
+                )
                 config["hdhive_open_api_relay_status_interval_minutes"] = _normalize_hdhive_open_api_relay_status_interval_minutes(
                     config.get("hdhive_open_api_relay_status_interval_minutes"),
                     default=default_config["hdhive_open_api_relay_status_interval_minutes"],
@@ -39820,6 +39834,10 @@ def manage_config():
             hdhive_open_api_refresh_token = (request.form.get('hdhive_open_api_refresh_token') or '').strip()
             hdhive_open_api_tokens_clear = request.form.get('hdhive_open_api_tokens_clear') == 'on'
             hdhive_open_api_direct_unlock = (request.form.get('hdhive_open_api_direct_unlock') or 'off').strip().lower() == 'on'
+            hdhive_auto_unlock_max_points = _normalize_hdhive_auto_unlock_max_points(
+                request.form.get('hdhive_auto_unlock_max_points'),
+                default=int(config.get('hdhive_auto_unlock_max_points') or 0),
+            )
             hdhive_open_api_relay_server_enabled = request.form.get('hdhive_open_api_relay_server_enabled') == 'on'
             hdhive_open_api_relay_public_base_url = (request.form.get('hdhive_open_api_relay_public_base_url') or '').strip()
             hdhive_open_api_relay_invite_key = (request.form.get('hdhive_open_api_relay_invite_key') or '').strip()
@@ -39865,6 +39883,7 @@ def manage_config():
                 if hdhive_open_api_refresh_token:
                     config['hdhive_open_api_refresh_token'] = hdhive_open_api_refresh_token
             config['hdhive_open_api_direct_unlock'] = hdhive_open_api_direct_unlock
+            config['hdhive_auto_unlock_max_points'] = hdhive_auto_unlock_max_points
             config['hdhive_open_api_relay_server_enabled'] = hdhive_open_api_relay_server_enabled
             config['hdhive_open_api_relay_public_base_url'] = hdhive_open_api_relay_public_base_url.rstrip('/')
             if hdhive_open_api_relay_invite_key_clear:
