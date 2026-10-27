@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.06",
+    "date": "2026-10-27",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.06",
+    "changes": [
+      "MP 推荐榜新增电影上映超期闸：阈值与 remove_movie_premiere_after_days 对齐（默认 365 天），老片上映超期后在榜单收录侧直接剔除，消除「收录→名单存量清理移除→删订阅→下轮又收录」的每轮空转（阿姆鲁姆反复推送「已添加订阅」的根因）；release_date 短格式自动补年份，日期缺失/解析失败保守保留",
+      "追剧大名单角标恢复按 Emby 路径白名单过滤统计：只认 /media/电视剧、/media/电影 等白名单盘（即 115 的 strm），不再把光鸭/123 云盘等其它盘的集数混入入库数",
+      "角标集号空洞短延时复核：Emby 合并多网盘 + strm 重命名窗口可能导致某几集瞬时漏统计、角标少算且不复查；现检测集号中间有空洞后 60 秒短延时复核一次，把漏集兜回（嫁金钗 20 集显示 18 的案例），每个条目只复核一次防空转"
+    ]
+  },
+  {
     "version": "0.12.05",
     "date": "2026-10-27",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.05",
