@@ -215,27 +215,14 @@ def emby_library_status(request_json, base_url, api_key, user_id, item, path_pre
 
 
 def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches, path_prefixes=None):
-    """由已匹配的 Emby 条目构建入库状态。电视剧 season=0 表示整剧聚合。
-
-    双口径（Emby 合并多网盘场景，如本地盘 + 光鸭 strm 各一个同名条目）：
-    - count / state / complete：路径白名单过滤口径（判定语义）——入库追平判完结、
-      电影入库判完结只认白名单内的集数，防止别盘 strm 把季凑满误判「已齐」。
-    - count_all / label / episodes：全库口径（展示语义）——角标如实反映 Emby
-      里实际入库的集数，不然本地 1 集 + 光鸭 19 集会显示成 1/30。
-    """
+    """由已匹配的 Emby 条目构建入库状态。电视剧 season=0 表示整剧聚合。"""
     season = positive_int(item.get('season'))
     if kind == 'movie':
-        matches_all = matches
         if path_prefixes:
             matches = [entry for entry in matches if _emby_path_allowed(entry, path_prefixes)]
         date_created = str((matches[0] or {}).get('DateCreated') or '') if matches else ''
-        count_all = int(bool(matches_all))
-        return {"state": 'complete' if matches else ('partial' if matches_all else 'none'),
-                "label": 'Emby 已入库' if matches_all else 'Emby 未入库',
-                "episodes": [], "count": int(bool(matches)), "count_all": count_all,
-                "date_created": date_created}
+        return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches)), "date_created": date_created}
     numbers = set()
-    numbers_all = set()
     whole_series = not season
     for series in matches:
         params = {
@@ -246,52 +233,48 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
             params['Season'] = str(season)
         episodes = _emby_fetch_all(request_json, base_url, api_key, f"/Shows/{series['Id']}/Episodes", params)
         for episode in episodes:
+            if not _emby_path_allowed(episode, path_prefixes):
+                continue
             start = positive_int(episode.get('IndexNumber'))
             end = positive_int(episode.get('IndexNumberEnd')) or start
             if not (_emby_is_real(episode) and start and start <= end <= start + 1000):
                 continue
             ep_season = positive_int(episode.get('ParentIndexNumber'))
-            allowed = _emby_path_allowed(episode, path_prefixes)
             if whole_series:
                 if ep_season < 1:
                     continue
-                numbers_all.update((ep_season, n) for n in range(start, end + 1))
-                if allowed:
-                    numbers.update((ep_season, n) for n in range(start, end + 1))
+                for n in range(start, end + 1):
+                    numbers.add((ep_season, n))
             elif ep_season == season:
-                numbers_all.update(range(start, end + 1))
-                if allowed:
-                    numbers.update(range(start, end + 1))
+                numbers.update(range(start, end + 1))
     total = positive_int(item.get('total_episode'))
-    count_all = len(numbers_all)
     if whole_series:
         # 整剧模式也展示总集数（来自 MP 订阅或 TMDB 详情）。
         # MP 单季订阅的 total_episode 是季级数字，整剧聚合跨季合计后会出现
         # 「入库 35/22 集」倒挂：此时以实际入库数为准，避免角标自相矛盾。
         count = len(numbers)
-        if total > 0 and count_all > total:
-            total = count_all
+        if total > 0 and count > total:
+            total = count
         complete = total > 0 and count >= total
-        state = 'complete' if complete else 'partial' if numbers_all else 'none'
-        if not count_all:
+        state = 'complete' if complete else 'partial' if numbers else 'none'
+        if not numbers:
             label = 'Emby 未入库'
         elif total:
-            label = f'Emby {count_all}/{total} 集' + (' · 已齐' if complete else '')
+            label = f'Emby {count}/{total} 集' + (' · 已齐' if complete else '')
         else:
-            label = f'Emby 已入库 {count_all} 集'
+            label = f'Emby 已入库 {count} 集'
         return {"state": state, "label": label,
-                "episodes": sorted(f'S{s:02d}E{n:02d}' for s, n in numbers_all),
-                "count": count, "count_all": count_all, "total": total,
+                "episodes": sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
+                "count": count, "total": total,
                 "total_missing": bool(item.get('_series_total_missing')) and not total}
     complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
-    state = 'complete' if complete else 'partial' if numbers_all else 'none'
-    label = f'Emby {count_all}/{total} 集' if total else f'Emby 已入库 {count_all} 集'
+    state = 'complete' if complete else 'partial' if numbers else 'none'
+    label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'
     if complete:
         label += ' · 已齐'
-    if not count_all:
+    if not numbers:
         label = 'Emby 未入库'
-    return {"state": state, "label": label, "episodes": sorted(numbers_all),
-            "count": len(numbers), "count_all": count_all, "total": total}
+    return {"state": state, "label": label, "episodes": sorted(numbers), "count": len(numbers), "total": total}
 
 
 def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, series_total_resolver=None, path_prefixes=None):
