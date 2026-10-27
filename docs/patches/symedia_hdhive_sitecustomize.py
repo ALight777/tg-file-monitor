@@ -759,6 +759,44 @@ def _resolve_hdhive_share_with_handler(resource_url: str) -> dict[str, Any] | No
     return None
 
 
+def _hdhive_precheck_score(
+    resource_url: str,
+    highest_score: int | None,
+    *,
+    proxy_functions: dict[str, Any] | None = None,
+    request_method: Any = None,
+) -> tuple[int | None, dict[str, Any] | None]:
+    """解锁前本地预检积分。返回 (score, block_response)。
+
+    任何通道（handler / 签名客户端 / OpenAPI / proxy）在真正 unlock 前都先过这里：
+    查到积分且超过 highest_score 就直接拒绝，不再依赖影巢服务端认 max_score。
+    查不到积分返回 (None, None)，由调用方按 hdhive_refuse_when_score_unknown 决定放行或拒绝。
+    """
+    if highest_score is None:
+        return None, None
+    raw_check = None
+    try:
+        if proxy_functions:
+            raw_check = _proxy_json_request(
+                proxy_functions, "POST", "/api/open/check/resource", {"url": resource_url}
+            )
+        elif callable(request_method):
+            try:
+                raw_check = request_method("POST", "/check/resource", json={"url": resource_url})
+            except Exception:
+                raw_check = request_method("POST", "/api/open/check/resource", json={"url": resource_url})
+    except Exception:
+        return None, None
+    score = _extract_score(raw_check)
+    if score is not None and score > highest_score:
+        return score, {
+            "success": False,
+            "message": f"resource score {score} exceeds max_score {highest_score}",
+            "check": _mask_hdhive_raw(raw_check),
+        }
+    return score, None
+
+
 def _resolve_hdhive_share_sync(
     payload: dict[str, Any],
     proxy_functions: dict[str, Any] | None = None,
@@ -801,6 +839,25 @@ def _resolve_hdhive_share_sync(
     signed_client, signed_client_message = _build_signed_hdhive_client(config)
     if not api_key and not userid and signed_client is None:
         return {"success": False, "message": "missing hdhive authorization"}
+    # 解锁前本地预检：任何通道都先查积分，超过封顶直接拒绝；
+    # 查不到积分时按 hdhive_refuse_when_score_unknown（默认 False）决定放行或拒绝。
+    if highest_score is not None:
+        signed_request = getattr(signed_client, "_request", None) if signed_client is not None else None
+        precheck_score, precheck_block = _hdhive_precheck_score(
+            resource_url,
+            highest_score,
+            proxy_functions=proxy_functions,
+            request_method=signed_request,
+        )
+        if precheck_block is not None:
+            return precheck_block
+        if precheck_score is None and bool(
+            _read_config_value(config, "hdhive_refuse_when_score_unknown", False)
+        ):
+            return {
+                "success": False,
+                "message": "无法获取资源积分，按 hdhive_refuse_when_score_unknown 策略拒绝解锁",
+            }
     if signed_client is None and not api_key:
         handler_result = _resolve_hdhive_share_with_handler(resource_url)
         if handler_result and handler_result.get("success"):

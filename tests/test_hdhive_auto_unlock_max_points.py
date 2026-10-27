@@ -154,3 +154,12 @@ class TestSymediaBridgeServerCap(unittest.TestCase):
             src = fh.read()
         self.assertIn("hdhive_max_score_cap", src)
         self.assertIn("min(highest_score, max_score_cap)", src)
+
+    def test_patch_contains_unlock_precheck(self):
+        with open(self.PATCH_PATH, "r", encoding="utf-8") as fh:
+            src = fh.read()
+        # 解锁前本地预检 + 查不到积分可拒绝，防止 handler/签名客户端通道绕过封顶
+        self.assertIn("_hdhive_precheck_score", src)
+        self.assertIn("hdhive_refuse_when_score_unknown", src)
+        # 预检在分发到各通道之前执行
+        self.assertLess(src.index("_hdhive_precheck_score(\n"), src.index("_resolve_hdhive_share_sync"))
