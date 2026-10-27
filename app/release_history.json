@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.08",
+    "date": "2026-10-27",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.08",
+    "changes": [
+      "下线受限频道按钮自动点击功能：频道方改成投稿换入群资格机制（回链机器人仅群成员可取链接），自动点击已无意义且频繁无效点击有账号风险，整体移除按钮点击/拟人延迟/夜间免打扰/全天分散/待点持久化/回链机器人转发及配置页相关表单项；编辑频道时自动清理残留 auto_click_* 配置键，普通监控转发不受影响",
+      "光鸭转存后按消息标题+集数标准化文件名（7ed924a）"
+    ]
+  },
+  {
     "version": "0.12.06",
     "date": "2026-10-27",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.06",
