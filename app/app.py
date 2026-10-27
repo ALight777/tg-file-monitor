@@ -12539,10 +12539,15 @@ def _hdhive_open_api_relay_unlock(
     slug: str,
     *,
     timeout: int = 20,
+    allow_uncapped: bool = False,
 ) -> dict:
     clean_slug = _normalize_hdhive_test_slug(slug)
     if not clean_slug:
         return {"success": False, "code": "400", "message": "Open API 中转解锁参数无效，缺少资源 slug", "local_validation": True}
+    body = {"slug": clean_slug}
+    if allow_uncapped:
+        # 自助解析专用：显式声明豁免中转服务端积分封顶（hdhive_open_api_relay_max_score_cap）。
+        body["allow_uncapped"] = True
     return _hdhive_unlock_response_once(
         relay_base_url,
         clean_slug,
@@ -12551,7 +12556,7 @@ def _hdhive_open_api_relay_unlock(
             relay_token,
             "POST",
             "/unlock",
-            json_body={"slug": clean_slug},
+            json_body=body,
             timeout=timeout,
         ),
     )
@@ -12918,7 +12923,9 @@ def api_hdhive_open_api_relay_unlock():
         return jsonify({"success": False, "code": "400", "message": "缺少资源 slug"}), 400
     base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
-    effective_max_score = _resolve_hdhive_relay_effective_max_score(
+    # 自助解析客户端显式带 allow_uncapped=true 时豁免服务端封顶；监控自动解锁不带，正常受限。
+    allow_uncapped = bool((body or {}).get("allow_uncapped"))
+    effective_max_score = 0 if allow_uncapped else _resolve_hdhive_relay_effective_max_score(
         body if isinstance(body, dict) else {}, config
     )
     resp = _hdhive_open_api_unlock(
@@ -17586,6 +17593,7 @@ def _run_self_service_request(payload: dict) -> None:
                 open_api_relay_base_url,
                 open_api_relay_token,
                 slug_value,
+                allow_uncapped=True,
             )
         return _hdhive_open_api_unlock(
             base_url,
@@ -45938,6 +45946,7 @@ def self_service_transfer():
                     open_api_relay.get("base_url") or "",
                     open_api_relay.get("token") or "",
                     slug,
+                    allow_uncapped=True,
                 )
             elif open_api_direct_ready:
                 unlock_resp = _hdhive_open_api_unlock(

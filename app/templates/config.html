@@ -1891,7 +1891,7 @@
                                                                     <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_max_score_cap"
                                                                         name="hdhive_open_api_relay_max_score_cap" min="0" step="1"
                                                                         value="{{ config.get('hdhive_open_api_relay_max_score_cap', 0) }}">
-                                                                    <div class="form-text">0 = 不封顶；大于 0 时，经本中转站的所有解锁生效上限都不超过该值（客户端传了更小的取更小）。</div>
+                                                                    <div class="form-text">0 = 不封顶；大于 0 时，经本中转站的所有解锁生效上限都不超过该值（客户端传了更小的取更小）。自助解析请求自带豁免标记，不受此限制。</div>
                                                                 </div>
                                                             </div>
                                                             <div class="mb-2">

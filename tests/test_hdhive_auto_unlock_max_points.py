@@ -163,3 +163,29 @@ class TestSymediaBridgeServerCap(unittest.TestCase):
         self.assertIn("hdhive_refuse_when_score_unknown", src)
         # 预检在分发到各通道之前执行
         self.assertLess(src.index("_hdhive_precheck_score(\n"), src.index("_resolve_hdhive_share_sync"))
+
+
+class TestRelayAllowUncappedFlag(unittest.TestCase):
+    """自助解析豁免标记：客户端 allow_uncapped 随请求体透传。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import app.app as app_module
+        cls.app_module = app_module
+
+    def test_relay_unlock_carries_allow_uncapped(self):
+        m = self.app_module
+        with patch.object(m, "_hdhive_open_api_relay_client_request", return_value={"success": True}) as req, \
+             patch.object(m, "_hdhive_unlock_response_once", side_effect=lambda _b, _s, fn: fn()):
+            m._hdhive_open_api_relay_unlock("https://relay.example", "token", "ABCDEFGHIJKLMNOP", allow_uncapped=True)
+        body = req.call_args.kwargs.get("json_body")
+        self.assertTrue(body.get("allow_uncapped"))
+
+    def test_relay_unlock_omits_allow_uncapped_by_default(self):
+        m = self.app_module
+        with patch.object(m, "_hdhive_open_api_relay_client_request", return_value={"success": True}) as req, \
+             patch.object(m, "_hdhive_unlock_response_once", side_effect=lambda _b, _s, fn: fn()):
+            m._hdhive_open_api_relay_unlock("https://relay.example", "token", "ABCDEFGHIJKLMNOP")
+        body = req.call_args.kwargs.get("json_body")
+        self.assertIsNotNone(body)
+        self.assertNotIn("allow_uncapped", body)
