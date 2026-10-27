@@ -235,6 +235,48 @@ class MpRankingSourceTestCase(unittest.TestCase):
         self.assertIn("刚完结剧", tv2)
         self.assertNotIn("在播剧", tv2)
 
+    def test_fetch_boards_movie_older_than_days(self):
+        """电影上映超期闸：上映超阈值剔除（含「05.15」短格式补年份），
+        近期/缺日期保留，剧集不受影响，0=不过滤。"""
+        import datetime as _dt
+        today = _dt.date.today()
+        old_full = (today - _dt.timedelta(days=530)).isoformat()
+        recent_full = (today - _dt.timedelta(days=30)).isoformat()
+
+        def fake_get(url, params=None, timeout=15):
+            page = int((params or {}).get("page", 1))
+            if page > 1:
+                return Mock(status_code=200, json=Mock(return_value={"data": []}))
+            data = [
+                {"title": "老电影完整日期", "type": "电影", "year": "2025", "release_date": old_full},
+                # 阿姆鲁姆案例：豆瓣榜 release_date 短格式 "05.15"，补年份=去年，超期
+                {"title": "阿姆鲁姆短日期", "type": "电影", "year": str(today.year - 1), "release_date": "05.15"},
+                {"title": "新上映电影", "type": "电影", "year": "2026", "release_date": recent_full},
+                {"title": "缺日期电影", "type": "电影", "year": "2026"},
+                {"title": "在播剧", "type": "电视剧", "year": "2026", "status": "Returning Series"},
+            ]
+            return Mock(status_code=200, json=Mock(return_value={"data": data}))
+
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result, _, _ = _fetch_mp_ranking_boards(
+                "https://mp.example.com", "token", timeout=15, min_year=0,
+                movie_older_than_days=365,
+            )
+        movie = result.get("mp_ranking_movie", [])
+        self.assertNotIn("老电影完整日期", movie)
+        self.assertNotIn("阿姆鲁姆短日期", movie)
+        self.assertIn("新上映电影", movie)
+        self.assertIn("缺日期电影", movie)  # 缺 release_date 无法证明超期，保留
+        self.assertIn("在播剧", result.get("mp_ranking_tv", []))  # 剧集不受电影超期闸影响
+
+        # 0 = 不过滤
+        with patch("scripts.update_drama_calendar_env.requests.get", side_effect=fake_get):
+            result_all, _, _ = _fetch_mp_ranking_boards(
+                "https://mp.example.com", "token", timeout=15, min_year=0,
+                movie_older_than_days=0,
+            )
+        self.assertIn("阿姆鲁姆短日期", result_all.get("mp_ranking_movie", []))
+
     def test_undecided_titles_selection(self):
         """完结复核候选：unknown/缺状态/ended 的剧集条目入选；airing/upcoming 与电影排除。"""
         from scripts.update_drama_calendar_env import _mp_ranking_undecided_titles

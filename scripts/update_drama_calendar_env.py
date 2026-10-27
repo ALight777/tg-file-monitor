@@ -366,6 +366,7 @@ def _fetch_mp_ranking_boards(
     regions: str = "",
     air_statuses: str = "",
     ended_grace_days: int = 0,
+    movie_older_than_days: int = 0,
 ) -> Tuple[Dict[str, List[str]], str, Dict[str, Dict[str, Any]]]:
     """拉 MP 推荐栏目 8 榜，按条目类型拆成来源标签 -> 标题列表。
 
@@ -395,6 +396,7 @@ def _fetch_mp_ranking_boards(
     seen: Set[str] = set()
     filtered_out = 0
     stale_ended_out = 0
+    stale_movie_out = 0
     for cate, pages in MP_RANKING_BOARDS:
         for page in range(1, pages + 1):
             try:
@@ -451,6 +453,26 @@ def _fetch_mp_ranking_boards(
                     if ended_days is not None and ended_days > ended_grace_days:
                         stale_ended_out += 1
                         continue
+                if movie_older_than_days > 0 and item_type == "movie":
+                    # 电影「上映超期」闸：与名单存量清理 remove_movie_premiere_after_days
+                    # 阈值对齐。电影不参与剧集完结复核（_mp_ranking_undecided_titles
+                    # 显式排除 movie），若榜单侧不拦，老片会「收录→存量清理移除→删订阅
+                    # →下轮又收录」每轮空转（如《阿姆鲁姆》2025 上映仍赖在 douban_showing）。
+                    # release_date 可能是「05.15」短格式，_mp_full_date 补年份再解析；
+                    # 日期缺失/解析失败保留（宁漏剔，不误杀热映新片）。
+                    release_raw = _mp_full_date(
+                        str(m.get("first_air_date") or m.get("release_date") or "").strip(),
+                        year_raw,
+                    )
+                    released_days = None
+                    if release_raw:
+                        try:
+                            released_days = (today - datetime.date.fromisoformat(release_raw[:10])).days
+                        except Exception:
+                            released_days = None
+                    if released_days is not None and released_days > movie_older_than_days:
+                        stale_movie_out += 1
+                        continue
                 norm = _normalize_title_for_match(title)
                 if not norm or norm in seen:
                     continue
@@ -476,6 +498,8 @@ def _fetch_mp_ranking_boards(
         print(f"[INFO] MP 推荐榜: 按类别/地区/状态规则过滤掉 {filtered_out} 条")
     if stale_ended_out:
         print(f"[INFO] MP 推荐榜: 完结超过 {ended_grace_days} 天的剧集剔除 {stale_ended_out} 条")
+    if stale_movie_out:
+        print(f"[INFO] MP 推荐榜: 上映超过 {movie_older_than_days} 天的电影剔除 {stale_movie_out} 条")
     return result, f"{base_url}/api/v1/recommend/*", meta
 
 
@@ -6726,6 +6750,7 @@ def main() -> int:
                 regions=args.mp_ranking_regions,
                 air_statuses=args.mp_ranking_air_statuses,
                 ended_grace_days=int(args.mp_ranking_ended_grace_days or 0),
+                movie_older_than_days=int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365),
             )
             if mp_ranking_titles:
                 total = sum(len(v) for v in mp_ranking_titles.values())
