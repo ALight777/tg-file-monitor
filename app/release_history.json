@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.12.01",
+    "date": "2026-10-27",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.01",
+    "changes": [
+      "影巢监控自动解锁新增积分上限（hdhive_auto_unlock_max_points，配置页可填，0=不限制）：监控频道触发的自动解锁在 Open API 直连/中转、Symedia 桥接三通道统一携带 max_score 封顶，超限由服务端拒绝；自助解析不受此限制",
+      "Open API 中转站新增服务端强制封顶（hdhive_open_api_relay_max_score_cap）：经中转站的所有解锁生效上限取客户端与服务端封顶的较小值，客户端不传时直接按服务端封顶执行；同时修复中转端点此前丢弃客户端 max_score 的隐患",
+      "中转封顶支持自助豁免：自助解析请求携带 allow_uncapped 标记，中转服务端见到标记跳过强制封顶，实现「监控受限、自助放开」",
+      "Symedia 桥接补丁（docs/patches/symedia_hdhive_sitecustomize.py）新增解锁前本地积分预检与服务端强制封顶（hdhive_max_score_cap），堵住 handler/签名客户端通道绕过封顶的洞；查不到积分时可用 hdhive_refuse_when_score_unknown 拒绝解锁"
+    ]
+  },
+  {
     "version": "0.12.00",
     "date": "2026-10-25",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.00",
