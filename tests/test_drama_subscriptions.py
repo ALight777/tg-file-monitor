@@ -308,6 +308,66 @@ class EmbySubscriptionStateTest(unittest.TestCase):
         self.assertEqual(state['total'], 4)
         self.assertEqual(state['label'], 'Emby 4/4 集 · 已齐')
 
+    def test_bulk_dual_scope_paths_filtered_count_vs_count_all(self):
+        """嫁金钗场景：本地盘 + 光鸭盘两个同名条目（同一 TMDB ID）。
+        path_prefixes 只认 /media/电视剧：count（判定口径）=1 防止别盘凑满误判完结；
+        count_all / label / episodes（展示口径）= 全库 20 集，角标如实显示 20/30。"""
+        items = [{'media_type': 'tv', 'tmdb_id': 300146, 'season': 0, 'total_episode': 30, 'title': '嫁金钗'}]
+        series = [
+            {'Id': 's1', 'Type': 'Series', 'Name': '嫁金钗', 'ProviderIds': {'Tmdb': '300146'},
+             'Path': '/media/电视剧/国产剧/嫁金钗 (2026) {tmdb-300146}'},
+            {'Id': 's2', 'Type': 'Series', 'Name': '嫁金钗', 'ProviderIds': {'Tmdb': '300146'},
+             'Path': '/media/光鸭/电视剧/国产剧/嫁金钗 (2026) {tmdb-300146}'},
+        ]
+        local_episodes = [{'Id': 'l1', 'ParentIndexNumber': 1, 'IndexNumber': 1,
+                           'Path': '/media/电视剧/国产剧/嫁金钗 (2026) {tmdb-300146}/E01.mkv'}]
+        duck_episodes = [
+            {'Id': f'd{n}', 'ParentIndexNumber': 1, 'IndexNumber': n,
+             'Path': f'/media/光鸭/电视剧/国产剧/嫁金钗 (2026) {{tmdb-300146}}/E{n:02d}.strm'}
+            for n in range(2, 21)
+        ]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            if path == '/Items' and (params or {}).get('IncludeItemTypes') == 'Series':
+                return True, {'Items': series, 'TotalRecordCount': 2}, ''
+            if path == '/Shows/s1/Episodes':
+                return True, {'Items': local_episodes, 'TotalRecordCount': 1}, ''
+            if path == '/Shows/s2/Episodes':
+                return True, {'Items': duck_episodes, 'TotalRecordCount': 19}, ''
+            raise AssertionError(f'unexpected {path}')
+
+        states = subscriptions.emby_library_status_bulk(
+            fake_request, 'http://emby', 'key', '', items, path_prefixes=['/media/电视剧'])
+        state = states['tv:300146:0']
+        self.assertEqual(state['count'], 1)          # 判定口径：白名单内 1 集
+        self.assertEqual(state['count_all'], 20)     # 展示口径：全库 20 集
+        self.assertEqual(state['label'], 'Emby 20/30 集')
+        self.assertEqual(state['state'], 'partial')  # 未被别盘凑满 → 不误判完结
+        self.assertEqual(len(state['episodes']), 20)
+
+    def test_bulk_movie_outside_path_prefixes_shows_in_library(self):
+        """电影只在白名单外的盘（光鸭）：count=0（判定口径不动完结判定），
+        count_all=1 + label 已入库（展示口径如实反映）。"""
+        items = [{'media_type': 'movie', 'tmdb_id': 88, 'title': '电影甲'}]
+        movies = [{'Id': 'm1', 'Type': 'Movie', 'Name': '电影甲', 'ProviderIds': {'Tmdb': '88'},
+                   'Path': '/media/光鸭/电影/电影甲.mkv', 'DateCreated': '2026-10-01'}]
+
+        def fake_request(base, key, path, params=None, timeout=15):
+            params = params or {}
+            if params.get('AnyProviderIdEquals') == 'tmdb.88':
+                return True, {'Items': movies, 'TotalRecordCount': 1}, ''
+            if params.get('SearchTerm'):
+                return True, {'Items': movies, 'TotalRecordCount': 1}, ''
+            return True, {'Items': [], 'TotalRecordCount': 0}, ''
+
+        states = subscriptions.emby_library_status_bulk(
+            fake_request, 'http://emby', 'key', '', items, path_prefixes=['/media/电影'])
+        state = states['movie:88:0']
+        self.assertEqual(state['count'], 0)
+        self.assertEqual(state['count_all'], 1)
+        self.assertEqual(state['state'], 'partial')  # 非 complete → 不触发入库 N 天判完结
+        self.assertEqual(state['label'], 'Emby 已入库')
+
     def test_bulk_whole_series_total_filled_by_resolver(self):
         """多季整剧缺总集数时由 series_total_resolver 补 TMDB 全季总数：
         角标必须展示「入库/总集数」，不能只显示入库数；解析失败打 total_missing 防重查死循环。"""

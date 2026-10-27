@@ -26,10 +26,11 @@
     }
 
     // 「未入库」判定：Emby 查询已有结论（非 unknown/loading）且入库数为 0。
+    // 用 count_all（全库口径）：白名单盘外（如光鸭）有集也算已入库。
     function isNotInLibrary(item) {
         const lib = item.library;
         if (!lib || lib.state === 'unknown' || lib.state === 'loading') return false;
-        return (lib.count || 0) === 0;
+        return ((lib.count_all ?? lib.count) || 0) === 0;
     }
 
     // 「完结已入库」判定：名单已标完结，且 Emby 查询结论为已全部入库。
@@ -236,7 +237,9 @@
             art.append(element('span', `drama-subscription-badge ${typeClass}`, type));
             const library = item.library || {state: 'unknown', label: '等待调度自动刷新'};
             const total = item.media_type === 'movie' ? 1 : (library.total || item.total_episode || '—');
-            const count = (library.state === 'unknown' || library.state === 'loading') ? '—' : (library.count || 0);
+            // 展示口径用 count_all（全库集数）：白名单过滤后的 count 只供后端判定，
+            // 角标要如实反映 Emby 实际入库（如本地 1 集 + 光鸭 19 集 = 20/30）。
+            const count = (library.state === 'unknown' || library.state === 'loading') ? '—' : ((library.count_all ?? library.count) || 0);
             // 兜底：loading 超过 2 分钟不再永远转圈，显示「查询超时」（60s 周期刷新仍会重试）。
             let loadingTimedOut = false;
             if (library.state === 'loading') {
