@@ -189,3 +189,32 @@ class TestRelayAllowUncappedFlag(unittest.TestCase):
         body = req.call_args.kwargs.get("json_body")
         self.assertIsNotNone(body)
         self.assertNotIn("allow_uncapped", body)
+
+
+class TestScoreCapRefusalDetection(unittest.TestCase):
+    """监控端识别「积分超封顶」拒绝并终止回退链。"""
+
+    def test_detects_symedia_precheck_message(self):
+        self.assertTrue(tm._hdhive_is_score_cap_refusal(
+            {"success": False, "message": "resource score 6 exceeds max_score 4"}
+        ))
+
+    def test_detects_error_code(self):
+        self.assertTrue(tm._hdhive_is_score_cap_refusal(
+            {"success": False, "code": "MAX_SCORE_EXCEEDED"}
+        ))
+
+    def test_detects_chinese_message(self):
+        self.assertTrue(tm._hdhive_is_score_cap_refusal(
+            {"success": False, "message": "所需积分超过积分上限"}
+        ))
+
+    def test_ignores_other_failures(self):
+        self.assertFalse(tm._hdhive_is_score_cap_refusal(
+            {"success": False, "code": "402", "message": "积分不足"}
+        ))
+        self.assertFalse(tm._hdhive_is_score_cap_refusal(
+            {"success": False, "message": "网络错误"}
+        ))
+        self.assertFalse(tm._hdhive_is_score_cap_refusal(None))
+        self.assertFalse(tm._hdhive_is_score_cap_refusal({"success": True}))

@@ -1913,6 +1913,24 @@ def _get_hdhive_auto_unlock_max_points(config_obj: Optional[dict] = None) -> int
     return _normalize_hdhive_auto_unlock_max_points((cfg or {}).get("hdhive_auto_unlock_max_points"))
 
 
+def _hdhive_is_score_cap_refusal(resp) -> bool:
+    """判定解锁失败是否为「积分超封顶」类拒绝。
+
+    命中后监控自动解锁应终止回退链：这是人工设定的上限，换通道重试没意义。
+    来源：Symedia 预检（"resource score X exceeds max_score Y"）、
+    中转站/影巢服务端的封顶拒绝、max_score 相关错误码。
+    """
+    if not isinstance(resp, dict):
+        return False
+    code = str(resp.get("code") or "").strip().upper()
+    if code in {"MAX_SCORE_EXCEEDED", "SCORE_CAP_EXCEEDED", "SCORE_LIMIT_EXCEEDED"}:
+        return True
+    msg = str(resp.get("message") or resp.get("description") or "")
+    if "exceeds max_score" in msg:
+        return True
+    return ("超过积分上限" in msg) or ("超出积分上限" in msg) or ("超过积分封顶" in msg) or ("超出积分封顶" in msg)
+
+
 _HDHIVE_OPEN_API_META_PATHS = frozenset({
     "/api/open/ping",
     "/api/open/quota",
@@ -3714,6 +3732,8 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
             real, note = _result_from_unlock_response(resp, "Open API 中转")
             if real:
                 return real, note
+            if _hdhive_is_score_cap_refusal(resp):
+                return None, _with_reason(f"Open API 中转：积分超封顶，放弃解锁（{str((resp or {}).get('message') or '').strip()}）")
             if note:
                 failure_notes.append(note)
 
@@ -3730,6 +3750,8 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
             real, note = _result_from_unlock_response(resp, "Symedia 桥接")
             if real:
                 return real, note
+            if _hdhive_is_score_cap_refusal(resp):
+                return None, _with_reason(f"Symedia 桥接：积分超封顶，放弃解锁（{str((resp or {}).get('message') or '').strip()}）")
             if note:
                 failure_notes.append(note)
 
