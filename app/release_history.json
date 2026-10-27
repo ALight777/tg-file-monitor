@@ -1,8 +1,8 @@
 [
   {
-    "version": "0.12.04",
+    "version": "0.12.05",
     "date": "2026-10-27",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.04",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.05",
     "changes": [
       "扩展配置页补上网关解锁积分强制封顶输入框：0.12.03 的输入框只加在配置管理页，扩展配置页漏了，导致 5.7 网关侧看不到设置入口；后台保存逻辑此前已支持，本次仅补模板"
     ]
