@@ -121,6 +121,10 @@ def test_card_transfer_replaces_obfuscated_wrapper_and_reuses_title_directory():
     })
 
 
+def _restore_share_call(post):
+    return next(call for call in post.call_args_list if call.args[0] == '/userres/v1/restore_share')
+
+
 @pytest.mark.parametrize('root', [
     [item('e1', 'E01.mkv'), item('e2', 'E02.mkv')],
     [item('s1', 'Season 01', True), item('s2', 'Season 02', True)],
@@ -135,8 +139,9 @@ def test_multiple_items_and_season_folders_preserve_structure(root):
         result = client.receive_share_link(LINK, target_cid='target', accept_all=True, folder_name='剧名')
     assert result['success']
     listing.assert_called_once_with('access')
-    assert post.call_args.args[1]['fileIds'] == [x['id'] for x in root]
-    assert post.call_args.args[1]['parentId'] == 'named'
+    restore = _restore_share_call(post)
+    assert restore.args[1]['fileIds'] == [x['id'] for x in root]
+    assert restore.args[1]['parentId'] == 'named'
 
 
 def test_link_without_title_keeps_original_folder():
@@ -209,7 +214,7 @@ def test_manual_selection_only_reads_selected_wrapper():
         result = client.receive_share_link(LINK, target_cid='target', file_ids=['a'], folder_name='标题')
     assert result['success']
     listing.assert_any_call('access', parent_id='a')
-    assert post.call_args.args[1]['fileIds'] == ['e1']
+    assert _restore_share_call(post).args[1]['fileIds'] == ['e1']
 
 
 def test_share_listing_reads_all_pages():

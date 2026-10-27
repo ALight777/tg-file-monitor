@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from typing import Dict, List, Optional, Tuple
@@ -508,6 +509,159 @@ class ClientGuangya:
                 return items, ""
             page += 1
 
+    def fs_rename(self, file_id: str, new_name: str) -> Tuple[bool, str]:
+        file_id = str(file_id or "").strip()
+        new_name = self._safe_folder_name(new_name)
+        if not file_id or not new_name:
+            return False, "重命名缺少文件 ID 或新名称"
+        try:
+            data = self._post("/userres/v1/file/rename", {"fileId": file_id, "newName": new_name})
+        except GuangyaAuthError:
+            raise
+        except Exception as exc:
+            return False, f"重命名请求失败：{exc}"
+        if not self._ok(data):
+            return False, self._message(data, "重命名失败")
+        return True, ""
+
+    _VIDEO_EXTENSIONS = {
+        ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m2ts",
+        ".rmvb", ".webm", ".mpg", ".mpeg", ".iso",
+    }
+    _SEASON_DIR_RE = re.compile(
+        r"(?:S(\d{1,2})|Season[ ._-]*(\d+)|第\s*([一二三四五六七八九十\d]+)\s*季)",
+        re.IGNORECASE,
+    )
+    _CN_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+                  "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+    @classmethod
+    def _season_from_dir_name(cls, name: str) -> int:
+        m = cls._SEASON_DIR_RE.search(str(name or ""))
+        if not m:
+            return 0
+        token = next((g for g in m.groups() if g), "")
+        if token.isdigit():
+            return int(token)
+        if token in cls._CN_DIGITS:
+            return cls._CN_DIGITS[token]
+        if token.startswith("十") and len(token) == 2 and token[1] in cls._CN_DIGITS:
+            return 10 + cls._CN_DIGITS[token[1]]
+        return 0
+
+    @classmethod
+    def _parse_episode_number(cls, name: str) -> Tuple[int, int]:
+        """Return (season, episode); 0 means unknown. Episode range capped at 999."""
+        stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", str(name or "").strip())
+        m = re.search(r"S(\d{1,2})\s*E(\d{1,3})(?:\s*[-~–—]\s*E?\d{1,3})?", stem, re.IGNORECASE)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+        m = re.search(r"(?:^|[^0-9A-Za-z])EP?\s*(\d{1,3})(?:[^0-9]|$)", stem, re.IGNORECASE)
+        if m:
+            return 0, int(m.group(1))
+        m = re.search(r"第\s*(\d{1,3})\s*[集话期]", stem)
+        if m:
+            return 0, int(m.group(1))
+        # Leading bare episode number: 09~4K / 09-4K / 09_4K / 09.4K / 09 4K / 09
+        m = re.match(r"^(\d{1,3})\s*[-_.~ ]", stem)
+        if m:
+            return 0, int(m.group(1))
+        if re.fullmatch(r"\d{1,3}", stem):
+            return 0, int(stem)
+        return 0, 0
+
+    @staticmethod
+    def _split_title_year(folder_name: str) -> Tuple[str, str]:
+        """'嫁金钗 (2026)' -> ('嫁金钗', '2026'); year may be ''."""
+        name = str(folder_name or "").strip()
+        m = re.match(r"^(.*?)[\s(（]*((?:19|20)\d{2})[\s)）]*$", name)
+        if m and m.group(1).strip():
+            return m.group(1).strip(), m.group(2)
+        return name, ""
+
+    def _fs_files_all(self, parent_id: str) -> List[dict]:
+        items: List[dict] = []
+        page = 0
+        while True:
+            data = self.fs_files(parent_id=parent_id, page=page, page_size=100)
+            if not self._ok(data):
+                break
+            batch = [self._normalize_item(raw) for raw in self._extract_items(data)]
+            items.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        return items
+
+    def rename_files_with_title(self, folder_id: str, folder_name: str) -> dict:
+        """Standardize transferred file names to '标题 SxxEyy.ext' inside a title folder.
+
+        Episode numbers come from each file's own name (S01E09 / E09 / 09-4K ...);
+        season comes from the file name or a Season/Sxx/第X季 parent directory.
+        Files without a recognizable episode number keep their name unless they
+        are the only video in their folder, in which case they become
+        '标题 (年份).ext'. Rename failures never fail the transfer itself.
+        """
+        result = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 0, "items": []}
+        folder_id = str(folder_id or "").strip()
+        base, year = self._split_title_year(self._safe_folder_name(folder_name))
+        base = self._safe_folder_name(base)
+        if not folder_id or not base:
+            return result
+        display = f"{base} ({year})" if year else base
+
+        def walk(parent_id: str, season: int) -> None:
+            entries = [item for item in self._fs_files_all(parent_id) if item.get("id")]
+            videos = [
+                item for item in entries
+                if not item.get("is_dir")
+                and os.path.splitext(item.get("name") or "")[1].lower() in self._VIDEO_EXTENSIONS
+            ]
+            used = {item.get("name") for item in entries}
+            planned = set()
+            for item in entries:
+                if item.get("is_dir"):
+                    child_season = self._season_from_dir_name(item.get("name") or "")
+                    walk(item["id"], child_season or season)
+                    continue
+                name = item.get("name") or ""
+                ext = os.path.splitext(name)[1].lower()
+                if ext not in self._VIDEO_EXTENSIONS:
+                    continue
+                file_season, episode = self._parse_episode_number(name)
+                if episode:
+                    season_no = file_season or season or 1
+                    new_name = f"{base} S{season_no:02d}E{episode:02d}{ext}"
+                elif len(videos) == 1:
+                    new_name = f"{display}{ext}"
+                else:
+                    result["skipped"] += 1
+                    continue
+                if new_name == name:
+                    result["skipped"] += 1
+                    continue
+                if (new_name in used or new_name in planned):
+                    result["conflicts"] += 1
+                    result["items"].append({"name": name, "target": new_name, "status": "conflict"})
+                    continue
+                ok, err = self.fs_rename(item["id"], new_name)
+                if ok:
+                    planned.add(new_name)
+                    result["renamed"] += 1
+                    result["items"].append({"name": name, "target": new_name, "status": "renamed"})
+                else:
+                    result["failed"] += 1
+                    result["items"].append({"name": name, "target": new_name, "status": "failed", "message": err})
+
+        try:
+            walk(folder_id, 0)
+        except GuangyaAuthError:
+            raise
+        except Exception as exc:
+            result["failed"] += 1
+            result["items"].append({"name": "", "target": "", "status": "failed", "message": str(exc)})
+        return result
+
     @staticmethod
     def _safe_folder_name(name: str) -> str:
         # A message title is a single directory, never a relative path.
@@ -579,7 +733,14 @@ class ClientGuangya:
         )
         if not self._ok(data):
             return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
-        return {
+        result = {
             "success": True, "message": "光鸭转存完成", "raw": data,
             "folder_name": folder_name, "target_cid": target_cid,
         }
+        if folder_name:
+            try:
+                result["rename"] = self.rename_files_with_title(target_cid, folder_name)
+            except Exception as exc:
+                result["rename"] = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 1,
+                                    "items": [], "error": str(exc)}
+        return result

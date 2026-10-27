@@ -1028,6 +1028,26 @@ def _guangya_title_naming_enabled(config: dict, message=None) -> bool:
     return str(global_value).lower() in ("true", "1", "on", "yes")
 
 
+def _format_guangya_rename_line(result: dict) -> str:
+    rename = (result or {}).get("rename")
+    if not isinstance(rename, dict):
+        return ""
+    renamed = int(rename.get("renamed") or 0)
+    failed = int(rename.get("failed") or 0)
+    conflicts = int(rename.get("conflicts") or 0)
+    if not renamed and not failed and not conflicts:
+        return ""
+    line = f"重命名：{renamed} 个已按标题+集数规范命名"
+    extras = []
+    if conflicts:
+        extras.append(f"{conflicts} 个撞名跳过")
+    if failed:
+        extras.append(f"{failed} 个失败")
+    if extras:
+        line += "（" + "，".join(extras) + "）"
+    return line
+
+
 def _extract_guangya_target_cid(text: str, config: dict) -> str:
     if text:
         m = _GUANGYA_CID_RE.search(text)
@@ -4825,7 +4845,11 @@ async def main():
                 )
                 if result.get('success'):
                     folder = result.get('folder_name')
-                    await event.reply("✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else ""), parse_mode=None)
+                    lines = ["✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else "")]
+                    rename_line = _format_guangya_rename_line(result)
+                    if rename_line:
+                        lines.append(rename_line)
+                    await event.reply("\n".join(lines), parse_mode=None)
                 else:
                     await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
                 PENDING_GUANGYA_SHARE.pop(sender_id, None)
@@ -4890,7 +4914,11 @@ async def main():
             )
             if result.get('success'):
                 folder = result.get('folder_name')
-                await event.reply("✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else ""), parse_mode=None)
+                lines = ["✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else "")]
+                rename_line = _format_guangya_rename_line(result)
+                if rename_line:
+                    lines.append(rename_line)
+                await event.reply("\n".join(lines), parse_mode=None)
             else:
                 await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
             return
