@@ -1646,54 +1646,6 @@
                                                             name="offline_target_cid" placeholder="数字 CID 或目录别名（如：电影），留空用全局默认">
                                                         <div class="form-text small">该频道监控到的 115 分享 / ed2k / 磁力链接转存到此目录；别名在扩展配置的「115 目录别名」里维护。消息里显式 <code>cid=</code> 优先于本设置。</div>
                                                     </div>
-                                                    <div class="col-md-12 mb-2">
-                                                        <label for="auto_click_button_texts" class="form-label small">自动点击按钮 <span
-                                                                class="badge bg-light text-dark fw-normal border"
-                                                                style="font-size: 0.65rem;">按钮交互频道</span>:</label>
-                                                        <input type="text" class="form-control form-control-sm" id="auto_click_button_texts"
-                                                            name="auto_click_button_texts" placeholder="按钮文字，逗号分隔（如：获取资源链接），留空不启用">
-                                                        <div class="form-text small">消息带匹配文字的内联按钮时自动点击（子串匹配），真正的资源链接由下方配置的机器人私聊发回，卡片本身不再下载/转发。</div>
-                                                    </div>
-                                                    <div class="col-md-12 mb-2">
-                                                        <label for="auto_click_bot" class="form-label small">回链机器人 <span
-                                                                class="badge bg-light text-dark fw-normal border"
-                                                                style="font-size: 0.65rem;">配合自动点击</span>:</label>
-                                                        <input type="text" class="form-control form-control-sm" id="auto_click_bot"
-                                                            name="auto_click_bot" placeholder="机器人用户名或数字 ID（如：jasna_bot）">
-                                                        <div class="form-text small">该机器人私聊回的资源链接会自动追加 <code>cid=</code> 标记（取上面的 115 目标目录）后发给转发目标。</div>
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <label for="auto_click_delay_min" class="form-label small">点击延迟下限（秒）:</label>
-                                                        <input type="number" class="form-control form-control-sm" id="auto_click_delay_min"
-                                                            name="auto_click_delay_min" min="0" step="1" placeholder="5">
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <label for="auto_click_delay_max" class="form-label small">点击延迟上限（秒）:</label>
-                                                        <input type="number" class="form-control form-control-sm" id="auto_click_delay_max"
-                                                            name="auto_click_delay_max" min="0" step="1" placeholder="30">
-                                                        <div class="form-text small">在上下限之间随机等待后再点击，模拟真人操作，防止被频道反机器人机制识别。留空默认 5~30 秒。</div>
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <label for="auto_click_quiet_start" class="form-label small">夜间免打扰开始 <span style="font-size:0.65rem;" class="badge bg-light text-dark fw-normal border">HH:MM</span>:</label>
-                                                        <input type="text" class="form-control form-control-sm" id="auto_click_quiet_start"
-                                                            name="auto_click_quiet_start" placeholder="如 01:00，留空不启用">
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <label for="auto_click_quiet_end" class="form-label small">夜间免打扰结束 <span style="font-size:0.65rem;" class="badge bg-light text-dark fw-normal border">HH:MM</span>:</label>
-                                                        <input type="text" class="form-control form-control-sm" id="auto_click_quiet_end"
-                                                            name="auto_click_quiet_end" placeholder="如 08:00">
-                                                        <div class="form-text small">时段内（支持跨天）不点按钮，推迟到结束时间后再随机磨蹭 1~30 分钟补点——凌晨秒点太像机器人。</div>
-                                                    </div>
-                                                    <div class="col-md-12 mb-2">
-                                                        <div class="form-check">
-                                                            <input class="form-check-input" type="checkbox" id="auto_click_spread_day"
-                                                                name="auto_click_spread_day">
-                                                            <label class="form-check-label small" for="auto_click_spread_day">
-                                                                全天随机分散点击
-                                                            </label>
-                                                            <div class="form-text small">开启后忽略上面的固定延迟区间：每条消息的点击时间随机撒在「现在 ~ 今日截止」之间（配了免打扰则撒到当晚免打扰开始；夜间消息从早上醒来撒到下一个免打扰开始），保证当天消息当天点完，全天无规律更像真人。</div>
-                                                        </div>
-                                                    </div>
                                                     <div class="col-md-6 mb-2">
                                                         <div class="form-check pt-2">
                                                             <input type="checkbox" class="form-check-input" id="download_video"
@@ -2688,13 +2640,6 @@
         safeSetChecked('use_drama_library', data.use_drama_library !== false);
         safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
         safeSetValue('offline_target_cid', data.offline_target_cid || '');
-        safeSetValue('auto_click_button_texts', (data.auto_click_button_texts || []).join(', '));
-        safeSetValue('auto_click_bot', data.auto_click_bot || '');
-        safeSetValue('auto_click_delay_min', data.auto_click_delay_min ?? '');
-        safeSetValue('auto_click_delay_max', data.auto_click_delay_max ?? '');
-        safeSetValue('auto_click_quiet_start', data.auto_click_quiet_start || '');
-        safeSetValue('auto_click_quiet_end', data.auto_click_quiet_end || '');
-        safeSetChecked('auto_click_spread_day', !!data.auto_click_spread_day);
 
         safeSetChecked('download_video', data.download_video);
         safeSetChecked('keep_video_message', data.keep_video_message);
@@ -2831,13 +2776,6 @@
         safeReset('guangya_use_message_title_channel');
         safeSetChecked('guangya_use_message_title_channel', true);
         safeReset('offline_target_cid');
-        safeReset('auto_click_button_texts');
-        safeReset('auto_click_bot');
-        safeReset('auto_click_delay_min');
-        safeReset('auto_click_delay_max');
-        safeReset('auto_click_quiet_start');
-        safeReset('auto_click_quiet_end');
-        safeSetChecked('auto_click_spread_day', false);
         safeReset('download_video');
         safeReset('keep_video_message');
         safeReset('force_forward_all');

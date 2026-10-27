@@ -39697,27 +39697,6 @@ def manage_config():
             use_drama_library = request.form.get('use_drama_library') == 'on'
             guangya_use_message_title_channel = request.form.get('guangya_use_message_title_channel') == 'on'
             offline_target_cid = (request.form.get('offline_target_cid') or '').strip()
-            auto_click_button_texts = [
-                t.strip() for t in re.split(r'[,\n]', request.form.get('auto_click_button_texts', '') or '')
-                if t.strip()
-            ]
-            auto_click_bot = (request.form.get('auto_click_bot') or '').strip().lstrip('@')
-            try:
-                auto_click_delay_min = max(0.0, float(request.form.get('auto_click_delay_min') or 5))
-            except (TypeError, ValueError):
-                auto_click_delay_min = 5.0
-            try:
-                auto_click_delay_max = max(auto_click_delay_min, float(request.form.get('auto_click_delay_max') or 30))
-            except (TypeError, ValueError):
-                auto_click_delay_max = 30.0
-            auto_click_quiet_start = (request.form.get('auto_click_quiet_start') or '').strip()
-            auto_click_quiet_end = (request.form.get('auto_click_quiet_end') or '').strip()
-            hhmm_re = re.compile(r'^\d{1,2}:\d{2}$')
-            if auto_click_quiet_start and not hhmm_re.match(auto_click_quiet_start):
-                auto_click_quiet_start = ''
-            if auto_click_quiet_end and not hhmm_re.match(auto_click_quiet_end):
-                auto_click_quiet_end = ''
-            auto_click_spread_day = request.form.get('auto_click_spread_day') == 'on'
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
             forward_enabled = keep_video_message or force_forward_all
@@ -39774,13 +39753,10 @@ def manage_config():
                             entry['use_drama_library'] = use_drama_library
                             entry['guangya_use_message_title'] = guangya_use_message_title_channel
                             entry['offline_target_cid'] = offline_target_cid
-                            entry['auto_click_button_texts'] = auto_click_button_texts
-                            entry['auto_click_bot'] = auto_click_bot
-                            entry['auto_click_delay_min'] = auto_click_delay_min
-                            entry['auto_click_delay_max'] = auto_click_delay_max
-                            entry['auto_click_quiet_start'] = auto_click_quiet_start
-                            entry['auto_click_quiet_end'] = auto_click_quiet_end
-                            entry['auto_click_spread_day'] = auto_click_spread_day
+                            # 自动点击功能已下线：编辑时清掉历史残留字段
+                            for _k in list(entry.keys()):
+                                if _k.startswith('auto_click'):
+                                    entry.pop(_k, None)
                             entry['monitor_types'] = monitor_types
                             entry['forward_only'] = forward_only
                             # Keep the task's explicit pause state when editing
@@ -39820,13 +39796,6 @@ def manage_config():
                         "use_drama_library": use_drama_library,
                         "guangya_use_message_title": guangya_use_message_title_channel,
                         "offline_target_cid": offline_target_cid,
-                        "auto_click_button_texts": auto_click_button_texts,
-                        "auto_click_bot": auto_click_bot,
-                        "auto_click_delay_min": auto_click_delay_min,
-                        "auto_click_delay_max": auto_click_delay_max,
-                        "auto_click_quiet_start": auto_click_quiet_start,
-                        "auto_click_quiet_end": auto_click_quiet_end,
-                        "auto_click_spread_day": auto_click_spread_day,
                         "monitor_types": monitor_types,
                         "forward_only": forward_only,
                         "enabled": True,
