@@ -1886,6 +1886,13 @@
                                                                         name="hdhive_open_api_relay_invite_key"
                                                                         placeholder="{% if config.get('hdhive_open_api_relay_invite_key') %}已设置，留空不变{% else %}可选{% endif %}">
                                                                 </div>
+                                                                <div class="col-sm-6">
+                                                                    <label for="hdhive_open_api_relay_max_score_cap" class="form-label small">中转解锁积分强制封顶</label>
+                                                                    <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_max_score_cap"
+                                                                        name="hdhive_open_api_relay_max_score_cap" min="0" step="1"
+                                                                        value="{{ config.get('hdhive_open_api_relay_max_score_cap', 0) }}">
+                                                                    <div class="form-text">0 = 不封顶；大于 0 时，经本中转站的所有解锁生效上限都不超过该值（客户端传了更小的取更小）。</div>
+                                                                </div>
                                                             </div>
                                                             <div class="mb-2">
                                                                 <label for="hdhive_open_api_relay_status_interval_minutes" class="form-label small">中转探活间隔（分钟）</label>

@@ -1277,6 +1277,7 @@ def load_config():
         "hdhive_open_api_refresh_token": "",
         "hdhive_open_api_direct_unlock": False,
         "hdhive_auto_unlock_max_points": 0,
+        "hdhive_open_api_relay_max_score_cap": 0,
         "hdhive_open_api_relay_server_enabled": False,
         "hdhive_open_api_relay_public_base_url": "",
         "hdhive_open_api_relay_invite_key": "",
@@ -1580,6 +1581,10 @@ def load_config():
                 config["hdhive_auto_unlock_max_points"] = _normalize_hdhive_auto_unlock_max_points(
                     config.get("hdhive_auto_unlock_max_points"),
                     default=default_config["hdhive_auto_unlock_max_points"],
+                )
+                config["hdhive_open_api_relay_max_score_cap"] = _normalize_hdhive_auto_unlock_max_points(
+                    config.get("hdhive_open_api_relay_max_score_cap"),
+                    default=default_config["hdhive_open_api_relay_max_score_cap"],
                 )
                 config["hdhive_open_api_relay_status_interval_minutes"] = _normalize_hdhive_open_api_relay_status_interval_minutes(
                     config.get("hdhive_open_api_relay_status_interval_minutes"),
@@ -10650,10 +10655,14 @@ def _hdhive_open_api_unlock(
     access_token: Optional[str] = None,
     refresh_token: Optional[str] = None,
     token_updater: Optional[Callable[[str, str], None]] = None,
+    max_score: int = 0,
 ) -> dict:
     api_base = base_url.rstrip("/") + "/api/open"
     url = f"{api_base}/resources/unlock"
     clean_slug = _normalize_hdhive_test_slug(slug)
+    unlock_body = {"slug": clean_slug}
+    if max_score and int(max_score) > 0:
+        unlock_body["max_score"] = int(max_score)
     return _hdhive_unlock_response_once(
         base_url,
         clean_slug,
@@ -10661,7 +10670,7 @@ def _hdhive_open_api_unlock(
             "POST",
             url,
             api_key,
-            json_body={"slug": clean_slug},
+            json_body=unlock_body,
             local_rate_limit_per_minute=local_rate_limit_per_minute,
             access_token=access_token,
             refresh_token=refresh_token,
@@ -12885,6 +12894,16 @@ def api_hdhive_open_api_relay_resources(media_type: str, tmdb_id: str):
     return jsonify(resp), status_code
 
 
+def _resolve_hdhive_relay_effective_max_score(body: Optional[dict], config: Optional[dict]) -> int:
+    """中转服务端生效上限 = 客户端 max_score 与服务端强制封顶 hdhive_open_api_relay_max_score_cap 取更小；
+    客户端未传（0）时直接用服务端封顶；服务端封顶 0 = 不封顶，原样透传客户端值。"""
+    client_max_score = _normalize_hdhive_auto_unlock_max_points((body or {}).get("max_score", 0))
+    relay_cap = _normalize_hdhive_auto_unlock_max_points((config or {}).get("hdhive_open_api_relay_max_score_cap", 0))
+    if relay_cap > 0:
+        return min(client_max_score, relay_cap) if client_max_score > 0 else relay_cap
+    return client_max_score
+
+
 @app.route("/api/hdhive/relay/unlock", methods=["POST"], strict_slashes=False)
 def api_hdhive_open_api_relay_unlock():
     start_ts = time.time()
@@ -12899,6 +12918,9 @@ def api_hdhive_open_api_relay_unlock():
         return jsonify({"success": False, "code": "400", "message": "缺少资源 slug"}), 400
     base_url = str(config.get("hdhive_base_url") or "https://re0.me").strip().rstrip("/") or "https://re0.me"
     api_key = str(config.get("hdhive_open_api_key") or "").strip()
+    effective_max_score = _resolve_hdhive_relay_effective_max_score(
+        body if isinstance(body, dict) else {}, config
+    )
     resp = _hdhive_open_api_unlock(
         base_url,
         api_key,
@@ -12906,6 +12928,7 @@ def api_hdhive_open_api_relay_unlock():
         access_token=str(client.get("access_token") or ""),
         refresh_token=str(client.get("refresh_token") or ""),
         token_updater=lambda access, refresh: _hdhive_open_api_relay_update_client_tokens(token_hash, access, refresh),
+        max_score=effective_max_score,
     )
     resp = resp if isinstance(resp, dict) else {"success": False, "message": "Open API 中转解锁响应异常"}
     status_code = _hdhive_open_api_relay_status_code(resp)
@@ -39839,6 +39862,10 @@ def manage_config():
                 default=int(config.get('hdhive_auto_unlock_max_points') or 0),
             )
             hdhive_open_api_relay_server_enabled = request.form.get('hdhive_open_api_relay_server_enabled') == 'on'
+            hdhive_open_api_relay_max_score_cap = _normalize_hdhive_auto_unlock_max_points(
+                request.form.get('hdhive_open_api_relay_max_score_cap'),
+                default=int(config.get('hdhive_open_api_relay_max_score_cap') or 0),
+            )
             hdhive_open_api_relay_public_base_url = (request.form.get('hdhive_open_api_relay_public_base_url') or '').strip()
             hdhive_open_api_relay_invite_key = (request.form.get('hdhive_open_api_relay_invite_key') or '').strip()
             hdhive_open_api_relay_invite_key_clear = request.form.get('hdhive_open_api_relay_invite_key_clear') == 'on'
@@ -39885,6 +39912,7 @@ def manage_config():
             config['hdhive_open_api_direct_unlock'] = hdhive_open_api_direct_unlock
             config['hdhive_auto_unlock_max_points'] = hdhive_auto_unlock_max_points
             config['hdhive_open_api_relay_server_enabled'] = hdhive_open_api_relay_server_enabled
+            config['hdhive_open_api_relay_max_score_cap'] = hdhive_open_api_relay_max_score_cap
             config['hdhive_open_api_relay_public_base_url'] = hdhive_open_api_relay_public_base_url.rstrip('/')
             if hdhive_open_api_relay_invite_key_clear:
                 config['hdhive_open_api_relay_invite_key'] = ''

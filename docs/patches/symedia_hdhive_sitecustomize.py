@@ -784,6 +784,11 @@ def _resolve_hdhive_share_sync(
         highest_score = int(highest_score) if highest_score not in (None, "") else None
     except Exception:
         highest_score = None
+    # 服务端强制封顶：hdhive_max_score_cap > 0 时，无论客户端是否传 max_score，
+    # 生效上限都不超过该值（客户端传了更小的就取更小）。
+    max_score_cap = _as_int(_read_config_value(config, "hdhive_max_score_cap", 0), 0)
+    if max_score_cap > 0:
+        highest_score = min(highest_score, max_score_cap) if highest_score is not None else max_score_cap
     force_unlock_official = bool(
         payload.get("force_unlock_official", _read_config_value(config, "hdhive_only_official", False))
     )

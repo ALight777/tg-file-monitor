@@ -7,6 +7,7 @@
   Symedia 桥接）都要在请求体里带上 max_score，由服务端封顶；
 - 自助解析（app.py）不受影响。
 """
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -96,3 +97,60 @@ class TestHdhiveAutoUnlockMaxPoints(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHdhiveRelayServerMaxScoreCap(unittest.TestCase):
+    """中转服务端：app 端解锁透传 max_score + 服务端强制封顶解析。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import app.app as app_module
+        cls.app_module = app_module
+
+    def test_app_unlock_carries_max_score_when_capped(self):
+        m = self.app_module
+        with patch.object(m, "_hdhive_open_api_request", return_value={"success": True}) as req, \
+             patch.object(m, "_hdhive_unlock_response_once", side_effect=lambda _b, _s, fn: fn()):
+            m._hdhive_open_api_unlock("https://re0.me", "key", "slug123", max_score=7)
+        body = req.call_args.kwargs.get("json_body")
+        self.assertEqual(body.get("max_score"), 7)
+
+    def test_app_unlock_omits_max_score_when_unlimited(self):
+        m = self.app_module
+        with patch.object(m, "_hdhive_open_api_request", return_value={"success": True}) as req, \
+             patch.object(m, "_hdhive_unlock_response_once", side_effect=lambda _b, _s, fn: fn()):
+            m._hdhive_open_api_unlock("https://re0.me", "key", "slug123")
+        body = req.call_args.kwargs.get("json_body")
+        self.assertIsNotNone(body)
+        self.assertNotIn("max_score", body)
+
+    def test_relay_effective_max_score_no_cap_passthrough(self):
+        m = self.app_module
+        self.assertEqual(m._resolve_hdhive_relay_effective_max_score({"max_score": 5}, {}), 5)
+        self.assertEqual(m._resolve_hdhive_relay_effective_max_score({}, {}), 0)
+
+    def test_relay_effective_max_score_cap_applies_when_client_silent(self):
+        m = self.app_module
+        cfg = {"hdhive_open_api_relay_max_score_cap": 10}
+        self.assertEqual(m._resolve_hdhive_relay_effective_max_score({}, cfg), 10)
+
+    def test_relay_effective_max_score_takes_smaller(self):
+        m = self.app_module
+        cfg = {"hdhive_open_api_relay_max_score_cap": 10}
+        self.assertEqual(m._resolve_hdhive_relay_effective_max_score({"max_score": 4}, cfg), 4)
+        self.assertEqual(m._resolve_hdhive_relay_effective_max_score({"max_score": 30}, cfg), 10)
+
+
+class TestSymediaBridgeServerCap(unittest.TestCase):
+    """Symedia 桥接补丁里的服务端封顶（hdhive_max_score_cap）逻辑静态校验。"""
+
+    PATCH_PATH = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "docs", "patches", "symedia_hdhive_sitecustomize.py",
+    )
+
+    def test_patch_contains_server_side_cap(self):
+        with open(self.PATCH_PATH, "r", encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn("hdhive_max_score_cap", src)
+        self.assertIn("min(highest_score, max_score_cap)", src)
