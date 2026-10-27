@@ -218,3 +218,33 @@ class TestScoreCapRefusalDetection(unittest.TestCase):
         ))
         self.assertFalse(tm._hdhive_is_score_cap_refusal(None))
         self.assertFalse(tm._hdhive_is_score_cap_refusal({"success": True}))
+
+
+class TestSymediaRelayMaxScoreCap(unittest.TestCase):
+    """Symedia 桥接网关（5.7 中转站）封顶 + 自助豁免。"""
+
+    @classmethod
+    def setUpClass(cls):
+        import app.app as app_module
+        cls.app_module = app_module
+
+    def test_no_cap_no_flag_passthrough(self):
+        m = self.app_module
+        self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({"max_score": 5}, {}), 5)
+        self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({}, {}), 0)
+
+    def test_cap_applies_when_client_silent(self):
+        m = self.app_module
+        self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({}, {"hdhive_symedia_bridge_relay_max_score_cap": 4}), 4)
+
+    def test_cap_takes_smaller(self):
+        m = self.app_module
+        cfg = {"hdhive_symedia_bridge_relay_max_score_cap": 4}
+        self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({"max_score": 2}, cfg), 2)
+        self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({"max_score": 9}, cfg), 4)
+
+    def test_allow_uncapped_bypasses_cap(self):
+        m = self.app_module
+        cfg = {"hdhive_symedia_bridge_relay_max_score_cap": 4}
+        self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({"max_score": 9, "allow_uncapped": True}, cfg), 0)
+        self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({"allow_uncapped": True}, cfg), 0)

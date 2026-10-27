@@ -1295,6 +1295,7 @@ def load_config():
         "hdhive_symedia_bridge_115_parent_id": "",
         "hdhive_symedia_bridge_115_parent_name": "",
         "hdhive_symedia_bridge_relay_server_enabled": False,
+        "hdhive_symedia_bridge_relay_max_score_cap": 0,
         "hdhive_symedia_bridge_relay_public_base_url": "",
         "hdhive_symedia_bridge_relay_enabled": False,
         "hdhive_symedia_bridge_relay_base_url": "",
@@ -1585,6 +1586,10 @@ def load_config():
                 config["hdhive_open_api_relay_max_score_cap"] = _normalize_hdhive_auto_unlock_max_points(
                     config.get("hdhive_open_api_relay_max_score_cap"),
                     default=default_config["hdhive_open_api_relay_max_score_cap"],
+                )
+                config["hdhive_symedia_bridge_relay_max_score_cap"] = _normalize_hdhive_auto_unlock_max_points(
+                    config.get("hdhive_symedia_bridge_relay_max_score_cap"),
+                    default=default_config["hdhive_symedia_bridge_relay_max_score_cap"],
                 )
                 config["hdhive_open_api_relay_status_interval_minutes"] = _normalize_hdhive_open_api_relay_status_interval_minutes(
                     config.get("hdhive_open_api_relay_status_interval_minutes"),
@@ -12077,6 +12082,13 @@ def _symedia_bridge_resolve_115_share_url(real_url: str, payload: dict, *, retur
     if slug:
         body["slug"] = slug
     _symedia_bridge_add_title_fields(body, payload)
+    # 积分封顶透传：payload 里带 max_score 就发给 Symedia 由补丁预检拦截；
+    # allow_uncapped 用于自助解析豁免中转服务端封顶。
+    _max_score = _normalize_hdhive_auto_unlock_max_points(payload.get("max_score", 0))
+    if _max_score > 0:
+        body["max_score"] = _max_score
+    if payload.get("allow_uncapped"):
+        body["allow_uncapped"] = True
 
     tried = []
     last_message = ""
@@ -13140,6 +13152,24 @@ def api_hdhive_symedia_bridge_relay_search_resources():
     return jsonify(resp), status_code
 
 
+def _resolve_hdhive_symedia_relay_effective_max_score(body: Optional[dict], config: Optional[dict]) -> int:
+    """Symedia 桥接网关的生效积分封顶。
+
+    - 自助解析请求带 allow_uncapped=true → 0（不封顶）；
+    - 否则 = min(客户端 max_score, 服务端 hdhive_symedia_bridge_relay_max_score_cap)，
+      客户端未传（0）时直接用服务端封顶；服务端封顶 0 = 不封顶，原样透传客户端值。
+    """
+    if bool((body or {}).get("allow_uncapped")):
+        return 0
+    client_max_score = _normalize_hdhive_auto_unlock_max_points((body or {}).get("max_score", 0))
+    relay_cap = _normalize_hdhive_auto_unlock_max_points(
+        (config or {}).get("hdhive_symedia_bridge_relay_max_score_cap", 0)
+    )
+    if relay_cap > 0:
+        return min(client_max_score, relay_cap) if client_max_score > 0 else relay_cap
+    return client_max_score
+
+
 @app.route("/api/hdhive/symedia-relay/discover/hdhive/share/resolve", methods=["POST"], strict_slashes=False)
 @app.route("/api/hdhive/symedia-relay/discover/share/resolve", methods=["POST"], strict_slashes=False)
 @app.route("/api/hdhive/symedia-relay/plugin/hdhive/share/resolve", methods=["POST"], strict_slashes=False)
@@ -13169,6 +13199,7 @@ def api_hdhive_symedia_bridge_relay_share_resolve():
     if not slug:
         slug = _normalize_hdhive_test_slug(target_url)
     direct_payload = _build_hdhive_symedia_bridge_direct_payload(config)
+    direct_payload["max_score"] = _resolve_hdhive_symedia_relay_effective_max_score(body, config)
     direct_resp = _symedia_bridge_resolve_115_share_response(target_url, direct_payload)
     if isinstance(direct_resp, dict) and direct_resp.get("success") is True:
         data = direct_resp.get("data") if isinstance(direct_resp.get("data"), dict) else {}
@@ -39897,6 +39928,10 @@ def manage_config():
             hdhive_symedia_bridge_115_parent_id = (request.form.get('hdhive_symedia_bridge_115_parent_id') or '').strip()
             hdhive_symedia_bridge_115_parent_name = (request.form.get('hdhive_symedia_bridge_115_parent_name') or '').strip()
             hdhive_symedia_bridge_relay_server_enabled = request.form.get('hdhive_symedia_bridge_relay_server_enabled') == 'on'
+            hdhive_symedia_bridge_relay_max_score_cap = _normalize_hdhive_auto_unlock_max_points(
+                request.form.get('hdhive_symedia_bridge_relay_max_score_cap'),
+                default=int(config.get('hdhive_symedia_bridge_relay_max_score_cap') or 0),
+            )
             hdhive_symedia_bridge_relay_public_base_url = (request.form.get('hdhive_symedia_bridge_relay_public_base_url') or '').strip()
             hdhive_symedia_bridge_relay_enabled = request.form.get('hdhive_symedia_bridge_relay_enabled') == 'on'
             hdhive_symedia_bridge_relay_base_url = (request.form.get('hdhive_symedia_bridge_relay_base_url') or '').strip()
@@ -39945,6 +39980,7 @@ def manage_config():
             config['hdhive_symedia_bridge_115_parent_id'] = hdhive_symedia_bridge_115_parent_id
             config['hdhive_symedia_bridge_115_parent_name'] = hdhive_symedia_bridge_115_parent_name
             config['hdhive_symedia_bridge_relay_server_enabled'] = hdhive_symedia_bridge_relay_server_enabled
+            config['hdhive_symedia_bridge_relay_max_score_cap'] = hdhive_symedia_bridge_relay_max_score_cap
             config['hdhive_symedia_bridge_relay_public_base_url'] = hdhive_symedia_bridge_relay_public_base_url.rstrip('/')
             config['hdhive_symedia_bridge_relay_enabled'] = hdhive_symedia_bridge_relay_enabled
             config['hdhive_symedia_bridge_relay_base_url'] = hdhive_symedia_bridge_relay_base_url.rstrip('/')
@@ -40847,6 +40883,10 @@ def extension_config():
             ).strip()
             config['hdhive_symedia_bridge_relay_server_enabled'] = (
                 request.form.get('hdhive_symedia_bridge_relay_server_enabled') == 'on'
+            )
+            config['hdhive_symedia_bridge_relay_max_score_cap'] = _normalize_hdhive_auto_unlock_max_points(
+                request.form.get('hdhive_symedia_bridge_relay_max_score_cap'),
+                default=int(config.get('hdhive_symedia_bridge_relay_max_score_cap') or 0),
             )
             config['hdhive_symedia_bridge_relay_public_base_url'] = (
                 request.form.get('hdhive_symedia_bridge_relay_public_base_url') or ''
@@ -45963,9 +46003,12 @@ def self_service_transfer():
                     if _is_hdhive_resource_url(hdhive_candidate_url)
                     else (existing_full_url if _is_hdhive_resource_url(existing_full_url) else _normalize_hdhive_url(slug, base_url))
                 )
+                # 自助解析豁免中转服务端积分封顶
+                _self_service_payload = dict(transfer_payload or {})
+                _self_service_payload["allow_uncapped"] = True
                 unlock_resp = _symedia_bridge_resolve_115_share_response(
                     bridge_unlock_url,
-                    transfer_payload,
+                    _self_service_payload,
                 )
             else:
                 if resolution_retry_requested:
