@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.02",
+    "date": "2026-10-27",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.02",
+    "changes": [
+      "监控自动解锁识别「积分超封顶」拒绝并终止回退：中转站或 Symedia 桥接返回积分超上限时直接放弃解锁，不再回退后续通道，避免换通道绕过封顶白扣积分；其他失败（网络错误、积分不足等）维持原回退行为",
+      "配合 0.12.01 的中转站强制封顶，监控端实例可不再单独设置积分上限，只保留中转站一处封顶即可闭环；自助解析不受影响"
+    ]
+  },
+  {
     "version": "0.12.01",
     "date": "2026-10-27",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.01",
