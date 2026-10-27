@@ -2658,7 +2658,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertTrue(payload.get("success"))
-        relay_unlock.assert_called_once_with("https://relay.example", "htr-token", "ABCDEFGHIJKLMNOP")
+        relay_unlock.assert_called_once_with("https://relay.example", "htr-token", "ABCDEFGHIJKLMNOP", allow_uncapped=True)
         direct_unlock.assert_not_called()
         legacy_resolver.assert_not_called()
         self.assertEqual(transfer.call_count, 2)
@@ -3024,7 +3024,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             app_module._run_self_service_request(payload)
 
         relay_resources.assert_called_once()
-        relay_unlock.assert_called_once_with("https://relay.example", "htr-token", "ABCDEFGHIJKLMNOP")
+        relay_unlock.assert_called_once_with("https://relay.example", "htr-token", "ABCDEFGHIJKLMNOP", allow_uncapped=True)
         direct_resources.assert_not_called()
         direct_unlock.assert_not_called()
         self.assertEqual(set_result.call_args[0][1], "success")
