@@ -28,6 +28,7 @@
   "log_auto_refresh_enabled": false,
   "log_tail_lines": 200,
   "log_tail_max_bytes": 2097152,
+  "log_retention_days": 15,
   "log_insights_window_minutes": 5,
   "self_service_enabled": false,
   "self_service_target_user_ids": "",

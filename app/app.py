@@ -318,6 +318,8 @@ LOG_FILE_MAX_BYTES = 50 * 1024 * 1024
 LOG_FILE_TRIM_BYTES = 5 * 1024 * 1024
 LOG_FILE_SIZE_CHECK_INTERVAL = 15
 LOG_REFRESH_INTERVAL_DEFAULT = 10
+# 日志保留天数（按时间清理，0 = 不按时间清理）；单文件大小另有 50MB 截断兜底
+LOG_RETENTION_DAYS_DEFAULT = 15
 TRANSFER_LOG_QUERY_MAX_LINES = 10000
 TRANSFER_LOG_QUERY_MAX_BYTES = 64 * 1024 * 1024
 TRANSFER_LOG_PAGE_SIZE_DEFAULT = 20
@@ -1258,6 +1260,7 @@ def load_config():
         "log_auto_refresh_enabled": False,
         "log_tail_lines": LOG_TAIL_LINES,
         "log_tail_max_bytes": LOG_TAIL_MAX_BYTES,
+        "log_retention_days": LOG_RETENTION_DAYS_DEFAULT,
         "log_insights_window_minutes": 5,
         "self_service_enabled": False,
         "self_service_target_user_ids": "",
@@ -1498,6 +1501,8 @@ def load_config():
                     config["log_tail_lines"] = default_config["log_tail_lines"]
                 if "log_tail_max_bytes" not in config:
                     config["log_tail_max_bytes"] = default_config["log_tail_max_bytes"]
+                if "log_retention_days" not in config:
+                    config["log_retention_days"] = default_config["log_retention_days"]
                 if "log_insights_window_minutes" not in config:
                     config["log_insights_window_minutes"] = default_config["log_insights_window_minutes"]
                 if "self_service_enabled" not in config:
@@ -19263,6 +19268,56 @@ def _run_self_service_request(payload: dict) -> None:
     _append_self_service_log([
         f"[{ts}] [INFO] done query={used_query} primary={primary} ok={bool(real_url)} transfer={transfer_ok} note={transfer_note}"
     ])
+
+
+_LOG_RETENTION_SWEEP_INTERVAL = 6 * 60 * 60
+_last_log_retention_sweep = 0.0
+
+
+def _resolve_log_retention_days(cfg: dict) -> int:
+    try:
+        days = int(cfg.get("log_retention_days", LOG_RETENTION_DAYS_DEFAULT))
+    except Exception:
+        days = LOG_RETENTION_DAYS_DEFAULT
+    return max(0, min(days, 365))
+
+
+def _sweep_old_log_files(force: bool = False) -> int:
+    """按时间清理 LOG_DIR 下的旧日志（含滚动备份 *.log.1 等）。
+
+    - 保留天数取配置 log_retention_days（默认 15 天，0 = 不按时间清理）
+    - 大小限制另有各写入端兜底（服务日志 50MB 截断、播放代理 5MB×3 滚动）
+    - 最多每 6 小时扫一次，避免频繁 stat
+    """
+    global _last_log_retention_sweep
+    now = time.time()
+    if not force and now - _last_log_retention_sweep < _LOG_RETENTION_SWEEP_INTERVAL:
+        return 0
+    _last_log_retention_sweep = now
+    try:
+        days = _resolve_log_retention_days(load_config())
+    except Exception:
+        days = LOG_RETENTION_DAYS_DEFAULT
+    if days <= 0:
+        return 0
+    cutoff = now - days * 86400
+    removed = 0
+    try:
+        for name in os.listdir(LOG_DIR):
+            if not (name.endswith(".log") or re.search(r"\.log\.\d+$", name)):
+                continue
+            path = os.path.join(LOG_DIR, name)
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+                    removed += 1
+            except Exception:
+                continue
+    except Exception:
+        pass
+    if removed:
+        app.logger.info("[LogRetention] 已清理 %d 个超过 %d 天的旧日志文件", removed, days)
+    return removed
 
 
 def _resolve_log_view_config(cfg: dict):
@@ -43001,6 +43056,7 @@ def monitor_action():
 def logs():
     cfg = load_config()
     interval, auto_refresh, _, _ = _resolve_log_view_config(cfg)
+    _sweep_old_log_files()
     log_cards = [
         {
             "title": "Emby 管理日志",
@@ -43091,18 +43147,83 @@ def logs():
         auto_refresh=auto_refresh,
     )
 
+def _render_play_proxy_log_output(max_lines: int, max_bytes: int) -> str:
+    """读取播放代理日志尾部并着色（DEBUG 行已过滤）。"""
+    from app import play_proxy
+    lines = play_proxy.read_recent_logs(max_lines or 500, max_bytes=max_bytes, include_debug=False)
+    colored = [colorize_log_line(line) for line in lines]
+    return "\n".join(colored) if colored else "暂无播放代理日志（开启播放代理总开关并播放一次试试）。"
+
+
+def _play_proxy_log_cache_key(max_lines: int, max_bytes: int) -> str:
+    from app import play_proxy
+    return play_proxy.log_file_cache_key(max_lines or 500, max_bytes=max_bytes, include_debug=False)
+
+
 @app.route('/play_proxy_log')
 @login_required
 def play_proxy_log():
     cfg = load_config()
-    interval, auto_refresh, max_lines, _ = _resolve_log_view_config(cfg)
-    from app import play_proxy
-    lines = play_proxy.read_recent_logs(min(max_lines or 500, 1000))
+    interval, auto_refresh, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    log_output = _render_play_proxy_log_output(max_lines, max_bytes)
     return render_template(
-        'play_proxy_log.html',
+        'drama_calendar_log.html',
+        log_output=log_output,
         refresh_interval=interval,
         auto_refresh=auto_refresh,
-        log_lines=lines,
+        service_title='播放代理日志',
+        service_icon='bi-play-btn',
+        service_description='Emby 播放拦截、302 直链解析、跨号秒传、副本清理与反代异常记录。DEBUG 行已默认过滤。',
+        service_source='播放代理（115/123 直链 · 跨号秒传）',
+        service_config_endpoint='playback_proxy_page',
+        service_config_label='播放代理配置',
+        service_data_endpoint='play_proxy_log_data',
+        service_download_endpoint='download_play_proxy_log',
+        service_clear_endpoint='clear_play_proxy_log',
+        service_clear_confirm='确认清除播放代理日志吗？',
+    )
+
+
+@app.route('/play_proxy_log_data')
+@login_required
+def play_proxy_log_data():
+    cfg = load_config()
+    _, _, max_lines, max_bytes = _resolve_log_view_config(cfg)
+    last_key = (request.args.get("last_key") or "").strip()
+    current_key = _play_proxy_log_cache_key(max_lines, max_bytes)
+    if last_key and last_key == current_key:
+        return jsonify({"changed": False, "key": current_key})
+    log_output = _render_play_proxy_log_output(max_lines, max_bytes)
+    return jsonify({"changed": True, "key": current_key, "log_output": log_output})
+
+
+@app.route('/clear_play_proxy_log', methods=['POST'])
+@login_required
+def clear_play_proxy_log():
+    from app import play_proxy
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(play_proxy.PLAY_PROXY_LOG_FILE, 'w', encoding='utf-8') as f:
+            f.write('')
+        flash("播放代理日志已清除。", "info")
+    except Exception:
+        flash("播放代理日志清除失败。", "error")
+    return redirect(url_for('play_proxy_log'))
+
+
+@app.route('/download_play_proxy_log')
+@login_required
+def download_play_proxy_log():
+    from app import play_proxy
+    log_file = play_proxy.PLAY_PROXY_LOG_FILE
+    if not os.path.exists(log_file):
+        flash("暂无播放代理日志可下载。", "warning")
+        return redirect(url_for('play_proxy_log'))
+    return send_file(
+        log_file,
+        as_attachment=True,
+        download_name=f"play_proxy_{time.strftime('%Y%m%d_%H%M%S')}.log",
+        mimetype='text/plain'
     )
 
 

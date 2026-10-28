@@ -38,6 +38,16 @@ _VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".
 _DEFAULT_UA = "Emby/2.1.09g (Linux;Android 11) ExoPlayerLib/2.18.7"
 
 
+def _resolve_log_level() -> int:
+    """读取 playback_proxy.log_level（默认 INFO），非法值回退 INFO。"""
+    try:
+        cfg = load_playback_config()
+        level_name = str(cfg.get("log_level") or "INFO").strip().upper()
+    except Exception:
+        level_name = "INFO"
+    return getattr(logging, level_name, logging.INFO)
+
+
 def _ensure_log_handler():
     """给 play_proxy logger 挂独立滚动日志文件（幂等）。"""
     if getattr(logger, "_pp_file_handler", None):
@@ -50,19 +60,30 @@ def _ensure_log_handler():
         )
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         logger.addHandler(handler)
-        logger.setLevel(logging.DEBUG)
         logger._pp_file_handler = handler
     except Exception:
         pass
 
 
-_ensure_log_handler()
+def apply_log_level():
+    """按配置设置 logger/handler 级别（幂等，reload 时可重复调用）。"""
+    _ensure_log_handler()
+    level = _resolve_log_level()
+    logger.setLevel(level)
+    handler = getattr(logger, "_pp_file_handler", None)
+    if handler is not None:
+        handler.setLevel(level)
+
+
+apply_log_level()
 
 DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "enabled": False,
     "url_cache_expire": 1800,
     "accounts_115": [],
     "emby_servers": [],
+    # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
+    "log_level": "INFO",
 }
 
 # 拦截的播放路径：/emby/videos/{id}/stream*、/videos/{id}/original、/emby/Audio/{id}/universal 等
@@ -814,6 +835,7 @@ class PlayProxyManager:
 
     # ---------- 配置 ----------
     def reload(self):
+        apply_log_level()
         with self._lock:
             self.stop_servers()
             self.config = load_playback_config()
@@ -1422,17 +1444,45 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
             resp.close()
 
 
-def read_recent_logs(lines: int = 200) -> list:
-    """读取播放代理日志最后 N 行（新→旧）。"""
+def read_recent_logs(lines: int = 200, max_bytes: int = 2 * 1024 * 1024, include_debug: bool = False) -> list:
+    """读取播放代理日志最后 N 行（新→旧）。
+
+    - 尾部读取：只从文件末尾最多读 max_bytes，不把整个日志文件载入内存
+    - include_debug=False 时过滤 [DEBUG] 行（历史 DEBUG 级别写入的存量日志）
+    """
     try:
-        with open(PLAY_PROXY_LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
-            content = f.readlines()
         lines = max(1, min(int(lines), 1000))
-        return [l.rstrip("\n") for l in content[-lines:]][::-1]
+    except Exception:
+        lines = 200
+    try:
+        max_bytes = max(64 * 1024, int(max_bytes))
+    except Exception:
+        max_bytes = 2 * 1024 * 1024
+    try:
+        size = os.path.getsize(PLAY_PROXY_LOG_FILE)
+        start = max(0, size - max_bytes)
+        with open(PLAY_PROXY_LOG_FILE, "rb") as f:
+            if start > 0:
+                f.seek(start)
+                f.readline()  # 丢弃半截首行
+            raw = f.read()
+        rows = raw.decode("utf-8", errors="replace").splitlines()
+        if not include_debug:
+            rows = [r for r in rows if "[DEBUG]" not in r]
+        return rows[-lines:][::-1]
     except FileNotFoundError:
         return []
     except Exception as exc:
         return [f"读取日志失败: {exc}"]
+
+
+def log_file_cache_key(max_lines: int = 200, max_bytes: int = 2 * 1024 * 1024, include_debug: bool = False) -> str:
+    """日志页增量刷新用的缓存键（mtime+size+参数）。"""
+    try:
+        st = os.stat(PLAY_PROXY_LOG_FILE)
+        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}:{int(bool(include_debug))}"
+    except Exception:
+        return f"missing:{max_lines}:{max_bytes}:{int(bool(include_debug))}"
 
 
 # ---------- 单例 ----------
