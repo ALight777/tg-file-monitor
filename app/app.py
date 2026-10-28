@@ -47299,7 +47299,8 @@ async def api_playback_proxy_clean_copies():
     return jsonify({'success': True, 'result': result})
 
 
-@app.route('/playproxy/<server_name>/', defaults={'subpath': ''}, methods=['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'])
+@app.route('/playproxy/<server_name>', defaults={'subpath': ''}, methods=['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'])
+@app.route('/playproxy/<server_name>/', defaults={'subpath': ''}, methods=['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'], strict_slashes=False)
 @app.route('/playproxy/<server_name>/<path:subpath>', methods=['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'])
 def playback_proxy_mounted(server_name, subpath):
     """内置播放代理：挂在 Web 主端口，无需在 compose 映射额外端口。
