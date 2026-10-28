@@ -95,11 +95,13 @@ def load_playback_config() -> dict:
 
 
 def parse_filepath_mapping(text: str) -> list:
-    """解析映射文本，返回 [(local_prefix, source_account, play_account_or_None, http_base_or_None)]。
+    """解析映射文本，返回 [(local_prefix, source_account, play_account_or_None, http_base_or_None, relay)]。
 
     行格式：
       /CloudNAS/115open/ => 主号                  # 直接用「主号」出直链
       /CloudNAS/115open/ => 主号 >> 小号          # 主号定位资源，秒传到小号播放
+      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 直接拼 URL（302 给播放器）
+      /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发（内网源不暴露）
       /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/   # 直接拼 URL
     """
     rules = []
@@ -114,14 +116,18 @@ def parse_filepath_mapping(text: str) -> list:
             continue
         if not prefix.endswith("/"):
             prefix += "/"
+        relay = False
+        if target.lower().startswith("proxy "):
+            relay = True
+            target = target[6:].strip()
         if target.lower().startswith("http://") or target.lower().startswith("https://"):
-            rules.append((prefix, None, None, target.rstrip("/") + "/"))
+            rules.append((prefix, None, None, target.rstrip("/") + "/", relay))
             continue
         if ">>" in target:
             src, dst = target.split(">>", 1)
-            rules.append((prefix, src.strip().strip("/"), dst.strip().strip("/"), None))
+            rules.append((prefix, src.strip().strip("/"), dst.strip().strip("/"), None, False))
         else:
-            rules.append((prefix, target.strip().strip("/"), None, None))
+            rules.append((prefix, target.strip().strip("/"), None, None, False))
     # 前缀最长优先
     rules.sort(key=lambda r: len(r[0]), reverse=True)
     return rules
@@ -698,11 +704,13 @@ class PlayProxyManager:
             return media_path
 
         rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
-        for prefix, src_name, play_name, http_base in rules:
+        for prefix, src_name, play_name, http_base, relay in rules:
             if not media_path.startswith(prefix):
                 continue
             remainder = media_path[len(prefix):]
             if http_base is not None:
+                if relay:
+                    continue  # relay 规则走 resolve_play_relay（服务端代拉流）
                 url = http_base + quote(remainder)
                 logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url[:80])
                 return url
@@ -733,9 +741,31 @@ class PlayProxyManager:
         media_path = str(media_path or "").replace("\\", "/")
         if not media_path or media_path.lower().startswith(("http://", "https://")):
             return None
-        for prefix, _src, _play, http_base in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
+        for prefix, _src, _play, http_base, _relay in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
             if http_base is None and media_path.startswith(prefix) and os.path.isfile(media_path):
                 return media_path
+        return None
+
+    def resolve_play_relay(self, server_conf: dict, item_id: str):
+        """relay 规则：返回服务端代拉的上游 URL（内网 AList 等），无命中返回 None。"""
+        host = str(server_conf.get("host") or "").rstrip("/")
+        api_key = str(server_conf.get("api_key") or "")
+        if not host or not api_key:
+            return None
+        cache_key = f"item:{host}:{item_id}"
+        media_path = self._item_path_cache.get(cache_key)
+        if media_path is None:
+            media_path = EmbyClient(host, api_key).item_path(item_id)
+            if media_path:
+                self._item_path_cache.set(cache_key, media_path, 600)
+        media_path = str(media_path or "").replace("\\", "/")
+        if not media_path or media_path.lower().startswith(("http://", "https://")):
+            return None
+        for prefix, _src, _play, http_base, relay in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
+            if http_base is not None and relay and media_path.startswith(prefix):
+                url = http_base + quote(media_path[len(prefix):])
+                logger.info("[PlayProxy] relay 代拉流: %s -> %s...", media_path, url[:80])
+                return url
         return None
 
     def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
@@ -996,6 +1026,26 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         if url:
             logger.info("[PlayProxy] 302 直链: %s %s -> %s...", method, path, url[:80])
             return {"type": "redirect", "url": url}
+        # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
+        try:
+            relay_url = manager.resolve_play_relay(server_conf, match.group("item"))
+        except Exception as exc:
+            logger.warning("[PlayProxy] relay 检查异常: %s", exc)
+            relay_url = None
+        if relay_url:
+            relay_headers = {"Range": (headers.get("Range") or "") if hasattr(headers, "get") else ""}
+            relay_headers = {k: v for k, v in relay_headers.items() if v}
+            try:
+                r = requests.request(method, relay_url, headers=relay_headers, stream=True,
+                                     timeout=60, allow_redirects=True)
+            except Exception as exc:
+                logger.warning("[PlayProxy] relay 拉流失败 %s: %s", relay_url[:80], exc)
+                return {"type": "error", "status": 502, "message": f"relay upstream error: {exc}"}
+            out = [(k, v) for k, v in r.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS]
+            if head_only:
+                r.close()
+                return {"type": "proxy", "status": r.status_code, "headers": out, "response": None}
+            return {"type": "proxy", "status": r.status_code, "headers": out, "response": r}
         # 本地回源兜底：123/光鸭等无法 API 出链的云盘，文件在挂载路径时直接流式播放
         try:
             local = manager.resolve_play_local_file(server_conf, match.group("item"))

@@ -18,19 +18,19 @@ from app.play_proxy import (
 class TestParseFilepathMapping:
     def test_trailing_slash_on_account_name(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号/")
-        assert rules == [("/CloudNAS/115open/", "主号", None, None)]
+        assert rules == [("/CloudNAS/115open/", "主号", None, None, False)]
 
     def test_direct_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号\n")
-        assert rules == [("/CloudNAS/115open/", "主号", None, None)]
+        assert rules == [("/CloudNAS/115open/", "主号", None, None, False)]
 
     def test_cross_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open => 主号 >> 小号")
-        assert rules == [("/CloudNAS/115open/", "主号", "小号", None)]
+        assert rules == [("/CloudNAS/115open/", "主号", "小号", None, False)]
 
     def test_http_target(self):
         rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/")
-        assert rules == [("/CloudNAS/光鸭云盘/", None, None, "http://192.168.5.7:5244/d/光鸭云盘/")]
+        assert rules == [("/CloudNAS/光鸭云盘/", None, None, "http://192.168.5.7:5244/d/光鸭云盘/", False)]
 
     def test_longest_prefix_first(self):
         rules = parse_filepath_mapping(
@@ -40,7 +40,7 @@ class TestParseFilepathMapping:
 
     def test_skip_comments_and_garbage(self):
         rules = parse_filepath_mapping("# 注释\n\n没有箭头\n/a/ => b\n")
-        assert rules == [("/a/", "b", None, None)]
+        assert rules == [("/a/", "b", None, None, False)]
 
 
 class TestTTLCache:
@@ -373,3 +373,7 @@ class TestLocalStreamFallback:
         r = play_proxy._stream_file_result(str(p))
         assert r["status"] == 200 and r["end"] == 999
         assert dict(r["headers"])["Content-Type"] == "video/x-matroska"
+
+    def test_relay_mapping(self):
+        rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/")
+        assert rules == [("/CloudNAS/光鸭云盘/", None, None, "http://192.168.5.7:5244/d/光鸭云盘/", True)]
