@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.15",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.15",
+    "changes": [
+      "修复 strm 项目路径取错：Path 是本地 .strm 文件，MediaSources[0].Path 才是 strm 内容（CD2 挂载路径如 /CloudNAS/115open/电影/...mkv），现 strm 项目优先用后者做映射匹配，与 Redia 行为一致",
+      "URL 型 strm（内容是 http 直链）跳过映射直接 302"
+    ]
+  },
+  {
     "version": "0.12.13",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.13",
