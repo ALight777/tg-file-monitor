@@ -195,6 +195,42 @@ class TestPlayCopyRegistry:
         assert reg2.all()[0]["file_id"] == "fid1"
 
 
+class TestEmbyClientStrm:
+    def _mock_emby(self, payload):
+        resp = mock.Mock()
+        resp.json.return_value = {"Items": [payload]}
+        resp.raise_for_status = lambda: None
+        return mock.patch("app.play_proxy.requests.get", return_value=resp)
+
+    def test_strm_prefers_mediasource_path(self):
+        from app.play_proxy import EmbyClient
+        payload = {
+            "Path": "/media/电影/x.strm",
+            "MediaSources": [{"Path": "/CloudNAS/115open/电影/x.mkv"}],
+        }
+        with self._mock_emby(payload):
+            path = EmbyClient("http://emby:8096", "k").item_path("abc123")
+        assert path == "/CloudNAS/115open/电影/x.mkv"
+
+    def test_non_strm_uses_path(self):
+        from app.play_proxy import EmbyClient
+        payload = {
+            "Path": "/media/电影/x.mkv",
+            "MediaSources": [{"Path": "/media/电影/x.mkv"}],
+        }
+        with self._mock_emby(payload):
+            path = EmbyClient("http://emby:8096", "k").item_path("abc123")
+        assert path == "/media/电影/x.mkv"
+
+
+class TestUrlTypeStrm:
+    def test_url_strm_passthrough(self):
+        mgr = _make_manager()
+        mgr._item_path_cache.set("item:http://emby:8096:abc123", "http://192.168.5.7:5244/d/光鸭云盘/x.mkv", 600)
+        srv = {"name": "e1", "host": "http://emby:8096", "api_key": "k", "filepath_mapping": "", "switch": True}
+        assert mgr.resolve_play_url(srv, "abc123") == "http://192.168.5.7:5244/d/光鸭云盘/x.mkv"
+
+
 class TestHandleEmbyRequest:
     def _mgr(self):
         mgr = _make_manager()

@@ -422,12 +422,13 @@ class EmbyClient:
             logger.warning("[PlayProxy] Emby 上不存在 item %s", item_id)
             return None
         path = data.get("Path")
-        if not path:
-            for src in data.get("MediaSources") or []:
-                if src.get("Path"):
-                    path = src["Path"]
-                    break
-        return path
+        media_sources = data.get("MediaSources") or []
+        ms_path = next((s.get("Path") for s in media_sources if s.get("Path")), None)
+        # strm 项目：Path 是本地 .strm 文件，MediaSources Path 才是 strm 内容（CD2 挂载路径/URL），映射应对齐后者
+        if ms_path and str(path or "").lower().endswith(".strm"):
+            logger.debug("[PlayProxy] item %s 为 strm，采用 MediaSources 路径: %s", item_id, ms_path)
+            return ms_path
+        return path or ms_path
 
 
 class PlayProxyManager:
@@ -508,6 +509,11 @@ class PlayProxyManager:
             return None
         media_path = str(media_path).replace("\\", "/")
         logger.debug("[PlayProxy] 入口「%s」item=%s 路径: %s", server_name, item_id, media_path)
+
+        # strm 内容本身就是 URL（如 AList 直链）：直接 302，无需映射
+        if media_path.lower().startswith(("http://", "https://")):
+            logger.info("[PlayProxy] 入口「%s」item=%s 为 URL 型 strm，直接 302: %s...", server_name, item_id, media_path[:80])
+            return media_path
 
         rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
         for prefix, src_name, play_name, http_base in rules:
