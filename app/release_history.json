@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.12.16",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.16",
+    "changes": [
+      "修复播放代理映射账号名带尾部斜杠（如 => 主号/）导致「源账号不可用」：账号名解析自动去首尾空白和斜杠"
+    ]
+  },
+  {
     "version": "0.12.15",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.15",
