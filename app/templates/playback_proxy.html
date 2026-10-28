@@ -96,7 +96,7 @@
                 </div>
                 <div class="col-md-4">
                     <label class="form-label">Emby Item ID</label>
-                    <input type="text" class="form-control" id="testItemId" placeholder="如 f6746ba9-...">
+                    <input type="text" class="form-control" id="testItemId" placeholder="Emby 详情页地址里的 id，如 .../item?id=993348">
                 </div>
                 <div class="col-md-4">
                     <button class="btn btn-warning" id="btnTest"><i class="bi bi-play me-1"></i>解析直链</button>
@@ -204,6 +204,30 @@ document.addEventListener('DOMContentLoaded', function () {
         setTimeout(() => el.remove(), 3500);
     }
 
+    function refreshTestServerOptions() {
+        const sel = $('#testServer');
+        const current = sel.value;
+        sel.innerHTML = '';
+        let count = 0;
+        $$('.server-item').forEach(item => {
+            const name = $('.srv-name', item).value.trim();
+            if (!name) return;
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            sel.appendChild(opt);
+            count++;
+        });
+        if (!count) {
+            const opt = document.createElement('option');
+            opt.value = '';
+            opt.textContent = '（先在上方添加并保存 Emby 入口）';
+            sel.appendChild(opt);
+        } else if (current) {
+            sel.value = current;
+        }
+    }
+
     function addAccount(data) {
         const node = $('#tplAccount').content.cloneNode(true);
         const item = $('.account-item', node);
@@ -228,9 +252,11 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.srv-token', item).value = data?.token || '';
         $('.srv-mapping', item).value = data?.filepath_mapping || '';
         $('.srv-switch', item).checked = data?.switch !== false;
-        $('.srv-remove', item).addEventListener('click', () => item.remove());
+        $('.srv-remove', item).addEventListener('click', () => { item.remove(); refreshTestServerOptions(); });
+        $('.srv-name', item).addEventListener('input', refreshTestServerOptions);
         $('#serversEmpty').style.display = 'none';
         $('#serversList').appendChild(node);
+        refreshTestServerOptions();
     }
 
     function collectConfig() {
@@ -266,13 +292,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#ppUrlCacheExpire').value = cfg.url_cache_expire || 1800;
         (cfg.accounts_115 || []).forEach(addAccount);
         (cfg.emby_servers || []).forEach(addServer);
-        const sel = $('#testServer');
-        (cfg.emby_servers || []).forEach(s => {
-            const opt = document.createElement('option');
-            opt.value = s.name;
-            opt.textContent = `${s.name} (:${s.proxy_port})`;
-            sel.appendChild(opt);
-        });
+        refreshTestServerOptions();
     }
 
     async function loadStatus() {
