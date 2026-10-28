@@ -290,3 +290,109 @@ a:not(.btn):not(.nav-link):not(.dropdown-item):hover {
         transition: none !important;
     }
 }
+
+/* =========================================================================
+   9 · 日志可读性：结构化日志行（时间 / 等级徽章 / 模块 / 消息分层）
+   ========================================================================= */
+.log-console pre {
+    font-size: 0.78rem !important;
+    line-height: 1.6 !important;
+    padding: 0.5rem 0.6rem;
+}
+
+.log-line {
+    display: block;
+    padding: 1px 6px;
+    margin: 0 -2px;
+    border-radius: 6px;
+    border-left: 2px solid transparent;
+}
+
+.log-line:hover {
+    background: rgba(100, 116, 139, 0.10);
+}
+
+/* 行级状态：错误/警告淡底 + 左侧色条，一眼分层 */
+.log-line-error {
+    background: rgba(220, 38, 38, 0.08);
+    border-left-color: #dc2626;
+}
+
+.log-line-warning {
+    background: rgba(217, 119, 6, 0.08);
+    border-left-color: #d97706;
+}
+
+.log-line-success {
+    border-left-color: rgba(22, 163, 74, 0.55);
+}
+
+/* 时间戳：淡化收窄，只保留时分秒 */
+.log-ts {
+    color: var(--ui-muted, #64748b);
+    font-size: 0.7rem;
+    margin-right: 6px;
+    user-select: none;
+}
+
+/* 等级徽章：深底白字，亮暗主题通吃 */
+.log-lv {
+    display: inline-block;
+    min-width: 40px;
+    padding: 0 5px;
+    margin-right: 6px;
+    border-radius: 4px;
+    text-align: center;
+    font-size: 0.66rem;
+    font-weight: 800;
+    line-height: 1.5;
+    letter-spacing: 0.03em;
+    color: #fff;
+    background: #64748b;
+    user-select: none;
+}
+
+.log-lv-info { background: #2563eb; }
+.log-lv-success { background: #16a34a; }
+.log-lv-warning { background: #d97706; }
+.log-lv-error { background: #dc2626; }
+.log-lv-debug { background: #64748b; }
+
+/* 模块标签：紫色淡底 */
+.log-mod {
+    display: inline-block;
+    padding: 0 5px;
+    margin-right: 6px;
+    border-radius: 4px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    color: var(--ui-primary-deep, #6d28d9);
+    background: var(--ui-primary-softer, rgba(139, 92, 246, 0.10));
+    user-select: none;
+}
+
+:root[data-theme="dark"] .log-mod {
+    color: #c4b5fd;
+    background: rgba(139, 92, 246, 0.18);
+}
+
+/* 消息体按等级着色 */
+.log-msg-error { color: #dc2626; font-weight: 600; }
+.log-msg-warning { color: #d97706; font-weight: 600; }
+.log-msg-success { color: #16a34a; font-weight: 600; }
+.log-msg-info { color: inherit; }
+.log-msg-debug { color: var(--ui-muted, #64748b); }
+
+:root[data-theme="dark"] .log-msg-error { color: #f87171; }
+:root[data-theme="dark"] .log-msg-warning { color: #fbbf24; }
+:root[data-theme="dark"] .log-msg-success { color: #4ade80; }
+
+/* URL 高亮 */
+.log-url {
+    color: #d97706;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+:root[data-theme="dark"] .log-url { color: #fbbf24; }

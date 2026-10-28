@@ -39361,68 +39361,125 @@ def _load_message_queue_size() -> int:
     except Exception:
         return 0
 
-def colorize_log_line(line):
-    """Applies colors to log line based on keywords, supports ANSI color codes.
+# 结构化日志行：2026-10-28 18:34:42,442 [INFO] [PlayProxy] 消息...
+_LOG_STRUCTURED_RE = re.compile(
+    r"^(?P<date>\d{4}-\d{2}-\d{2})[ T](?P<time>\d{2}:\d{2}:\d{2})(?:[,.]\d+)?"
+    r"\s*\[(?P<level>[A-Z]+)\]\s*(?P<rest>.*)$"
+)
+_LOG_MODULE_RE = re.compile(r"^\s*(?:\[(?P<mod>[A-Za-z0-9_\-一-鿿]+)\])\s*(?P<msg>.*)$")
+_LOG_LEVEL_CLASS = {
+    "DEBUG": "debug", "INFO": "info", "SUCCESS": "success",
+    "WARNING": "warning", "WARN": "warning", "ERROR": "error", "CRITICAL": "error",
+}
 
-    无 ANSI 的纯文本行（如播放代理日志）同样走关键词着色：
-    直链/秒传/成功 → 绿；失败/异常/连接池错误 → 红；警告/回退 → 橙；INFO → 蓝。
+
+def colorize_log_line(line):
+    """日志行着色 + 结构化排版（时间/等级徽章/模块标签分层）。
+
+    - 带 ANSI 的行：转义为等价 HTML 颜色（旧路径）
+    - 纯文本行：识别 `日期 时间 [等级] [模块] 消息` 结构，输出分层 HTML；
+      关键词着色：直链/秒传/成功 → 绿；失败/异常 → 红；警告/回退 → 橙
     """
     import uuid
 
-    # ANSI color code mapping to HTML colors
     ansi_to_html = {
-        '\033[0m': '</span>',       # Reset
-        '\033[90m': '<span style="color: #888;">',   # Gray (DEBUG)
-        '\033[91m': '<span style="color: #dc3545;">',  # Red (ERROR)
-        '\033[92m': '<span style="color: #28a745;">',  # Green (Success)
-        '\033[93m': '<span style="color: #ffc107;">',  # Yellow (Warning)
-        '\033[96m': '<span style="color: #17a2b8;">',  # Cyan (Progress/秒传)
+        '\033[0m': '</span>',
+        '\033[90m': '<span style="color: #888;">',
+        '\033[91m': '<span style="color: #dc3545;">',
+        '\033[92m': '<span style="color: #28a745;">',
+        '\033[93m': '<span style="color: #ffc107;">',
+        '\033[96m': '<span style="color: #17a2b8;">',
     }
 
-    # Step 1: Replace ANSI codes with unique markers before HTML escaping
+    has_ansi = '\x1b[' in line
+
+    # Step 1: ANSI 码先换占位符
     markers = {}
-    for ansi_code, html_tag in ansi_to_html.items():
-        if ansi_code in line:
-            marker = f"___ANSI_{uuid.uuid4().hex}___"
-            markers[marker] = html_tag
-            line = line.replace(ansi_code, marker)
+    if has_ansi:
+        for ansi_code, html_tag in ansi_to_html.items():
+            if ansi_code in line:
+                marker = f"___ANSI_{uuid.uuid4().hex}___"
+                markers[marker] = html_tag
+                line = line.replace(ansi_code, marker)
 
-    # Step 2: Escape HTML to prevent XSS
-    line = html.escape(line)
+    # Step 2: 结构化解析（仅无 ANSI 的纯文本行；转义前抓结构，消息段之后再转义）
+    struct = None
+    if not has_ansi:
+        m = _LOG_STRUCTURED_RE.match(line)
+        if m:
+            rest = m.group("rest")
+            module = ""
+            mm = _LOG_MODULE_RE.match(rest)
+            if mm:
+                module = mm.group("mod")
+                rest = mm.group("msg")
+            struct = {
+                "time": m.group("time"),
+                "level": m.group("level"),
+                "module": module,
+                "msg": rest,
+            }
 
-    # Step 3: Restore markers with HTML tags
+    # Step 3: HTML 转义
+    if struct:
+        msg = html.escape(struct["msg"])
+    else:
+        line = html.escape(line)
+        msg = line
+
+    # Step 4: 还回 ANSI 颜色标记
     for marker, html_tag in markers.items():
-        line = line.replace(marker, html_tag)
+        msg = msg.replace(marker, html_tag)
 
-    # Step 4: Highlight URLs
+    # Step 5: URL 高亮
     try:
-        line = re.sub(
+        msg = re.sub(
             r'(https?://[^\s<]+)',
-            r'<span style="color:#d97706;font-weight:700;text-decoration:underline;">\1</span>',
-            line,
+            r'<span class="log-url">\1</span>',
+            msg,
             flags=re.IGNORECASE,
         )
     except Exception:
         pass
 
-    # Step 5: Apply keyword colorization (only if no ANSI color detected)
-    # 用内联深色，亮/暗主题下都有足够对比度
-    has_ansi_color = any(marker in line for marker in markers.keys()) or '<span style="color: #' in line
-    if not has_ansi_color:
-        if ("[ERROR]" in line or "ERROR:" in line or "失败:" in line or "失败。" in line
-                or "Traceback" in line or "HTTPConnectionPool" in line or "Exception" in line):
-            return f'<span style="color:#dc2626;font-weight:700;">{line}</span>'
-        elif ("[WARNING]" in line or "[WARN]" in line or "警告" in line
-                or "warning" in line or "回退" in line or "超时" in line):
-            return f'<span style="color:#d97706;font-weight:700;">{line}</span>'
-        elif ("[SUCCESS]" in line or "成功" in line or "已启动" in line
-                or "直链" in line or "秒传" in line):
-            return f'<span style="color:#16a34a;font-weight:700;">{line}</span>'
-        elif ("[INFO]" in line or "INFO:" in line or "info" in line
-                or "正在连接" in line or "已更新" in line):
-            return f'<span style="color:#2563eb;font-weight:600;">{line}</span>'
+    # Step 6: 关键词着色（仅无 ANSI；作用于消息段）
+    level_cls = ""
+    if struct:
+        level_cls = _LOG_LEVEL_CLASS.get(struct["level"], "")
+    msg_cls = level_cls or "plain"
+    if not has_ansi and not markers:
+        if ("[ERROR]" in msg or "ERROR:" in msg or "失败:" in msg or "失败。" in msg
+                or "Traceback" in msg or "HTTPConnectionPool" in msg or "Exception" in msg):
+            msg_cls = "error"
+        elif ("[WARNING]" in msg or "[WARN]" in msg or "警告" in msg
+                or "warning" in msg or "回退" in msg or "超时" in msg):
+            msg_cls = "warning"
+        elif ("[SUCCESS]" in msg or "成功" in msg or "已启动" in msg
+                or "直链" in msg or "秒传" in msg):
+            msg_cls = "success"
+        elif level_cls:
+            msg_cls = level_cls
+        if struct:
+            level_cls = msg_cls
 
-    return line
+    if not struct:
+        # 非结构化行：保持整块着色（兼容旧行为）
+        color_map = {
+            "error": "#dc2626", "warning": "#d97706",
+            "success": "#16a34a", "info": "#2563eb",
+        }
+        if not has_ansi and msg_cls in color_map:
+            return f'<span style="color:{color_map[msg_cls]};font-weight:700;">{msg}</span>'
+        return msg
+
+    # 结构化输出：时间(淡化) + 等级徽章 + 模块标签 + 消息
+    parts = [f'<span class="log-ts">{html.escape(struct["time"])}</span>']
+    lv = struct["level"] or "INFO"
+    parts.append(f'<span class="log-lv log-lv-{level_cls or "info"}">{html.escape(lv)}</span>')
+    if struct["module"]:
+        parts.append(f'<span class="log-mod">{html.escape(struct["module"])}</span>')
+    parts.append(f'<span class="log-msg log-msg-{level_cls or "plain"}">{msg}</span>')
+    return f'<span class="log-line log-line-{level_cls or "plain"}">' + ''.join(parts) + '</span>'
 
 
 # --- Flask Routes ---
