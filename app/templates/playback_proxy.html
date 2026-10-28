@@ -9,15 +9,12 @@
         </div>
     </div>
 
-    <div class="alert alert-info small">
+    <div class="alert alert-info small py-2">
         <i class="bi bi-info-circle me-1"></i>
-        本版块独立配置 115 播放账号，与「扩展配置」里监控用的 115 Cookie 互不影响。
-        每个 Emby 入口<b>无需映射额外端口</b>：客户端服务器地址直接填
-        <code>http://&lt;本机地址&gt;:&lt;Web端口&gt;/playproxy/&lt;入口名&gt;</code> 即可（入口配了 token 时地址后加 <code>?token=xxx</code>）。
-        如需独立端口（如给不支持路径前缀的客户端用），可另填代理端口并在 compose 映射。
-        路径映射语法：<code>/本地挂载前缀/ =&gt; 账号名</code>（该账号直接出直链）、
-        <code>/本地挂载前缀/ =&gt; 源账号 &gt;&gt; 播放账号</code>（源账号定位资源，秒传到播放账号后出直链）、
-        <code>/本地挂载前缀/ =&gt; http://...</code>（直接拼接 URL）。
+        本版块 115 账号与监控用 Cookie 互不影响。客户端地址填
+        <code>http://&lt;本机&gt;:&lt;Web端口&gt;/playproxy/&lt;入口名&gt;</code>（入口有 token 时加 <code>?token=xxx</code>）；
+        不支持路径前缀的客户端改用「端口」独立端口模式（需 compose 映射）。
+        映射语法：<code>/前缀/ =&gt; 账号</code>（直出）｜<code>/前缀/ =&gt; 源账号 &gt;&gt; 播放账号</code>（跨号秒传）｜<code>/前缀/ =&gt; http://...</code>（拼 URL）。
     </div>
 
     <!-- 全局设置 -->
@@ -115,29 +112,29 @@
     <div class="border rounded p-2 mb-2 account-item">
         <div class="row g-2 align-items-end">
             <div class="col-md-2">
-                <label class="form-label small">账号名</label>
+                <label class="form-label small mb-1 text-nowrap">账号名</label>
                 <input type="text" class="form-control form-control-sm acc-name" placeholder="如：主号 / 小号">
             </div>
             <div class="col-md-4">
-                <label class="form-label small">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
+                <label class="form-label small mb-1 text-nowrap">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
                 <input type="password" class="form-control form-control-sm acc-cookie" placeholder="留空保持不变" autocomplete="new-password">
             </div>
             <div class="col-md-2">
-                <label class="form-label small">播放副本目录</label>
+                <label class="form-label small mb-1 text-nowrap">副本目录</label>
                 <input type="text" class="form-control form-control-sm acc-copydir" value="RediaPlay">
             </div>
             <div class="col-md-2">
-                <label class="form-label small">副本清理时间</label>
-                <div class="input-group input-group-sm">
+                <label class="form-label small mb-1 text-nowrap">清理时间</label>
+                <div class="input-group input-group-sm flex-nowrap">
                     <input type="number" class="form-control acc-del-hour" min="0" max="23" value="3">
-                    <span class="input-group-text">:</span>
+                    <span class="input-group-text px-1">:</span>
                     <input type="number" class="form-control acc-del-minute" min="0" max="59" value="30">
                 </div>
             </div>
             <div class="col-md-1">
                 <div class="form-check form-switch">
                     <input class="form-check-input acc-autodel" type="checkbox" checked>
-                    <label class="form-check-label small">自动清理</label>
+                    <label class="form-check-label small text-nowrap">自动清理</label>
                 </div>
             </div>
             <div class="col-md-1 text-end">
@@ -151,37 +148,34 @@
     <div class="border rounded p-2 mb-2 server-item">
         <div class="row g-2">
             <div class="col-md-2">
-                <label class="form-label small">入口名</label>
+                <label class="form-label small mb-1 text-nowrap">入口名</label>
                 <input type="text" class="form-control form-control-sm srv-name" placeholder="如：emby-小号">
             </div>
             <div class="col-md-3">
-                <label class="form-label small">Emby 地址</label>
+                <label class="form-label small mb-1 text-nowrap">Emby 地址</label>
                 <input type="text" class="form-control form-control-sm srv-host" placeholder="http://192.168.5.7:8096">
             </div>
             <div class="col-md-3">
-                <label class="form-label small">Emby API Key</label>
+                <label class="form-label small mb-1 text-nowrap">Emby API Key</label>
                 <input type="text" class="form-control form-control-sm srv-apikey">
             </div>
-            <div class="col-md-2">
-                <label class="form-label small">代理端口（可选）</label>
-                <input type="number" class="form-control form-control-sm srv-port" placeholder="留空=内置路径">
-            </div>
-            <div class="col-md-2">
-                <label class="form-label small">访问 Token（可选）</label>
-                <input type="text" class="form-control form-control-sm srv-token" placeholder="留空=不校验">
-            </div>
             <div class="col-md-1">
-                <div class="form-check form-switch mt-4">
-                    <input class="form-check-input srv-switch" type="checkbox" checked>
-                    <label class="form-check-label small">启用</label>
-                </div>
+                <label class="form-label small mb-1 text-nowrap">端口</label>
+                <input type="number" class="form-control form-control-sm srv-port" placeholder="留空=路径" title="代理端口（可选），留空用内置路径模式">
             </div>
-            <div class="col-md-1 text-end mt-4">
+            <div class="col-md-2">
+                <label class="form-label small mb-1 text-nowrap">Token</label>
+                <input type="text" class="form-control form-control-sm srv-token" placeholder="留空=不校验" title="访问 Token（可选）">
+            </div>
+            <div class="col-md-1 d-flex align-items-end justify-content-end gap-2 pb-1">
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input srv-switch" type="checkbox" checked title="启用">
+                </div>
                 <button class="btn btn-sm btn-outline-danger srv-remove"><i class="bi bi-trash"></i></button>
             </div>
             <div class="col-12">
-                <label class="form-label small">路径映射（每行一条）</label>
-                <textarea class="form-control form-control-sm font-monospace srv-mapping" rows="3"
+                <label class="form-label small mb-1 text-nowrap">路径映射（每行一条）</label>
+                <textarea class="form-control form-control-sm font-monospace srv-mapping" rows="2"
                     placeholder="/CloudNAS/115open/ => 主号 >> 小号"></textarea>
             </div>
         </div>
