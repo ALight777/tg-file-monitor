@@ -15,6 +15,8 @@ IMAGE_TAG=""
 PLATFORM=""
 DO_PUSH="0"
 DO_SAVE="0"
+DO_SYNC="0"
+SYNC_TARGETS=("root@192.168.5.7")
 AUTO_BUMP_ON_DUP="1"
 REMOTE_CACHE="1"
 CACHE_REF=""
@@ -33,6 +35,8 @@ Options:
   --platform <platform> Build platform, e.g. linux/amd64
   --push                Push image to registry
   --save                Export image tar.gz to dist/
+  --sync                After push, also load image locally and stream it directly
+                        to production hosts (skips their Docker Hub pull)
   --cache-ref <ref>     Registry cache ref (default: <image>:buildcache)
   --no-cache            Disable registry build cache
   --allow-duplicate-tag Allow using an existing tag without auto-bump
@@ -206,6 +210,10 @@ while [[ $# -gt 0 ]]; do
       DO_SAVE="1"
       shift
       ;;
+    --sync)
+      DO_SYNC="1"
+      shift
+      ;;
     --cache-ref)
       CACHE_REF="${2:-}"
       shift 2
@@ -293,8 +301,7 @@ if [[ "$DO_PUSH" == "1" ]]; then
   log "Running: docker ${build_args[*]}"
   docker "${build_args[@]}"
   log "Push completed"
-else
-  build_args=(build "$ROOT_DIR" -f "$ROOT_DIR/Dockerfile" -t "$TAG_IMAGE" -t "$LATEST_IMAGE")
+else  build_args=(build "$ROOT_DIR" -f "$ROOT_DIR/Dockerfile" -t "$TAG_IMAGE" -t "$LATEST_IMAGE")
   if [[ -n "$PLATFORM" ]]; then
     build_args+=(--platform "$PLATFORM")
   fi
@@ -302,6 +309,24 @@ else
   log "Running: docker ${build_args[*]}"
   docker "${build_args[@]}"
   log "Local build completed"
+fi
+
+if [[ "$DO_SYNC" == "1" ]]; then
+  if [[ "$DO_PUSH" == "1" ]]; then
+    # buildx --push 不落本地 daemon；利用 registry 缓存秒级 --load 到本地
+    log "Loading image into local daemon (cached): $TAG_IMAGE"
+    docker buildx build "$ROOT_DIR" -f "$ROOT_DIR/Dockerfile" -t "$TAG_IMAGE" \
+      --load --cache-from "type=registry,ref=$CACHE_REF" >/dev/null
+  fi
+  for target in "${SYNC_TARGETS[@]}"; do
+    log "Syncing $TAG_IMAGE -> $target (skip Docker Hub pull)"
+    if [[ "$target" == *"85.235.67.246"* ]]; then
+      docker save "$TAG_IMAGE" | gzip -1 | ssh $target 'gunzip | sudo docker load'
+    else
+      docker save "$TAG_IMAGE" | gzip -1 | ssh $target 'gunzip | docker load'
+    fi
+    log "Sync completed: $target"
+  done
 fi
 
 if [[ "$DO_SAVE" == "1" ]]; then
