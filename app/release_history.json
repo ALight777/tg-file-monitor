@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.12.12",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.12",
+    "changes": [
+      "修复播放代理页「试解析测试」入口下拉空白：原只在页面加载时从已保存配置填充，现改为实时从表单入口生成（未保存也可见、改名即同步），Emby Item ID 输入框补充填写提示（详情页地址 item?id= 后面的值）"
+    ]
+  },
+  {
     "version": "0.12.11",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.11",
