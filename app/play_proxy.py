@@ -424,6 +424,7 @@ class PlayProxyManager:
                 servers.append({
                     "name": conf.get("name") or "",
                     "proxy_port": port,
+                    "mounted_path": f"/playproxy/{conf.get('name') or ''}",
                     "switch": bool(conf.get("switch")),
                     "running": port in self._servers,
                 })
@@ -434,6 +435,12 @@ class PlayProxyManager:
                 "url_cache": self._url_cache.stats(),
                 "play_copies": self.registry.all(),
             }
+
+    def get_server_conf(self, name: str):
+        for conf in self.config.get("emby_servers") or []:
+            if str(conf.get("name") or "") == str(name or ""):
+                return conf
+        return None
 
     # ---------- 解析主流程 ----------
     def resolve_play_url(self, server_conf: dict, item_id: str):
@@ -597,6 +604,64 @@ class PlayProxyManager:
         self.stop_servers()
 
 
+def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: str,
+                        full_path: str, headers, body=None, head_only: bool = False):
+    """拦截/反代核心（端口代理与 Flask 挂载路由共用）。
+
+    Returns:
+        {"type": "redirect", "url": ...} 命中播放路径且解析出直链
+        {"type": "proxy", "status": int, "headers": [(k, v)...], "response": requests.Response}
+        {"type": "error", "status": int, "message": str}
+    """
+    if server_conf.get("token"):
+        from urllib.parse import parse_qs
+        query = parse_qs(urlsplit(full_path).query)
+        if (query.get("token") or [""])[0] != str(server_conf["token"]):
+            return {"type": "error", "status": 403, "message": "invalid token"}
+
+    path = urlsplit(full_path).path
+    match = _PLAY_PATH_RE.match(path)
+    if match and server_conf.get("switch", True):
+        try:
+            url = manager.resolve_play_url(server_conf, match.group("item"))
+        except Exception as exc:
+            logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
+            url = None
+        if url:
+            logger.info("[PlayProxy] 302 直链: %s %s -> %s...", method, path, url[:80])
+            return {"type": "redirect", "url": url}
+
+    host = str(server_conf.get("host") or "").rstrip("/")
+    if not host:
+        return {"type": "error", "status": 502, "message": "upstream host not configured"}
+
+    fwd_headers = {
+        k: v for k, v in (headers.items() if hasattr(headers, "items") else headers)
+        if k.lower() not in _HOP_BY_HOP_HEADERS
+    }
+    try:
+        resp = requests.request(
+            method, host + full_path,
+            data=body if method in ("POST", "PUT", "PATCH") else None,
+            headers=fwd_headers,
+            stream=True,
+            timeout=60,
+            allow_redirects=False,
+        )
+    except Exception as exc:
+        logger.warning("[PlayProxy] 反代失败 %s %s: %s", method, full_path, exc)
+        return {"type": "error", "status": 502, "message": f"upstream error: {exc}"}
+
+    out_headers = [
+        (k, v) for k, v in resp.headers.items()
+        if k.lower() not in _HOP_BY_HOP_HEADERS
+    ]
+    if head_only:
+        resp.close()
+        return {"type": "proxy", "status": resp.status_code, "headers": out_headers, "response": None}
+    return {"type": "proxy", "status": resp.status_code, "headers": out_headers, "response": resp}
+
+
 class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
     """反代 Emby；命中播放路径时尝试 302 到网盘直链。"""
 
@@ -607,7 +672,6 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         logger.debug("[PlayProxy] " + fmt, *args)
 
-    # 所有方法统一走 _handle
     def do_GET(self):
         self._handle()
 
@@ -623,68 +687,37 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._handle()
 
-    def _handle(self, head_only: bool = False):
-        path = urlsplit(self.path).path
-        match = _PLAY_PATH_RE.match(path)
-        if match and self.proxy_manager and self.server_conf.get("switch", True):
-            try:
-                url = self.proxy_manager.resolve_play_url(self.server_conf, match.group("item"))
-            except Exception as exc:
-                logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
-                url = None
-            if url:
-                logger.info("[PlayProxy] 302 直链: %s %s -> %s...", self.command, path, url[:80])
-                self.send_response(302)
-                self.send_header("Location", url)
-                self.send_header("Content-Length", "0")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                return
-        self._reverse_proxy(head_only=head_only)
-
     def _read_body(self):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return None
         return self.rfile.read(length)
 
-    def _reverse_proxy(self, head_only: bool = False):
-        host = str(self.server_conf.get("host") or "").rstrip("/")
-        if not host:
-            self.send_error(502, "upstream host not configured")
+    def _handle(self, head_only: bool = False):
+        result = handle_emby_request(
+            self.proxy_manager, self.server_conf, self.command, self.path,
+            self.headers, body=self._read_body(), head_only=head_only,
+        )
+        if result["type"] == "redirect":
+            self.send_response(302)
+            self.send_header("Location", result["url"])
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
             return
-        upstream_url = host + self.path
-        headers = {
-            k: v for k, v in self.headers.items()
-            if k.lower() not in _HOP_BY_HOP_HEADERS
-        }
-        # 透传 api_key：Emby 客户端一般在 query 里带，无需特殊处理
-        try:
-            resp = requests.request(
-                self.command, upstream_url,
-                params=None,
-                data=self._read_body() if self.command in ("POST", "PUT", "PATCH") else None,
-                headers=headers,
-                stream=True,
-                timeout=60,
-                allow_redirects=False,
-            )
-        except Exception as exc:
-            logger.warning("[PlayProxy] 反代失败 %s %s: %s", self.command, self.path, exc)
+        if result["type"] == "error":
             try:
-                self.send_error(502, f"upstream error: {exc}")
+                self.send_error(result["status"], result["message"])
             except Exception:
                 pass
             return
 
-        self.send_response(resp.status_code)
-        for key, value in resp.headers.items():
-            if key.lower() in _HOP_BY_HOP_HEADERS:
-                continue
+        self.send_response(result["status"])
+        for key, value in result["headers"]:
             self.send_header(key, value)
         self.end_headers()
-        if head_only:
-            resp.close()
+        resp = result.get("response")
+        if head_only or resp is None:
             return
         try:
             for chunk in resp.iter_content(chunk_size=64 * 1024):

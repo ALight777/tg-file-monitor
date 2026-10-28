@@ -46958,16 +46958,18 @@ async def api_playback_proxy_save_config():
             port = int(raw.get('proxy_port') or 0)
         except (TypeError, ValueError):
             port = 0
-        if not port or port in seen_ports:
-            continue
-        if port == 5001:
-            return jsonify({'success': False, 'message': '代理端口不能与 Web 端口 5001 相同'}), 400
-        seen_ports.add(port)
+        if port:
+            if port in seen_ports:
+                continue
+            if port == 5001:
+                return jsonify({'success': False, 'message': '代理端口不能与 Web 端口 5001 相同'}), 400
+            seen_ports.add(port)
         servers.append({
-            'name': str(raw.get('name') or f'emby-{port}').strip(),
+            'name': str(raw.get('name') or f'emby-{port or len(servers) + 1}').strip(),
             'host': str(raw.get('host') or '').strip().rstrip('/'),
             'api_key': str(raw.get('api_key') or '').strip(),
             'proxy_port': port,
+            'token': str(raw.get('token') or '').strip(),
             'filepath_mapping': str(raw.get('filepath_mapping') or ''),
             'switch': bool(raw.get('switch', True)),
         })
@@ -47032,6 +47034,53 @@ async def api_playback_proxy_clean_copies():
         return jsonify({'success': False, 'message': f'账号不存在: {account_name}'}), 404
     result = manager.clean_play_copies(account)
     return jsonify({'success': True, 'result': result})
+
+
+@app.route('/playproxy/<server_name>/', defaults={'subpath': ''}, methods=['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'])
+@app.route('/playproxy/<server_name>/<path:subpath>', methods=['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'])
+def playback_proxy_mounted(server_name, subpath):
+    """内置播放代理：挂在 Web 主端口，无需在 compose 映射额外端口。
+
+    Emby 客户端服务器地址填 http://<host>:<web端口>/playproxy/<入口名>
+    入口可选配 token（配置后客户端需在地址后加 ?token=xxx 或地址里带 &token=xxx）。
+    """
+    from flask import Response, stream_with_context
+    from app import play_proxy
+
+    manager = play_proxy.get_manager()
+    server_conf = manager.get_server_conf(server_name)
+    if not server_conf:
+        return jsonify({'success': False, 'message': f'播放入口不存在: {server_name}'}), 404
+    if not manager.config.get('enabled') or not server_conf.get('switch', True):
+        return jsonify({'success': False, 'message': '播放代理未启用'}), 503
+
+    body = request.get_data() if request.method in ('POST', 'PUT', 'PATCH') else None
+    full_path = '/' + subpath
+    if request.query_string:
+        full_path += '?' + request.query_string.decode('utf-8', 'replace')
+
+    result = play_proxy.handle_emby_request(
+        manager, server_conf, request.method, full_path,
+        request.headers, body=body, head_only=(request.method == 'HEAD'),
+    )
+    if result['type'] == 'redirect':
+        return redirect(result['url'], code=302)
+    if result['type'] == 'error':
+        return jsonify({'success': False, 'message': result['message']}), result['status']
+
+    resp = result.get('response')
+    if resp is None:
+        return Response(status=result['status'], headers=result['headers'])
+
+    def generate():
+        try:
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    yield chunk
+        finally:
+            resp.close()
+
+    return Response(stream_with_context(generate()), status=result['status'], headers=result['headers'])
 
 
 # --- Main execution ---

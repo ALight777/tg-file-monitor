@@ -12,6 +12,9 @@
     <div class="alert alert-info small">
         <i class="bi bi-info-circle me-1"></i>
         本版块独立配置 115 播放账号，与「扩展配置」里监控用的 115 Cookie 互不影响。
+        每个 Emby 入口<b>无需映射额外端口</b>：客户端服务器地址直接填
+        <code>http://&lt;本机地址&gt;:&lt;Web端口&gt;/playproxy/&lt;入口名&gt;</code> 即可（入口配了 token 时地址后加 <code>?token=xxx</code>）。
+        如需独立端口（如给不支持路径前缀的客户端用），可另填代理端口并在 compose 映射。
         路径映射语法：<code>/本地挂载前缀/ =&gt; 账号名</code>（该账号直接出直链）、
         <code>/本地挂载前缀/ =&gt; 源账号 &gt;&gt; 播放账号</code>（源账号定位资源，秒传到播放账号后出直链）、
         <code>/本地挂载前缀/ =&gt; http://...</code>（直接拼接 URL）。
@@ -143,8 +146,12 @@
                 <input type="text" class="form-control form-control-sm srv-apikey">
             </div>
             <div class="col-md-2">
-                <label class="form-label small">代理端口</label>
-                <input type="number" class="form-control form-control-sm srv-port" placeholder="9000">
+                <label class="form-label small">代理端口（可选）</label>
+                <input type="number" class="form-control form-control-sm srv-port" placeholder="留空=内置路径">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small">访问 Token（可选）</label>
+                <input type="text" class="form-control form-control-sm srv-token" placeholder="留空=不校验">
             </div>
             <div class="col-md-1">
                 <div class="form-check form-switch mt-4">
@@ -201,6 +208,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.srv-host', item).value = data?.host || '';
         $('.srv-apikey', item).value = data?.api_key || '';
         $('.srv-port', item).value = data?.proxy_port || '';
+        $('.srv-token', item).value = data?.token || '';
         $('.srv-mapping', item).value = data?.filepath_mapping || '';
         $('.srv-switch', item).checked = data?.switch !== false;
         $('.srv-remove', item).addEventListener('click', () => item.remove());
@@ -225,9 +233,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 host: $('.srv-host', item).value.trim(),
                 api_key: $('.srv-apikey', item).value.trim(),
                 proxy_port: parseInt($('.srv-port', item).value, 10) || 0,
+                token: $('.srv-token', item).value.trim(),
                 filepath_mapping: $('.srv-mapping', item).value,
                 switch: $('.srv-switch', item).checked,
-            })).filter(s => s.host && s.proxy_port),
+            })).filter(s => s.host),
         };
     }
 
@@ -259,8 +268,10 @@ document.addEventListener('DOMContentLoaded', function () {
             let html = `<div>总开关：<b>${st.enabled ? '已启用' : '已停用'}</b>；直链缓存 ${st.url_cache.alive} 条有效</div>`;
             html += '<div class="mt-2"><b>代理端口：</b>' + (st.servers.length ? '' : '无');
             st.servers.forEach(s => {
-                const badge = s.running ? '<span class="badge bg-success">运行中</span>' : '<span class="badge bg-secondary">未运行</span>';
-                html += `<div>端口 ${s.proxy_port}（${s.name}） ${badge}</div>`;
+                const badge = s.proxy_port
+                    ? (s.running ? '<span class="badge bg-success">端口运行中</span>' : '<span class="badge bg-secondary">端口未运行</span>')
+                    : '<span class="badge bg-success">内置路径</span>';
+                html += `<div>${s.name} ${s.proxy_port ? '端口 ' + s.proxy_port : ''} ${badge} <code>${s.mounted_path}</code></div>`;
             });
             html += '</div><div class="mt-2"><b>播放账号：</b></div>';
             st.accounts.forEach(a => {

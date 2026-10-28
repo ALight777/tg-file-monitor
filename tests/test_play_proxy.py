@@ -195,6 +195,35 @@ class TestPlayCopyRegistry:
         assert reg2.all()[0]["file_id"] == "fid1"
 
 
+class TestHandleEmbyRequest:
+    def _mgr(self):
+        mgr = _make_manager()
+        mgr._accounts = {"主号": _FakeAccount("主号", meta=_META)}
+        mgr._item_path_cache.set("item:http://emby:8096:abc123", "/CloudNAS/115open/movies/Movie.mkv", 600)
+        return mgr
+
+    _SRV = {"name": "e1", "host": "http://emby:8096", "api_key": "k",
+            "filepath_mapping": "/CloudNAS/115open/ => 主号", "switch": True}
+
+    def test_redirect_on_stream_path(self):
+        result = play_proxy.handle_emby_request(
+            self._mgr(), self._SRV, "GET", "/emby/videos/abc123/stream.mkv?static=true", {})
+        assert result["type"] == "redirect"
+        assert result["url"].startswith("http://dl.115.com/x")
+
+    def test_token_reject(self):
+        srv = dict(self._SRV, token="abc")
+        result = play_proxy.handle_emby_request(
+            self._mgr(), srv, "GET", "/emby/videos/abc123/stream.mkv", {})
+        assert result == {"type": "error", "status": 403, "message": "invalid token"}
+
+    def test_token_accept_via_query(self):
+        srv = dict(self._SRV, token="abc")
+        result = play_proxy.handle_emby_request(
+            self._mgr(), srv, "GET", "/emby/videos/abc123/stream.mkv?token=abc", {})
+        assert result["type"] == "redirect"
+
+
 class TestCleanCopies:
     def test_clean_deletes_registered(self, tmp_path):
         mgr = _make_manager()
