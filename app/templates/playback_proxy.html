@@ -10,6 +10,16 @@
     #ppApp .accordion-button:not(.collapsed){ background:transparent; box-shadow:none; }
     #ppApp .accordion-button{ padding:.5rem .9rem; font-size:.9rem; width:auto; flex:1 1 auto; }
     #ppApp .accordion-body{ padding:.6rem .9rem; }
+    /* 移动端：圆环与 KPI 上下堆叠，KPI 两列网格，不再横排挤压 */
+    #ppApp .kpi { flex:1 1 auto; }
+    @media (max-width: 575.98px) {
+        #ppApp .pp-dash-row { flex-direction:column !important; align-items:stretch !important; }
+        #ppApp .pp-dash-row > .col-auto,
+        #ppApp .pp-dash-row > .col { width:100%; }
+        #ppApp .pp-donuts { justify-content:center; }
+        #ppApp #kpiRow { display:grid !important; grid-template-columns:repeat(2, minmax(0,1fr)); gap:.5rem; }
+        #ppApp #kpiRow .kpi { min-width:0; }
+    }
 </style>
 <div class="container-fluid py-3" id="ppApp">
     <div class="d-flex justify-content-between align-items-center mb-2">
@@ -27,9 +37,9 @@
                     <button class="btn btn-sm btn-outline-secondary py-0" id="btnRefreshStatus" title="刷新"><i class="bi bi-arrow-clockwise"></i></button>
                 </div>
             </div>
-            <div class="row g-3 align-items-center">
+            <div class="row g-3 align-items-center pp-dash-row">
                 <div class="col-auto">
-                    <div class="d-flex gap-3">
+                    <div class="d-flex gap-3 pp-donuts">
                         <div class="text-center">
                             <div id="donutAccounts"></div>
                             <div class="small text-muted mt-1">账号可用</div>
