@@ -907,7 +907,7 @@ class PlayProxyManager:
 
         # strm 内容本身就是 URL（如 AList 直链）：直接 302，无需映射
         if media_path.lower().startswith(("http://", "https://")):
-            logger.info("[PlayProxy] 入口「%s」item=%s 为 URL 型 strm，直接 302: %s...", server_name, item_id, media_path[:80])
+            logger.info("[PlayProxy] 入口「%s」item=%s 为 URL 型 strm，直接 302: %s", server_name, item_id, media_path)
             return media_path
 
         rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
@@ -919,7 +919,7 @@ class PlayProxyManager:
                 if relay:
                     continue  # relay 规则走 resolve_play_relay（服务端代拉流）
                 url = http_base + quote(remainder)
-                logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url[:80])
+                logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url)
                 # 服务端代拉 302：HEAD 上游拿到最终 CDN 直链再给播放器（Redia 同款，填内网地址也能外网看）
                 return self._resolve_http_redirect(url, user_agent)
             if not src_name:
@@ -972,7 +972,7 @@ class PlayProxyManager:
         for prefix, _src, _play, http_base, relay in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
             if http_base is not None and relay and media_path.startswith(prefix):
                 url = http_base + quote(media_path[len(prefix):])
-                logger.info("[PlayProxy] relay 代拉流: %s -> %s...", media_path, url[:80])
+                logger.info("[PlayProxy] relay 代拉流: %s -> %s", media_path, url)
                 return url
         return None
 
@@ -999,12 +999,12 @@ class PlayProxyManager:
             if r.url and r.url != url:
                 final = r.url
         except Exception as exc:
-            logger.warning("[PlayProxy] 代拉 302 失败 %s: %s，回退直接 302", url[:80], exc)
+            logger.warning("[PlayProxy] 代拉 302 失败 %s: %s，回退直接 302", url, exc)
             return url
         ttl = int(self.config.get("url_cache_expire") or 1800)
         self._url_cache.set(cache_key, final, ttl)
         if final != url:
-            logger.info("[PlayProxy] 代拉 302: %s -> %s...", url[:80], final[:80])
+            logger.info("[PlayProxy] 代拉 302: %s -> %s", url, final)
         return final
 
     def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
@@ -1263,7 +1263,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
             url = None
         if url:
-            logger.info("[PlayProxy] 302 直链: %s %s -> %s...", method, path, url[:80])
+            logger.info("[PlayProxy] 302 直链: %s %s -> %s", method, path, url)
             return {"type": "redirect", "url": url}
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:
@@ -1278,7 +1278,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
                 r = requests.request(method, relay_url, headers=relay_headers, stream=True,
                                      timeout=60, allow_redirects=True)
             except Exception as exc:
-                logger.warning("[PlayProxy] relay 拉流失败 %s: %s", relay_url[:80], exc)
+                logger.warning("[PlayProxy] relay 拉流失败 %s: %s", relay_url, exc)
                 return {"type": "error", "status": 502, "message": f"relay upstream error: {exc}"}
             out = [(k, v) for k, v in r.headers.items() if k.lower() not in _HOP_BY_HOP_HEADERS]
             if head_only:
