@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.12.32",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.32",
+    "changes": [
+      "修复 123 部分链接无法播放：中转页 URL 带 &s3=0 尾参时，解中转把尾参一并做 base64 解码报 Incorrect padding，回退成中转页（JS 页）导致播放器无法播放；现 params 截取到 & 为止并加 URL 解码兜底"
+    ]
+  },
+  {
     "version": "0.12.31",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.31",
