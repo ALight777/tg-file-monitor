@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.22",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.22",
+    "changes": [
+      "新增 123 云盘播放账号：账密登录（token 缓存复用）、开放平台逐级列目录定位 + download_info 出直链，映射语法与 Redia 对齐（=> 账号名）",
+      "播放代理配置页 UI 压缩：Emby 入口行收成单行（14 格超宽折行修正），标签精简、悬停提示，映射框与顶部说明精简",
+      "播放代理日志并入统一日志栏目（/play_proxy_log），沿用全局刷新间隔与行数配置"
+    ]
+  },
+  {
     "version": "0.12.21",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.21",
