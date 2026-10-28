@@ -78,7 +78,7 @@ class _FakeAccount:
         self.transfer_calls.append((source.name, meta["name"], play_cid))
         return {"pickcode": "pc-copy-1", "file_id": "fid-copy-1", "name": meta["name"], "reused": False}
 
-    def get_download_url(self, pickcode):
+    def get_download_url(self, pickcode, user_agent=""):
         return f"{self._url}?pc={pickcode}"
 
     def status(self):
@@ -134,7 +134,7 @@ class TestResolve115Url:
         mgr = _make_manager()
         acc = _FakeAccount("主号", meta=_META)
         calls = []
-        acc.get_download_url = lambda pc: calls.append(pc) or f"http://u/{pc}"
+        acc.get_download_url = lambda pc, user_agent="": calls.append(pc) or f"http://u/{pc}"
         mgr._accounts = {"主号": acc}
         mgr._resolve_115_url("主号", None, "movies/Movie.mkv")
         mgr._resolve_115_url("主号", None, "movies/Movie.mkv")
