@@ -266,11 +266,12 @@ class PlayAccount115:
         self._file_meta_cache.set(cache_key, meta, ttl)
         return meta
 
-    def get_download_url(self, pickcode: str):
+    def get_download_url(self, pickcode: str, user_agent: str = ""):
         if not self.available:
             return None
         try:
-            download = self.client.p115_client.download_url(str(pickcode), strict=True)
+            download = self.client.p115_client.download_url(
+                str(pickcode), strict=True, user_agent=user_agent or None)
             url = str(download)
             return url or None
         except Exception as exc:
@@ -489,8 +490,11 @@ class PlayProxyManager:
         return None
 
     # ---------- 解析主流程 ----------
-    def resolve_play_url(self, server_conf: dict, item_id: str):
-        """根据 Emby item id 解析出最终播放 URL；失败返回 None（调用方应回退反代）。"""
+    def resolve_play_url(self, server_conf: dict, item_id: str, user_agent: str = ""):
+        """根据 Emby item id 解析出最终播放 URL；失败返回 None（调用方应回退反代）。
+
+        user_agent: 播放器 UA，115 CDN 直链签名与 UA 绑定，必须用播放器自己的 UA 生成。
+        """
         server_name = server_conf.get("name") or "?"
         host = str(server_conf.get("host") or "").rstrip("/")
         api_key = str(server_conf.get("api_key") or "")
@@ -528,7 +532,7 @@ class PlayProxyManager:
                 continue
             logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
                          server_name, prefix, src_name, f" >> {play_name}" if play_name else "", remainder)
-            url = self._resolve_115_url(src_name, play_name, remainder)
+            url = self._resolve_115_url(src_name, play_name, remainder, user_agent)
             if url:
                 return url
             logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
@@ -536,7 +540,7 @@ class PlayProxyManager:
         logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射，透传: %s", server_name, media_path)
         return None
 
-    def _resolve_115_url(self, src_name: str, play_name, rel_path: str):
+    def _resolve_115_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
         src = self._accounts.get(src_name)
         if not src or not src.available:
             logger.warning("[PlayProxy] 源账号不可用: %s", src_name)
@@ -578,12 +582,12 @@ class PlayProxyManager:
         if not pickcode:
             logger.warning("[PlayProxy] %s 文件缺少 pickcode，无法出直链: %s", src_name, rel_path)
             return None
-        cache_key = f"url:{account_for_url.name}:{pickcode}"
+        cache_key = f"url:{account_for_url.name}:{pickcode}:{user_agent}"
         url = self._url_cache.get(cache_key)
         if url:
             logger.debug("[PlayProxy] 直链缓存命中: %s / %s", account_for_url.name, meta["name"])
             return url
-        url = account_for_url.get_download_url(pickcode)
+        url = account_for_url.get_download_url(pickcode, user_agent=user_agent)
         if url:
             ttl = int(self.config.get("url_cache_expire") or 1800)
             self._url_cache.set(cache_key, url, ttl)
@@ -712,7 +716,12 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
     match = _PLAY_PATH_RE.match(path)
     if match and server_conf.get("switch", True):
         try:
-            url = manager.resolve_play_url(server_conf, match.group("item"))
+            ua = ""
+            try:
+                ua = headers.get("User-Agent") or headers.get("user-agent") or ""
+            except AttributeError:
+                ua = dict(headers).get("User-Agent", "")
+            url = manager.resolve_play_url(server_conf, match.group("item"), user_agent=ua)
         except Exception as exc:
             logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
             url = None
