@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.19",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.19",
+    "changes": [
+      "修复前置反代改写 Host 后播放代理重定向仍跳内网地址：外部地址改从 X-Forwarded-Host/X-Forwarded-Proto 读取（需反代配置 proxy_set_header 透传）",
+      "转发给上游 Emby 时强制将 Host 改为上游地址，避免 Emby 基于内网 Host 生成错误绝对链接"
+    ]
+  },
+  {
     "version": "0.12.18",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.18",
