@@ -352,27 +352,27 @@ class PlayAccount115:
 
 
 class PlayAccount123:
-    """123 云盘播放账号（账密登录，token 缓存到 config/123_token/，与 Redia 同思路）。"""
+    """123 云盘播放账号（官方开放平台 clientID/clientSecret，access_token 缓存）。"""
 
     cloud = "123"
     OPEN_API = "https://open-api.123pan.com"
-    PASSPORT_API = "https://passport.123pan.com"
 
     def __init__(self, name: str, conf: dict):
         self.name = name
-        self.username = str(conf.get("username") or "").strip()
-        self.password = str(conf.get("password") or "")
+        self.client_id = str(conf.get("client_id") or "").strip()
+        self.client_secret = str(conf.get("client_secret") or "").strip()
         self._token = ""
         self._token_expire_ts = 0.0
         self._init_error = ""
         self._token_dir = os.path.join(CONFIG_DIR, "123_token")
-        self._token_file = os.path.join(self._token_dir, f"{self.username}.json") if self.username else ""
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", self.client_id)
+        self._token_file = os.path.join(self._token_dir, f"{safe_id}.json") if safe_id else ""
         self._file_id_cache = _TTLCache()   # 目录路径 -> fileId
         self._load_cached_token()
 
     @property
     def available(self) -> bool:
-        return bool(self.username and self.password)
+        return bool(self.client_id and self.client_secret)
 
     def status(self) -> dict:
         return {
@@ -403,21 +403,16 @@ class PlayAccount123:
             logger.debug("[PlayProxy] 123 token 缓存写入失败: %s", exc)
 
     def _login(self) -> bool:
-        import hashlib
         try:
             resp = requests.post(
-                f"{self.PASSPORT_API}/api/user/sign_in",
-                json={
-                    "passport": self.username,
-                    "password": hashlib.md5(self.password.encode("utf-8")).hexdigest(),
-                    "remember": True,
-                },
-                headers={"Content-Type": "application/json"},
+                f"{self.OPEN_API}/api/v1/access_token",
+                json={"clientID": self.client_id, "clientSecret": self.client_secret},
+                headers={"Content-Type": "application/json", "Platform": "open_platform"},
                 timeout=30,
             )
             data = resp.json() or {}
             if int(data.get("code") or -1) != 0:
-                self._init_error = f"123 登录失败: {data.get('message') or resp.status_code}"
+                self._init_error = f"123 获取 access_token 失败: {data.get('message') or resp.status_code}"
                 logger.warning("[PlayProxy] %s %s", self.name, self._init_error)
                 return False
             info = data.get("data") or {}
@@ -429,12 +424,12 @@ class PlayAccount123:
                 self._token_expire_ts = time.time() + 7 * 24 * 3600
             if self._token:
                 self._save_token()
-                logger.info("[PlayProxy] %s 123 登录成功，token 有效期至 %s", self.name, expire_str[:19])
+                logger.info("[PlayProxy] %s 123 access_token 获取成功，有效期至 %s", self.name, expire_str[:19])
                 return True
-            self._init_error = "123 登录返回空 token"
+            self._init_error = "123 access_token 返回为空"
             return False
         except Exception as exc:
-            self._init_error = f"123 登录异常: {exc}"
+            self._init_error = f"123 获取 access_token 异常: {exc}"
             logger.warning("[PlayProxy] %s %s", self.name, self._init_error)
             return False
 
@@ -460,7 +455,7 @@ class PlayAccount123:
         code = int(data.get("code") or -1)
         if code == 0:
             return data.get("data")
-        if code in (401,) and not _retried:
+        if code in (401, 1001, 1002) and not _retried:
             self._token = ""
             return self._api_get(path, params, _retried=True)
         logger.warning("[PlayProxy] %s 123 API 失败 %s: code=%s %s", self.name, path, code, str(data.get("message"))[:120])
@@ -468,7 +463,6 @@ class PlayAccount123:
 
     # ---------- 目录 / 文件定位 ----------
     def _list_children(self, parent_id: str):
-        """列出目录下全部条目（自动翻页）。"""
         items = []
         last_id = 0
         while True:
@@ -490,7 +484,6 @@ class PlayAccount123:
         return None
 
     def locate_file(self, rel_path: str):
-        """按网盘相对路径定位文件，返回 {file_id,name,size} 或 None。"""
         parts = [p for p in str(rel_path).split("/") if p]
         if not parts:
             return None
@@ -520,8 +513,12 @@ class PlayAccount123:
     def get_download_url(self, file_id: str, user_agent: str = ""):
         if not self.available:
             return None
-        data = self._api_get("/api/v1/file/download_info", {"fileId": file_id})
+        data = self._api_get("/api/v1/file/download_info", {"fileID": file_id})
         url = str((data or {}).get("downloadUrl") or "")
+        if not url:
+            # 兼容部分账号用 fileId 参数名
+            data = self._api_get("/api/v1/file/download_info", {"fileId": file_id})
+            url = str((data or {}).get("downloadUrl") or "")
         return url or None
 
 
@@ -721,6 +718,26 @@ class PlayProxyManager:
         logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射，透传: %s", server_name, media_path)
         return None
 
+    def resolve_play_local_file(self, server_conf: dict, item_id: str):
+        """本地回源兜底：映射命中且文件在挂载路径真实存在时返回本地路径（流式播放）。"""
+        host = str(server_conf.get("host") or "").rstrip("/")
+        api_key = str(server_conf.get("api_key") or "")
+        if not host or not api_key:
+            return None
+        cache_key = f"item:{host}:{item_id}"
+        media_path = self._item_path_cache.get(cache_key)
+        if media_path is None:
+            media_path = EmbyClient(host, api_key).item_path(item_id)
+            if media_path:
+                self._item_path_cache.set(cache_key, media_path, 600)
+        media_path = str(media_path or "").replace("\\", "/")
+        if not media_path or media_path.lower().startswith(("http://", "https://")):
+            return None
+        for prefix, _src, _play, http_base in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
+            if http_base is None and media_path.startswith(prefix) and os.path.isfile(media_path):
+                return media_path
+        return None
+
     def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
         """按账号类型分发：123 走开放平台出链，115 走原逻辑。"""
         src = self._accounts.get(src_name)
@@ -902,6 +919,48 @@ def _rewrite_location(location: str, upstream_host: str, public_base: str) -> st
     return location
 
 
+_MIME_BY_EXT = {
+    ".mkv": "video/x-matroska", ".mp4": "video/mp4", ".m2ts": "video/mp2t",
+    ".ts": "video/mp2t", ".avi": "video/x-msvideo", ".mov": "video/quicktime",
+    ".wmv": "video/x-ms-wmv", ".flv": "video/x-flv", ".rmvb": "application/vnd.rn-realmedia-vbr",
+    ".mp3": "audio/mpeg", ".flac": "audio/flac", ".m4a": "audio/mp4", ".wav": "audio/x-wav",
+}
+
+
+def _stream_file_result(path: str, range_header: str = "", head_only: bool = False):
+    """构造本地文件流式响应（支持 Range，播放器可拖进度条）。"""
+    size = os.path.getsize(path)
+    start, end = 0, size - 1
+    status = 200
+    if range_header:
+        m = re.match(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+                elif start < size:
+                    end = size - 1
+            else:
+                # bytes=-N 后缀范围
+                length = int(m.group(2))
+                start = max(0, size - length)
+                end = size - 1
+            if start > end or start >= size:
+                return {"type": "stream_file", "status": 416, "headers": [("Content-Range", f"bytes */{size}")], "path": None}
+            status = 206
+    ext = os.path.splitext(path)[1].lower()
+    headers = [
+        ("Content-Type", _MIME_BY_EXT.get(ext, "application/octet-stream")),
+        ("Accept-Ranges", "bytes"),
+        ("Content-Length", str(end - start + 1)),
+    ]
+    if status == 206:
+        headers.append(("Content-Range", f"bytes {start}-{end}/{size}"))
+    return {"type": "stream_file", "status": status, "headers": headers,
+            "path": path, "start": start, "end": end, "head_only": head_only}
+
+
 def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: str,
                         full_path: str, headers, body=None, head_only: bool = False,
                         public_base: str = ""):
@@ -937,6 +996,17 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         if url:
             logger.info("[PlayProxy] 302 直链: %s %s -> %s...", method, path, url[:80])
             return {"type": "redirect", "url": url}
+        # 本地回源兜底：123/光鸭等无法 API 出链的云盘，文件在挂载路径时直接流式播放
+        try:
+            local = manager.resolve_play_local_file(server_conf, match.group("item"))
+        except Exception as exc:
+            logger.warning("[PlayProxy] 本地回源检查异常: %s", exc)
+            local = None
+        if local:
+            logger.info("[PlayProxy] 本地回源流式播放: %s", local)
+            return _stream_file_result(
+                local, (headers.get("Range") or headers.get("range") or "") if hasattr(headers, "get") else "",
+                head_only)
 
     host = str(server_conf.get("host") or "").rstrip("/")
     if not host:
@@ -995,6 +1065,33 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         logger.debug("[PlayProxy] " + fmt, *args)
 
+    def _serve_stream_file(self, result):
+        try:
+            self.send_response(result["status"])
+            for key, value in result["headers"]:
+                self.send_header(key, value)
+            self.end_headers()
+            path = result.get("path")
+            if not path or result.get("head_only"):
+                return
+            start = result.get("start") or 0
+            end = result.get("end")
+            if end is None:
+                return
+            with open(path, "rb") as f:
+                f.seek(start)
+                remaining = end - start + 1
+                while remaining > 0:
+                    chunk = f.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            logger.warning("[PlayProxy] 本地回源推流失败: %s", exc)
+
     def do_GET(self):
         self._handle()
 
@@ -1030,6 +1127,9 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.send_header("Connection", "close")
             self.end_headers()
+            return
+        if result["type"] == "stream_file":
+            self._serve_stream_file(result)
             return
         if result["type"] == "error":
             try:

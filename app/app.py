@@ -46921,8 +46921,8 @@ async def api_playback_proxy_get_config():
         acc['cookie_masked'] = (cookie[:12] + '...' + cookie[-8:]) if len(cookie) > 24 else ('*' * len(cookie))
         acc.pop('cookie', None)
     for acc in safe.get('accounts_123') or []:
-        acc['password_masked'] = '********' if acc.get('password') else ''
-        acc.pop('password', None)
+        acc['client_secret_masked'] = '********' if acc.get('client_secret') else ''
+        acc.pop('client_secret', None)
     return jsonify({'success': True, 'config': safe})
 
 
@@ -46988,14 +46988,14 @@ async def api_playback_proxy_save_config():
         if not isinstance(raw, dict):
             continue
         name = str(raw.get('name') or '').strip()
-        username = str(raw.get('username') or '').strip()
-        if not name or not username or name in seen_123:
+        client_id = str(raw.get('client_id') or '').strip()
+        if not name or not client_id or name in seen_123:
             continue
         seen_123.add(name)
-        password = str(raw.get('password') or '')
-        if not password:
-            password = str((old_accounts_123.get(name) or {}).get('password') or '')
-        accounts_123.append({'name': name, 'username': username, 'password': password})
+        client_secret = str(raw.get('client_secret') or '')
+        if not client_secret:
+            client_secret = str((old_accounts_123.get(name) or {}).get('client_secret') or '')
+        accounts_123.append({'name': name, 'client_id': client_id, 'client_secret': client_secret})
     new_block['accounts_123'] = accounts_123
 
     servers = []
@@ -47137,6 +47137,9 @@ def playback_proxy_mounted(server_name, subpath):
     )
     if result['type'] == 'redirect':
         return redirect(result['url'], code=302)
+    if result['type'] == 'stream_file':
+        from flask import send_file
+        return send_file(result['path'], mimetype=dict(result['headers']).get('Content-Type'), conditional=True)
     if result['type'] == 'error':
         return jsonify({'success': False, 'message': result['message']}), result['status']
 

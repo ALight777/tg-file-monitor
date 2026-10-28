@@ -313,7 +313,7 @@ class TestRewriteLocation:
 class TestPlayAccount123:
     def _make_account(self):
         from app.play_proxy import PlayAccount123
-        acc = PlayAccount123("123", {"username": "13800000000", "password": "secret"})
+        acc = PlayAccount123("123", {"client_id": "c1", "client_secret": "s1"})
         acc._token = "tok"
         acc._token_expire_ts = time.time() + 86400
         return acc
@@ -350,3 +350,26 @@ class TestPlayAccount123:
         # 缓存命中（不再调用出链）
         acc.get_download_url = lambda fid, user_agent="": None
         assert m._resolve_account_url("123", None, "电影/Movie.mkv") == "http://cdn/22"
+
+
+class TestLocalStreamFallback:
+    def test_range_parse_middle(self, tmp_path):
+        p = tmp_path / "Movie.mkv"
+        p.write_bytes(b"x" * 1000)
+        r = play_proxy._stream_file_result(str(p), "bytes=100-199")
+        assert r["type"] == "stream_file" and r["status"] == 206
+        assert r["start"] == 100 and r["end"] == 199
+        assert dict(r["headers"])["Content-Range"] == "bytes 100-199/1000"
+
+    def test_range_suffix(self, tmp_path):
+        p = tmp_path / "Movie.mkv"
+        p.write_bytes(b"x" * 1000)
+        r = play_proxy._stream_file_result(str(p), "bytes=-200")
+        assert r["status"] == 206 and r["start"] == 800 and r["end"] == 999
+
+    def test_no_range(self, tmp_path):
+        p = tmp_path / "Movie.mkv"
+        p.write_bytes(b"x" * 1000)
+        r = play_proxy._stream_file_result(str(p))
+        assert r["status"] == 200 and r["end"] == 999
+        assert dict(r["headers"])["Content-Type"] == "video/x-matroska"

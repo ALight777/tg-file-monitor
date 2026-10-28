@@ -163,12 +163,12 @@
                 <input type="text" class="form-control form-control-sm acc123-name" placeholder="如：123">
             </div>
             <div class="col-md-4">
-                <label class="form-label small mb-1 text-nowrap">123 手机号/账号</label>
-                <input type="text" class="form-control form-control-sm acc123-username" placeholder="手机号">
+                <label class="form-label small mb-1 text-nowrap">clientID</label>
+                <input type="text" class="form-control form-control-sm acc123-clientid" placeholder="开放平台 clientID">
             </div>
             <div class="col-md-4">
-                <label class="form-label small mb-1 text-nowrap">密码 <span class="text-muted acc123-pwd-hint"></span></label>
-                <input type="password" class="form-control form-control-sm acc123-password" placeholder="留空保持不变" autocomplete="new-password">
+                <label class="form-label small mb-1 text-nowrap">clientSecret <span class="text-muted acc123-secret-hint"></span></label>
+                <input type="password" class="form-control form-control-sm acc123-secret" placeholder="留空保持不变" autocomplete="new-password">
             </div>
             <div class="col-md-2 text-end">
                 <button class="btn btn-sm btn-outline-danger acc123-remove"><i class="bi bi-trash"></i></button>
@@ -273,8 +273,8 @@ document.addEventListener('DOMContentLoaded', function () {
         const node = $('#tplAccount123').content.cloneNode(true);
         const item = $('.account123-item', node);
         $('.acc123-name', item).value = data?.name || '';
-        $('.acc123-username', item).value = data?.username || '';
-        if (data?.password_masked) $('.acc123-pwd-hint', item).textContent = '(已保存)';
+        $('.acc123-clientid', item).value = data?.client_id || '';
+        if (data?.client_secret_masked) $('.acc123-secret-hint', item).textContent = '(已保存)';
         $('.acc123-remove', item).addEventListener('click', () => item.remove());
         $('#accounts123Empty').style.display = 'none';
         $('#accounts123List').appendChild(node);
@@ -311,9 +311,9 @@ document.addEventListener('DOMContentLoaded', function () {
             })).filter(a => a.name),
             accounts_123: $$('.account123-item').map(item => ({
                 name: $('.acc123-name', item).value.trim(),
-                username: $('.acc123-username', item).value.trim(),
-                password: $('.acc123-password', item).value,
-            })).filter(a => a.name && a.username),
+                client_id: $('.acc123-clientid', item).value.trim(),
+                client_secret: $('.acc123-secret', item).value,
+            })).filter(a => a.name && a.client_id),
             emby_servers: $$('.server-item').map(item => ({
                 name: $('.srv-name', item).value.trim(),
                 host: $('.srv-host', item).value.trim(),
