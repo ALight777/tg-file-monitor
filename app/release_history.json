@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.30",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.30",
+    "changes": [
+      "日志着色根因修复：colorize_log_line 对无 ANSI 码的纯文本行（播放代理等）此前直接跳过着色，现统一按关键词着色——直链/秒传/成功绿、失败/异常红、警告/回退橙、INFO 蓝、URL 橙色高亮，内联深色保证亮暗主题对比度",
+      "所有日志控制台修复移动端横向截断：pre 加自动换行（pre-wrap + break-all），长 URL/长行在手机上完整显示",
+      "播放代理页运行状态仪表盘移动端适配：≤576px 圆环与 KPI 上下堆叠、KPI 两列网格，不再横排挤压成竖条"
+    ]
+  },
+  {
     "version": "0.12.29",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.29",
