@@ -43074,6 +43074,15 @@ def logs():
             "summary": "客户机调用状态、资源查询、解析、转存、解锁和撤销记录。",
             "meta": "审计日志",
         },
+        {
+            "title": "播放代理日志",
+            "icon": "bi-play-btn",
+            "tone": "violet",
+            "endpoint": "play_proxy_log",
+            "source": "播放代理（115/123 直链 · 跨号秒传）",
+            "summary": "Emby 播放拦截、302 直链解析、跨号秒传、副本清理与反代异常记录。",
+            "meta": "运行日志",
+        },
     ]
     return render_template(
         'logs.html',
@@ -43081,6 +43090,21 @@ def logs():
         refresh_interval=interval,
         auto_refresh=auto_refresh,
     )
+
+@app.route('/play_proxy_log')
+@login_required
+def play_proxy_log():
+    cfg = load_config()
+    interval, auto_refresh, max_lines, _ = _resolve_log_view_config(cfg)
+    from app import play_proxy
+    lines = play_proxy.read_recent_logs(min(max_lines or 500, 1000))
+    return render_template(
+        'play_proxy_log.html',
+        refresh_interval=interval,
+        auto_refresh=auto_refresh,
+        log_lines=lines,
+    )
+
 
 @app.route('/monitor_log')
 @login_required

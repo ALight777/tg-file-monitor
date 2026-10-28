@@ -25,7 +25,7 @@ from app.api_115 import Client115
 logger = logging.getLogger("play_proxy")
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_CONFIG_DIR_ENV = os.environ.get("CONFIG_DIR")
+_CONFIG_DIR_ENV = os.environ.get("TG_CONFIG_DIR") or os.environ.get("CONFIG_DIR")
 CONFIG_DIR = os.path.abspath(_CONFIG_DIR_ENV) if _CONFIG_DIR_ENV else os.path.join(_BASE_DIR, "config")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 PLAY_COPIES_FILE = os.path.join(CONFIG_DIR, "play_copies.json")
@@ -76,9 +76,11 @@ _HOP_BY_HOP_HEADERS = {
 
 def load_playback_config() -> dict:
     """读取 config.json 中的 playback_proxy 块（带默认值补全）。"""
+    env_dir = (os.environ.get("TG_CONFIG_DIR") or os.environ.get("CONFIG_DIR") or "").strip()
+    cfg_file = os.path.join(env_dir, "config.json") if env_dir else CONFIG_FILE
     cfg = dict(DEFAULT_PLAYBACK_PROXY_CONFIG)
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        with open(cfg_file, "r", encoding="utf-8") as f:
             raw = json.load(f)
         block = raw.get("playback_proxy")
         if isinstance(block, dict):

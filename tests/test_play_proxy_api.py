@@ -12,6 +12,10 @@ def client(tmp_path, monkeypatch):
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir()
     monkeypatch.setenv("CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setenv("TG_CONFIG_DIR", str(cfg_dir))
+    import app.app as appmod
+    # app.app 可能已被其他测试模块提前 import，模块级 CONFIG_FILE 已绑定旧路径，直接打补丁
+    monkeypatch.setattr(appmod, "CONFIG_FILE", str(cfg_dir / "config.json"))
     from app.app import app
     app.testing = True
     c = app.test_client()
