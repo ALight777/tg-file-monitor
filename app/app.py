@@ -39362,7 +39362,11 @@ def _load_message_queue_size() -> int:
         return 0
 
 def colorize_log_line(line):
-    """Applies CSS classes to log line based on keywords for colorization, supports ANSI color codes."""
+    """Applies colors to log line based on keywords, supports ANSI color codes.
+
+    无 ANSI 的纯文本行（如播放代理日志）同样走关键词着色：
+    直链/秒传/成功 → 绿；失败/异常/连接池错误 → 红；警告/回退 → 橙；INFO → 蓝。
+    """
     import uuid
 
     # ANSI color code mapping to HTML colors
@@ -39374,9 +39378,6 @@ def colorize_log_line(line):
         '\033[93m': '<span style="color: #ffc107;">',  # Yellow (Warning)
         '\033[96m': '<span style="color: #17a2b8;">',  # Cyan (Progress/秒传)
     }
-
-    if '\x1b[' not in line:
-        return html.escape(line)
 
     # Step 1: Replace ANSI codes with unique markers before HTML escaping
     markers = {}
@@ -39397,24 +39398,29 @@ def colorize_log_line(line):
     try:
         line = re.sub(
             r'(https?://[^\s<]+)',
-            r'<span class="text-warning fw-bold text-decoration-underline">\1</span>',
+            r'<span style="color:#d97706;font-weight:700;text-decoration:underline;">\1</span>',
             line,
             flags=re.IGNORECASE,
         )
     except Exception:
         pass
 
-    # Step 5: Apply additional colorization based on keywords (only if no ANSI color detected)
-    has_ansi_color = any(marker in line for marker in markers.keys()) or '<span style="color:' in line
+    # Step 5: Apply keyword colorization (only if no ANSI color detected)
+    # 用内联深色，亮/暗主题下都有足够对比度
+    has_ansi_color = any(marker in line for marker in markers.keys()) or '<span style="color: #' in line
     if not has_ansi_color:
-        if "[ERROR]" in line or "ERROR:" in line or "失败:" in line or "失败。" in line:
-            return f'<span class="text-danger fw-bold">{line}</span>'
-        elif "[SUCCESS]" in line or "成功" in line or "已启动" in line:
-            return f'<span class="text-success fw-bold">{line}</span>'
-        elif "[WARNING]" in line or "[WARN]" in line or "警告" in line or "warning" in line:
-            return f'<span class="text-warning fw-bold">{line}</span>'
-        elif "[INFO]" in line or "INFO:" in line or "info" in line or "正在连接" in line or "已更新" in line:
-            return f'<span class="text-info fw-bold">{line}</span>'
+        if ("[ERROR]" in line or "ERROR:" in line or "失败:" in line or "失败。" in line
+                or "Traceback" in line or "HTTPConnectionPool" in line or "Exception" in line):
+            return f'<span style="color:#dc2626;font-weight:700;">{line}</span>'
+        elif ("[WARNING]" in line or "[WARN]" in line or "警告" in line
+                or "warning" in line or "回退" in line or "超时" in line):
+            return f'<span style="color:#d97706;font-weight:700;">{line}</span>'
+        elif ("[SUCCESS]" in line or "成功" in line or "已启动" in line
+                or "直链" in line or "秒传" in line):
+            return f'<span style="color:#16a34a;font-weight:700;">{line}</span>'
+        elif ("[INFO]" in line or "INFO:" in line or "info" in line
+                or "正在连接" in line or "已更新" in line):
+            return f'<span style="color:#2563eb;font-weight:600;">{line}</span>'
 
     return line
 
