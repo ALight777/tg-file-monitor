@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.28",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.28",
+    "changes": [
+      "123 云盘出链自动解中转页：download_info 返回 cjjd18 下载中转页（JS 页）导致播放器无法播放，现解码 params → 请求 vip-download-cdn 拿 210 JSON 的 redirect_url（最终流，实测不绑定 IP）直接 302 给播放器，失败自动回退",
+      "播放代理配置页重构为仪表盘布局：运行状态置顶（SVG 环形图 + KPI 统计块 + 状态条），配置区（115/123/Emby/试解析）改手风琴折叠、默认收起，全局设置与总开关合并紧凑一行，移除内嵌运行日志区块"
+    ]
+  },
+  {
     "version": "0.12.26",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.26",
