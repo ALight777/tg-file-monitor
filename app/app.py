@@ -47018,8 +47018,17 @@ async def api_playback_proxy_test():
         return jsonify({'success': False, 'message': '未找到 Emby 入口配置'}), 404
     url = manager.resolve_play_url(target, item_id)
     if url:
-        return jsonify({'success': True, 'url': url})
-    return jsonify({'success': False, 'message': '未能解析出直链（检查映射规则/账号/日志）'}), 404
+        note = ''
+        if not manager.config.get('enabled'):
+            note = '（注意：总开关未启用，客户端实际播放时不会被拦截，记得打开页面上方「启用播放代理」并保存）'
+        return jsonify({'success': True, 'url': url, 'message': note})
+    # 附上最近的代理日志，帮用户直接看到卡在哪一步
+    recent = play_proxy.read_recent_logs(5)
+    hint = ''
+    joined = '\n'.join(recent)
+    if '404' in joined and item_id in joined:
+        hint = '（Emby 返回 404：这个 ID 在该 Emby 上不存在，确认 ID 是否来自另一台 Emby，或换一个正在库里的影片试试）'
+    return jsonify({'success': False, 'message': f'未能解析出直链{hint}', 'recent_logs': recent}), 404
 
 
 @app.route('/api/playback_proxy/logs', methods=['GET'])
