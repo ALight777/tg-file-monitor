@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.25",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.25",
+    "changes": [
+      "修复 123 云盘播放账号 OpenAPI 响应 code=0 被 `int(... or -1)` 短路误判为失败，导致 123 播放全部回退反代的线上 bug（改为显式判 None）",
+      "HTTP 映射（非 proxy）由「直接把地址 302 给播放器」改为「服务端 HEAD 上游拿到最终 CDN 直链再 302 给播放器」（Redia 同款），填内网 AList/光鸭地址也能外网观看且不吃本机上行，失败自动回退直接 302"
+    ]
+  },
+  {
     "version": "0.12.23",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.23",
