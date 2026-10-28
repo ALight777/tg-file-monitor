@@ -22,13 +22,35 @@ import requests
 
 from app.api_115 import Client115
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("play_proxy")
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CONFIG_DIR_ENV = os.environ.get("CONFIG_DIR")
 CONFIG_DIR = os.path.abspath(_CONFIG_DIR_ENV) if _CONFIG_DIR_ENV else os.path.join(_BASE_DIR, "config")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 PLAY_COPIES_FILE = os.path.join(CONFIG_DIR, "play_copies.json")
+PLAY_PROXY_LOG_FILE = os.path.join(CONFIG_DIR, "logs", "play_proxy.log")
+
+
+def _ensure_log_handler():
+    """给 play_proxy logger 挂独立滚动日志文件（幂等）。"""
+    if getattr(logger, "_pp_file_handler", None):
+        return
+    try:
+        os.makedirs(os.path.dirname(PLAY_PROXY_LOG_FILE), exist_ok=True)
+        from logging.handlers import RotatingFileHandler
+        handler = RotatingFileHandler(
+            PLAY_PROXY_LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+        logger._pp_file_handler = handler
+    except Exception:
+        pass
+
+
+_ensure_log_handler()
 
 DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "enabled": False,
@@ -445,9 +467,11 @@ class PlayProxyManager:
     # ---------- 解析主流程 ----------
     def resolve_play_url(self, server_conf: dict, item_id: str):
         """根据 Emby item id 解析出最终播放 URL；失败返回 None（调用方应回退反代）。"""
+        server_name = server_conf.get("name") or "?"
         host = str(server_conf.get("host") or "").rstrip("/")
         api_key = str(server_conf.get("api_key") or "")
         if not host or not api_key:
+            logger.info("[PlayProxy] 入口「%s」缺 host/api_key，放弃拦截 item=%s", server_name, item_id)
             return None
 
         cache_key = f"item:{host}:{item_id}"
@@ -457,8 +481,10 @@ class PlayProxyManager:
             if media_path:
                 self._item_path_cache.set(cache_key, media_path, 600)
         if not media_path:
+            logger.info("[PlayProxy] 入口「%s」Emby 未取到 item 路径 item=%s，放弃拦截", server_name, item_id)
             return None
         media_path = str(media_path).replace("\\", "/")
+        logger.debug("[PlayProxy] 入口「%s」item=%s 路径: %s", server_name, item_id, media_path)
 
         rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
         for prefix, src_name, play_name, http_base in rules:
@@ -466,13 +492,19 @@ class PlayProxyManager:
                 continue
             remainder = media_path[len(prefix):]
             if http_base is not None:
-                return http_base + quote(remainder)
+                url = http_base + quote(remainder)
+                logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url[:80])
+                return url
             if not src_name:
                 continue
+            logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
+                         server_name, prefix, src_name, f" >> {play_name}" if play_name else "", remainder)
             url = self._resolve_115_url(src_name, play_name, remainder)
             if url:
                 return url
+            logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
             return None
+        logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射，透传: %s", server_name, media_path)
         return None
 
     def _resolve_115_url(self, src_name: str, play_name, rel_path: str):
@@ -496,29 +528,37 @@ class PlayProxyManager:
 
         if play is not src:
             # 跨号秒传播放：把资源秒传到播放账号
+            logger.info("[PlayProxy] 跨号秒传播放: %s -> %s，文件 %s（%.1fMB）",
+                        src_name, play.name, meta["name"], meta.get("size", 0) / 1024 / 1024)
             play_cid = play.ensure_play_copy_cid()
             if play_cid:
                 copied = play.second_transfer_from(src, meta, play_cid)
                 if copied:
                     pickcode = copied["pickcode"]
                     account_for_url = play
-                    if not copied.get("reused"):
+                    if copied.get("reused"):
+                        logger.info("[PlayProxy] %s 播放目录已有副本，直接复用: %s", play.name, meta["name"])
+                    else:
                         self.registry.add(play.name, copied.get("file_id") or "", copied.get("name") or meta["name"])
+                        logger.info("[PlayProxy] 秒传成功: %s 已复制到 %s 播放目录", meta["name"], play.name)
                 else:
                     logger.warning("[PlayProxy] 跨号秒传失败，回退源账号 %s 直链", src_name)
             else:
                 logger.warning("[PlayProxy] %s 播放目录不可用，回退源账号直链", play.name)
 
         if not pickcode:
+            logger.warning("[PlayProxy] %s 文件缺少 pickcode，无法出直链: %s", src_name, rel_path)
             return None
         cache_key = f"url:{account_for_url.name}:{pickcode}"
         url = self._url_cache.get(cache_key)
         if url:
+            logger.debug("[PlayProxy] 直链缓存命中: %s / %s", account_for_url.name, meta["name"])
             return url
         url = account_for_url.get_download_url(pickcode)
         if url:
             ttl = int(self.config.get("url_cache_expire") or 1800)
             self._url_cache.set(cache_key, url, ttl)
+            logger.info("[PlayProxy] 出链成功: 账号=%s 文件=%s 缓存 %ds", account_for_url.name, meta["name"], ttl)
         return url
 
     # ---------- 代理端口 ----------
@@ -727,6 +767,19 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
             pass
         finally:
             resp.close()
+
+
+def read_recent_logs(lines: int = 200) -> list:
+    """读取播放代理日志最后 N 行（新→旧）。"""
+    try:
+        with open(PLAY_PROXY_LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
+            content = f.readlines()
+        lines = max(1, min(int(lines), 1000))
+        return [l.rstrip("\n") for l in content[-lines:]][::-1]
+    except FileNotFoundError:
+        return []
+    except Exception as exc:
+        return [f"读取日志失败: {exc}"]
 
 
 # ---------- 单例 ----------

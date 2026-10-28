@@ -66,6 +66,23 @@
         </div>
     </div>
 
+    <!-- 运行日志 -->
+    <div class="card mb-3">
+        <div class="card-header bg-dark text-white py-2 d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-terminal me-2"></i>运行日志</span>
+            <div class="d-flex gap-2 align-items-center">
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" id="logAutoRefresh">
+                    <label class="form-check-label small" for="logAutoRefresh">自动刷新</label>
+                </div>
+                <button class="btn btn-sm btn-light" id="btnRefreshLogs"><i class="bi bi-arrow-clockwise me-1"></i>刷新日志</button>
+            </div>
+        </div>
+        <div class="card-body p-0">
+            <pre id="logPanel" class="mb-0 p-2 small font-monospace" style="max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all;">加载中…</pre>
+        </div>
+    </div>
+
     <!-- 试播测试 -->
     <div class="card mb-3">
         <div class="card-header bg-warning py-2">
@@ -322,8 +339,30 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
+    let logTimer = null;
+    async function loadLogs() {
+        try {
+            const resp = await fetch('/api/playback_proxy/logs?lines=200');
+            const data = await resp.json();
+            $('#logPanel').textContent = (data.logs && data.logs.length) ? data.logs.join('\n') : '暂无日志（开启总开关并播放一次试试）';
+        } catch (e) {
+            $('#logPanel').textContent = '日志加载失败: ' + e.message;
+        }
+    }
+    $('#btnRefreshLogs').addEventListener('click', loadLogs);
+    $('#logAutoRefresh').addEventListener('change', function () {
+        if (this.checked) {
+            loadLogs();
+            logTimer = setInterval(loadLogs, 3000);
+        } else if (logTimer) {
+            clearInterval(logTimer);
+            logTimer = null;
+        }
+    });
+
     loadConfig();
     loadStatus();
+    loadLogs();
 });
 </script>
 {% endblock %}

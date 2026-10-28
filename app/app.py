@@ -47022,6 +47022,17 @@ async def api_playback_proxy_test():
     return jsonify({'success': False, 'message': '未能解析出直链（检查映射规则/账号/日志）'}), 404
 
 
+@app.route('/api/playback_proxy/logs', methods=['GET'])
+@login_required
+async def api_playback_proxy_logs():
+    from app import play_proxy
+    try:
+        lines = int(request.args.get('lines') or 200)
+    except (TypeError, ValueError):
+        lines = 200
+    return jsonify({'success': True, 'logs': play_proxy.read_recent_logs(lines)})
+
+
 @app.route('/api/playback_proxy/clean_copies', methods=['POST'])
 @login_required
 async def api_playback_proxy_clean_copies():
