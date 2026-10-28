@@ -31,6 +31,9 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 PLAY_COPIES_FILE = os.path.join(CONFIG_DIR, "play_copies.json")
 PLAY_PROXY_LOG_FILE = os.path.join(CONFIG_DIR, "logs", "play_proxy.log")
 
+# strm 指向云端真实视频时的候选扩展名
+_VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".m2ts", ".rmvb", ".webm", ".mpg", ".vob")
+
 
 def _ensure_log_handler():
     """给 play_proxy logger 挂独立滚动日志文件（幂等）。"""
@@ -229,6 +232,27 @@ class PlayAccount115:
             self._file_meta_cache.set(cache_key, False, 60)
             return None
         item = self._find_child(dir_cid, parts[-1], want_dir=False)
+        if not item and parts[-1].lower().endswith(".strm"):
+            # Emby 的 .strm 在云端对应同名真实视频文件
+            stem = parts[-1][:-5].lower()
+            parent = "/".join(parts[:-1])
+            dir_items_cid = dir_cid
+            offset = 0
+            while True:
+                resp = self.client.list_folder_items(dir_items_cid, offset=offset, limit=200)
+                if not resp.get("success"):
+                    break
+                items = [i for i in (resp.get("items") or []) if not i.get("is_dir")]
+                for cand in items:
+                    cname = str(cand.get("name") or "")
+                    cstem, cext = os.path.splitext(cname)
+                    if cstem.lower() == stem and cext.lower() in _VIDEO_EXTS:
+                        logger.info("[PlayProxy] strm 命中云端文件: %s -> %s", parts[-1], cname)
+                        item = cand
+                        break
+                if item or len(items) < 200:
+                    break
+                offset += 200
         if not item:
             self._file_meta_cache.set(cache_key, False, 60)
             return None
@@ -382,21 +406,20 @@ class EmbyClient:
 
     def item_path(self, item_id: str):
         try:
+            # 注意：Emby 4.10 对 GET /Items/{id} 会 404，必须用 Ids= 查询形式
             resp = requests.get(
-                f"{self.host}/emby/Items/{item_id}",
-                params={"api_key": self.api_key, "Fields": "Path,MediaSources"},
+                f"{self.host}/emby/Items",
+                params={"Ids": item_id, "api_key": self.api_key, "Fields": "Path,MediaSources"},
                 timeout=10,
             )
-            if resp.status_code != 200:
-                resp = requests.get(
-                    f"{self.host}/Items/{item_id}",
-                    params={"api_key": self.api_key, "Fields": "Path,MediaSources"},
-                    timeout=10,
-                )
             resp.raise_for_status()
-            data = resp.json()
+            items = (resp.json() or {}).get("Items") or []
+            data = items[0] if items else {}
         except Exception as exc:
             logger.warning("[PlayProxy] Emby 取 item %s 失败: %s", item_id, exc)
+            return None
+        if not data:
+            logger.warning("[PlayProxy] Emby 上不存在 item %s", item_id)
             return None
         path = data.get("Path")
         if not path:
