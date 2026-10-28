@@ -47079,10 +47079,12 @@ def playback_proxy_mounted(server_name, subpath):
     if request.query_string:
         full_path += '?' + request.query_string.decode('utf-8', 'replace')
 
+    fwd_proto = request.headers.get('X-Forwarded-Proto', request.scheme).split(',')[0].strip()
+    fwd_host = request.headers.get('X-Forwarded-Host', request.host).split(',')[0].strip()
     result = play_proxy.handle_emby_request(
         manager, server_conf, request.method, full_path,
         request.headers, body=body, head_only=(request.method == 'HEAD'),
-        public_base=request.host_url.rstrip('/') + '/playproxy/' + server_name,
+        public_base=f'{fwd_proto}://{fwd_host}/playproxy/{server_name}',
     )
     if result['type'] == 'redirect':
         return redirect(result['url'], code=302)

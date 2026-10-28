@@ -728,6 +728,9 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         k: v for k, v in (headers.items() if hasattr(headers, "items") else headers)
         if k.lower() not in _HOP_BY_HOP_HEADERS
     }
+    # Host 改为上游地址，避免 Emby 基于前置反代的内网 Host 生成错误的绝对链接
+    from urllib.parse import urlsplit as _urlsplit
+    fwd_headers["Host"] = _urlsplit(host).netloc
     try:
         resp = requests.request(
             method, host + full_path,
