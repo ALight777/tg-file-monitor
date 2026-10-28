@@ -1,0 +1,715 @@
+# -*- coding: utf-8 -*-
+"""播放代理模块（Redia 风格）
+
+功能：
+- 为每个 Emby 入口起一个 HTTP 代理端口，反代 Emby；拦截播放请求并 302 到网盘直链
+- filepath_mapping 路径映射：`/本地挂载前缀/ => 115账号名` 或 `源账号 >> 播放账号`
+- 115 直链：路径解析（逐级列目录，带缓存）→ pickcode → download_url（带 TTL 缓存）
+- 跨号秒传播放：主号资源在小号播放目录秒传一份副本，用小号出直链；副本登记后定时清理
+- 配置完全独立：playback_proxy.accounts_115，与监控用的 115_cookie / 115_secondary_cookie 互不干扰
+"""
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import quote, urlsplit
+
+import requests
+
+from app.api_115 import Client115
+
+logger = logging.getLogger(__name__)
+
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_CONFIG_DIR_ENV = os.environ.get("CONFIG_DIR")
+CONFIG_DIR = os.path.abspath(_CONFIG_DIR_ENV) if _CONFIG_DIR_ENV else os.path.join(_BASE_DIR, "config")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+PLAY_COPIES_FILE = os.path.join(CONFIG_DIR, "play_copies.json")
+
+DEFAULT_PLAYBACK_PROXY_CONFIG = {
+    "enabled": False,
+    "url_cache_expire": 1800,
+    "accounts_115": [],
+    "emby_servers": [],
+}
+
+# 拦截的播放路径：/emby/videos/{id}/stream*、/videos/{id}/original、/emby/Audio/{id}/universal 等
+_PLAY_PATH_RE = re.compile(
+    r"^/(?:emby/)?(?:videos|Audio)/(?P<item>[0-9a-fA-F-]+)/(?P<kind>stream|original|universal)(?:\.[^/?]+)?/?$"
+)
+
+_HOP_BY_HOP_HEADERS = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
+    "accept-encoding",
+}
+
+
+def load_playback_config() -> dict:
+    """读取 config.json 中的 playback_proxy 块（带默认值补全）。"""
+    cfg = dict(DEFAULT_PLAYBACK_PROXY_CONFIG)
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        block = raw.get("playback_proxy")
+        if isinstance(block, dict):
+            cfg.update(block)
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        logger.warning("[PlayProxy] 读取配置失败: %s", exc)
+    cfg["accounts_115"] = [a for a in (cfg.get("accounts_115") or []) if isinstance(a, dict)]
+    cfg["emby_servers"] = [s for s in (cfg.get("emby_servers") or []) if isinstance(s, dict)]
+    return cfg
+
+
+def parse_filepath_mapping(text: str) -> list:
+    """解析映射文本，返回 [(local_prefix, source_account, play_account_or_None, http_base_or_None)]。
+
+    行格式：
+      /CloudNAS/115open/ => 主号                  # 直接用「主号」出直链
+      /CloudNAS/115open/ => 主号 >> 小号          # 主号定位资源，秒传到小号播放
+      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/   # 直接拼 URL
+    """
+    rules = []
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=>" not in line:
+            continue
+        left, right = line.split("=>", 1)
+        prefix = left.strip().replace("\\", "/")
+        target = right.strip()
+        if not prefix or not target:
+            continue
+        if not prefix.endswith("/"):
+            prefix += "/"
+        if target.lower().startswith("http://") or target.lower().startswith("https://"):
+            rules.append((prefix, None, None, target.rstrip("/") + "/"))
+            continue
+        if ">>" in target:
+            src, dst = target.split(">>", 1)
+            rules.append((prefix, src.strip(), dst.strip(), None))
+        else:
+            rules.append((prefix, target, None, None))
+    # 前缀最长优先
+    rules.sort(key=lambda r: len(r[0]), reverse=True)
+    return rules
+
+
+class _TTLCache:
+    def __init__(self):
+        self._data = {}
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            hit = self._data.get(key)
+            if not hit:
+                return None
+            value, expire_at = hit
+            if expire_at < time.monotonic():
+                self._data.pop(key, None)
+                return None
+            return value
+
+    def set(self, key, value, ttl):
+        with self._lock:
+            self._data[key] = (value, time.monotonic() + max(1, int(ttl)))
+
+    def clear(self):
+        with self._lock:
+            self._data.clear()
+
+    def stats(self):
+        with self._lock:
+            now = time.monotonic()
+            alive = sum(1 for _, exp in self._data.values() if exp >= now)
+            return {"entries": len(self._data), "alive": alive}
+
+
+class PlayAccount115:
+    """一个独立的 115 播放账号（cookie 在播放版块内单独配置）。"""
+
+    def __init__(self, name: str, conf: dict):
+        self.name = name
+        self.cookie = str(conf.get("cookie") or "").strip()
+        self.safe_code = str(conf.get("safe_code") or "").strip()
+        self.auto_delete = bool(conf.get("auto_delete", True))
+        self.auto_delete_hour = int(conf.get("auto_delete_hour", 3))
+        self.auto_delete_minute = int(conf.get("auto_delete_minute", 30))
+        self.play_copy_dir = str(conf.get("play_copy_dir") or "RediaPlay").strip().strip("/") or "RediaPlay"
+        self.client = Client115(self.cookie) if self.cookie else None
+        self._dir_cid_cache = _TTLCache()   # 目录路径 -> cid
+        self._file_meta_cache = _TTLCache() # 文件相对路径 -> meta
+
+    @property
+    def available(self) -> bool:
+        return bool(self.client and self.client.p115_client)
+
+    def status(self) -> dict:
+        return {
+            "name": self.name,
+            "configured": bool(self.cookie),
+            "available": self.available,
+            "init_error": getattr(self.client, "p115_client_init_error", "") if self.client else "未配置 Cookie",
+        }
+
+    # ---------- 目录 / 文件定位 ----------
+    def _find_child(self, parent_cid: str, name: str, want_dir: bool):
+        offset = 0
+        name_l = name.lower()
+        while True:
+            resp = self.client.list_folder_items(parent_cid, offset=offset, limit=200)
+            if not resp.get("success"):
+                return None
+            items = resp.get("items") or []
+            for item in items:
+                if bool(item.get("is_dir")) == want_dir and str(item.get("name", "")).lower() == name_l:
+                    return item
+            if len(items) < 200:
+                return None
+            offset += 200
+
+    def resolve_dir_cid(self, rel_dir: str, ttl: int = 600):
+        """把相对目录路径解析成 cid（逐级列目录，带缓存）。失败返回 None。"""
+        rel_dir = rel_dir.strip("/")
+        if not rel_dir:
+            return "0"
+        cache_key = rel_dir.lower()
+        cached = self._dir_cid_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        cid = "0"
+        for part in rel_dir.split("/"):
+            item = self._find_child(cid, part, want_dir=True)
+            if not item:
+                return None
+            cid = str(item["id"])
+        self._dir_cid_cache.set(cache_key, cid, ttl)
+        return cid
+
+    def locate_file(self, rel_path: str, ttl: int = 300):
+        """按网盘相对路径定位文件，返回 {id,name,sha1,size,pickcode} 或 None。"""
+        rel_path = rel_path.strip("/")
+        if not rel_path:
+            return None
+        cache_key = rel_path.lower()
+        cached = self._file_meta_cache.get(cache_key)
+        if cached is not None:
+            return cached or None
+        parts = rel_path.split("/")
+        dir_cid = self.resolve_dir_cid("/".join(parts[:-1]))
+        if dir_cid is None:
+            self._file_meta_cache.set(cache_key, False, 60)
+            return None
+        item = self._find_child(dir_cid, parts[-1], want_dir=False)
+        if not item:
+            self._file_meta_cache.set(cache_key, False, 60)
+            return None
+        meta = {
+            "id": str(item.get("id") or ""),
+            "name": str(item.get("name") or parts[-1]),
+            "sha1": str(item.get("sha1") or "").upper(),
+            "size": int(item.get("size") or 0),
+            "pickcode": str(item.get("pickcode") or ""),
+        }
+        self._file_meta_cache.set(cache_key, meta, ttl)
+        return meta
+
+    def get_download_url(self, pickcode: str):
+        if not self.available:
+            return None
+        try:
+            download = self.client.p115_client.download_url(str(pickcode), strict=True)
+            url = str(download)
+            return url or None
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 获取直链失败: %s", self.name, exc)
+            return None
+
+    # ---------- 播放副本 ----------
+    def ensure_play_copy_cid(self):
+        return self.resolve_dir_cid(self.play_copy_dir) or self._create_play_copy_dir()
+
+    def _create_play_copy_dir(self):
+        if not self.available:
+            return None
+        resp = self.client.ensure_folder_path("0", [self.play_copy_dir])
+        if resp.get("success") and resp.get("cid"):
+            cid = str(resp["cid"])
+            self._dir_cid_cache.set(self.play_copy_dir.lower(), cid, 3600)
+            return cid
+        # ensure_folder_path 失败时兜底再查一次（可能并发已建）
+        return self.resolve_dir_cid(self.play_copy_dir)
+
+    def find_play_copy(self, play_cid: str, name: str, size: int):
+        offset = 0
+        name_l = name.lower()
+        while True:
+            resp = self.client.list_folder_items(play_cid, offset=offset, limit=200)
+            if not resp.get("success"):
+                return None
+            items = [i for i in (resp.get("items") or []) if not i.get("is_dir")]
+            for item in items:
+                if str(item.get("name", "")).lower() == name_l:
+                    if size and int(item.get("size") or 0) != int(size):
+                        continue
+                    return item
+            if len(items) < 200:
+                return None
+            offset += 200
+
+    def second_transfer_from(self, source: "PlayAccount115", meta: dict, play_cid: str):
+        """把 source 账号里的文件秒传到本账号的播放目录，返回 {'pickcode','file_id','name'} 或 None。"""
+        if not (self.available and source.available):
+            return None
+        if not meta.get("sha1") or not meta.get("size"):
+            return None
+
+        existing = self.find_play_copy(play_cid, meta["name"], meta["size"])
+        if existing and existing.get("pickcode"):
+            return {"pickcode": str(existing["pickcode"]), "file_id": str(existing.get("id") or ""), "name": meta["name"], "reused": True}
+
+        range_reader = None
+        if meta.get("pickcode"):
+            src_client = source.client
+            src_pickcode = meta["pickcode"]
+            range_reader = lambda sign_check: src_client.read_remote_range(src_pickcode, sign_check)
+
+        check = self.client.check_file_exists(
+            meta["sha1"], int(meta["size"]), meta["name"],
+            target=f"U_1_{play_cid}", file_path=None, range_reader=range_reader,
+        )
+        if not (check.get("success") and check.get("can_transfer")):
+            logger.warning("[PlayProxy] 秒传到 %s 失败: %s", self.name, check.get("message"))
+            return None
+
+        pickcode = str(check.get("pickcode") or "")
+        file_id = str(check.get("file_id") or "")
+        if not pickcode:
+            copied = self.find_play_copy(play_cid, meta["name"], meta["size"])
+            if copied:
+                pickcode = str(copied.get("pickcode") or "")
+                file_id = file_id or str(copied.get("id") or "")
+        if not pickcode:
+            return None
+        self._file_meta_cache.clear()  # 播放目录变了，清掉旧缓存
+        return {"pickcode": pickcode, "file_id": file_id, "name": meta["name"], "reused": False}
+
+
+class PlayCopyRegistry:
+    """登记播放副本，供定时清理。"""
+
+    def __init__(self, path: str = PLAY_COPIES_FILE):
+        self.path = path
+        self._lock = threading.Lock()
+        self._records = self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self._records, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+    def add(self, account: str, file_id: str, name: str):
+        if not file_id:
+            return
+        with self._lock:
+            if any(r.get("account") == account and r.get("file_id") == file_id for r in self._records):
+                return
+            self._records.append({
+                "account": account, "file_id": file_id, "name": name,
+                "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            })
+            try:
+                self._save()
+            except Exception as exc:
+                logger.warning("[PlayProxy] 保存播放副本登记失败: %s", exc)
+
+    def take_account_records(self, account: str):
+        with self._lock:
+            mine = [r for r in self._records if r.get("account") == account]
+            self._records = [r for r in self._records if r.get("account") != account]
+            try:
+                self._save()
+            except Exception:
+                pass
+            return mine
+
+    def all(self):
+        with self._lock:
+            return list(self._records)
+
+
+class EmbyClient:
+    def __init__(self, host: str, api_key: str):
+        self.host = host.rstrip("/")
+        self.api_key = api_key
+
+    def item_path(self, item_id: str):
+        try:
+            resp = requests.get(
+                f"{self.host}/emby/Items/{item_id}",
+                params={"api_key": self.api_key, "Fields": "Path,MediaSources"},
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                resp = requests.get(
+                    f"{self.host}/Items/{item_id}",
+                    params={"api_key": self.api_key, "Fields": "Path,MediaSources"},
+                    timeout=10,
+                )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            logger.warning("[PlayProxy] Emby 取 item %s 失败: %s", item_id, exc)
+            return None
+        path = data.get("Path")
+        if not path:
+            for src in data.get("MediaSources") or []:
+                if src.get("Path"):
+                    path = src["Path"]
+                    break
+        return path
+
+
+class PlayProxyManager:
+    """播放代理总控：账号、映射、缓存、代理端口、副本清理调度。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._servers = {}          # port -> (ThreadingHTTPServer, thread)
+        self._accounts = {}         # name -> PlayAccount115
+        self._url_cache = _TTLCache()
+        self._item_path_cache = _TTLCache()
+        self.config = load_playback_config()
+        self.registry = PlayCopyRegistry()
+        self._stop_event = threading.Event()
+        self._scheduler_thread = None
+        self._last_clean_mark = {}  # account -> 'YYYY-MM-DD'
+
+    # ---------- 配置 ----------
+    def reload(self):
+        with self._lock:
+            self.stop_servers()
+            self.config = load_playback_config()
+            self._accounts = {}
+            self._url_cache.clear()
+            self._item_path_cache.clear()
+            for conf in self.config.get("accounts_115") or []:
+                name = str(conf.get("name") or "").strip()
+                if name:
+                    self._accounts[name] = PlayAccount115(name, conf)
+        if self.config.get("enabled"):
+            self.start_servers()
+        self.ensure_scheduler()
+
+    def status(self) -> dict:
+        with self._lock:
+            servers = []
+            for conf in self.config.get("emby_servers") or []:
+                port = int(conf.get("proxy_port") or 0)
+                servers.append({
+                    "name": conf.get("name") or "",
+                    "proxy_port": port,
+                    "switch": bool(conf.get("switch")),
+                    "running": port in self._servers,
+                })
+            return {
+                "enabled": bool(self.config.get("enabled")),
+                "servers": servers,
+                "accounts": [a.status() for a in self._accounts.values()],
+                "url_cache": self._url_cache.stats(),
+                "play_copies": self.registry.all(),
+            }
+
+    # ---------- 解析主流程 ----------
+    def resolve_play_url(self, server_conf: dict, item_id: str):
+        """根据 Emby item id 解析出最终播放 URL；失败返回 None（调用方应回退反代）。"""
+        host = str(server_conf.get("host") or "").rstrip("/")
+        api_key = str(server_conf.get("api_key") or "")
+        if not host or not api_key:
+            return None
+
+        cache_key = f"item:{host}:{item_id}"
+        media_path = self._item_path_cache.get(cache_key)
+        if media_path is None:
+            media_path = EmbyClient(host, api_key).item_path(item_id)
+            if media_path:
+                self._item_path_cache.set(cache_key, media_path, 600)
+        if not media_path:
+            return None
+        media_path = str(media_path).replace("\\", "/")
+
+        rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
+        for prefix, src_name, play_name, http_base in rules:
+            if not media_path.startswith(prefix):
+                continue
+            remainder = media_path[len(prefix):]
+            if http_base is not None:
+                return http_base + quote(remainder)
+            if not src_name:
+                continue
+            url = self._resolve_115_url(src_name, play_name, remainder)
+            if url:
+                return url
+            return None
+        return None
+
+    def _resolve_115_url(self, src_name: str, play_name, rel_path: str):
+        src = self._accounts.get(src_name)
+        if not src or not src.available:
+            logger.warning("[PlayProxy] 源账号不可用: %s", src_name)
+            return None
+
+        play = self._accounts.get(play_name) if play_name else src
+        if not play or not play.available:
+            logger.warning("[PlayProxy] 播放账号不可用: %s", play_name or src_name)
+            return None
+
+        meta = src.locate_file(rel_path)
+        if not meta:
+            logger.warning("[PlayProxy] %s 中未找到文件: %s", src_name, rel_path)
+            return None
+
+        pickcode = meta.get("pickcode")
+        account_for_url = src
+
+        if play is not src:
+            # 跨号秒传播放：把资源秒传到播放账号
+            play_cid = play.ensure_play_copy_cid()
+            if play_cid:
+                copied = play.second_transfer_from(src, meta, play_cid)
+                if copied:
+                    pickcode = copied["pickcode"]
+                    account_for_url = play
+                    if not copied.get("reused"):
+                        self.registry.add(play.name, copied.get("file_id") or "", copied.get("name") or meta["name"])
+                else:
+                    logger.warning("[PlayProxy] 跨号秒传失败，回退源账号 %s 直链", src_name)
+            else:
+                logger.warning("[PlayProxy] %s 播放目录不可用，回退源账号直链", play.name)
+
+        if not pickcode:
+            return None
+        cache_key = f"url:{account_for_url.name}:{pickcode}"
+        url = self._url_cache.get(cache_key)
+        if url:
+            return url
+        url = account_for_url.get_download_url(pickcode)
+        if url:
+            ttl = int(self.config.get("url_cache_expire") or 1800)
+            self._url_cache.set(cache_key, url, ttl)
+        return url
+
+    # ---------- 代理端口 ----------
+    def start_servers(self):
+        for conf in self.config.get("emby_servers") or []:
+            if not conf.get("switch"):
+                continue
+            port = int(conf.get("proxy_port") or 0)
+            if not port or port in self._servers:
+                continue
+            manager = self
+
+            class Handler(_EmbyProxyRequestHandler):
+                proxy_manager = manager
+                server_conf = conf
+
+            try:
+                httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+                httpd.daemon_threads = True
+            except OSError as exc:
+                logger.error("[PlayProxy] 端口 %s 启动失败: %s", port, exc)
+                continue
+            thread = threading.Thread(target=httpd.serve_forever, name=f"play-proxy-{port}", daemon=True)
+            thread.start()
+            self._servers[port] = (httpd, thread)
+            logger.info("[PlayProxy] Emby 入口「%s」代理已启动: 0.0.0.0:%s -> %s",
+                        conf.get("name") or port, port, conf.get("host"))
+
+    def stop_servers(self):
+        for port, (httpd, thread) in list(self._servers.items()):
+            try:
+                httpd.shutdown()
+                httpd.server_close()
+            except Exception:
+                pass
+        self._servers.clear()
+
+    # ---------- 副本定时清理 ----------
+    def ensure_scheduler(self):
+        if self._scheduler_thread and self._scheduler_thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._scheduler_thread = threading.Thread(target=self._scheduler_loop, name="play-proxy-cleaner", daemon=True)
+        self._scheduler_thread.start()
+
+    def _scheduler_loop(self):
+        while not self._stop_event.wait(30):
+            now = time.localtime()
+            today = time.strftime("%Y-%m-%d", now)
+            for name, account in list(self._accounts.items()):
+                if not account.auto_delete or not account.available:
+                    continue
+                if (now.tm_hour, now.tm_min) < (account.auto_delete_hour, account.auto_delete_minute):
+                    continue
+                if self._last_clean_mark.get(name) == today:
+                    continue
+                self._last_clean_mark[name] = today
+                try:
+                    self.clean_play_copies(account)
+                except Exception as exc:
+                    logger.warning("[PlayProxy] 清理 %s 播放副本失败: %s", name, exc)
+
+    def clean_play_copies(self, account: PlayAccount115) -> dict:
+        records = self.registry.take_account_records(account.name)
+        if not records:
+            return {"deleted": 0}
+        ids = [r["file_id"] for r in records if r.get("file_id")]
+        deleted = 0
+        if ids and account.client:
+            resp = account.client.delete_items(ids)
+            if resp.get("success"):
+                deleted = len(ids)
+                logger.info("[PlayProxy] 已清理 %s 的 %d 个播放副本", account.name, deleted)
+            else:
+                # 删失败重新登记回去
+                for r in records:
+                    self.registry.add(account.name, r.get("file_id") or "", r.get("name") or "")
+                logger.warning("[PlayProxy] 删除 %s 播放副本失败: %s", account.name, resp.get("message"))
+        return {"deleted": deleted}
+
+    def shutdown(self):
+        self._stop_event.set()
+        self.stop_servers()
+
+
+class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
+    """反代 Emby；命中播放路径时尝试 302 到网盘直链。"""
+
+    proxy_manager: PlayProxyManager = None
+    server_conf: dict = {}
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        logger.debug("[PlayProxy] " + fmt, *args)
+
+    # 所有方法统一走 _handle
+    def do_GET(self):
+        self._handle()
+
+    def do_HEAD(self):
+        self._handle(head_only=True)
+
+    def do_POST(self):
+        self._handle()
+
+    def do_PUT(self):
+        self._handle()
+
+    def do_DELETE(self):
+        self._handle()
+
+    def _handle(self, head_only: bool = False):
+        path = urlsplit(self.path).path
+        match = _PLAY_PATH_RE.match(path)
+        if match and self.proxy_manager and self.server_conf.get("switch", True):
+            try:
+                url = self.proxy_manager.resolve_play_url(self.server_conf, match.group("item"))
+            except Exception as exc:
+                logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
+                url = None
+            if url:
+                logger.info("[PlayProxy] 302 直链: %s %s -> %s...", self.command, path, url[:80])
+                self.send_response(302)
+                self.send_header("Location", url)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+        self._reverse_proxy(head_only=head_only)
+
+    def _read_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return None
+        return self.rfile.read(length)
+
+    def _reverse_proxy(self, head_only: bool = False):
+        host = str(self.server_conf.get("host") or "").rstrip("/")
+        if not host:
+            self.send_error(502, "upstream host not configured")
+            return
+        upstream_url = host + self.path
+        headers = {
+            k: v for k, v in self.headers.items()
+            if k.lower() not in _HOP_BY_HOP_HEADERS
+        }
+        # 透传 api_key：Emby 客户端一般在 query 里带，无需特殊处理
+        try:
+            resp = requests.request(
+                self.command, upstream_url,
+                params=None,
+                data=self._read_body() if self.command in ("POST", "PUT", "PATCH") else None,
+                headers=headers,
+                stream=True,
+                timeout=60,
+                allow_redirects=False,
+            )
+        except Exception as exc:
+            logger.warning("[PlayProxy] 反代失败 %s %s: %s", self.command, self.path, exc)
+            try:
+                self.send_error(502, f"upstream error: {exc}")
+            except Exception:
+                pass
+            return
+
+        self.send_response(resp.status_code)
+        for key, value in resp.headers.items():
+            if key.lower() in _HOP_BY_HOP_HEADERS:
+                continue
+            self.send_header(key, value)
+        self.end_headers()
+        if head_only:
+            resp.close()
+            return
+        try:
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            resp.close()
+
+
+# ---------- 单例 ----------
+_manager = None
+_manager_lock = threading.Lock()
+
+
+def get_manager() -> PlayProxyManager:
+    global _manager
+    with _manager_lock:
+        if _manager is None:
+            _manager = PlayProxyManager()
+        return _manager
+
+
+def start_if_enabled():
+    manager = get_manager()
+    manager.reload()
+    return manager

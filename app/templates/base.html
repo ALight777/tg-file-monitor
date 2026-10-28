@@ -1328,6 +1328,10 @@
                 href="{{ url_for('emby_manage') }}">
                 <i class="bi bi-collection-play nav-icon--warning"></i>Emby 管理
             </a>
+            <a class="nav-link {% if request.endpoint == 'playback_proxy_page' %}active{% endif %}"
+                href="{{ url_for('playback_proxy_page') }}">
+                <i class="bi bi-play-btn nav-icon--success"></i>播放代理
+            </a>
 
             <div class="sidebar-section-label mt-2">运行状态</div>
             <a class="nav-link {% if request.endpoint in ['logs', 'emby_manage_log', 'monitor_log', 'file_monitor_log', 'drama_calendar_log', 'transfer_log', 'relay_bridge_log'] %}active{% endif %}"

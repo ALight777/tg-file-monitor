@@ -1,0 +1,215 @@
+# -*- coding: utf-8 -*-
+"""播放代理（Redia 移植）单元测试。"""
+
+import time
+from unittest import mock
+
+import pytest
+
+from app import play_proxy
+from app.play_proxy import (
+    PlayProxyManager,
+    PlayCopyRegistry,
+    _TTLCache,
+    parse_filepath_mapping,
+)
+
+
+class TestParseFilepathMapping:
+    def test_direct_account(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号\n")
+        assert rules == [("/CloudNAS/115open/", "主号", None, None)]
+
+    def test_cross_account(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open => 主号 >> 小号")
+        assert rules == [("/CloudNAS/115open/", "主号", "小号", None)]
+
+    def test_http_target(self):
+        rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/")
+        assert rules == [("/CloudNAS/光鸭云盘/", None, None, "http://192.168.5.7:5244/d/光鸭云盘/")]
+
+    def test_longest_prefix_first(self):
+        rules = parse_filepath_mapping(
+            "/CloudNAS/ => 主号\n/CloudNAS/115open/ => 小号"
+        )
+        assert rules[0][0] == "/CloudNAS/115open/"
+
+    def test_skip_comments_and_garbage(self):
+        rules = parse_filepath_mapping("# 注释\n\n没有箭头\n/a/ => b\n")
+        assert rules == [("/a/", "b", None, None)]
+
+
+class TestTTLCache:
+    def test_set_get(self):
+        c = _TTLCache()
+        c.set("k", "v", 60)
+        assert c.get("k") == "v"
+
+    def test_expire(self):
+        c = _TTLCache()
+        c.set("k", "v", 1)
+        with mock.patch("time.monotonic", return_value=time.monotonic() + 10):
+            assert c.get("k") is None
+
+
+class _FakeAccount:
+    """模拟 PlayAccount115。"""
+
+    def __init__(self, name, meta=None, url="http://dl.115.com/x"):
+        self.name = name
+        self.available = True
+        self._meta = meta
+        self._url = url
+        self.transfer_calls = []
+        self.play_cid = "999"
+        self.auto_delete = False
+
+    def locate_file(self, rel_path, ttl=300):
+        return self._meta
+
+    def ensure_play_copy_cid(self):
+        return self.play_cid
+
+    def second_transfer_from(self, source, meta, play_cid):
+        self.transfer_calls.append((source.name, meta["name"], play_cid))
+        return {"pickcode": "pc-copy-1", "file_id": "fid-copy-1", "name": meta["name"], "reused": False}
+
+    def get_download_url(self, pickcode):
+        return f"{self._url}?pc={pickcode}"
+
+    def status(self):
+        return {"name": self.name, "available": True}
+
+
+_META = {"id": "1", "name": "Movie.mkv", "sha1": "ABC", "size": 12345, "pickcode": "pc-src-1"}
+
+
+def _make_manager(**cfg_over):
+    mgr = PlayProxyManager.__new__(PlayProxyManager)
+    import threading
+    mgr._lock = threading.Lock()
+    mgr._servers = {}
+    mgr._accounts = {}
+    mgr._url_cache = _TTLCache()
+    mgr._item_path_cache = _TTLCache()
+    cfg = {
+        "enabled": True,
+        "url_cache_expire": 1800,
+        "accounts_115": [],
+        "emby_servers": [],
+    }
+    cfg.update(cfg_over)
+    mgr.config = cfg
+    mgr.registry = PlayCopyRegistry(path="/tmp/test_play_copies_unit.json")
+    mgr._stop_event = threading.Event()
+    mgr._scheduler_thread = None
+    mgr._last_clean_mark = {}
+    return mgr
+
+
+class TestResolve115Url:
+    def test_direct_play_same_account(self):
+        mgr = _make_manager()
+        acc = _FakeAccount("主号", meta=_META)
+        mgr._accounts = {"主号": acc}
+        url = mgr._resolve_115_url("主号", None, "movies/Movie.mkv")
+        assert url == "http://dl.115.com/x?pc=pc-src-1"
+        assert acc.transfer_calls == []
+
+    def test_cross_account_second_transfer(self):
+        mgr = _make_manager()
+        src = _FakeAccount("主号", meta=_META)
+        dst = _FakeAccount("小号", url="http://dl.115.com/small")
+        mgr._accounts = {"主号": src, "小号": dst}
+        url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
+        # 秒传到小号，用小号 pickcode 出链
+        assert dst.transfer_calls == [("主号", "Movie.mkv", "999")]
+        assert url == "http://dl.115.com/small?pc=pc-copy-1"
+
+    def test_url_cached(self):
+        mgr = _make_manager()
+        acc = _FakeAccount("主号", meta=_META)
+        calls = []
+        acc.get_download_url = lambda pc: calls.append(pc) or f"http://u/{pc}"
+        mgr._accounts = {"主号": acc}
+        mgr._resolve_115_url("主号", None, "movies/Movie.mkv")
+        mgr._resolve_115_url("主号", None, "movies/Movie.mkv")
+        assert calls == ["pc-src-1"]  # 第二次命中缓存
+
+    def test_transfer_fail_fallback_to_source(self):
+        mgr = _make_manager()
+        src = _FakeAccount("主号", meta=_META)
+        dst = _FakeAccount("小号")
+        dst.second_transfer_from = lambda *a, **k: None
+        mgr._accounts = {"主号": src, "小号": dst}
+        url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
+        assert url == "http://dl.115.com/x?pc=pc-src-1"  # 回退主号直链
+
+    def test_missing_file_returns_none(self):
+        mgr = _make_manager()
+        acc = _FakeAccount("主号", meta=None)
+        mgr._accounts = {"主号": acc}
+        assert mgr._resolve_115_url("主号", None, "movies/None.mkv") is None
+
+
+class TestResolvePlayUrl:
+    def _mgr_with_emby(self, mapping):
+        mgr = _make_manager()
+        mgr._accounts = {"主号": _FakeAccount("主号", meta=_META)}
+        mgr._item_path_cache.set("item:http://emby:8096:it1", "/CloudNAS/115open/movies/Movie.mkv", 600)
+        return mgr, {
+            "name": "e1", "host": "http://emby:8096", "api_key": "k",
+            "proxy_port": 9000, "filepath_mapping": mapping, "switch": True,
+        }
+
+    def test_prefix_match(self):
+        mgr, srv = self._mgr_with_emby("/CloudNAS/115open/ => 主号")
+        url = mgr.resolve_play_url(srv, "it1")
+        assert url == "http://dl.115.com/x?pc=pc-src-1"
+
+    def test_http_mapping(self):
+        mgr, srv = self._mgr_with_emby("/CloudNAS/115open/ => http://192.168.5.7:5244/d/115open/")
+        url = mgr.resolve_play_url(srv, "it1")
+        assert url == "http://192.168.5.7:5244/d/115open/movies/Movie.mkv"
+
+    def test_no_rule_match(self):
+        mgr, srv = self._mgr_with_emby("/other/ => 主号")
+        assert mgr.resolve_play_url(srv, "it1") is None
+
+
+class TestPlayCopyRegistry:
+    def test_add_and_take(self, tmp_path):
+        reg = PlayCopyRegistry(path=str(tmp_path / "copies.json"))
+        reg.add("小号", "fid1", "a.mkv")
+        reg.add("小号", "fid1", "a.mkv")  # 去重
+        reg.add("小号", "fid2", "b.mkv")
+        assert len(reg.all()) == 2
+        taken = reg.take_account_records("小号")
+        assert len(taken) == 2
+        assert reg.all() == []
+
+    def test_persist(self, tmp_path):
+        p = str(tmp_path / "copies.json")
+        PlayCopyRegistry(path=p).add("小号", "fid1", "a.mkv")
+        reg2 = PlayCopyRegistry(path=p)
+        assert reg2.all()[0]["file_id"] == "fid1"
+
+
+class TestCleanCopies:
+    def test_clean_deletes_registered(self, tmp_path):
+        mgr = _make_manager()
+        mgr.registry = PlayCopyRegistry(path=str(tmp_path / "copies.json"))
+        acc = _FakeAccount("小号")
+        deleted = []
+
+        class FakeClient:
+            def delete_items(self, ids):
+                deleted.extend(ids)
+                return {"success": True}
+
+        acc.client = FakeClient()
+        mgr.registry.add("小号", "fid1", "a.mkv")
+        result = mgr.clean_play_copies(acc)
+        assert result["deleted"] == 1
+        assert deleted == ["fid1"]
+        assert mgr.registry.all() == []

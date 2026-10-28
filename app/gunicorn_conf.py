@@ -56,6 +56,8 @@ def post_worker_init(worker):
         start_avdb_scheduler,
         start_huangguo_short_drama_scheduler,
         start_emby_poster_scheduler,
+        start_playback_proxy,
+        stop_playback_proxy,
     )
 
     start_monitor_process()
@@ -68,6 +70,7 @@ def post_worker_init(worker):
     start_avdb_scheduler()
     start_huangguo_short_drama_scheduler()
     start_emby_poster_scheduler()
+    start_playback_proxy()
     worker.log.info("Background monitor tasks started in worker pid=%s", worker.pid)
 
 
@@ -96,5 +99,7 @@ def worker_exit(server, worker):
         _AVDB_SCHEDULER_STOP_EVENT.set()
         _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.set()
         _EMBY_POSTER_SCHEDULER_STOP_EVENT.set()
+        from app.app import stop_playback_proxy
+        stop_playback_proxy()
     except Exception as exc:
         worker.log.warning("Worker exit cleanup failed: %s", exc)

@@ -837,6 +837,15 @@ HUANGGUO_BUILTIN_CATEGORY_URLS = {
 }
 
 
+def _default_playback_proxy_config() -> dict:
+    return {
+        "enabled": False,
+        "url_cache_expire": 1800,
+        "accounts_115": [],
+        "emby_servers": [],
+    }
+
+
 def _default_huangguo_short_drama_config() -> dict:
     return {
         "enabled": False,
@@ -1313,6 +1322,7 @@ def load_config():
         "115_cookie": "",
         "115_secondary_cookie": "",
         "115_secondary_target_cid": "",
+        "playback_proxy": _default_playback_proxy_config(),
         "115_cid_aliases": {},
         "115_target_cid": "",
         "115_auto_cleanup_enabled": False,
@@ -46845,6 +46855,185 @@ def test_accordion():
     return render_template('test_accordion.html')
 
 
+# --- 播放代理（Redia 风格：Emby 播放拦截 → 115 直链 302，支持跨号秒传播放） ---
+def start_playback_proxy():
+    """启动播放代理（若 playback_proxy.enabled 开启）。"""
+    try:
+        from app import play_proxy
+        manager = play_proxy.start_if_enabled()
+        if manager.config.get("enabled"):
+            print("✅ 播放代理已启动（playback_proxy.enabled=true）")
+        return manager
+    except Exception as exc:
+        print(f"⚠️ 播放代理启动失败: {exc}")
+        return None
+
+
+def stop_playback_proxy():
+    try:
+        from app import play_proxy
+        manager = play_proxy.get_manager()
+        manager.shutdown()
+    except Exception:
+        pass
+
+
+@app.route('/playback_proxy')
+@login_required
+async def playback_proxy_page():
+    return render_template('playback_proxy.html')
+
+
+@app.route('/api/playback_proxy/config', methods=['GET'])
+@login_required
+async def api_playback_proxy_get_config():
+    config = load_config()
+    block = config.get('playback_proxy') or _default_playback_proxy_config()
+    # 脱敏：cookie 只回显掩码
+    safe = json.loads(json.dumps(block, ensure_ascii=False))
+    for acc in safe.get('accounts_115') or []:
+        cookie = str(acc.get('cookie') or '')
+        acc['cookie_masked'] = (cookie[:12] + '...' + cookie[-8:]) if len(cookie) > 24 else ('*' * len(cookie))
+        acc.pop('cookie', None)
+    return jsonify({'success': True, 'config': safe})
+
+
+@app.route('/api/playback_proxy/config', methods=['POST'])
+@login_required
+async def api_playback_proxy_save_config():
+    payload = await request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({'success': False, 'message': '无效的配置数据'}), 400
+
+    block = payload.get('config') if isinstance(payload.get('config'), dict) else payload
+    new_block = _default_playback_proxy_config()
+    new_block['enabled'] = bool(block.get('enabled'))
+    try:
+        new_block['url_cache_expire'] = max(60, int(block.get('url_cache_expire') or 1800))
+    except (TypeError, ValueError):
+        new_block['url_cache_expire'] = 1800
+
+    config = load_config()
+    old_accounts = {
+        str(a.get('name') or ''): a
+        for a in ((config.get('playback_proxy') or {}).get('accounts_115') or [])
+        if isinstance(a, dict)
+    }
+
+    accounts = []
+    seen_names = set()
+    for raw in block.get('accounts_115') or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get('name') or '').strip()
+        if not name or name in seen_names:
+            continue
+        seen_names.add(name)
+        cookie = str(raw.get('cookie') or '').strip()
+        if not cookie:
+            # 留空 = 保留旧 cookie
+            cookie = str((old_accounts.get(name) or {}).get('cookie') or '').strip()
+        try:
+            hour = int(raw.get('auto_delete_hour', 3))
+            minute = int(raw.get('auto_delete_minute', 30))
+        except (TypeError, ValueError):
+            hour, minute = 3, 30
+        accounts.append({
+            'name': name,
+            'cookie': cookie,
+            'safe_code': str(raw.get('safe_code') or '').strip(),
+            'play_copy_dir': str(raw.get('play_copy_dir') or 'RediaPlay').strip().strip('/') or 'RediaPlay',
+            'auto_delete': bool(raw.get('auto_delete', True)),
+            'auto_delete_hour': max(0, min(23, hour)),
+            'auto_delete_minute': max(0, min(59, minute)),
+        })
+    new_block['accounts_115'] = accounts
+
+    servers = []
+    seen_ports = set()
+    for raw in block.get('emby_servers') or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            port = int(raw.get('proxy_port') or 0)
+        except (TypeError, ValueError):
+            port = 0
+        if not port or port in seen_ports:
+            continue
+        if port == 5001:
+            return jsonify({'success': False, 'message': '代理端口不能与 Web 端口 5001 相同'}), 400
+        seen_ports.add(port)
+        servers.append({
+            'name': str(raw.get('name') or f'emby-{port}').strip(),
+            'host': str(raw.get('host') or '').strip().rstrip('/'),
+            'api_key': str(raw.get('api_key') or '').strip(),
+            'proxy_port': port,
+            'filepath_mapping': str(raw.get('filepath_mapping') or ''),
+            'switch': bool(raw.get('switch', True)),
+        })
+    new_block['emby_servers'] = servers
+
+    config['playback_proxy'] = new_block
+    save_config(config)
+
+    # 热重载代理
+    try:
+        from app import play_proxy
+        play_proxy.get_manager().reload()
+    except Exception as exc:
+        return jsonify({'success': True, 'message': f'配置已保存，但代理重载失败: {exc}'})
+    return jsonify({'success': True, 'message': '播放代理配置已保存并重载'})
+
+
+@app.route('/api/playback_proxy/status', methods=['GET'])
+@login_required
+async def api_playback_proxy_status():
+    try:
+        from app import play_proxy
+        return jsonify({'success': True, 'status': play_proxy.get_manager().status()})
+    except Exception as exc:
+        return jsonify({'success': False, 'message': str(exc)}), 500
+
+
+@app.route('/api/playback_proxy/test', methods=['POST'])
+@login_required
+async def api_playback_proxy_test():
+    """用 Emby item id 试解析播放地址（不实际 302）。"""
+    payload = await request.get_json(silent=True) or {}
+    server_name = str(payload.get('server') or '').strip()
+    item_id = str(payload.get('item_id') or '').strip()
+    if not item_id:
+        return jsonify({'success': False, 'message': '缺少 item_id'}), 400
+    from app import play_proxy
+    manager = play_proxy.get_manager()
+    servers = manager.config.get('emby_servers') or []
+    target = None
+    for s in servers:
+        if not server_name or s.get('name') == server_name:
+            target = s
+            break
+    if not target:
+        return jsonify({'success': False, 'message': '未找到 Emby 入口配置'}), 404
+    url = manager.resolve_play_url(target, item_id)
+    if url:
+        return jsonify({'success': True, 'url': url})
+    return jsonify({'success': False, 'message': '未能解析出直链（检查映射规则/账号/日志）'}), 404
+
+
+@app.route('/api/playback_proxy/clean_copies', methods=['POST'])
+@login_required
+async def api_playback_proxy_clean_copies():
+    payload = await request.get_json(silent=True) or {}
+    account_name = str(payload.get('account') or '').strip()
+    from app import play_proxy
+    manager = play_proxy.get_manager()
+    account = manager._accounts.get(account_name)
+    if not account:
+        return jsonify({'success': False, 'message': f'账号不存在: {account_name}'}), 404
+    result = manager.clean_play_copies(account)
+    return jsonify({'success': True, 'result': result})
+
+
 # --- Main execution ---
 if __name__ == "__main__":
     config = load_config()
@@ -46867,5 +47056,6 @@ if __name__ == "__main__":
         start_emby_library_notify_scheduler()
         start_avdb_scheduler()
         start_huangguo_short_drama_scheduler()
+        start_playback_proxy()
 
     app.run(host="0.0.0.0", port=5001, debug=debug_mode, use_reloader=debug_mode)

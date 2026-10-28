@@ -1,0 +1,318 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="container-fluid py-3" id="playbackProxyApp">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="mb-0"><i class="bi bi-play-btn me-2"></i>播放代理（115 直链 · 跨号秒传播放）</h3>
+        <div class="form-check form-switch fs-5">
+            <input class="form-check-input" type="checkbox" id="ppEnabled">
+            <label class="form-check-label" for="ppEnabled">启用播放代理</label>
+        </div>
+    </div>
+
+    <div class="alert alert-info small">
+        <i class="bi bi-info-circle me-1"></i>
+        本版块独立配置 115 播放账号，与「扩展配置」里监控用的 115 Cookie 互不影响。
+        路径映射语法：<code>/本地挂载前缀/ =&gt; 账号名</code>（该账号直接出直链）、
+        <code>/本地挂载前缀/ =&gt; 源账号 &gt;&gt; 播放账号</code>（源账号定位资源，秒传到播放账号后出直链）、
+        <code>/本地挂载前缀/ =&gt; http://...</code>（直接拼接 URL）。
+    </div>
+
+    <!-- 全局设置 -->
+    <div class="card mb-3">
+        <div class="card-header bg-dark text-white py-2">
+            <i class="bi bi-sliders me-2"></i>全局设置
+        </div>
+        <div class="card-body row g-3">
+            <div class="col-md-3">
+                <label class="form-label">直链缓存时长（秒）</label>
+                <input type="number" class="form-control" id="ppUrlCacheExpire" min="60" value="1800">
+            </div>
+        </div>
+    </div>
+
+    <!-- 115 播放账号 -->
+    <div class="card mb-3">
+        <div class="card-header bg-primary text-white py-2 d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-cloud me-2"></i>115 播放账号</span>
+            <button class="btn btn-sm btn-light" id="btnAddAccount"><i class="bi bi-plus-lg me-1"></i>添加账号</button>
+        </div>
+        <div class="card-body" id="accountsList">
+            <div class="text-muted small" id="accountsEmpty">尚未配置播放账号</div>
+        </div>
+    </div>
+
+    <!-- Emby 入口 -->
+    <div class="card mb-3">
+        <div class="card-header bg-success text-white py-2 d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-collection-play me-2"></i>Emby 播放入口</span>
+            <button class="btn btn-sm btn-light" id="btnAddServer"><i class="bi bi-plus-lg me-1"></i>添加入口</button>
+        </div>
+        <div class="card-body" id="serversList">
+            <div class="text-muted small" id="serversEmpty">尚未配置 Emby 入口</div>
+        </div>
+    </div>
+
+    <!-- 运行状态 -->
+    <div class="card mb-3">
+        <div class="card-header bg-secondary text-white py-2 d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-activity me-2"></i>运行状态</span>
+            <button class="btn btn-sm btn-light" id="btnRefreshStatus"><i class="bi bi-arrow-clockwise me-1"></i>刷新</button>
+        </div>
+        <div class="card-body small" id="statusPanel">
+            <div class="text-muted">加载中…</div>
+        </div>
+    </div>
+
+    <!-- 试播测试 -->
+    <div class="card mb-3">
+        <div class="card-header bg-warning py-2">
+            <i class="bi bi-bug me-2"></i>试解析测试
+        </div>
+        <div class="card-body">
+            <div class="row g-2 align-items-end">
+                <div class="col-md-4">
+                    <label class="form-label">Emby 入口</label>
+                    <select class="form-select" id="testServer"></select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label">Emby Item ID</label>
+                    <input type="text" class="form-control" id="testItemId" placeholder="如 f6746ba9-...">
+                </div>
+                <div class="col-md-4">
+                    <button class="btn btn-warning" id="btnTest"><i class="bi bi-play me-1"></i>解析直链</button>
+                </div>
+            </div>
+            <div id="testResult" class="mt-2 small"></div>
+        </div>
+    </div>
+
+    <div class="sticky-bottom py-2 d-flex justify-content-end gap-2">
+        <button class="btn btn-primary" id="btnSave"><i class="bi bi-save me-1"></i>保存并重载代理</button>
+    </div>
+</div>
+
+<template id="tplAccount">
+    <div class="border rounded p-2 mb-2 account-item">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-2">
+                <label class="form-label small">账号名</label>
+                <input type="text" class="form-control form-control-sm acc-name" placeholder="如：主号 / 小号">
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
+                <input type="password" class="form-control form-control-sm acc-cookie" placeholder="留空保持不变" autocomplete="new-password">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small">播放副本目录</label>
+                <input type="text" class="form-control form-control-sm acc-copydir" value="RediaPlay">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small">副本清理时间</label>
+                <div class="input-group input-group-sm">
+                    <input type="number" class="form-control acc-del-hour" min="0" max="23" value="3">
+                    <span class="input-group-text">:</span>
+                    <input type="number" class="form-control acc-del-minute" min="0" max="59" value="30">
+                </div>
+            </div>
+            <div class="col-md-1">
+                <div class="form-check form-switch">
+                    <input class="form-check-input acc-autodel" type="checkbox" checked>
+                    <label class="form-check-label small">自动清理</label>
+                </div>
+            </div>
+            <div class="col-md-1 text-end">
+                <button class="btn btn-sm btn-outline-danger acc-remove"><i class="bi bi-trash"></i></button>
+            </div>
+        </div>
+    </div>
+</template>
+
+<template id="tplServer">
+    <div class="border rounded p-2 mb-2 server-item">
+        <div class="row g-2">
+            <div class="col-md-2">
+                <label class="form-label small">入口名</label>
+                <input type="text" class="form-control form-control-sm srv-name" placeholder="如：emby-小号">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small">Emby 地址</label>
+                <input type="text" class="form-control form-control-sm srv-host" placeholder="http://192.168.5.7:8096">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label small">Emby API Key</label>
+                <input type="text" class="form-control form-control-sm srv-apikey">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small">代理端口</label>
+                <input type="number" class="form-control form-control-sm srv-port" placeholder="9000">
+            </div>
+            <div class="col-md-1">
+                <div class="form-check form-switch mt-4">
+                    <input class="form-check-input srv-switch" type="checkbox" checked>
+                    <label class="form-check-label small">启用</label>
+                </div>
+            </div>
+            <div class="col-md-1 text-end mt-4">
+                <button class="btn btn-sm btn-outline-danger srv-remove"><i class="bi bi-trash"></i></button>
+            </div>
+            <div class="col-12">
+                <label class="form-label small">路径映射（每行一条）</label>
+                <textarea class="form-control form-control-sm font-monospace srv-mapping" rows="3"
+                    placeholder="/CloudNAS/115open/ => 主号 >> 小号"></textarea>
+            </div>
+        </div>
+    </div>
+</template>
+{% endblock %}
+
+{% block extra_head %}
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const $ = (sel, root) => (root || document).querySelector(sel);
+    const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+    function toast(msg, ok) {
+        const el = document.createElement('div');
+        el.className = 'alert alert-' + (ok === false ? 'danger' : 'success') + ' position-fixed top-0 start-50 translate-middle-x mt-3 shadow';
+        el.style.zIndex = 9999;
+        el.textContent = msg;
+        document.body.appendChild(el);
+        setTimeout(() => el.remove(), 3500);
+    }
+
+    function addAccount(data) {
+        const node = $('#tplAccount').content.cloneNode(true);
+        const item = $('.account-item', node);
+        $('.acc-name', item).value = data?.name || '';
+        $('.acc-copydir', item).value = data?.play_copy_dir || 'RediaPlay';
+        $('.acc-del-hour', item).value = data?.auto_delete_hour ?? 3;
+        $('.acc-del-minute', item).value = data?.auto_delete_minute ?? 30;
+        $('.acc-autodel', item).checked = data?.auto_delete !== false;
+        if (data?.cookie_masked) $('.acc-cookie-hint', item).textContent = `(已保存 ${data.cookie_masked})`;
+        $('.acc-remove', item).addEventListener('click', () => item.remove());
+        $('#accountsEmpty').style.display = 'none';
+        $('#accountsList').appendChild(node);
+    }
+
+    function addServer(data) {
+        const node = $('#tplServer').content.cloneNode(true);
+        const item = $('.server-item', node);
+        $('.srv-name', item).value = data?.name || '';
+        $('.srv-host', item).value = data?.host || '';
+        $('.srv-apikey', item).value = data?.api_key || '';
+        $('.srv-port', item).value = data?.proxy_port || '';
+        $('.srv-mapping', item).value = data?.filepath_mapping || '';
+        $('.srv-switch', item).checked = data?.switch !== false;
+        $('.srv-remove', item).addEventListener('click', () => item.remove());
+        $('#serversEmpty').style.display = 'none';
+        $('#serversList').appendChild(node);
+    }
+
+    function collectConfig() {
+        return {
+            enabled: $('#ppEnabled').checked,
+            url_cache_expire: parseInt($('#ppUrlCacheExpire').value, 10) || 1800,
+            accounts_115: $$('.account-item').map(item => ({
+                name: $('.acc-name', item).value.trim(),
+                cookie: $('.acc-cookie', item).value.trim(),
+                play_copy_dir: $('.acc-copydir', item).value.trim(),
+                auto_delete: $('.acc-autodel', item).checked,
+                auto_delete_hour: parseInt($('.acc-del-hour', item).value, 10) || 0,
+                auto_delete_minute: parseInt($('.acc-del-minute', item).value, 10) || 0,
+            })).filter(a => a.name),
+            emby_servers: $$('.server-item').map(item => ({
+                name: $('.srv-name', item).value.trim(),
+                host: $('.srv-host', item).value.trim(),
+                api_key: $('.srv-apikey', item).value.trim(),
+                proxy_port: parseInt($('.srv-port', item).value, 10) || 0,
+                filepath_mapping: $('.srv-mapping', item).value,
+                switch: $('.srv-switch', item).checked,
+            })).filter(s => s.host && s.proxy_port),
+        };
+    }
+
+    async function loadConfig() {
+        const resp = await fetch('/api/playback_proxy/config');
+        const data = await resp.json();
+        if (!data.success) return;
+        const cfg = data.config;
+        $('#ppEnabled').checked = !!cfg.enabled;
+        $('#ppUrlCacheExpire').value = cfg.url_cache_expire || 1800;
+        (cfg.accounts_115 || []).forEach(addAccount);
+        (cfg.emby_servers || []).forEach(addServer);
+        const sel = $('#testServer');
+        (cfg.emby_servers || []).forEach(s => {
+            const opt = document.createElement('option');
+            opt.value = s.name;
+            opt.textContent = `${s.name} (:${s.proxy_port})`;
+            sel.appendChild(opt);
+        });
+    }
+
+    async function loadStatus() {
+        const panel = $('#statusPanel');
+        try {
+            const resp = await fetch('/api/playback_proxy/status');
+            const data = await resp.json();
+            if (!data.success) throw new Error(data.message);
+            const st = data.status;
+            let html = `<div>总开关：<b>${st.enabled ? '已启用' : '已停用'}</b>；直链缓存 ${st.url_cache.alive} 条有效</div>`;
+            html += '<div class="mt-2"><b>代理端口：</b>' + (st.servers.length ? '' : '无');
+            st.servers.forEach(s => {
+                const badge = s.running ? '<span class="badge bg-success">运行中</span>' : '<span class="badge bg-secondary">未运行</span>';
+                html += `<div>端口 ${s.proxy_port}（${s.name}） ${badge}</div>`;
+            });
+            html += '</div><div class="mt-2"><b>播放账号：</b></div>';
+            st.accounts.forEach(a => {
+                const badge = a.available ? '<span class="badge bg-success">可用</span>' : `<span class="badge bg-danger" title="${a.init_error || ''}">不可用</span>`;
+                html += `<div>${a.name} ${badge}</div>`;
+            });
+            if (st.play_copies.length) {
+                html += `<div class="mt-2"><b>待清理播放副本（${st.play_copies.length}）：</b></div>`;
+                st.play_copies.slice(0, 20).forEach(r => {
+                    html += `<div class="text-muted">[${r.account}] ${r.name} <small>(${r.added_at})</small></div>`;
+                });
+            }
+            panel.innerHTML = html;
+        } catch (e) {
+            panel.innerHTML = `<div class="text-danger">状态加载失败: ${e.message}</div>`;
+        }
+    }
+
+    $('#btnAddAccount').addEventListener('click', () => addAccount());
+    $('#btnAddServer').addEventListener('click', () => addServer());
+    $('#btnRefreshStatus').addEventListener('click', loadStatus);
+
+    $('#btnSave').addEventListener('click', async () => {
+        const cfg = collectConfig();
+        const resp = await fetch('/api/playback_proxy/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ config: cfg }),
+        });
+        const data = await resp.json();
+        toast(data.message || (data.success ? '已保存' : '保存失败'), data.success);
+        if (data.success) setTimeout(loadStatus, 800);
+    });
+
+    $('#btnTest').addEventListener('click', async () => {
+        const box = $('#testResult');
+        box.innerHTML = '<span class="text-muted">解析中…</span>';
+        const resp = await fetch('/api/playback_proxy/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ server: $('#testServer').value, item_id: $('#testItemId').value.trim() }),
+        });
+        const data = await resp.json();
+        if (data.success) {
+            box.innerHTML = `<div class="alert alert-success py-1 mb-0">直链：<a href="${data.url}" target="_blank" rel="noopener" class="text-break">${data.url}</a></div>`;
+        } else {
+            box.innerHTML = `<div class="alert alert-danger py-1 mb-0">${data.message}</div>`;
+        }
+    });
+
+    loadConfig();
+    loadStatus();
+});
+</script>
+{% endblock %}
