@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.09",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.09",
+    "changes": [
+      "移植 Redia 播放代理：新增独立「播放代理」版块（侧边栏-媒体管理），每个 Emby 入口起一个代理端口反代 Emby，拦截 stream/original/universal 播放请求并 302 到网盘直链，其余请求透传；路径映射语法兼容 Redia（/挂载前缀/ => 账号、源账号 >> 播放账号、=> http(s):// 直拼，最长前缀优先），直链缓存 1800 秒可调",
+      "跨号秒传播放：映射为「主号 >> 小号」时，小号点播自动用主号文件 sha1 秒传到小号播放副本目录（不占流量、不占离线配额），小号出直链播放；秒传失败自动回退主号直链；播放副本登记 config/play_copies.json 并按账号定时清理（默认每天 03:30）",
+      "播放用 115 账号在播放代理版块内独立配置 Cookie，与监控用的 115 主/副 Cookie 完全隔离；Cookie 回显脱敏、留空保存不变、保存后代理热重载；附运行状态面板与 Emby Item ID 试解析测试工具"
+    ]
+  },
+  {
     "version": "0.12.08",
     "date": "2026-10-27",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.08",
