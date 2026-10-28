@@ -16,6 +16,10 @@ from app.play_proxy import (
 
 
 class TestParseFilepathMapping:
+    def test_trailing_slash_on_account_name(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号/")
+        assert rules == [("/CloudNAS/115open/", "主号", None, None)]
+
     def test_direct_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号\n")
         assert rules == [("/CloudNAS/115open/", "主号", None, None)]

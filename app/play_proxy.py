@@ -117,9 +117,9 @@ def parse_filepath_mapping(text: str) -> list:
             continue
         if ">>" in target:
             src, dst = target.split(">>", 1)
-            rules.append((prefix, src.strip(), dst.strip(), None))
+            rules.append((prefix, src.strip().strip("/"), dst.strip().strip("/"), None))
         else:
-            rules.append((prefix, target, None, None))
+            rules.append((prefix, target.strip().strip("/"), None, None))
     # 前缀最长优先
     rules.sort(key=lambda r: len(r[0]), reverse=True)
     return rules
