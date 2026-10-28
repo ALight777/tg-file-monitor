@@ -178,6 +178,7 @@ class PlayAccount115:
     def status(self) -> dict:
         return {
             "name": self.name,
+            "cloud": "115",
             "configured": bool(self.cookie),
             "available": self.available,
             "init_error": getattr(self.client, "p115_client_init_error", "") if self.client else "未配置 Cookie",
@@ -348,6 +349,180 @@ class PlayAccount115:
         return {"pickcode": pickcode, "file_id": file_id, "name": meta["name"], "reused": False}
 
 
+class PlayAccount123:
+    """123 云盘播放账号（账密登录，token 缓存到 config/123_token/，与 Redia 同思路）。"""
+
+    cloud = "123"
+    OPEN_API = "https://open-api.123pan.com"
+    PASSPORT_API = "https://passport.123pan.com"
+
+    def __init__(self, name: str, conf: dict):
+        self.name = name
+        self.username = str(conf.get("username") or "").strip()
+        self.password = str(conf.get("password") or "")
+        self._token = ""
+        self._token_expire_ts = 0.0
+        self._init_error = ""
+        self._token_dir = os.path.join(CONFIG_DIR, "123_token")
+        self._token_file = os.path.join(self._token_dir, f"{self.username}.json") if self.username else ""
+        self._file_id_cache = _TTLCache()   # 目录路径 -> fileId
+        self._load_cached_token()
+
+    @property
+    def available(self) -> bool:
+        return bool(self.username and self.password)
+
+    def status(self) -> dict:
+        return {
+            "name": self.name,
+            "cloud": "123",
+            "configured": self.available,
+            "available": self.available,
+            "init_error": self._init_error,
+        }
+
+    # ---------- token ----------
+    def _load_cached_token(self):
+        try:
+            if self._token_file and os.path.isfile(self._token_file):
+                data = json.loads(open(self._token_file, encoding="utf-8").read())
+                if data.get("token") and float(data.get("expire_ts") or 0) > time.time() + 300:
+                    self._token = data["token"]
+                    self._token_expire_ts = float(data["expire_ts"])
+        except Exception:
+            pass
+
+    def _save_token(self):
+        try:
+            os.makedirs(self._token_dir, exist_ok=True)
+            with open(self._token_file, "w", encoding="utf-8") as f:
+                json.dump({"token": self._token, "expire_ts": self._token_expire_ts}, f)
+        except Exception as exc:
+            logger.debug("[PlayProxy] 123 token 缓存写入失败: %s", exc)
+
+    def _login(self) -> bool:
+        import hashlib
+        try:
+            resp = requests.post(
+                f"{self.PASSPORT_API}/api/user/sign_in",
+                json={
+                    "passport": self.username,
+                    "password": hashlib.md5(self.password.encode("utf-8")).hexdigest(),
+                    "remember": True,
+                },
+                headers={"Content-Type": "application/json"},
+                timeout=30,
+            )
+            data = resp.json() or {}
+            if int(data.get("code") or -1) != 0:
+                self._init_error = f"123 登录失败: {data.get('message') or resp.status_code}"
+                logger.warning("[PlayProxy] %s %s", self.name, self._init_error)
+                return False
+            info = data.get("data") or {}
+            self._token = str(info.get("accessToken") or "")
+            expire_str = str(info.get("expiredAt") or "").replace("/", "-")
+            try:
+                self._token_expire_ts = time.mktime(time.strptime(expire_str[:19], "%Y-%m-%d %H:%M:%S"))
+            except Exception:
+                self._token_expire_ts = time.time() + 7 * 24 * 3600
+            if self._token:
+                self._save_token()
+                logger.info("[PlayProxy] %s 123 登录成功，token 有效期至 %s", self.name, expire_str[:19])
+                return True
+            self._init_error = "123 登录返回空 token"
+            return False
+        except Exception as exc:
+            self._init_error = f"123 登录异常: {exc}"
+            logger.warning("[PlayProxy] %s %s", self.name, self._init_error)
+            return False
+
+    def _ensure_token(self) -> bool:
+        if self._token and self._token_expire_ts > time.time() + 300:
+            return True
+        return self._login()
+
+    def _api_get(self, path: str, params: dict, _retried: bool = False):
+        if not self._ensure_token():
+            return None
+        try:
+            resp = requests.get(
+                f"{self.OPEN_API}{path}",
+                params=params,
+                headers={"Authorization": f"Bearer {self._token}", "Platform": "open_platform"},
+                timeout=30,
+            )
+            data = resp.json() or {}
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 123 API 异常 %s: %s", self.name, path, exc)
+            return None
+        code = int(data.get("code") or -1)
+        if code == 0:
+            return data.get("data")
+        if code in (401,) and not _retried:
+            self._token = ""
+            return self._api_get(path, params, _retried=True)
+        logger.warning("[PlayProxy] %s 123 API 失败 %s: code=%s %s", self.name, path, code, str(data.get("message"))[:120])
+        return None
+
+    # ---------- 目录 / 文件定位 ----------
+    def _list_children(self, parent_id: str):
+        """列出目录下全部条目（自动翻页）。"""
+        items = []
+        last_id = 0
+        while True:
+            data = self._api_get("/api/v2/file/list", {
+                "parentFileId": parent_id, "limit": 100, "lastFileId": last_id,
+            })
+            if not data:
+                return items
+            items.extend(data.get("fileList") or [])
+            last_id = int(data.get("lastFileId") or -1)
+            if last_id < 0:
+                return items
+
+    def _find_child_id(self, parent_id: str, name: str, want_dir: bool):
+        name_l = name.lower()
+        for item in self._list_children(parent_id):
+            if bool(int(item.get("type") or 0) == 1) == want_dir and str(item.get("filename", "")).lower() == name_l:
+                return item
+        return None
+
+    def locate_file(self, rel_path: str):
+        """按网盘相对路径定位文件，返回 {file_id,name,size} 或 None。"""
+        parts = [p for p in str(rel_path).split("/") if p]
+        if not parts:
+            return None
+        parent_id = "0"
+        for part in parts[:-1]:
+            cache_key = f"dir:{parent_id}:{part.lower()}"
+            dir_id = self._file_id_cache.get(cache_key)
+            if dir_id is None:
+                item = self._find_child_id(parent_id, part, want_dir=True)
+                dir_id = str(item.get("fileId")) if item else ""
+                if dir_id:
+                    self._file_id_cache.set(cache_key, dir_id, 3600)
+            if not dir_id:
+                logger.warning("[PlayProxy] %s 中未找到目录: %s（%s）", self.name, part, rel_path)
+                return None
+            parent_id = dir_id
+        item = self._find_child_id(parent_id, parts[-1], want_dir=False)
+        if not item:
+            logger.warning("[PlayProxy] %s 中未找到文件: %s", self.name, rel_path)
+            return None
+        return {
+            "file_id": str(item.get("fileId")),
+            "name": str(item.get("filename")),
+            "size": int(item.get("size") or 0),
+        }
+
+    def get_download_url(self, file_id: str, user_agent: str = ""):
+        if not self.available:
+            return None
+        data = self._api_get("/api/v1/file/download_info", {"fileId": file_id})
+        url = str((data or {}).get("downloadUrl") or "")
+        return url or None
+
+
 class PlayCopyRegistry:
     """登记播放副本，供定时清理。"""
 
@@ -459,6 +634,10 @@ class PlayProxyManager:
                 name = str(conf.get("name") or "").strip()
                 if name:
                     self._accounts[name] = PlayAccount115(name, conf)
+            for conf in self.config.get("accounts_123") or []:
+                name = str(conf.get("name") or "").strip()
+                if name:
+                    self._accounts[name] = PlayAccount123(name, conf)
         if self.config.get("enabled"):
             self.start_servers()
         self.ensure_scheduler()
@@ -532,13 +711,41 @@ class PlayProxyManager:
                 continue
             logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
                          server_name, prefix, src_name, f" >> {play_name}" if play_name else "", remainder)
-            url = self._resolve_115_url(src_name, play_name, remainder, user_agent)
+            url = self._resolve_account_url(src_name, play_name, remainder, user_agent)
             if url:
                 return url
             logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
             return None
         logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射，透传: %s", server_name, media_path)
         return None
+
+    def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
+        """按账号类型分发：123 走开放平台出链，115 走原逻辑。"""
+        src = self._accounts.get(src_name)
+        if src is not None and getattr(src, "cloud", "115") == "123":
+            if play_name and play_name != src_name:
+                logger.warning("[PlayProxy] 123 账号不支持跨号秒传，忽略播放账号 %s", play_name)
+            return self._resolve_123_url(src, rel_path, user_agent)
+        return self._resolve_115_url(src_name, play_name, rel_path, user_agent)
+
+    def _resolve_123_url(self, account: "PlayAccount123", rel_path: str, user_agent: str = ""):
+        if not account.available:
+            logger.warning("[PlayProxy] 123 账号不可用: %s（%s）", account.name, account._init_error or "未配置账密")
+            return None
+        meta = account.locate_file(rel_path)
+        if not meta:
+            return None
+        cache_key = f"url123:{account.name}:{meta['file_id']}"
+        url = self._url_cache.get(cache_key)
+        if url:
+            logger.debug("[PlayProxy] 123 直链缓存命中: %s / %s", account.name, meta["name"])
+            return url
+        url = account.get_download_url(meta["file_id"], user_agent=user_agent)
+        if url:
+            ttl = int(self.config.get("url_cache_expire") or 1800)
+            self._url_cache.set(cache_key, url, ttl)
+            logger.info("[PlayProxy] 出链成功: 账号=%s(123) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
+        return url
 
     def _resolve_115_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
         src = self._accounts.get(src_name)

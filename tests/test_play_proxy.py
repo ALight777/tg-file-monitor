@@ -308,3 +308,45 @@ class TestRewriteLocation:
         from app.play_proxy import _rewrite_location
         out = _rewrite_location("https://other.com/a", "http://x", "https://h/playproxy/emby")
         assert out == "https://other.com/a"
+
+
+class TestPlayAccount123:
+    def _make_account(self):
+        from app.play_proxy import PlayAccount123
+        acc = PlayAccount123("123", {"username": "13800000000", "password": "secret"})
+        acc._token = "tok"
+        acc._token_expire_ts = time.time() + 86400
+        return acc
+
+    def test_locate_and_download(self):
+        acc = self._make_account()
+        responses = {
+            "/api/v2/file/list": {"fileList": [
+                {"fileId": 11, "filename": "电影", "type": 1},
+                {"fileId": 22, "filename": "Movie.mkv", "type": 0, "size": 100},
+            ], "lastFileId": -1},
+            "/api/v1/file/download_info": {"downloadUrl": "https://123cdn/x?sign=1"},
+        }
+        def fake_api(path, params, _retried=False):
+            if path == "/api/v2/file/list" and params.get("parentFileId") not in ("0", 0):
+                return {"fileList": [{"fileId": 22, "filename": "Movie.mkv", "type": 0, "size": 100}], "lastFileId": -1}
+            return responses[path]
+        acc._api_get = fake_api
+        meta = acc.locate_file("电影/Movie.mkv")
+        assert meta and meta["file_id"] == "22"
+        assert acc.get_download_url("22") == "https://123cdn/x?sign=1"
+
+    def test_dispatcher_routes_123(self):
+        from app.play_proxy import PlayProxyManager
+        acc = self._make_account()
+        acc.locate_file = lambda p: {"file_id": "22", "name": "Movie.mkv", "size": 100}
+        acc.get_download_url = lambda fid, user_agent="": f"http://cdn/{fid}"
+        m = PlayProxyManager.__new__(PlayProxyManager)
+        m._accounts = {"123": acc}
+        m._url_cache = play_proxy._TTLCache()
+        m.config = {"url_cache_expire": 1800}
+        url = m._resolve_account_url("123", None, "电影/Movie.mkv")
+        assert url == "http://cdn/22"
+        # 缓存命中（不再调用出链）
+        acc.get_download_url = lambda fid, user_agent="": None
+        assert m._resolve_account_url("123", None, "电影/Movie.mkv") == "http://cdn/22"

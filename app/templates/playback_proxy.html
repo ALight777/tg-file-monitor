@@ -41,6 +41,17 @@
         </div>
     </div>
 
+    <!-- 123 播放账号 -->
+    <div class="card mb-3">
+        <div class="card-header bg-info text-white py-2 d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-cloud me-2"></i>123 播放账号</span>
+            <button class="btn btn-sm btn-light" id="btnAddAccount123"><i class="bi bi-plus-lg me-1"></i>添加账号</button>
+        </div>
+        <div class="card-body" id="accounts123List">
+            <div class="text-muted small" id="accounts123Empty">尚未配置 123 账号</div>
+        </div>
+    </div>
+
     <!-- Emby 入口 -->
     <div class="card mb-3">
         <div class="card-header bg-success text-white py-2 d-flex justify-content-between align-items-center">
@@ -144,6 +155,28 @@
     </div>
 </template>
 
+<template id="tplAccount123">
+    <div class="border rounded p-2 mb-2 account123-item">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-2">
+                <label class="form-label small mb-1 text-nowrap">账号名</label>
+                <input type="text" class="form-control form-control-sm acc123-name" placeholder="如：123">
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small mb-1 text-nowrap">123 手机号/账号</label>
+                <input type="text" class="form-control form-control-sm acc123-username" placeholder="手机号">
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small mb-1 text-nowrap">密码 <span class="text-muted acc123-pwd-hint"></span></label>
+                <input type="password" class="form-control form-control-sm acc123-password" placeholder="留空保持不变" autocomplete="new-password">
+            </div>
+            <div class="col-md-2 text-end">
+                <button class="btn btn-sm btn-outline-danger acc123-remove"><i class="bi bi-trash"></i></button>
+            </div>
+        </div>
+    </div>
+</template>
+
 <template id="tplServer">
     <div class="border rounded p-2 mb-2 server-item">
         <div class="row g-2">
@@ -236,6 +269,17 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#accountsList').appendChild(node);
     }
 
+    function addAccount123(data) {
+        const node = $('#tplAccount123').content.cloneNode(true);
+        const item = $('.account123-item', node);
+        $('.acc123-name', item).value = data?.name || '';
+        $('.acc123-username', item).value = data?.username || '';
+        if (data?.password_masked) $('.acc123-pwd-hint', item).textContent = '(已保存)';
+        $('.acc123-remove', item).addEventListener('click', () => item.remove());
+        $('#accounts123Empty').style.display = 'none';
+        $('#accounts123List').appendChild(node);
+    }
+
     function addServer(data) {
         const node = $('#tplServer').content.cloneNode(true);
         const item = $('.server-item', node);
@@ -265,6 +309,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 auto_delete_hour: parseInt($('.acc-del-hour', item).value, 10) || 0,
                 auto_delete_minute: parseInt($('.acc-del-minute', item).value, 10) || 0,
             })).filter(a => a.name),
+            accounts_123: $$('.account123-item').map(item => ({
+                name: $('.acc123-name', item).value.trim(),
+                username: $('.acc123-username', item).value.trim(),
+                password: $('.acc123-password', item).value,
+            })).filter(a => a.name && a.username),
             emby_servers: $$('.server-item').map(item => ({
                 name: $('.srv-name', item).value.trim(),
                 host: $('.srv-host', item).value.trim(),
@@ -285,6 +334,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#ppEnabled').checked = !!cfg.enabled;
         $('#ppUrlCacheExpire').value = cfg.url_cache_expire || 1800;
         (cfg.accounts_115 || []).forEach(addAccount);
+        (cfg.accounts_123 || []).forEach(addAccount123);
         (cfg.emby_servers || []).forEach(addServer);
         refreshTestServerOptions();
     }
@@ -307,7 +357,7 @@ document.addEventListener('DOMContentLoaded', function () {
             html += '</div><div class="mt-2"><b>播放账号：</b></div>';
             st.accounts.forEach(a => {
                 const badge = a.available ? '<span class="badge bg-success">可用</span>' : `<span class="badge bg-danger" title="${a.init_error || ''}">不可用</span>`;
-                html += `<div>${a.name} ${badge}</div>`;
+                html += `<div>${a.name} <span class="badge bg-dark">${a.cloud || '115'}</span> ${badge}</div>`;
             });
             if (st.play_copies.length) {
                 html += `<div class="mt-2"><b>待清理播放副本（${st.play_copies.length}）：</b></div>`;
@@ -322,6 +372,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     $('#btnAddAccount').addEventListener('click', () => addAccount());
+    $('#btnAddAccount123').addEventListener('click', () => addAccount123());
     $('#btnAddServer').addEventListener('click', () => addServer());
     $('#btnRefreshStatus').addEventListener('click', loadStatus);
 

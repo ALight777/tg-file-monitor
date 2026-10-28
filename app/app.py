@@ -842,6 +842,7 @@ def _default_playback_proxy_config() -> dict:
         "enabled": False,
         "url_cache_expire": 1800,
         "accounts_115": [],
+        "accounts_123": [],
         "emby_servers": [],
     }
 
@@ -46895,6 +46896,9 @@ async def api_playback_proxy_get_config():
         cookie = str(acc.get('cookie') or '')
         acc['cookie_masked'] = (cookie[:12] + '...' + cookie[-8:]) if len(cookie) > 24 else ('*' * len(cookie))
         acc.pop('cookie', None)
+    for acc in safe.get('accounts_123') or []:
+        acc['password_masked'] = '********' if acc.get('password') else ''
+        acc.pop('password', None)
     return jsonify({'success': True, 'config': safe})
 
 
@@ -46948,6 +46952,27 @@ async def api_playback_proxy_save_config():
             'auto_delete_minute': max(0, min(59, minute)),
         })
     new_block['accounts_115'] = accounts
+
+    old_accounts_123 = {
+        str(a.get('name') or ''): a
+        for a in ((config.get('playback_proxy') or {}).get('accounts_123') or [])
+        if isinstance(a, dict)
+    }
+    accounts_123 = []
+    seen_123 = set()
+    for raw in block.get('accounts_123') or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get('name') or '').strip()
+        username = str(raw.get('username') or '').strip()
+        if not name or not username or name in seen_123:
+            continue
+        seen_123.add(name)
+        password = str(raw.get('password') or '')
+        if not password:
+            password = str((old_accounts_123.get(name) or {}).get('password') or '')
+        accounts_123.append({'name': name, 'username': username, 'password': password})
+    new_block['accounts_123'] = accounts_123
 
     servers = []
     seen_ports = set()
