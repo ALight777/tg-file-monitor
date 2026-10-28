@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.23",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.23",
+    "changes": [
+      "123 云盘播放账号改用官方 OpenAPI 认证（clientID/clientSecret 调 access_token，token 缓存复用），download_info 用 fileID 参数兼容 fileId",
+      "新增 relay 映射语法「=> proxy http://...」：内网 HTTP 源（如 AList/光鸭）由代理服务端代拉流转发，播放器始终直连本代理，无需暴露内网源",
+      "新增本地回源兜底：云盘无法 API 出链时，文件在挂载路径存在则直接流式播放（Range 支持，端口/路径两种模式都生效）"
+    ]
+  },
+  {
     "version": "0.12.22",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.22",
