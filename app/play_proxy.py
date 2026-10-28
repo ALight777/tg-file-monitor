@@ -672,7 +672,8 @@ class PlayAccount123:
                 "S3KeyFlag": meta.get("s3_key_flag") or "",
                 "Etag": meta.get("etag") or "",
             })
-            return str((data or {}).get("DownloadUrl") or "") or None
+            url = str((data or {}).get("DownloadUrl") or "") or None
+            return self._unwrap_download_url(url) if url else None
         data = self._api_get("/api/v1/file/download_info", {"fileID": file_id})
         url = str((data or {}).get("downloadUrl") or "")
         if not url:
@@ -680,6 +681,36 @@ class PlayAccount123:
             data = self._api_get("/api/v1/file/download_info", {"fileId": file_id})
             url = str((data or {}).get("downloadUrl") or "")
         return url or None
+
+    def _unwrap_download_url(self, url: str):
+        """123 Web 出链统一返回中转页（cjjd18.com/download-v2/?params=base64）。
+
+        这里解码 params 得到 vip-download-cdn 地址，再请求它拿 210 JSON 里的最终流地址
+        (data.redirect_url，cjjd19.com，实测不绑定 IP)，直接 302 给播放器即可直连播放，
+        与 Redia 效果一致。失败回退原 url（至少给到中转页）。
+        """
+        if "params=" not in url or "download-v2" not in url:
+            return url  # 已是直链形式，直接用
+        try:
+            import base64
+            p = url.split("params=", 1)[1]
+            p += "=" * (-len(p) % 4)
+            real = base64.urlsafe_b64decode(p).decode()
+            resp = requests.get(
+                real,
+                headers={"User-Agent": _DEFAULT_UA, "Referer": f"{self.WEB_API}/"},
+                timeout=20,
+                allow_redirects=False,
+            )
+            data = resp.json() or {}
+            ru = str((data.get("data") or {}).get("redirect_url") or "")
+            if ru:
+                logger.info("[PlayProxy] %s 123 解中转出最终流", self.name)
+                return ru
+            return url
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 123 解中转失败: %s，回退中转页", self.name, exc)
+            return url
 
 
 class PlayCopyRegistry:

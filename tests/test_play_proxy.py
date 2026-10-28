@@ -523,3 +523,35 @@ class TestPlayAccount123Web:
         body = mp.call_args.kwargs.get("json") or mp.call_args.args[1]
         assert body["fileID"] == 99 and body["Size"] == 123 and body["FileName"] == "Movie.mkv"
         assert body["S3KeyFlag"] == "1-0" and body["Etag"] == "abc"
+
+
+class TestPlayAccount123Unwrap:
+    """123 中转页解包（cjjd18 params -> vip-download-cdn 210 -> cjjd19 最终流）。"""
+
+    def test_unwrap_params_to_final_stream(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        acc = play_proxy.PlayAccount123("123", {"username": "13815131212", "password": "secret66"})
+        import base64
+        real = "https://vip-download-cdn.123295.com/123-261/x/c-m9018?d_r=mvuun&t=1"
+        params = base64.urlsafe_b64encode(real.encode()).rstrip(b"=").decode()
+        dl = f"https://web-pro2.cjjd18.com/download-v2/?params={params}"
+        final = "https://123-184-221-171-v3.pd1.cjjd19.com/vip-download-cdn.123295.com/.../c-m9018"
+        resp = mock.Mock()
+        resp.json.return_value = {"code": 0, "data": {"redirect_url": final}}
+        with mock.patch.object(play_proxy.requests, "get", return_value=resp):
+            assert acc._unwrap_download_url(dl) == final
+
+    def test_unwrap_skips_direct_link(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        acc = play_proxy.PlayAccount123("123", {"username": "13815131212", "password": "secret66"})
+        direct = "https://vip-download-cdn.123295.com/123-748/.../c-m9006?bzs=..."
+        assert acc._unwrap_download_url(direct) == direct
+
+    def test_unwrap_falls_back_on_error(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        acc = play_proxy.PlayAccount123("123", {"username": "13815131212", "password": "secret66"})
+        import base64
+        params = base64.urlsafe_b64encode(b"https://vip-download-cdn.123295.com/x").rstrip(b"=").decode()
+        dl = f"https://web-pro2.cjjd18.com/download-v2/?params={params}"
+        with mock.patch.object(play_proxy.requests, "get", side_effect=Exception("boom")):
+            assert acc._unwrap_download_url(dl) == dl
