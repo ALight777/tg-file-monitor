@@ -1,0 +1,83 @@
+# -*- coding: utf-8 -*-
+"""播放代理 Web API 回归测试（保存/读取/日志接口）。"""
+
+import json
+import os
+
+import pytest
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    monkeypatch.setenv("CONFIG_DIR", str(cfg_dir))
+    from app.app import app
+    app.testing = True
+    c = app.test_client()
+    with c.session_transaction() as s:
+        s["logged_in"] = True
+    return c
+
+
+_PAYLOAD = {
+    "config": {
+        "enabled": True,
+        "url_cache_expire": 1800,
+        "accounts_115": [
+            {"name": "主号", "cookie": "UID=x;", "play_copy_dir": "RediaPlay",
+             "auto_delete": True, "auto_delete_hour": 3, "auto_delete_minute": 30}
+        ],
+        "emby_servers": [
+            {"name": "小号", "host": "http://emby:8096", "api_key": "k", "proxy_port": 0,
+             "token": "", "filepath_mapping": "/CloudNAS/115open/ => 主号 >> 小号", "switch": True}
+        ],
+    }
+}
+
+
+def test_save_and_read_back(client):
+    r = client.post("/api/playback_proxy/config", json=_PAYLOAD)
+    assert r.status_code == 200
+    assert r.get_json()["success"] is True
+
+    r2 = client.get("/api/playback_proxy/config")
+    data = r2.get_json()
+    assert data["success"] is True
+    cfg = data["config"]
+    assert cfg["enabled"] is True
+    assert cfg["accounts_115"][0]["name"] == "主号"
+    assert "cookie" not in cfg["accounts_115"][0]  # cookie 不回显
+    assert cfg["emby_servers"][0]["proxy_port"] == 0
+    assert cfg["emby_servers"][0]["filepath_mapping"].startswith("/CloudNAS")
+
+
+def test_save_reject_port_5001(client):
+    payload = json.loads(json.dumps(_PAYLOAD))
+    payload["config"]["emby_servers"][0]["proxy_port"] = 5001
+    r = client.post("/api/playback_proxy/config", json=payload)
+    assert r.status_code == 400
+
+
+def test_cookie_kept_when_blank(client):
+    client.post("/api/playback_proxy/config", json=_PAYLOAD)
+    payload = json.loads(json.dumps(_PAYLOAD))
+    payload["config"]["accounts_115"][0]["cookie"] = ""  # 留空 = 保留旧值
+    r = client.post("/api/playback_proxy/config", json=payload)
+    assert r.get_json()["success"] is True
+    # 直接读 config.json 验证旧 cookie 还在
+    from app import play_proxy
+    cfg = play_proxy.load_playback_config()
+    assert cfg["accounts_115"][0]["cookie"] == "UID=x;"
+
+
+def test_logs_endpoint(client):
+    r = client.get("/api/playback_proxy/logs")
+    assert r.status_code == 200
+    assert r.get_json()["success"] is True
+
+
+def test_status_endpoint(client):
+    r = client.get("/api/playback_proxy/status")
+    assert r.status_code == 200
+    assert r.get_json()["success"] is True

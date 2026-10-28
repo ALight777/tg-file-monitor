@@ -46901,7 +46901,7 @@ async def api_playback_proxy_get_config():
 @app.route('/api/playback_proxy/config', methods=['POST'])
 @login_required
 async def api_playback_proxy_save_config():
-    payload = await request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True) or {}
     if not isinstance(payload, dict):
         return jsonify({'success': False, 'message': '无效的配置数据'}), 400
 
@@ -47001,7 +47001,7 @@ async def api_playback_proxy_status():
 @login_required
 async def api_playback_proxy_test():
     """用 Emby item id 试解析播放地址（不实际 302）。"""
-    payload = await request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True) or {}
     server_name = str(payload.get('server') or '').strip()
     item_id = str(payload.get('item_id') or '').strip()
     if not item_id:
@@ -47036,7 +47036,7 @@ async def api_playback_proxy_logs():
 @app.route('/api/playback_proxy/clean_copies', methods=['POST'])
 @login_required
 async def api_playback_proxy_clean_copies():
-    payload = await request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True) or {}
     account_name = str(payload.get('account') or '').strip()
     from app import play_proxy
     manager = play_proxy.get_manager()
