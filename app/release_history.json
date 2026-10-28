@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.12.11",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.11",
+    "changes": [
+      "修复播放代理配置保存报 500 无法保存：get_json 误加 await（当前运行栈 get_json 返回 dict 不可 await），保存/试解析/清理副本三个接口同患同治，补 API 回归测试"
+    ]
+  },
+  {
     "version": "0.12.10",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.10",
