@@ -74,23 +74,6 @@
         </div>
     </div>
 
-    <!-- 运行日志 -->
-    <div class="card mb-3">
-        <div class="card-header bg-dark text-white py-2 d-flex justify-content-between align-items-center">
-            <span><i class="bi bi-terminal me-2"></i>运行日志</span>
-            <div class="d-flex gap-2 align-items-center">
-                <div class="form-check form-switch mb-0">
-                    <input class="form-check-input" type="checkbox" id="logAutoRefresh">
-                    <label class="form-check-label small" for="logAutoRefresh">自动刷新</label>
-                </div>
-                <button class="btn btn-sm btn-light" id="btnRefreshLogs"><i class="bi bi-arrow-clockwise me-1"></i>刷新日志</button>
-            </div>
-        </div>
-        <div class="card-body p-0">
-            <pre id="logPanel" class="mb-0 p-2 small font-monospace" style="max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all;">加载中…</pre>
-        </div>
-    </div>
-
     <!-- 试播测试 -->
     <div class="card mb-3">
         <div class="card-header bg-warning py-2">
@@ -359,26 +342,26 @@ document.addEventListener('DOMContentLoaded', function () {
             const data = await resp.json();
             if (!data.success) throw new Error(data.message);
             const st = data.status;
-            let html = `<div>总开关：<b>${st.enabled ? '已启用' : '已停用'}</b>；直链缓存 ${st.url_cache.alive} 条有效</div>`;
-            html += '<div class="mt-2"><b>代理端口：</b>' + (st.servers.length ? '' : '无');
+            const chip = (cls, text, title) =>
+                `<span class="badge ${cls} text-wrap"${title ? ` title="${String(title).replace(/"/g, '&quot;')}"` : ''}>${text}</span>`;
+            const chips = [];
+            chips.push(chip(st.enabled ? 'bg-success' : 'bg-secondary', st.enabled ? '总开关 已启用' : '总开关 已停用'));
+            chips.push(chip('bg-dark', `直链缓存 ${st.url_cache.alive} 条`));
+            if (!st.servers.length) chips.push(chip('bg-light text-dark border', '无 Emby 入口'));
             st.servers.forEach(s => {
-                const badge = s.proxy_port
-                    ? (s.running ? '<span class="badge bg-success">端口运行中</span>' : '<span class="badge bg-secondary">端口未运行</span>')
-                    : '<span class="badge bg-success">内置路径</span>';
-                html += `<div>${s.name} ${s.proxy_port ? '端口 ' + s.proxy_port : ''} ${badge} <code>${s.mounted_path}</code></div>`;
+                const stText = s.proxy_port ? (s.running ? '端口运行中' : '端口未运行') : '内置路径';
+                const cls = (s.proxy_port && !s.running) ? 'bg-danger' : 'bg-primary';
+                chips.push(chip(cls, `${s.name}${s.proxy_port ? ' : ' + s.proxy_port : ''} · ${stText}`, s.mounted_path));
             });
-            html += '</div><div class="mt-2"><b>播放账号：</b></div>';
+            if (!st.accounts.length) chips.push(chip('bg-light text-dark border', '无播放账号'));
             st.accounts.forEach(a => {
-                const badge = a.available ? '<span class="badge bg-success">可用</span>' : `<span class="badge bg-danger" title="${a.init_error || ''}">不可用</span>`;
-                html += `<div>${a.name} <span class="badge bg-dark">${a.cloud || '115'}</span> ${badge}</div>`;
+                chips.push(chip(a.available ? 'bg-success' : 'bg-danger', `${a.name} · ${a.cloud || '115'}${a.available ? ' 可用' : ' 不可用'}`, a.init_error || ''));
             });
             if (st.play_copies.length) {
-                html += `<div class="mt-2"><b>待清理播放副本（${st.play_copies.length}）：</b></div>`;
-                st.play_copies.slice(0, 20).forEach(r => {
-                    html += `<div class="text-muted">[${r.account}] ${r.name} <small>(${r.added_at})</small></div>`;
-                });
+                chips.push(chip('bg-warning text-dark', `待清理副本 ${st.play_copies.length}`,
+                    st.play_copies.slice(0, 20).map(r => `[${r.account}] ${r.name} (${r.added_at})`).join('\n')));
             }
-            panel.innerHTML = html;
+            panel.innerHTML = '<div class="d-flex flex-wrap align-items-center gap-2">' + chips.join('') + '</div>';
         } catch (e) {
             panel.innerHTML = `<div class="text-danger">状态加载失败: ${e.message}</div>`;
         }
@@ -421,30 +404,8 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    let logTimer = null;
-    async function loadLogs() {
-        try {
-            const resp = await fetch('/api/playback_proxy/logs?lines=200');
-            const data = await resp.json();
-            $('#logPanel').textContent = (data.logs && data.logs.length) ? data.logs.join('\n') : '暂无日志（开启总开关并播放一次试试）';
-        } catch (e) {
-            $('#logPanel').textContent = '日志加载失败: ' + e.message;
-        }
-    }
-    $('#btnRefreshLogs').addEventListener('click', loadLogs);
-    $('#logAutoRefresh').addEventListener('change', function () {
-        if (this.checked) {
-            loadLogs();
-            logTimer = setInterval(loadLogs, 3000);
-        } else if (logTimer) {
-            clearInterval(logTimer);
-            logTimer = null;
-        }
-    });
-
     loadConfig();
     loadStatus();
-    loadLogs();
 });
 </script>
 {% endblock %}
