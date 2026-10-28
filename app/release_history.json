@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.21",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.21",
+    "changes": [
+      "修复播放器跟随 302 后无法获取流（115 CDN 403 invalid signature）：115 直链签名与 User-Agent 绑定，现用播放器自身 UA 生成直链（与 Redia 行为一致）",
+      "直链缓存键加入 UA 维度，不同播放器/设备各自缓存互不干扰"
+    ]
+  },
+  {
     "version": "0.12.20",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.20",
