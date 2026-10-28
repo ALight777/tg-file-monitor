@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.31",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.31",
+    "changes": [
+      "日志结构化排版：时间戳收窄淡化（只留时分秒）+ 等级彩色徽章（INFO蓝/SUCCESS绿/WARNING橙/ERROR红/DEBUG灰）+ 模块名紫色标签 + 消息分层着色，错误/警告行整行淡底加左侧色条，异常一眼可见",
+      "播放代理日志中的 URL/路径不再截断加省略号，完整输出（前端已自动换行），直链、代拉、relay、strm 302 全覆盖",
+      "日志可读性样式统一落入 ui-readability.css 最高优先级层，亮/暗双主题配色适配，移动端字号与行高优化"
+    ]
+  },
+  {
     "version": "0.12.30",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.30",
