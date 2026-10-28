@@ -673,9 +673,29 @@ class PlayProxyManager:
         self.stop_servers()
 
 
+def _rewrite_location(location: str, upstream_host: str, public_base: str) -> str:
+    """把上游 Emby 返回的 Location 重写到外部可见地址。
+
+    - 绝对地址指向上游 host → 换成 public_base + 原路径
+    - 相对地址（/开头）→ 拼上 public_base（子路径挂载模式下保住 /playproxy/<入口> 前缀）
+    """
+    if not location:
+        return location
+    if upstream_host and location.startswith(upstream_host):
+        rest = location[len(upstream_host):]
+        return (public_base or "") + rest
+    if location.startswith("/"):
+        return (public_base or "") + location
+    return location
+
+
 def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: str,
-                        full_path: str, headers, body=None, head_only: bool = False):
+                        full_path: str, headers, body=None, head_only: bool = False,
+                        public_base: str = ""):
     """拦截/反代核心（端口代理与 Flask 挂载路由共用）。
+
+    public_base: 外部访问该入口的完整前缀（如 https://example.com/playproxy/emby），
+    用于重写上游返回的 Location；端口代理模式下可传 ""。
 
     Returns:
         {"type": "redirect", "url": ...} 命中播放路径且解析出直链
@@ -725,6 +745,10 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         (k, v) for k, v in resp.headers.items()
         if k.lower() not in _HOP_BY_HOP_HEADERS
     ]
+    out_headers = [
+        (k, _rewrite_location(v, host, public_base) if k.lower() == "location" else v)
+        for k, v in out_headers
+    ]
     if head_only:
         resp.close()
         return {"type": "proxy", "status": resp.status_code, "headers": out_headers, "response": None}
@@ -763,9 +787,12 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
         return self.rfile.read(length)
 
     def _handle(self, head_only: bool = False):
+        host_header = self.headers.get("Host") or ""
+        public_base = f"http://{host_header}" if host_header else ""
         result = handle_emby_request(
             self.proxy_manager, self.server_conf, self.command, self.path,
             self.headers, body=self._read_body(), head_only=head_only,
+            public_base=public_base,
         )
         if result["type"] == "redirect":
             self.send_response(302)

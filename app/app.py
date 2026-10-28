@@ -47082,6 +47082,7 @@ def playback_proxy_mounted(server_name, subpath):
     result = play_proxy.handle_emby_request(
         manager, server_conf, request.method, full_path,
         request.headers, body=body, head_only=(request.method == 'HEAD'),
+        public_base=request.host_url.rstrip('/') + '/playproxy/' + server_name,
     )
     if result['type'] == 'redirect':
         return redirect(result['url'], code=302)

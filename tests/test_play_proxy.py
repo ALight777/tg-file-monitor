@@ -282,3 +282,29 @@ class TestCleanCopies:
         assert result["deleted"] == 1
         assert deleted == ["fid1"]
         assert mgr.registry.all() == []
+
+
+class TestRewriteLocation:
+    def test_absolute_upstream_url(self):
+        from app.play_proxy import _rewrite_location
+        out = _rewrite_location(
+            "http://192.168.0.3:8096/web/index.html",
+            "http://192.168.0.3:8096",
+            "https://hdapi.example.com/playproxy/emby",
+        )
+        assert out == "https://hdapi.example.com/playproxy/emby/web/index.html"
+
+    def test_relative_path_keeps_prefix(self):
+        from app.play_proxy import _rewrite_location
+        out = _rewrite_location("/web/index.html", "http://x", "https://h/playproxy/emby")
+        assert out == "https://h/playproxy/emby/web/index.html"
+
+    def test_port_mode_no_prefix(self):
+        from app.play_proxy import _rewrite_location
+        out = _rewrite_location("/web/index.html", "http://x", "http://1.2.3.4:9000")
+        assert out == "http://1.2.3.4:9000/web/index.html"
+
+    def test_unrelated_url_untouched(self):
+        from app.play_proxy import _rewrite_location
+        out = _rewrite_location("https://other.com/a", "http://x", "https://h/playproxy/emby")
+        assert out == "https://other.com/a"
