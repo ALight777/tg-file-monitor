@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.10",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.10",
+    "changes": [
+      "播放代理挂进 Web 主端口：新增 /playproxy/<入口名>/ 内置反代路由，客户端地址填 http://host:5008/playproxy/<入口名> 即可，compose 零改动；独立端口模式保留为可选（老客户端兜底）；入口支持可选 token 校验防公网白嫖",
+      "播放代理日志系统：独立滚动日志 config/logs/play_proxy.log（5MB×3），播放代理页新增实时日志面板（支持 3 秒自动刷新），全链路调试打点——Emby 路径解析、映射命中、跨号秒传、直链缓存命中、回退原因均可见"
+    ]
+  },
+  {
     "version": "0.12.09",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.09",
