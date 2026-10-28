@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.29",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.29",
+    "changes": [
+      "播放代理日志页重构：弃用整页 reload，接入统一日志模板（增量刷新 last_key 缓存键 + 可暂停开关 + 等级着色 + 下载/清空按钮），读取改尾部限字节（不把整文件载入内存）",
+      "播放代理 DEBUG 日志默认过滤：logger 级别原写死 DEBUG 刷屏，现可配 playback_proxy.log_level（默认 INFO），页面同时过滤存量 [DEBUG] 行",
+      "日志按时间清理：新增配置 log_retention_days（默认 15 天，0 关闭），打开日志总览页自动清扫超龄 *.log 及滚动备份（6 小时节流）；大小限制沿用服务日志 50MB 截断、播放代理 5MB×3 滚动"
+    ]
+  },
+  {
     "version": "0.12.28",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.28",
