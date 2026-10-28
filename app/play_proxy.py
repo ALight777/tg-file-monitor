@@ -34,6 +34,9 @@ PLAY_PROXY_LOG_FILE = os.path.join(CONFIG_DIR, "logs", "play_proxy.log")
 # strm 指向云端真实视频时的候选扩展名
 _VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".m2ts", ".rmvb", ".webm", ".mpg", ".vob")
 
+# 服务端代拉 302 时请求上游使用的兜底 UA（与 Redia 一致；光鸭/AList 直链不绑定 UA）
+_DEFAULT_UA = "Emby/2.1.09g (Linux;Android 11) ExoPlayerLib/2.18.7"
+
 
 def _ensure_log_handler():
     """给 play_proxy logger 挂独立滚动日志文件（幂等）。"""
@@ -100,9 +103,8 @@ def parse_filepath_mapping(text: str) -> list:
     行格式：
       /CloudNAS/115open/ => 主号                  # 直接用「主号」出直链
       /CloudNAS/115open/ => 主号 >> 小号          # 主号定位资源，秒传到小号播放
-      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 直接拼 URL（302 给播放器）
-      /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发（内网源不暴露）
-      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/   # 直接拼 URL
+      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 服务端代拉 302（HEAD 拿最终 CDN 直链再给播放器，Redia 同款）
+      /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发（内网源不暴露，占本服务带宽）
     """
     rules = []
     for line in str(text or "").splitlines():
@@ -417,7 +419,10 @@ class PlayAccount123:
                 timeout=30,
             )
             data = resp.json() or {}
-            if int(data.get("code") or -1) != 0:
+            # 注意：不能写 `data.get("code") or -1`——code=0 是成功，会被 or 短路成 -1 误判失败
+            raw_code = data.get("code")
+            code = -1 if raw_code is None else int(raw_code)
+            if code != 0:
                 self._init_error = f"123 获取 access_token 失败: {data.get('message') or resp.status_code}"
                 logger.warning("[PlayProxy] %s %s", self.name, self._init_error)
                 return False
@@ -458,7 +463,9 @@ class PlayAccount123:
         except Exception as exc:
             logger.warning("[PlayProxy] %s 123 API 异常 %s: %s", self.name, path, exc)
             return None
-        code = int(data.get("code") or -1)
+        # 注意：不能写 `int(data.get("code") or -1)`——code=0 是成功，会被 or 短路成 -1 误判失败
+        raw_code = data.get("code")
+        code = -1 if raw_code is None else int(raw_code)
         if code == 0:
             return data.get("data")
         if code in (401, 1001, 1002) and not _retried:
@@ -713,7 +720,8 @@ class PlayProxyManager:
                     continue  # relay 规则走 resolve_play_relay（服务端代拉流）
                 url = http_base + quote(remainder)
                 logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url[:80])
-                return url
+                # 服务端代拉 302：HEAD 上游拿到最终 CDN 直链再给播放器（Redia 同款，填内网地址也能外网看）
+                return self._resolve_http_redirect(url, user_agent)
             if not src_name:
                 continue
             logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
@@ -767,6 +775,37 @@ class PlayProxyManager:
                 logger.info("[PlayProxy] relay 代拉流: %s -> %s...", media_path, url[:80])
                 return url
         return None
+
+    def _resolve_http_redirect(self, url: str, user_agent: str = ""):
+        """服务端代拉 302（Redia 同款）：HEAD 上游 HTTP 映射地址，拿到最终直链后 302 给播放器。
+
+        适用场景：映射填内网 AList 地址（如 http://192.168.5.7:5244/d/光鸭云盘/），
+        播放器够不着内网地址，由本服务代拉一次拿到 CDN 最终直链（guangyacdn.com 等），
+        播放器直连 CDN，既不暴露内网源、又不占本服务带宽。
+        失败时回退返回原 url（保持直接 302 行为，内网场景仍可用）。
+        """
+        cache_key = f"redir:{url}"
+        cached = self._url_cache.get(cache_key)
+        if cached:
+            return cached
+        final = url
+        try:
+            r = requests.head(
+                url,
+                headers={"User-Agent": user_agent or _DEFAULT_UA},
+                allow_redirects=True,
+                timeout=20,
+            )
+            if r.url and r.url != url:
+                final = r.url
+        except Exception as exc:
+            logger.warning("[PlayProxy] 代拉 302 失败 %s: %s，回退直接 302", url[:80], exc)
+            return url
+        ttl = int(self.config.get("url_cache_expire") or 1800)
+        self._url_cache.set(cache_key, final, ttl)
+        if final != url:
+            logger.info("[PlayProxy] 代拉 302: %s -> %s...", url[:80], final[:80])
+        return final
 
     def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
         """按账号类型分发：123 走开放平台出链，115 走原逻辑。"""

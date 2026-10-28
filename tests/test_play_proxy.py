@@ -377,3 +377,73 @@ class TestLocalStreamFallback:
     def test_relay_mapping(self):
         rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/")
         assert rules == [("/CloudNAS/光鸭云盘/", None, None, "http://192.168.5.7:5244/d/光鸭云盘/", True)]
+
+
+class TestHttpRedirectResolve:
+    """HTTP 映射服务端代拉 302（Redia 同款，2026-10-28）。"""
+
+    def test_follows_redirect_to_final_url(self):
+        mgr = _make_manager()
+        resp = mock.Mock()
+        resp.url = "https://txgz01-httpdown.guangyacdn.com/download/?fid=abc"
+        with mock.patch.object(play_proxy.requests, "head", return_value=resp) as mh:
+            url = mgr._resolve_http_redirect("http://192.168.5.7:5244/d/光鸭云盘/a.mkv")
+        assert url == resp.url
+        assert mh.call_args.kwargs.get("allow_redirects") is True
+        # 二次调用走缓存，不再发 HEAD
+        with mock.patch.object(play_proxy.requests, "head", return_value=resp) as mh2:
+            url2 = mgr._resolve_http_redirect("http://192.168.5.7:5244/d/光鸭云盘/a.mkv")
+        assert url2 == resp.url
+        assert mh2.call_count == 0
+
+    def test_no_redirect_returns_original(self):
+        mgr = _make_manager()
+        original = "http://192.168.5.7:5244/d/光鸭云盘/a.mkv"
+        resp = mock.Mock()
+        resp.url = original
+        with mock.patch.object(play_proxy.requests, "head", return_value=resp):
+            assert mgr._resolve_http_redirect(original) == original
+
+    def test_error_falls_back_to_original(self):
+        mgr = _make_manager()
+        original = "http://192.168.5.7:5244/d/a.mkv"
+        with mock.patch.object(play_proxy.requests, "head", side_effect=Exception("boom")):
+            assert mgr._resolve_http_redirect(original) == original
+
+
+class TestPlayAccount123CodeZero:
+    """code=0 不得被 `or -1` 短路误判为失败（2026-10-28 线上 bug 回归）。"""
+
+    def test_login_success_with_code_zero(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        acc = play_proxy.PlayAccount123("123", {"client_id": "cid", "client_secret": "sec"})
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.json.return_value = {"code": 0, "message": "ok",
+                                  "data": {"accessToken": "tok", "expiredAt": "2099-01-01 00:00:00"}}
+        with mock.patch.object(play_proxy.requests, "post", return_value=resp):
+            assert acc._login() is True
+        assert acc._token == "tok"
+
+    def test_login_failure_keeps_reported(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        acc = play_proxy.PlayAccount123("123", {"client_id": "cid", "client_secret": "sec"})
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.json.return_value = {"code": 401, "message": "bad credentials"}
+        with mock.patch.object(play_proxy.requests, "post", return_value=resp):
+            assert acc._login() is False
+        assert "bad credentials" in acc._init_error
+
+    def test_api_get_success_with_code_zero(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        acc = play_proxy.PlayAccount123("123", {"client_id": "cid", "client_secret": "sec"})
+        acc._token = "tok"
+        acc._token_expire_ts = time.time() + 3600
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.json.return_value = {"code": 0, "message": "ok",
+                                  "data": {"downloadUrl": "http://vip-download-cdn.123259.com/x"}}
+        with mock.patch.object(play_proxy.requests, "get", return_value=resp):
+            data = acc._api_get("/api/v1/file/download_info", {"fileID": "1"})
+        assert data == {"downloadUrl": "http://vip-download-cdn.123259.com/x"}
