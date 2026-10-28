@@ -1,99 +1,137 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="container-fluid py-3" id="playbackProxyApp">
-    <div class="d-flex justify-content-between align-items-center mb-3">
-        <h3 class="mb-0"><i class="bi bi-play-btn me-2"></i>播放代理（115 直链 · 跨号秒传播放）</h3>
-        <div class="form-check form-switch fs-5">
-            <input class="form-check-input" type="checkbox" id="ppEnabled">
-            <label class="form-check-label" for="ppEnabled">启用播放代理</label>
-        </div>
+<style>
+    #ppApp .donut-svg { display:block; }
+    #ppApp .kpi { border:1px solid var(--bs-border-color, #dee2e6); border-radius:10px; padding:8px 12px; min-width:110px; }
+    #ppApp .kpi .v { font-size:1.25rem; font-weight:700; line-height:1.1; }
+    #ppApp .kpi .k { font-size:.72rem; color:var(--bs-secondary-color, #6c757d); }
+    #ppApp .dot { display:inline-block; width:8px; height:8px; border-radius:50%; }
+    #ppApp .status-chip { border:1px solid var(--bs-border-color, #dee2e6); border-radius:999px; padding:2px 10px; font-size:.78rem; }
+    #ppApp .accordion-button:not(.collapsed){ background:transparent; box-shadow:none; }
+    #ppApp .accordion-button{ padding:.5rem .9rem; font-size:.9rem; width:auto; flex:1 1 auto; }
+    #ppApp .accordion-body{ padding:.6rem .9rem; }
+</style>
+<div class="container-fluid py-3" id="ppApp">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+        <h5 class="mb-0 fw-bold"><i class="bi bi-play-btn me-2 text-primary"></i>播放代理</h5>
+        <span class="text-muted small d-none d-md-inline">115 直链 · 跨号秒传 · 123 / 光鸭代拉</span>
     </div>
 
-    <div class="alert alert-info small py-2">
-        <i class="bi bi-info-circle me-1"></i>
-        本版块 115 账号与监控用 Cookie 互不影响。客户端地址填
-        <code>http://&lt;本机&gt;:&lt;Web端口&gt;/playproxy/&lt;入口名&gt;</code>（入口有 token 时加 <code>?token=xxx</code>）；
-        不支持路径前缀的客户端改用「端口」独立端口模式（需 compose 映射）。
-        映射语法：<code>/前缀/ =&gt; 账号</code>（直出）｜<code>/前缀/ =&gt; 源账号 &gt;&gt; 播放账号</code>（跨号秒传）｜<code>/前缀/ =&gt; http://...</code>（拼 URL）。
-    </div>
-
-    <!-- 全局设置 -->
-    <div class="card mb-3">
-        <div class="card-header bg-dark text-white py-2">
-            <i class="bi bi-sliders me-2"></i>全局设置
-        </div>
-        <div class="card-body row g-3">
-            <div class="col-md-3">
-                <label class="form-label">直链缓存时长（秒）</label>
-                <input type="number" class="form-control" id="ppUrlCacheExpire" min="60" value="1800">
+    <!-- 运行状态 Dashboard（置顶） -->
+    <div class="card mb-2 shadow-sm border-0">
+        <div class="card-body p-3">
+            <div class="d-flex align-items-center justify-content-between mb-2">
+                <span class="fw-bold small text-uppercase text-muted"><i class="bi bi-activity me-1"></i>运行状态</span>
+                <div class="d-flex align-items-center gap-2">
+                    <span id="statusLastUpdated" class="text-muted small"></span>
+                    <button class="btn btn-sm btn-outline-secondary py-0" id="btnRefreshStatus" title="刷新"><i class="bi bi-arrow-clockwise"></i></button>
+                </div>
+            </div>
+            <div class="row g-3 align-items-center">
+                <div class="col-auto">
+                    <div class="d-flex gap-3">
+                        <div class="text-center">
+                            <div id="donutAccounts"></div>
+                            <div class="small text-muted mt-1">账号可用</div>
+                        </div>
+                        <div class="text-center">
+                            <div id="donutServers"></div>
+                            <div class="small text-muted mt-1">入口运行</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col">
+                    <div class="d-flex flex-wrap gap-2" id="kpiRow"></div>
+                    <div class="d-flex flex-wrap gap-1 mt-2" id="statusStrip"></div>
+                </div>
             </div>
         </div>
     </div>
 
-    <!-- 115 播放账号 -->
-    <div class="card mb-3">
-        <div class="card-header bg-primary text-white py-2 d-flex justify-content-between align-items-center">
-            <span><i class="bi bi-cloud me-2"></i>115 播放账号</span>
-            <button class="btn btn-sm btn-light" id="btnAddAccount"><i class="bi bi-plus-lg me-1"></i>添加账号</button>
-        </div>
-        <div class="card-body" id="accountsList">
-            <div class="text-muted small" id="accountsEmpty">尚未配置播放账号</div>
-        </div>
-    </div>
-
-    <!-- 123 播放账号 -->
-    <div class="card mb-3">
-        <div class="card-header bg-info text-white py-2 d-flex justify-content-between align-items-center">
-            <span><i class="bi bi-cloud me-2"></i>123 播放账号</span>
-            <button class="btn btn-sm btn-light" id="btnAddAccount123"><i class="bi bi-plus-lg me-1"></i>添加账号</button>
-        </div>
-        <div class="card-body" id="accounts123List">
-            <div class="text-muted small" id="accounts123Empty">尚未配置 123 账号</div>
+    <!-- 全局设置 + 总开关（紧凑一行） -->
+    <div class="card mb-2">
+        <div class="card-body py-2 px-3 d-flex align-items-center gap-4 flex-wrap">
+            <div class="form-check form-switch m-0">
+                <input class="form-check-input" type="checkbox" id="ppEnabled">
+                <label class="form-check-label fw-semibold" for="ppEnabled">启用播放代理</label>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+                <label class="text-muted small mb-0 text-nowrap">直链缓存</label>
+                <input type="number" class="form-control form-control-sm" id="ppUrlCacheExpire" min="60" style="width:100px">
+                <span class="text-muted small">秒</span>
+            </div>
+            <span class="text-muted small d-none d-xl-inline"><i class="bi bi-info-circle me-1"></i>客户端填 <code>/playproxy/&lt;入口名&gt;</code>，映射 <code>/前缀/ =&gt; 账号</code>（<code>&gt;&gt;</code> 跨号秒传，<code>http://</code> 拼 URL）</span>
         </div>
     </div>
 
-    <!-- Emby 入口 -->
-    <div class="card mb-3">
-        <div class="card-header bg-success text-white py-2 d-flex justify-content-between align-items-center">
-            <span><i class="bi bi-collection-play me-2"></i>Emby 播放入口</span>
-            <button class="btn btn-sm btn-light" id="btnAddServer"><i class="bi bi-plus-lg me-1"></i>添加入口</button>
-        </div>
-        <div class="card-body" id="serversList">
-            <div class="text-muted small" id="serversEmpty">尚未配置 Emby 入口</div>
-        </div>
-    </div>
-
-    <!-- 运行状态 -->
-    <div class="card mb-3">
-        <div class="card-header bg-secondary text-white py-2 d-flex justify-content-between align-items-center">
-            <span><i class="bi bi-activity me-2"></i>运行状态</span>
-            <button class="btn btn-sm btn-light" id="btnRefreshStatus"><i class="bi bi-arrow-clockwise me-1"></i>刷新</button>
-        </div>
-        <div class="card-body small" id="statusPanel">
-            <div class="text-muted">加载中…</div>
-        </div>
-    </div>
-
-    <!-- 试播测试 -->
-    <div class="card mb-3">
-        <div class="card-header bg-warning py-2">
-            <i class="bi bi-bug me-2"></i>试解析测试
-        </div>
-        <div class="card-body">
-            <div class="row g-2 align-items-end">
-                <div class="col-md-4">
-                    <label class="form-label">Emby 入口</label>
-                    <select class="form-select" id="testServer"></select>
-                </div>
-                <div class="col-md-4">
-                    <label class="form-label">Emby Item ID</label>
-                    <input type="text" class="form-control" id="testItemId" placeholder="Emby 详情页地址里的 id，如 .../item?id=993348">
-                </div>
-                <div class="col-md-4">
-                    <button class="btn btn-warning" id="btnTest"><i class="bi bi-play me-1"></i>解析直链</button>
+    <!-- 配置区：手风琴 -->
+    <div class="accordion mb-2" id="ppAccordion">
+        <div class="accordion-item">
+            <h2 class="accordion-header d-flex align-items-center">
+                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBody115">
+                    <i class="bi bi-cloud me-2 text-primary"></i>115 播放账号
+                </button>
+                <button class="btn btn-sm btn-outline-primary me-2 flex-shrink-0" id="btnAddAccount" title="添加账号"><i class="bi bi-plus-lg"></i></button>
+            </h2>
+            <div id="ppBody115" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
+                <div class="accordion-body py-2" id="accountsList">
+                    <div class="text-muted small" id="accountsEmpty">尚未配置播放账号</div>
                 </div>
             </div>
-            <div id="testResult" class="mt-2 small"></div>
+        </div>
+
+        <div class="accordion-item">
+            <h2 class="accordion-header d-flex align-items-center">
+                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBody123">
+                    <i class="bi bi-cloud me-2 text-info"></i>123 播放账号
+                </button>
+                <button class="btn btn-sm btn-outline-info me-2 flex-shrink-0" id="btnAddAccount123" title="添加账号"><i class="bi bi-plus-lg"></i></button>
+            </h2>
+            <div id="ppBody123" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
+                <div class="accordion-body py-2" id="accounts123List">
+                    <div class="text-muted small" id="accounts123Empty">尚未配置 123 账号</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="accordion-item">
+            <h2 class="accordion-header d-flex align-items-center">
+                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBodyServer">
+                    <i class="bi bi-collection-play me-2 text-success"></i>Emby 播放入口
+                </button>
+                <button class="btn btn-sm btn-outline-success me-2 flex-shrink-0" id="btnAddServer" title="添加入口"><i class="bi bi-plus-lg"></i></button>
+            </h2>
+            <div id="ppBodyServer" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
+                <div class="accordion-body py-2" id="serversList">
+                    <div class="text-muted small" id="serversEmpty">尚未配置 Emby 入口</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="accordion-item">
+            <h2 class="accordion-header">
+                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBodyTest">
+                    <i class="bi bi-bug me-2 text-warning"></i>试解析测试
+                </button>
+            </h2>
+            <div id="ppBodyTest" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
+                <div class="accordion-body py-2">
+                    <div class="row g-2 align-items-end">
+                        <div class="col-md-4">
+                            <label class="form-label small mb-1">Emby 入口</label>
+                            <select class="form-select form-select-sm" id="testServer"></select>
+                        </div>
+                        <div class="col-md-5">
+                            <label class="form-label small mb-1">Emby Item ID</label>
+                            <input type="text" class="form-control form-control-sm" id="testItemId" placeholder="详情页地址里的 id，如 .../item?id=993348">
+                        </div>
+                        <div class="col-md-3">
+                            <button class="btn btn-warning btn-sm w-100" id="btnTest"><i class="bi bi-play me-1"></i>解析直链</button>
+                        </div>
+                    </div>
+                    <div id="testResult" class="mt-2 small"></div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -335,35 +373,63 @@ document.addEventListener('DOMContentLoaded', function () {
         refreshTestServerOptions();
     }
 
+    function donutSVG(pct, color) {
+        const size = 64, r = 26, c = 2 * Math.PI * r;
+        const off = c * (1 - Math.max(0, Math.min(1, pct)));
+        return `<svg class="donut-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img">
+            <circle cx="32" cy="32" r="${r}" fill="none" stroke="var(--bs-border-color,#dee2e6)" stroke-width="8"/>
+            <circle cx="32" cy="32" r="${r}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round"
+                stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 32 32)"/>
+            <text x="32" y="33" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="700" fill="currentColor">${Math.round(pct * 100)}%</text>
+        </svg>`;
+    }
+
     async function loadStatus() {
-        const panel = $('#statusPanel');
         try {
             const resp = await fetch('/api/playback_proxy/status');
             const data = await resp.json();
             if (!data.success) throw new Error(data.message);
             const st = data.status;
-            const chip = (cls, text, title) =>
-                `<span class="badge ${cls} text-wrap"${title ? ` title="${String(title).replace(/"/g, '&quot;')}"` : ''}>${text}</span>`;
+
+            // 环形图
+            const totalAcc = st.accounts.length;
+            const okAcc = st.accounts.filter(a => a.available).length;
+            const accPct = totalAcc ? okAcc / totalAcc : 0;
+            const totalSrv = st.servers.length;
+            const okSrv = st.servers.filter(s => s.proxy_port ? s.running : s.switch).length;
+            const srvPct = totalSrv ? okSrv / totalSrv : 0;
+            $('#donutAccounts').innerHTML = donutSVG(accPct, okAcc === totalAcc && totalAcc ? 'var(--bs-success,#198754)' : (okAcc ? '#f59e0b' : 'var(--bs-danger,#dc3545)'));
+            $('#donutServers').innerHTML = donutSVG(srvPct, okSrv === totalSrv && totalSrv ? 'var(--bs-success,#198754)' : (okSrv ? '#f59e0b' : 'var(--bs-danger,#dc3545)'));
+
+            // KPI
+            const kpi = (k, v, cls) =>
+                `<div class="kpi ${cls || ''}"><div class="v">${v}</div><div class="k">${k}</div></div>`;
+            const kpis = [];
+            kpis.push(kpi('总开关', st.enabled ? '<span class="text-success">已启用</span>' : '<span class="text-secondary">已停用</span>'));
+            kpis.push(kpi('活跃入口', `<span class="text-primary">${okSrv}</span><span class="text-secondary">/${totalSrv}</span>`));
+            kpis.push(kpi('可用账号', `<span class="text-primary">${okAcc}</span><span class="text-secondary">/${totalAcc}</span>`));
+            kpis.push(kpi('缓存命中', `<span class="text-primary">${st.url_cache.alive}</span><span class="text-secondary">/${st.url_cache.entries}</span>`));
+            kpis.push(kpi('待清理副本', `<span class="${st.play_copies.length ? 'text-warning' : 'text-secondary'}">${st.play_copies.length}</span>`));
+            $('#kpiRow').innerHTML = kpis.join('');
+
+            // 状态条
+            const dot = ok => `<span class="dot me-1" style="background:${ok ? 'var(--bs-success,#198754)' : 'var(--bs-danger,#dc3545)'}"></span>`;
             const chips = [];
-            chips.push(chip(st.enabled ? 'bg-success' : 'bg-secondary', st.enabled ? '总开关 已启用' : '总开关 已停用'));
-            chips.push(chip('bg-dark', `直链缓存 ${st.url_cache.alive} 条`));
-            if (!st.servers.length) chips.push(chip('bg-light text-dark border', '无 Emby 入口'));
             st.servers.forEach(s => {
-                const stText = s.proxy_port ? (s.running ? '端口运行中' : '端口未运行') : '内置路径';
-                const cls = (s.proxy_port && !s.running) ? 'bg-danger' : 'bg-primary';
-                chips.push(chip(cls, `${s.name}${s.proxy_port ? ' : ' + s.proxy_port : ''} · ${stText}`, s.mounted_path));
+                const ok = s.proxy_port ? s.running : s.switch;
+                const t = s.proxy_port ? `端口 ${s.proxy_port}${s.running ? ' 运行' : ' 未运行'}` : '内置路径';
+                chips.push(`<span class="status-chip" title="${s.mounted_path}">${dot(ok)}${s.name} · ${t}</span>`);
             });
-            if (!st.accounts.length) chips.push(chip('bg-light text-dark border', '无播放账号'));
             st.accounts.forEach(a => {
-                chips.push(chip(a.available ? 'bg-success' : 'bg-danger', `${a.name} · ${a.cloud || '115'}${a.available ? ' 可用' : ' 不可用'}`, a.init_error || ''));
+                chips.push(`<span class="status-chip" title="${a.init_error || ''}">${dot(a.available)}${a.name} · ${a.cloud || '115'}</span>`);
             });
             if (st.play_copies.length) {
-                chips.push(chip('bg-warning text-dark', `待清理副本 ${st.play_copies.length}`,
-                    st.play_copies.slice(0, 20).map(r => `[${r.account}] ${r.name} (${r.added_at})`).join('\n')));
+                chips.push(`<span class="status-chip bg-warning-subtle" title="${st.play_copies.slice(0,20).map(r => '[' + r.account + '] ' + r.name).join('\n')}"><i class="bi bi-trash me-1"></i>待清理 ${st.play_copies.length}</span>`);
             }
-            panel.innerHTML = '<div class="d-flex flex-wrap align-items-center gap-2">' + chips.join('') + '</div>';
+            $('#statusStrip').innerHTML = chips.join('') || '<span class="text-muted small">暂无入口 / 账号</span>';
+            $('#statusLastUpdated').textContent = new Date().toLocaleTimeString();
         } catch (e) {
-            panel.innerHTML = `<div class="text-danger">状态加载失败: ${e.message}</div>`;
+            $('#kpiRow').innerHTML = `<div class="text-danger small">状态加载失败: ${e.message}</div>`;
         }
     }
 
