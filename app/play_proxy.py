@@ -714,7 +714,9 @@ class PlayAccount123:
             return url  # 已是直链形式，直接用
         try:
             import base64
-            p = url.split("params=", 1)[1]
+            from urllib.parse import unquote
+            p = url.split("params=", 1)[1].split("&", 1)[0]  # 去掉 &s3=0 等后续参数
+            p = unquote(p)
             p += "=" * (-len(p) % 4)
             real = base64.urlsafe_b64decode(p).decode()
             resp = requests.get(
