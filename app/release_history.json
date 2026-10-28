@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.18",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.18",
+    "changes": [
+      "修复播放代理透传时未重写上游 Emby 重定向 Location：浏览器会被跳到内网地址并丢失 /playproxy/<入口> 前缀，现统一改写到外部可见地址（路径挂载与独立端口两种模式都生效）",
+      "补充播放代理 Location 重写回归测试（绝对上游地址/相对路径/端口模式/外部地址不干扰四种场景）"
+    ]
+  },
+  {
     "version": "0.12.16",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.16",
