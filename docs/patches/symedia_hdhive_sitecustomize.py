@@ -787,7 +787,26 @@ def _hdhive_precheck_score(
                 raw_check = request_method("POST", "/api/open/check/resource", json={"url": resource_url})
     except Exception:
         return None, None
+    website = ""
+    try:
+        _data = raw_check.get("data") if isinstance(raw_check, dict) else None
+        if isinstance(_data, dict):
+            website = str(_data.get("website") or "")
+    except Exception:
+        website = ""
+    # website=unknown 时 default_unlock_points 恒为 0，是"没查到"而非"免费"，按未知处理
+    if website == "unknown":
+        print(
+            f"[HDHIVE-PRECHECK] url={resource_url} website=unknown 视为查不到积分 "
+            f"raw={str(_mask_hdhive_raw(raw_check))[:200]}",
+            flush=True,
+        )
+        return None, None
     score = _extract_score(raw_check)
+    print(
+        f"[HDHIVE-PRECHECK] url={resource_url} website={website or '-'} score={score} cap={highest_score}",
+        flush=True,
+    )
     if score is not None and score > highest_score:
         return score, {
             "success": False,
@@ -984,7 +1003,7 @@ def _proxy_path_candidates(path: str) -> list[str]:
 
 def _extract_score(value: Any) -> int | None:
     if isinstance(value, dict):
-        for key in ("unlock_points", "points", "score", "cost", "need_points"):
+        for key in ("unlock_points", "points", "score", "cost", "need_points", "default_unlock_points"):
             item = value.get(key)
             if isinstance(item, (int, float)):
                 return int(item)
