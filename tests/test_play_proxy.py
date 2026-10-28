@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """播放代理（Redia 移植）单元测试。"""
 
+import json
 import time
 from unittest import mock
 
@@ -447,3 +448,78 @@ class TestPlayAccount123CodeZero:
         with mock.patch.object(play_proxy.requests, "get", return_value=resp):
             data = acc._api_get("/api/v1/file/download_info", {"fileID": "1"})
         assert data == {"downloadUrl": "http://vip-download-cdn.123259.com/x"}
+
+
+class TestPlayAccount123Web:
+    """123 账密登录 Web 老接口（user.123pan.cn + www.123684.com/b/api，Redia 同链路）。"""
+
+    @staticmethod
+    def _fake_jwt(exp_offset=90 * 86400):
+        import base64
+        header = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').rstrip(b"=").decode()
+        payload = base64.urlsafe_b64encode(
+            json.dumps({"id": 1, "exp": time.time() + exp_offset}).encode()).rstrip(b"=").decode()
+        return f"{header}.{payload}.sig"
+
+    def _account(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        return play_proxy.PlayAccount123("123", {"username": "13815131212", "password": "secret66"})
+
+    def test_mode_web_when_password_set(self, tmp_path, monkeypatch):
+        acc = self._account(tmp_path, monkeypatch)
+        assert acc._mode == "web"
+        assert acc.available is True
+
+    def test_mode_open_when_only_client(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        acc = play_proxy.PlayAccount123("123", {"client_id": "cid", "client_secret": "sec"})
+        assert acc._mode == "open"
+
+    def test_web_login_success_uses_jwt_exp(self, tmp_path, monkeypatch):
+        acc = self._account(tmp_path, monkeypatch)
+        jwt = self._fake_jwt()
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.json.return_value = {"code": 0, "message": "ok", "data": {"accessToken": jwt}}
+        with mock.patch.object(play_proxy.requests, "post", return_value=resp) as mp:
+            assert acc._login() is True
+        url = mp.call_args.args[0]
+        assert "user.123pan.cn" in url and "sign_in" in url
+        assert acc._token == jwt
+        assert acc._token_expire_ts > time.time() + 80 * 86400
+
+    def test_web_login_failure_reported(self, tmp_path, monkeypatch):
+        acc = self._account(tmp_path, monkeypatch)
+        resp = mock.Mock()
+        resp.status_code = 200
+        resp.json.return_value = {"code": 1, "message": "账号或密码错误"}
+        with mock.patch.object(play_proxy.requests, "post", return_value=resp):
+            assert acc._login() is False
+        assert "账号或密码错误" in acc._init_error
+
+    def test_web_locate_and_download(self, tmp_path, monkeypatch):
+        acc = self._account(tmp_path, monkeypatch)
+        acc._token, acc._token_expire_ts = "jwt", time.time() + 3600
+        root = {"code": 0, "message": "ok", "data": {"Next": -1, "InfoList": [
+            {"FileId": 10, "FileName": "电影", "Type": 1},
+        ]}}
+        sub = {"code": 0, "message": "ok", "data": {"Next": -1, "InfoList": [
+            {"FileId": 99, "FileName": "Movie.mkv", "Type": 0, "Size": 123,
+             "S3KeyFlag": "1-0", "Etag": "abc"},
+        ]}}
+        dl = {"code": 0, "message": "ok", "data": {"DownloadUrl": "https://web-pro2.cjjd18.com/download-v2/x"}}
+
+        def fake_get(url, **kw):
+            resp = mock.Mock()
+            resp.status_code = 200
+            resp.json.return_value = root if str(kw.get("params", {}).get("parentfileid")) == "0" else sub
+            return resp
+        with mock.patch.object(play_proxy.requests, "get", side_effect=fake_get), \
+             mock.patch.object(play_proxy.requests, "post", return_value=mock.Mock(status_code=200, json=lambda: dl)) as mp:
+            meta = acc.locate_file("电影/Movie.mkv")
+            assert meta["file_id"] == "99" and meta["s3_key_flag"] == "1-0"
+            url = acc.get_download_url("99")
+        assert url == dl["data"]["DownloadUrl"]
+        body = mp.call_args.kwargs.get("json") or mp.call_args.args[1]
+        assert body["fileID"] == 99 and body["Size"] == 123 and body["FileName"] == "Movie.mkv"
+        assert body["S3KeyFlag"] == "1-0" and body["Etag"] == "abc"

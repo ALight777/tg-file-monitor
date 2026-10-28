@@ -360,32 +360,43 @@ class PlayAccount115:
 
 
 class PlayAccount123:
-    """123 云盘播放账号（官方开放平台 clientID/clientSecret，access_token 缓存）。"""
+    """123 云盘播放账号。
+
+    优先账密登录（user.123pan.cn 登录 + www.123684.com/b/api 业务接口，与 Redia 同链路，无需开发者权益包）；
+    未配账密时回退 OpenAPI（clientID/clientSecret，业务接口需开发者权益包权益）。
+    """
 
     cloud = "123"
     OPEN_API = "https://open-api.123pan.com"
+    WEB_LOGIN_URL = "https://user.123pan.cn/api/user/sign_in"   # 123 账密登录（明文密码走 HTTPS，密码规则 6-16 位）
+    WEB_API = "https://www.123684.com"                          # 123 Web 业务接口（123 轮换域名之一，Redia 同款）
 
     def __init__(self, name: str, conf: dict):
         self.name = name
+        self.username = str(conf.get("username") or "").strip()
+        self.password = str(conf.get("password") or "")
         self.client_id = str(conf.get("client_id") or "").strip()
         self.client_secret = str(conf.get("client_secret") or "").strip()
+        self._mode = "web" if (self.username and self.password) else "open"
         self._token = ""
         self._token_expire_ts = 0.0
         self._init_error = ""
         self._token_dir = os.path.join(CONFIG_DIR, "123_token")
-        safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", self.client_id)
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", self.username or self.client_id)
         self._token_file = os.path.join(self._token_dir, f"{safe_id}.json") if safe_id else ""
         self._file_id_cache = _TTLCache()   # 目录路径 -> fileId
+        self._meta_cache = {}               # fileId -> 定位时缓存的文件元数据（web download_info 需要 Size/S3KeyFlag/Etag）
         self._load_cached_token()
 
     @property
     def available(self) -> bool:
-        return bool(self.client_id and self.client_secret)
+        return bool((self.username and self.password) or (self.client_id and self.client_secret))
 
     def status(self) -> dict:
         return {
             "name": self.name,
             "cloud": "123",
+            "mode": self._mode,
             "configured": self.available,
             "available": self.available,
             "init_error": self._init_error,
@@ -411,6 +422,49 @@ class PlayAccount123:
             logger.debug("[PlayProxy] 123 token 缓存写入失败: %s", exc)
 
     def _login(self) -> bool:
+        if self._mode == "web":
+            return self._login_web()
+        return self._login_open()
+
+    @staticmethod
+    def _jwt_expire(token: str):
+        """解码 JWT 的 exp（123 Web 账密登录返回的是长效 JWT，约 90 天）。"""
+        try:
+            import base64
+            payload = token.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            data = json.loads(base64.urlsafe_b64decode(payload))
+            return float(data["exp"]) if data.get("exp") else None
+        except Exception:
+            return None
+
+    def _login_web(self) -> bool:
+        try:
+            resp = requests.post(
+                self.WEB_LOGIN_URL,
+                json={"passport": self.username, "password": self.password, "remember": True},
+                headers={"Content-Type": "application/json", "platform": "web", "User-Agent": _DEFAULT_UA},
+                timeout=30,
+            )
+            data = resp.json() or {}
+            info = data.get("data") or {}
+            token = str(info.get("accessToken") or info.get("token") or "")
+            if token:
+                self._token = token
+                self._token_expire_ts = self._jwt_expire(token) or time.time() + 30 * 24 * 3600
+                self._save_token()
+                logger.info("[PlayProxy] %s 123 账密登录成功（Web 接口），token 有效期至 %s", self.name,
+                            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self._token_expire_ts)))
+                return True
+            self._init_error = f"123 账密登录失败: {data.get('message') or resp.status_code}"
+            logger.warning("[PlayProxy] %s %s", self.name, self._init_error)
+            return False
+        except Exception as exc:
+            self._init_error = f"123 账密登录异常: {exc}"
+            logger.warning("[PlayProxy] %s %s", self.name, self._init_error)
+            return False
+
+    def _login_open(self) -> bool:
         try:
             resp = requests.post(
                 f"{self.OPEN_API}/api/v1/access_token",
@@ -474,8 +528,80 @@ class PlayAccount123:
         logger.warning("[PlayProxy] %s 123 API 失败 %s: code=%s %s", self.name, path, code, str(data.get("message"))[:120])
         return None
 
+    def _web_get(self, path: str, params: dict, _retried: bool = False):
+        """123 Web 老接口 GET（b/api/file/list 等，与 Redia 同链路）。"""
+        if not self._ensure_token():
+            return None
+        try:
+            resp = requests.get(
+                f"{self.WEB_API}{path}",
+                params=params,
+                headers={"Authorization": f"Bearer {self._token}", "platform": "web", "User-Agent": _DEFAULT_UA},
+                timeout=30,
+            )
+            data = resp.json() or {}
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 123 Web API 异常 %s: %s", self.name, path, exc)
+            return None
+        raw_code = data.get("code")
+        code = -1 if raw_code is None else int(raw_code)
+        if code == 0:
+            return data.get("data")
+        if code == 401 and not _retried:
+            self._token = ""
+            return self._web_get(path, params, _retried=True)
+        logger.warning("[PlayProxy] %s 123 Web API 失败 %s: code=%s %s", self.name, path, code, str(data.get("message"))[:120])
+        return None
+
+    def _web_post(self, path: str, body: dict, _retried: bool = False):
+        """123 Web 老接口 POST（b/api/file/download_info 等）。"""
+        if not self._ensure_token():
+            return None
+        try:
+            resp = requests.post(
+                f"{self.WEB_API}{path}",
+                json=body,
+                headers={"Authorization": f"Bearer {self._token}", "platform": "web", "User-Agent": _DEFAULT_UA},
+                timeout=30,
+            )
+            data = resp.json() or {}
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 123 Web API 异常 %s: %s", self.name, path, exc)
+            return None
+        raw_code = data.get("code")
+        code = -1 if raw_code is None else int(raw_code)
+        if code == 0:
+            return data.get("data")
+        if code == 401 and not _retried:
+            self._token = ""
+            return self._web_post(path, body, _retried=True)
+        logger.warning("[PlayProxy] %s 123 Web API 失败 %s: code=%s %s", self.name, path, code, str(data.get("message"))[:120])
+        return None
+
     # ---------- 目录 / 文件定位 ----------
     def _list_children(self, parent_id: str):
+        if self._mode == "web":
+            items = []
+            next_id = 0
+            seen = set()
+            while True:
+                data = self._web_get("/b/api/file/list", {
+                    "parentfileid": parent_id, "next": next_id, "driveid": 0, "limit": 100,
+                    "orderby": "file_id", "orderdirection": "asc",
+                    "indirectspace": "false", "event": "homeListFile", "trashed": "false",
+                })
+                if data is None:
+                    return items
+                batch = data.get("InfoList") or []
+                items.extend(batch)
+                try:
+                    nxt = int(data.get("Next") or -1)
+                except (TypeError, ValueError):
+                    nxt = -1
+                if not batch or nxt < 0 or nxt in seen:
+                    return items
+                seen.add(nxt)
+                next_id = nxt
         items = []
         last_id = 0
         while True:
@@ -492,7 +618,9 @@ class PlayAccount123:
     def _find_child_id(self, parent_id: str, name: str, want_dir: bool):
         name_l = name.lower()
         for item in self._list_children(parent_id):
-            if bool(int(item.get("type") or 0) == 1) == want_dir and str(item.get("filename", "")).lower() == name_l:
+            is_dir = bool(int(item.get("Type") or item.get("type") or 0) == 1)
+            fname = str(item.get("FileName") or item.get("filename") or "")
+            if is_dir == want_dir and fname.lower() == name_l:
                 return item
         return None
 
@@ -506,7 +634,7 @@ class PlayAccount123:
             dir_id = self._file_id_cache.get(cache_key)
             if dir_id is None:
                 item = self._find_child_id(parent_id, part, want_dir=True)
-                dir_id = str(item.get("fileId")) if item else ""
+                dir_id = str(item.get("FileId") or item.get("fileId")) if item else ""
                 if dir_id:
                     self._file_id_cache.set(cache_key, dir_id, 3600)
             if not dir_id:
@@ -517,15 +645,34 @@ class PlayAccount123:
         if not item:
             logger.warning("[PlayProxy] %s 中未找到文件: %s", self.name, rel_path)
             return None
-        return {
-            "file_id": str(item.get("fileId")),
-            "name": str(item.get("filename")),
-            "size": int(item.get("size") or 0),
+        meta = {
+            "file_id": str(item.get("FileId") or item.get("fileId")),
+            "name": str(item.get("FileName") or item.get("filename")),
+            "size": int(item.get("Size") or item.get("size") or 0),
+            "s3_key_flag": str(item.get("S3KeyFlag") or ""),
+            "etag": str(item.get("Etag") or ""),
         }
+        self._meta_cache[meta["file_id"]] = meta
+        return meta
 
     def get_download_url(self, file_id: str, user_agent: str = ""):
         if not self.available:
             return None
+        if self._mode == "web":
+            meta = self._meta_cache.get(file_id) or {}
+            try:
+                fid_num = int(file_id)
+            except (TypeError, ValueError):
+                fid_num = file_id
+            data = self._web_post("/b/api/file/download_info", {
+                "driveId": 0,
+                "fileID": fid_num,
+                "Size": meta.get("size") or 0,
+                "FileName": meta.get("name") or "",
+                "S3KeyFlag": meta.get("s3_key_flag") or "",
+                "Etag": meta.get("etag") or "",
+            })
+            return str((data or {}).get("DownloadUrl") or "") or None
         data = self._api_get("/api/v1/file/download_info", {"fileID": file_id})
         url = str((data or {}).get("downloadUrl") or "")
         if not url:

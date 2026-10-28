@@ -46923,6 +46923,8 @@ async def api_playback_proxy_get_config():
     for acc in safe.get('accounts_123') or []:
         acc['client_secret_masked'] = '********' if acc.get('client_secret') else ''
         acc.pop('client_secret', None)
+        acc['password_masked'] = '********' if acc.get('password') else ''
+        acc.pop('password', None)
     return jsonify({'success': True, 'config': safe})
 
 
@@ -46988,14 +46990,22 @@ async def api_playback_proxy_save_config():
         if not isinstance(raw, dict):
             continue
         name = str(raw.get('name') or '').strip()
+        username = str(raw.get('username') or '').strip()
+        password = str(raw.get('password') or '')
+        if not password:
+            # 留空 = 保留旧密码
+            password = str((old_accounts_123.get(name) or {}).get('password') or '')
         client_id = str(raw.get('client_id') or '').strip()
-        if not name or not client_id or name in seen_123:
+        if not name or name in seen_123:
+            continue
+        if not username and not client_id:
             continue
         seen_123.add(name)
         client_secret = str(raw.get('client_secret') or '')
         if not client_secret:
             client_secret = str((old_accounts_123.get(name) or {}).get('client_secret') or '')
-        accounts_123.append({'name': name, 'client_id': client_id, 'client_secret': client_secret})
+        accounts_123.append({'name': name, 'username': username, 'password': password,
+                             'client_id': client_id, 'client_secret': client_secret})
     new_block['accounts_123'] = accounts_123
 
     servers = []
