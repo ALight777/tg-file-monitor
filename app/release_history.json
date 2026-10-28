@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.26",
+    "date": "2026-10-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.26",
+    "changes": [
+      "123 云盘播放账号新增账密登录走网页版老接口（user.123pan.cn 登录 + www.123684.com/b/api 列目录/出直链，与 Redia 同链路），不再受 OpenAPI「开发者权益包」限制；配置页补登录账号+密码输入框",
+      "123 账号 clientID/clientSecret 降级为无账密时的 OpenAPI 备用，双模式自动切换（账密优先）"
+    ]
+  },
+  {
     "version": "0.12.25",
     "date": "2026-10-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.25",
