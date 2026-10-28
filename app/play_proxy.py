@@ -731,6 +731,9 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
     # Host 改为上游地址，避免 Emby 基于前置反代的内网 Host 生成错误的绝对链接
     from urllib.parse import urlsplit as _urlsplit
     fwd_headers["Host"] = _urlsplit(host).netloc
+    # 强制上游不压缩：requests 流式读取会自动解压，透传 Content-Encoding/Content-Length
+    # 会导致浏览器二次解压/长度不符，JS 损坏
+    fwd_headers["Accept-Encoding"] = "identity"
     try:
         resp = requests.request(
             method, host + full_path,
@@ -748,6 +751,12 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         (k, v) for k, v in resp.headers.items()
         if k.lower() not in _HOP_BY_HOP_HEADERS
     ]
+    # 上游若仍返回压缩内容，requests 已解压，必须丢弃编码与长度头
+    if any(k.lower() == "content-encoding" for k, _ in out_headers):
+        out_headers = [
+            (k, v) for k, v in out_headers
+            if k.lower() not in ("content-encoding", "content-length")
+        ]
     out_headers = [
         (k, _rewrite_location(v, host, public_base) if k.lower() == "location" else v)
         for k, v in out_headers
