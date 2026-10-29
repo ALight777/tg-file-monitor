@@ -23,6 +23,46 @@ def test_extract_token_missing():
     assert _extract_emby_token("/emby/videos/abc/stream.mkv", {}) == ""
 
 
+def test_extract_token_from_authorization_header():
+    auth = 'MediaBrowser Client="SenPlayer", Device="iPhone", Token="abcdef0123456789"'
+    t = _extract_emby_token("/emby/videos/abc/stream.mkv", {"X-Emby-Authorization": auth})
+    assert t == "abcdef0123456789"
+
+
+def test_resolve_user_by_session_matches_now_playing(monkeypatch):
+    from app import play_proxy
+    fake_sessions = [
+        {"UserName": "路人甲", "NowPlayingItem": {"Id": "other"}},
+        {"UserName": "张三", "NowPlayingItem": {"Id": "item1"}},
+    ]
+    play_proxy._pp_sessions_cache.clear()
+
+    class _Resp:
+        status_code = 200
+        def json(self):
+            return fake_sessions
+
+    monkeypatch.setattr(play_proxy.requests, "get", lambda *a, **kw: _Resp())
+    name = play_proxy._resolve_user_by_session("http://emby:8096", "adminkey", "item1")
+    assert name == "张三"
+
+
+def test_resolve_user_by_session_single_playing_fallback(monkeypatch):
+    from app import play_proxy
+    play_proxy._pp_sessions_cache.clear()
+
+    class _Resp:
+        status_code = 200
+        def json(self):
+            return [{"UserName": "李四", "NowPlayingItem": {"Id": "zzz"}}]
+
+    monkeypatch.setattr(play_proxy.requests, "get", lambda *a, **kw: _Resp())
+    # item 不匹配，但只有一个活跃播放会话 → 兜底用它
+    name = play_proxy._resolve_user_by_session("http://emby:8096", "adminkey", "itemX")
+    assert name == "李四"
+
+
+
 def test_access_log_record_and_recent(tmp_path):
     log = PlayAccessLog(str(tmp_path / "access.json"))
     log.record("emby-主", "tok1", "张三", "Emby/1.0", "1.2.3.4", "item1", "英雄本色", "302直链")
