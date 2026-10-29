@@ -563,6 +563,9 @@ document.addEventListener('DOMContentLoaded', function () {
     loadConfig();
     loadStatus();
     loadAccess();
+    // 实时刷新：访问记录 5 秒一轮，运行状态 15 秒一轮
+    setInterval(loadAccess, 5000);
+    setInterval(loadStatus, 15000);
 });
 </script>
 {% endblock %}
