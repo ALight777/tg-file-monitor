@@ -16,7 +16,7 @@ import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import requests
 
@@ -30,6 +30,11 @@ CONFIG_DIR = os.path.abspath(_CONFIG_DIR_ENV) if _CONFIG_DIR_ENV else os.path.jo
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 PLAY_COPIES_FILE = os.path.join(CONFIG_DIR, "play_copies.json")
 PLAY_PROXY_LOG_FILE = os.path.join(CONFIG_DIR, "logs", "play_proxy.log")
+# 播放访问记录（谁/哪个入口/放了什么），落盘环形缓冲
+PLAY_ACCESS_FILE = os.path.join(CONFIG_DIR, "play_proxy_access.json")
+_PLAY_ACCESS_MAX = 300
+# 同一 入口+用户+item 在该时间窗内合并为一条（更新时间与次数）
+_PLAY_ACCESS_DEDUP_SECONDS = 300
 
 # strm 指向云端真实视频时的候选扩展名
 _VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".m2ts", ".rmvb", ".webm", ".mpg", ".vob")
@@ -820,6 +825,146 @@ class EmbyClient:
         return path or ms_path
 
 
+class PlayAccessLog:
+    """播放访问记录：谁在什么时间通过哪个入口播放了什么。
+
+    落盘 JSON 环形缓冲（最新在前），同 入口+token+item 在时间窗内合并计数，
+    避免播放器 Range 请求刷屏。
+    """
+
+    def __init__(self, path: str = PLAY_ACCESS_FILE, max_entries: int = _PLAY_ACCESS_MAX):
+        self._path = path
+        self._max = max_entries
+        self._lock = threading.Lock()
+        self._records = None  # 惰性加载
+
+    def _load(self):
+        if self._records is not None:
+            return
+        self._records = []
+        try:
+            if os.path.isfile(self._path):
+                data = json.loads(open(self._path, encoding="utf-8").read())
+                if isinstance(data, list):
+                    self._records = data[: self._max]
+        except Exception:
+            self._records = []
+
+    def _save(self):
+        try:
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
+            tmp = self._path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._records, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._path)
+        except Exception as exc:
+            logger.debug("[PlayProxy] 访问记录落盘失败: %s", exc)
+
+    def record(self, entry: str, token: str, user: str, ua: str, ip: str,
+               item_id: str, item_name: str, action: str):
+        now = time.time()
+        with self._lock:
+            self._load()
+            # 时间窗内同 入口+token+item 合并
+            for rec in self._records:
+                if (rec.get("entry") == entry and rec.get("token") == token
+                        and rec.get("item_id") == item_id
+                        and now - float(rec.get("ts") or 0) <= _PLAY_ACCESS_DEDUP_SECONDS):
+                    rec["ts"] = now
+                    rec["count"] = int(rec.get("count") or 1) + 1
+                    rec["action"] = action
+                    if user and not rec.get("user"):
+                        rec["user"] = user
+                    if item_name and not rec.get("item_name"):
+                        rec["item_name"] = item_name
+                    self._records.insert(0, self._records.pop(self._records.index(rec)))
+                    self._save()
+                    return
+            self._records.insert(0, {
+                "ts": now, "entry": entry, "user": user or "", "ua": ua or "",
+                "ip": ip or "", "item_id": item_id or "", "item_name": item_name or "",
+                "action": action, "count": 1, "token": token or "",
+            })
+            del self._records[self._max:]
+            self._save()
+
+    def recent(self, limit: int = 100) -> list:
+        with self._lock:
+            self._load()
+            out = []
+            for rec in self._records[: max(1, int(limit))]:
+                r = {k: v for k, v in rec.items() if k != "token"}
+                out.append(r)
+            return out
+
+
+def _extract_emby_token(full_path: str, headers) -> str:
+    """从请求里取 Emby 用户令牌（query api_key 或 X-Emby-Token 头）。"""
+    try:
+        query = parse_qs(urlsplit(full_path).query)
+        for key in ("api_key", "ApiKey", "apikey"):
+            if query.get(key):
+                return query[key][0]
+        if hasattr(headers, "get"):
+            return (headers.get("X-Emby-Token") or headers.get("X-MediaBrowser-Token") or "")
+    except Exception:
+        pass
+    return ""
+
+
+# 用户令牌 → 用户名 缓存（"" 表示解析失败的负缓存）
+_pp_user_cache = _TTLCache()
+_pp_user_cache_lock = threading.Lock()
+# item_id → 片名 缓存
+_pp_item_name_cache = _TTLCache()
+
+
+def _resolve_emby_user_name(host: str, user_token: str) -> str:
+    """用用户自己的令牌问 Emby「我是谁」（GET /emby/Users/Me），带缓存。"""
+    if not host or not user_token:
+        return ""
+    key = f"u:{host}|{user_token}"
+    with _pp_user_cache_lock:
+        cached = _pp_user_cache.get(key)
+    if cached is not None:
+        return "" if cached == "\x00" else str(cached)
+    name = ""
+    try:
+        resp = requests.get(f"{host.rstrip('/')}/emby/Users/Me",
+                            params={"api_key": user_token}, timeout=6)
+        if resp.status_code == 200:
+            name = str((resp.json() or {}).get("Name") or "")
+    except Exception as exc:
+        logger.debug("[PlayProxy] 解析 Emby 用户失败: %s", exc)
+    # 成功结果缓存 30 分钟，失败负缓存 5 分钟（\x00 哨兵，TTLCache 不存空串）
+    with _pp_user_cache_lock:
+        _pp_user_cache.set(key, name or "\x00", 1800 if name else 300)
+    return name
+
+
+def _resolve_emby_item_name(host: str, api_key: str, item_id: str) -> str:
+    """按 item id 取片名（管理 key），带缓存；失败返回 ""。"""
+    if not host or not api_key or not item_id:
+        return ""
+    key = f"i:{host}|{item_id}"
+    cached = _pp_item_name_cache.get(key)
+    if cached is not None:
+        return "" if cached == "\x00" else str(cached)
+    name = ""
+    try:
+        resp = requests.get(f"{host.rstrip('/')}/emby/Items",
+                            params={"Ids": item_id, "api_key": api_key, "Fields": "Name"},
+                            timeout=6)
+        if resp.status_code == 200:
+            items = (resp.json() or {}).get("Items") or []
+            if items:
+                name = str(items[0].get("Name") or "")
+    except Exception as exc:
+        logger.debug("[PlayProxy] 取 item 名称失败 %s: %s", item_id, exc)
+    _pp_item_name_cache.set(key, name or "\x00", 3600 if name else 300)
+    return name
+
+
 class PlayProxyManager:
     """播放代理总控：账号、映射、缓存、代理端口、副本清理调度。"""
 
@@ -834,6 +979,7 @@ class PlayProxyManager:
         self._stop_event = threading.Event()
         self._scheduler_thread = None
         self._last_clean_mark = {}  # account -> 'YYYY-MM-DD'
+        self.access_log = PlayAccessLog()
 
     # ---------- 配置 ----------
     def reload(self):
@@ -1234,11 +1380,12 @@ def _stream_file_result(path: str, range_header: str = "", head_only: bool = Fal
 
 def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: str,
                         full_path: str, headers, body=None, head_only: bool = False,
-                        public_base: str = ""):
+                        public_base: str = "", client_ip: str = ""):
     """拦截/反代核心（端口代理与 Flask 挂载路由共用）。
 
     public_base: 外部访问该入口的完整前缀（如 https://example.com/playproxy/emby），
     用于重写上游返回的 Location；端口代理模式下可传 ""。
+    client_ip: 客户端来源 IP（可选），用于访问记录。
 
     Returns:
         {"type": "redirect", "url": ...} 命中播放路径且解析出直链
@@ -1253,6 +1400,27 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
 
     path = urlsplit(full_path).path
     match = _PLAY_PATH_RE.match(path)
+
+    def _record_access(action: str):
+        """记录一次播放访问（谁/哪个入口/放了什么/怎么出的流）。"""
+        try:
+            token = _extract_emby_token(full_path, headers)
+            ua = ""
+            try:
+                ua = headers.get("User-Agent") or headers.get("user-agent") or ""
+            except AttributeError:
+                ua = dict(headers).get("User-Agent", "")
+            host = str(server_conf.get("host") or "").rstrip("/")
+            item_id = match.group("item") if match else ""
+            user = _resolve_emby_user_name(host, token) if token else ""
+            item_name = _resolve_emby_item_name(
+                host, str(server_conf.get("api_key") or ""), item_id)
+            manager.access_log.record(
+                str(server_conf.get("name") or ""), token, user, ua,
+                client_ip, item_id, item_name, action)
+        except Exception as exc:
+            logger.debug("[PlayProxy] 访问记录失败: %s", exc)
+
     if match and server_conf.get("switch", True):
         try:
             ua = ""
@@ -1266,6 +1434,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             url = None
         if url:
             logger.info("[PlayProxy] 302 直链: %s %s -> %s", method, path, url)
+            _record_access("302直链")
             return {"type": "redirect", "url": url}
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:
@@ -1276,6 +1445,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         if relay_url:
             relay_headers = {"Range": (headers.get("Range") or "") if hasattr(headers, "get") else ""}
             relay_headers = {k: v for k, v in relay_headers.items() if v}
+            _record_access("relay代拉")
             try:
                 r = requests.request(method, relay_url, headers=relay_headers, stream=True,
                                      timeout=60, allow_redirects=True)
@@ -1295,9 +1465,14 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             local = None
         if local:
             logger.info("[PlayProxy] 本地回源流式播放: %s", local)
+            _record_access("本地回源")
             return _stream_file_result(
-                local, (headers.get("Range") or headers.get("range") or "") if hasattr(headers, "get") else "",
+                local,                 (headers.get("Range") or headers.get("range") or "") if hasattr(headers, "get") else "",
                 head_only)
+
+    if match:
+        # 播放路径但未被拦截（开关关/解析失败回退），记为透传
+        _record_access("透传反代")
 
     host = str(server_conf.get("host") or "").rstrip("/")
     if not host:
@@ -1411,6 +1586,7 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
             self.proxy_manager, self.server_conf, self.command, self.path,
             self.headers, body=self._read_body(), head_only=head_only,
             public_base=public_base,
+            client_ip=(self.client_address[0] if self.client_address else ""),
         )
         if result["type"] == "redirect":
             self.send_response(302)

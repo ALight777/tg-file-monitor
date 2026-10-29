@@ -47285,6 +47285,30 @@ async def api_playback_proxy_logs():
     return jsonify({'success': True, 'logs': play_proxy.read_recent_logs(lines)})
 
 
+@app.route('/api/playback_proxy/access', methods=['GET'])
+@login_required
+async def api_playback_proxy_access():
+    """播放访问记录：哪个 Emby 用户通过哪个入口播放了什么。"""
+    from app import play_proxy
+    try:
+        limit = int(request.args.get('limit') or 100)
+    except (TypeError, ValueError):
+        limit = 100
+    manager = play_proxy.get_manager()
+    return jsonify({'success': True, 'access': manager.access_log.recent(limit)})
+
+
+@app.route('/api/playback_proxy/access/clear', methods=['POST'])
+@login_required
+async def api_playback_proxy_access_clear():
+    from app import play_proxy
+    manager = play_proxy.get_manager()
+    with manager.access_log._lock:
+        manager.access_log._records = []
+        manager.access_log._save()
+    return jsonify({'success': True, 'message': '访问记录已清除'})
+
+
 @app.route('/api/playback_proxy/clean_copies', methods=['POST'])
 @login_required
 async def api_playback_proxy_clean_copies():
@@ -47329,6 +47353,7 @@ def playback_proxy_mounted(server_name, subpath):
         manager, server_conf, request.method, full_path,
         request.headers, body=body, head_only=(request.method == 'HEAD'),
         public_base=f'{fwd_proto}://{fwd_host}/playproxy/{server_name}',
+        client_ip=(request.headers.get('X-Forwarded-For') or request.remote_addr or '').split(',')[0].strip(),
     )
     if result['type'] == 'redirect':
         return redirect(result['url'], code=302)

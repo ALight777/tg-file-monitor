@@ -1,0 +1,70 @@
+# -*- coding: utf-8 -*-
+"""播放访问记录（谁/哪个入口/放了什么）相关测试。"""
+
+import time
+
+from app.play_proxy import (
+    PlayAccessLog,
+    _extract_emby_token,
+)
+
+
+def test_extract_token_from_query():
+    t = _extract_emby_token("/emby/videos/abc/stream.mkv?api_key=tok123&static=true", {})
+    assert t == "tok123"
+
+
+def test_extract_token_from_header():
+    t = _extract_emby_token("/emby/videos/abc/stream.mkv", {"X-Emby-Token": "hdr_tok"})
+    assert t == "hdr_tok"
+
+
+def test_extract_token_missing():
+    assert _extract_emby_token("/emby/videos/abc/stream.mkv", {}) == ""
+
+
+def test_access_log_record_and_recent(tmp_path):
+    log = PlayAccessLog(str(tmp_path / "access.json"))
+    log.record("emby-主", "tok1", "张三", "Emby/1.0", "1.2.3.4", "item1", "英雄本色", "302直链")
+    rec = log.recent()
+    assert len(rec) == 1
+    r = rec[0]
+    assert r["entry"] == "emby-主"
+    assert r["user"] == "张三"
+    assert r["item_name"] == "英雄本色"
+    assert r["action"] == "302直链"
+    assert "token" not in r  # 对外不暴露令牌
+
+
+def test_access_log_dedup_merges_within_window(tmp_path):
+    log = PlayAccessLog(str(tmp_path / "access.json"))
+    for _ in range(3):
+        log.record("emby-主", "tok1", "张三", "UA", "1.2.3.4", "item1", "片名", "302直链")
+    rec = log.recent()
+    assert len(rec) == 1
+    assert rec[0]["count"] == 3
+
+
+def test_access_log_dedup_expired_creates_new(tmp_path):
+    log = PlayAccessLog(str(tmp_path / "access.json"))
+    log.record("e", "tok", "u", "ua", "ip", "item1", "n", "302直链")
+    # 手工把上一条时间戳改到窗口之外
+    log._records[0]["ts"] = time.time() - 400
+    log.record("e", "tok", "u", "ua", "ip", "item1", "n", "302直链")
+    assert len(log.recent()) == 2
+
+
+def test_access_log_persists_across_instances(tmp_path):
+    path = str(tmp_path / "access.json")
+    PlayAccessLog(path).record("e", "tok", "李四", "ua", "ip", "i", "n", "本地回源")
+    log2 = PlayAccessLog(path)
+    rec = log2.recent()
+    assert len(rec) == 1
+    assert rec[0]["user"] == "李四"
+
+
+def test_access_log_ring_buffer_limit(tmp_path):
+    log = PlayAccessLog(str(tmp_path / "access.json"), max_entries=10)
+    for i in range(15):
+        log.record("e", f"tok{i}", "u", "ua", "ip", f"item{i}", "n", "透传反代")
+    assert len(log.recent(100)) == 10

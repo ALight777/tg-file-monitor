@@ -58,6 +58,40 @@
         </div>
     </div>
 
+    <!-- 播放访问记录：谁在用哪个入口 -->
+    <div class="card mb-2 shadow-sm border-0">
+        <div class="card-body p-3">
+            <div class="d-flex align-items-center justify-content-between mb-2">
+                <span class="fw-bold small text-uppercase text-muted"><i class="bi bi-people me-1"></i>播放访问记录</span>
+                <div class="d-flex align-items-center gap-2">
+                    <span id="accessLastUpdated" class="text-muted small"></span>
+                    <button class="btn btn-sm btn-outline-secondary py-0" id="btnRefreshAccess" title="刷新"><i class="bi bi-arrow-clockwise"></i></button>
+                    <button class="btn btn-sm btn-outline-danger py-0" id="btnClearAccess" title="清空记录"><i class="bi bi-trash"></i></button>
+                </div>
+            </div>
+            <div class="table-responsive" style="max-height:320px;overflow-y:auto;">
+                <table class="table table-sm table-hover align-middle mb-0 small">
+                    <thead class="table-light sticky-top">
+                        <tr>
+                            <th class="text-nowrap">时间</th>
+                            <th class="text-nowrap">用户</th>
+                            <th class="text-nowrap">入口</th>
+                            <th>内容</th>
+                            <th class="text-nowrap">出流</th>
+                            <th class="text-nowrap">设备</th>
+                            <th class="text-nowrap">来源 IP</th>
+                            <th class="text-nowrap text-end">次数</th>
+                        </tr>
+                    </thead>
+                    <tbody id="accessBody">
+                        <tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="text-muted small mt-1"><i class="bi bi-info-circle me-1"></i>仅记录播放请求（5 分钟内同人同片合并计数）；用户名为客户端登录的 Emby 账号。</div>
+        </div>
+    </div>
+
     <!-- 全局设置 + 总开关（紧凑一行） -->
     <div class="card mb-2">
         <div class="card-body py-2 px-3 d-flex align-items-center gap-4 flex-wrap">
@@ -448,6 +482,52 @@ document.addEventListener('DOMContentLoaded', function () {
     $('#btnAddServer').addEventListener('click', () => addServer());
     $('#btnRefreshStatus').addEventListener('click', loadStatus);
 
+    // ---------- 播放访问记录 ----------
+    function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function shortUA(ua) {
+        if (!ua) return '';
+        // Emby 客户端 UA 里取最有辨识度的一段
+        const m = ua.match(/^([^\s/(]+)/);
+        return m ? m[1] : ua.slice(0, 24);
+    }
+    async function loadAccess() {
+        try {
+            const resp = await fetch('/api/playback_proxy/access?limit=100');
+            const data = await resp.json();
+            if (!data.success) throw new Error(data.message);
+            const rows = (data.access || []).map(r => {
+                const t = r.ts ? new Date(r.ts * 1000) : null;
+                const timeStr = t ? t.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) : '';
+                const user = r.user || '<span class="text-muted">未识别</span>';
+                const actionCls = r.action === '302直链' ? 'text-success' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary');
+                return `<tr>
+                    <td class="text-nowrap text-muted">${timeStr}</td>
+                    <td class="text-nowrap fw-semibold">${user}</td>
+                    <td class="text-nowrap">${esc(r.entry)}</td>
+                    <td class="text-truncate" style="max-width:220px" title="${esc(r.item_name || r.item_id)}">${esc(r.item_name || r.item_id || '-')}</td>
+                    <td class="text-nowrap ${actionCls}">${esc(r.action)}</td>
+                    <td class="text-nowrap text-muted" title="${esc(r.ua)}">${esc(shortUA(r.ua))}</td>
+                    <td class="text-nowrap text-muted">${esc(r.ip)}</td>
+                    <td class="text-end">${r.count > 1 ? esc(r.count) : ''}</td>
+                </tr>`;
+            });
+            $('#accessBody').innerHTML = rows.join('') || '<tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录（有人通过代理入口播放后会出现）</td></tr>';
+            $('#accessLastUpdated').textContent = new Date().toLocaleTimeString();
+        } catch (e) {
+            $('#accessBody').innerHTML = `<tr><td colspan="8" class="text-danger text-center py-3">加载失败: ${esc(e.message)}</td></tr>`;
+        }
+    }
+    $('#btnRefreshAccess').addEventListener('click', loadAccess);
+    $('#btnClearAccess').addEventListener('click', async () => {
+        if (!confirm('确认清空播放访问记录？')) return;
+        const resp = await fetch('/api/playback_proxy/access/clear', {method: 'POST'});
+        const data = await resp.json();
+        toast(data.message || '已清除', data.success);
+        loadAccess();
+    });
+
     $('#btnSave').addEventListener('click', async () => {
         const cfg = collectConfig();
         const resp = await fetch('/api/playback_proxy/config', {
@@ -482,6 +562,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     loadConfig();
     loadStatus();
+    loadAccess();
 });
 </script>
 {% endblock %}
