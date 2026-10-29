@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.52",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.52",
+  "changes": [
+   "直链趋势图按出链账号分色堆叠：每个账号一种颜色，图例显示各账号 24 小时总次数，一眼看出哪个号在扛量；柱子加高、刻度加密",
+   "播放代理页可读性优化：访问记录表整体恢复正常字号，归属地/出链账号小字放大加粗；运行状态条改为「入口」「账号」分组胶囊，名称加粗、蓝绿分色，深浅色主题适配"
+  ]
+ },
+ {
   "version": "0.12.51",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.51",
