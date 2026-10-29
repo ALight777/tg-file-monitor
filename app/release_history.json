@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.59",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.59",
+  "changes": [
+   "HTML 页面强制不缓存（no-cache）：升级后浏览器/反向代理不再沿用旧版页面脚本，播放代理等页面新功能切版本即可见，无需手动清缓存",
+   "运行状态「正在播放」标记更醒目：活跃播放数改为绿色实底白字徽章（▶N），正在播放的账号绿色高亮并置顶"
+  ]
+ },
+ {
   "version": "0.12.58",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.58",
