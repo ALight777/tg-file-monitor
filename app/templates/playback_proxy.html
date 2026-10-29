@@ -542,17 +542,22 @@ document.addEventListener('DOMContentLoaded', function () {
             const resp = await fetch('/api/playback_proxy/access?limit=100');
             const data = await resp.json();
             if (!data.success) throw new Error(data.message);
-            const rows = (data.access || []).map(r => {
+            // 正在播放的记录排最上面，并标「播放中」绿色徽章
+            const rows = (data.access || []).slice().sort((a, b) => {
+                if (!!a.playing !== !!b.playing) return a.playing ? -1 : 1;
+                return (b.ts || 0) - (a.ts || 0);
+            }).map(r => {
                 const t = r.ts ? new Date(r.ts * 1000) : null;
                 const timeStr = t ? t.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) : '';
-                const user = r.user || '<span class="text-muted">未识别</span>';
+                const live = r.playing ? `<span class="pp-live-badge"><i class="bi bi-broadcast me-1"></i>播放中</span>` : '';
+                const user = (r.user || '<span class="text-muted">未识别</span>');
                 const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
                 const geoStr = geoParts.length ? `<br><span style="font-size:0.85em" class="text-body-secondary fw-semibold">${esc(geoParts.join(' · '))}</span>` : '';
                 const acctStr = r.account ? `<br><span style="font-size:0.85em" class="text-body fw-semibold"><i class="bi bi-hdd-network me-1"></i>${esc(r.account)}</span>` : '';
                 const actionCls = r.action === '302直链' ? 'text-success' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary');
-                return `<tr>
+                return `<tr${r.playing ? ' class="row-playing"' : ''}>
                     <td class="text-nowrap text-muted">${timeStr}</td>
-                    <td class="text-nowrap fw-semibold">${user}</td>
+                    <td class="text-nowrap fw-semibold">${live}${user}</td>
                     <td class="text-nowrap">${esc(r.entry)}</td>
                     <td class="text-truncate" style="max-width:340px" title="${esc(r.item_name || r.item_id)}">${esc(r.item_name || r.item_id || '-')}</td>
                     <td class="text-nowrap ${actionCls}">${esc(r.action)}${acctStr}</td>

@@ -1659,6 +1659,21 @@ class PlayProxyManager:
         self._sessions_cache[host] = {"ts": now, "sessions": sessions}
         return sessions
 
+    def playing_item_ids(self) -> set:
+        """返回 Emby 当前正在播放的 item id 集合（字符串），用于访问记录「播放中」标记。"""
+        srv = next((c for c in (self.config.get("emby_servers") or [])
+                    if c.get("switch") and c.get("host") and c.get("api_key")), None)
+        if not srv:
+            return set()
+        sessions = self._get_emby_sessions(str(srv.get("host") or ""), str(srv.get("api_key") or ""))
+        ids = set()
+        if sessions:
+            for s in sessions:
+                npi = s.get("NowPlayingItem") or {}
+                if npi.get("Id"):
+                    ids.add(str(npi.get("Id")))
+        return ids
+
     def _account_concurrency(self, server_conf: dict = None) -> dict:
         """统计各 115 账号当前活跃播放数（精确：代理登记出链 + Emby Sessions 过滤已停播会话）。
 

@@ -21,6 +21,12 @@
     /* 活跃播放数徽章：绿色实底白字，一眼看到谁在扛量 */
     #ppApp .pp-playing-badge { display:inline-flex; align-items:center; gap:2px; margin-left:6px; padding:1px 7px; border-radius:999px; background:#198754; color:#fff; font-size:.78rem; font-weight:700; line-height:1.4; }
     #ppApp .pp-playing-badge i { font-size:.7rem; }
+    /* 访问记录「播放中」徽章 + 行高亮 */
+    #ppApp .pp-live-badge { display:inline-flex; align-items:center; margin-right:4px; padding:1px 6px; border-radius:999px; background:#198754; color:#fff; font-size:.72rem; font-weight:700; line-height:1.4; white-space:nowrap; }
+    #ppApp .pp-live-badge i { font-size:.65rem; animation:pp-live-pulse 1.2s ease-in-out infinite; }
+    #ppApp .row-playing td { background:rgba(25,135,84,.07); }
+    :root[data-theme="dark"] #ppApp .row-playing td { background:rgba(25,135,84,.16); }
+    @keyframes pp-live-pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
     #ppApp .accordion-button:not(.collapsed){ background:transparent; box-shadow:none; }
     #ppApp .accordion-button{ padding:.5rem .9rem; font-size:.9rem; width:auto; flex:1 1 auto; }
     #ppApp .accordion-body{ padding:.6rem .9rem; }
