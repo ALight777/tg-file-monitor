@@ -1423,6 +1423,10 @@ class PlayProxyManager:
                 play_candidates.append(p)
         random.shuffle(play_candidates)
 
+        if not play_candidates:
+            # 直出 / 随机选择（多源、无播放账号）：随机挑一个出链，缺文件自动秒传副本兜底
+            return self._resolve_random_select(src_candidates, rel_path, user_agent, out_meta)
+
         for src in src_candidates:
             if not src.available:
                 logger.warning("[PlayProxy] 源账号不可用: %s", src.name)
@@ -1435,6 +1439,51 @@ class PlayProxyManager:
             if url:
                 return url
         return None
+
+    def _resolve_random_select(self, candidates, rel_path: str, user_agent: str, out_meta):
+        """随机选择（`=> 主号,小号` 等）：随机挑一个账号出链；缺文件时从有文件的账号秒传副本兜底。
+
+        candidates 已随机打乱。单账号退化为普通直出（不秒传兜底）。
+        """
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            src = candidates[0]
+            if not src.available:
+                logger.warning("[PlayProxy] 源账号不可用: %s", src.name)
+                return None
+            meta = src.locate_file(rel_path)
+            if not meta:
+                logger.warning("[PlayProxy] %s 中未找到文件: %s", src.name, rel_path)
+                return None
+            return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta)
+
+        # 找一个有文件的账号作为秒传源
+        holder = holder_meta = None
+        for src in candidates:
+            if not src.available:
+                continue
+            meta = src.locate_file(rel_path)
+            if meta:
+                holder, holder_meta = src, meta
+                break
+        if holder is None:
+            logger.warning("[PlayProxy] 所有账号均未找到文件: %s", rel_path)
+            return None
+
+        # 随机挑第一个可用账号出链（缺文件则秒传兜底）
+        for src in candidates:
+            if not src.available:
+                continue
+            if src is holder:
+                return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+            meta = src.locate_file(rel_path)
+            if meta:
+                return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta)
+            # 该账号缺文件：从 holder 秒传副本后再出链
+            logger.info("[PlayProxy] 随机选择秒传兜底: %s 缺文件，从 %s 秒传副本", src.name, holder.name)
+            return self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta)
+        return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
 
     def _emit_115_url(self, src, play_candidates, meta, rel_path: str, user_agent: str, out_meta):
         """由 src 定位到的文件出直链；若配置了播放账号则随机逐个秒传副本，成功即用副本出链。"""

@@ -190,13 +190,33 @@ class TestResolve115Url:
 
     def test_random_select_multiple_sources(self):
         mgr = _make_manager()
-        src1 = _FakeAccount("主号", meta=None)
-        src2 = _FakeAccount("备号", meta=_META)
+        src1 = _FakeAccount("主号", meta=_META, url="http://dl.115.com/main")
+        src2 = _FakeAccount("备号", meta=dict(_META, pickcode="pc-src-2"), url="http://dl.115.com/alt")
         mgr._accounts = {"主号": src1, "备号": src2}
         with mock.patch.object(play_proxy.random, "shuffle", side_effect=lambda x: None):
             url = mgr._resolve_115_url(["主号", "备号"], [], "movies/Movie.mkv")
-        # 主号无文件，落到备号出链
-        assert url == "http://dl.115.com/x?pc=pc-src-1"
+        # 冻结顺序 [主号, 备号]：主号有文件，直接出链不秒传
+        assert url == "http://dl.115.com/main?pc=pc-src-1"
+        assert src1.transfer_calls == [] and src2.transfer_calls == []
+
+    def test_random_select_second_transfer_fallback(self):
+        mgr = _make_manager()
+        src = _FakeAccount("主号", meta=_META, url="http://dl.115.com/main")
+        dst = _FakeAccount("小号", meta=None, url="http://dl.115.com/small")
+        mgr._accounts = {"主号": src, "小号": dst}
+        with mock.patch.object(play_proxy.random, "shuffle", side_effect=lambda x: None):
+            url = mgr._resolve_115_url(["小号", "主号"], [], "movies/Movie.mkv")
+        # 冻结顺序 [小号, 主号]：小号缺文件，秒传兜底 主号->小号，小号出链
+        assert dst.transfer_calls == [("主号", "Movie.mkv", "999")]
+        assert url == "http://dl.115.com/small?pc=pc-copy-1"
+
+    def test_random_select_all_missing_returns_none(self):
+        mgr = _make_manager()
+        src1 = _FakeAccount("主号", meta=None)
+        src2 = _FakeAccount("备号", meta=None)
+        mgr._accounts = {"主号": src1, "备号": src2}
+        with mock.patch.object(play_proxy.random, "shuffle", side_effect=lambda x: None):
+            assert mgr._resolve_115_url(["主号", "备号"], [], "movies/Movie.mkv") is None
 
     def test_missing_file_returns_none(self):
         mgr = _make_manager()
