@@ -49,6 +49,15 @@
                     <button class="btn btn-sm btn-outline-danger py-0" id="btnClearAccess" title="清空记录"><i class="bi bi-trash"></i></button>
                 </div>
             </div>
+            <div id="accessTrend" class="mb-2" style="display:none">
+                <div class="d-flex align-items-center gap-3 mb-1" style="font-size:0.72rem">
+                    <span class="text-muted">近 24 小时出流趋势</span>
+                    <span class="text-muted"><span class="d-inline-block rounded-1 me-1" style="width:8px;height:8px;background:#198754"></span>302直链 <b id="trendTotalDirect" class="text-success"></b></span>
+                    <span class="text-muted"><span class="d-inline-block rounded-1 me-1" style="width:8px;height:8px;background:#adb5bd"></span>其他 <b id="trendTotalOther"></b></span>
+                </div>
+                <div id="accessTrendBars" class="d-flex align-items-end gap-1" style="height:64px"></div>
+                <div id="accessTrendLabels" class="d-flex gap-1 text-muted" style="font-size:0.65rem"></div>
+            </div>
             <div class="table-responsive" style="max-height:320px;overflow-y:auto;">
                 <table class="table table-sm table-hover align-middle mb-0 small">
                     <thead class="table-light sticky-top">
@@ -472,6 +481,31 @@ document.addEventListener('DOMContentLoaded', function () {
         const m = ua.match(/^([^\s/(]+)/);
         return m ? m[1] : ua.slice(0, 24);
     }
+    // 近 24 小时出流趋势柱状图（302直链绿色 / 其他灰色，堆叠）
+    function renderAccessTrend(trend) {
+        const box = $('#accessTrend');
+        const buckets = trend && trend.buckets || [];
+        const total = buckets.reduce((s, b) => s + b.direct + b.other, 0);
+        if (!buckets.length || !total) { box.style.display = 'none'; return; }
+        box.style.display = '';
+        const peak = Math.max(...buckets.map(b => b.direct + b.other));
+        $('#accessTrendBars').innerHTML = buckets.map(b => {
+            const sum = b.direct + b.other;
+            const hAll = sum ? Math.max(2, Math.round(sum / peak * 100)) : 0;
+            const hDir = sum ? Math.round(b.direct / sum * hAll) : 0;
+            const hOth = hAll - hDir;
+            const tip = `${b.label}  302直链 ${b.direct} 次 · 其他 ${b.other} 次`;
+            return `<div class="flex-fill d-flex flex-column justify-content-end" style="height:100%" title="${esc(tip)}">` +
+                (hOth ? `<div style="height:${hOth}%;background:#adb5bd;border-radius:2px 2px 0 0"></div>` : '') +
+                (hDir ? `<div style="height:${hDir}%;background:#198754;border-radius:${hOth ? '0' : '2px 2px 0 0'}"></div>` : '') +
+                `</div>`;
+        }).join('');
+        // 每 4 小时出一个刻度标签
+        $('#accessTrendLabels').innerHTML = buckets.map((b, i) =>
+            `<div class="flex-fill text-center">${i % 4 === 0 ? esc(b.label) : ''}</div>`).join('');
+        $('#trendTotalDirect').textContent = trend.total_direct || 0;
+        $('#trendTotalOther').textContent = trend.total_other || 0;
+    }
     async function loadAccess() {
         try {
             const resp = await fetch('/api/playback_proxy/access?limit=100');
@@ -497,6 +531,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 </tr>`;
             });
             $('#accessBody').innerHTML = rows.join('') || '<tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录（有人通过代理入口播放后会出现）</td></tr>';
+            renderAccessTrend(data.trend);
             $('#accessLastUpdated').textContent = new Date().toLocaleTimeString();
         } catch (e) {
             $('#accessBody').innerHTML = `<tr><td colspan="8" class="text-danger text-center py-3">加载失败: ${esc(e.message)}</td></tr>`;

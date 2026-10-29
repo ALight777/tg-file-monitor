@@ -47300,7 +47300,39 @@ async def api_playback_proxy_access():
     geo = play_proxy.resolve_ip_geo([r.get('ip') for r in records])
     for r in records:
         r['geo'] = geo.get(r.get('ip') or '', {"region": "", "isp": ""})
-    return jsonify({'success': True, 'access': records})
+    return jsonify({'success': True, 'access': records,
+                    'trend': _play_access_trend(records)})
+
+
+def _play_access_trend(records, hours: int = 24) -> dict:
+    """把访问记录按小时分桶，给「直链调用曲线」用。
+
+    302 直链与其余出流方式分开计数（记录本身是 5 分钟合并的，次数用 count 字段）。
+    """
+    import time as _time
+    now = _time.time()
+    hour_start = int(now // 3600) * 3600
+    buckets = []
+    for i in range(hours - 1, -1, -1):
+        t0 = hour_start - i * 3600
+        buckets.append({"ts": t0, "label": _time.strftime("%H:00", _time.localtime(t0)),
+                        "direct": 0, "other": 0})
+    first_ts = buckets[0]["ts"]
+    for r in records:
+        ts = float(r.get("ts") or 0)
+        if ts < first_ts:
+            continue
+        idx = int((ts - first_ts) // 3600)
+        if not (0 <= idx < len(buckets)):
+            continue
+        n = int(r.get("count") or 1)
+        if r.get("action") == "302直链":
+            buckets[idx]["direct"] += n
+        else:
+            buckets[idx]["other"] += n
+    return {"hours": hours, "buckets": buckets,
+            "total_direct": sum(b["direct"] for b in buckets),
+            "total_other": sum(b["other"] for b in buckets)}
 
 
 @app.route('/api/playback_proxy/access/clear', methods=['POST'])
