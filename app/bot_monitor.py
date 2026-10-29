@@ -435,7 +435,26 @@ _MAGNET_URL_RE = re.compile(r'magnet:\?[^\s\"<>\\\']+', re.IGNORECASE)
 # Load environment variables
 load_dotenv(os.path.join(CONFIG_DIR, '.env'))
 
+_LOAD_CONFIG_CACHE = {"signature": None, "config": None}
+
+
 def load_config():
+    """带 mtime 缓存的配置读取：文件未变时返回上次结果，避免消息队列循环每 2~3 秒整文件读盘。"""
+    try:
+        st = os.stat(CONFIG_FILE)
+        signature = (st.st_mtime_ns, st.st_size)
+    except Exception:
+        signature = ("missing",)
+    cached = _LOAD_CONFIG_CACHE.get("config")
+    if cached is not None and _LOAD_CONFIG_CACHE.get("signature") == signature:
+        return dict(cached)
+    config = _load_config_from_disk()
+    _LOAD_CONFIG_CACHE["signature"] = signature
+    _LOAD_CONFIG_CACHE["config"] = dict(config)
+    return config
+
+
+def _load_config_from_disk():
     if not os.path.exists(CONFIG_FILE):
         return {}
     try:

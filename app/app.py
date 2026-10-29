@@ -1233,7 +1233,50 @@ def _apply_drama_calendar_default_migration(drama_cfg: dict) -> None:
         drama_cfg["mp_ranking_air_statuses"] = ""
 
 
+_LOAD_CONFIG_CACHE_LOCK = threading.Lock()
+_LOAD_CONFIG_CACHE = {"signature": None, "config": None}
+
+
 def load_config():
+    """带 mtime 缓存的配置读取：config.json 未变时直接返回上次解析结果的深拷贝。
+
+    后台有 ~10 个调度/轮询线程每 2~5 秒调用一次本函数，此前每次都整文件读盘 +
+    json 解析 + 构建巨大默认配置，造成持续的磁盘 IO 与 CPU 浪费。
+    环境变量覆盖在进程生命周期内是静态的，save_config 落盘后 mtime/size 必变，
+    因此按 (mtime_ns, size) 签名缓存是安全的。
+    """
+    try:
+        st = os.stat(CONFIG_FILE)
+        signature = (st.st_mtime_ns, st.st_size)
+    except Exception:
+        signature = ("missing",)
+    with _LOAD_CONFIG_CACHE_LOCK:
+        cached = _LOAD_CONFIG_CACHE.get("config")
+        if cached is not None and _LOAD_CONFIG_CACHE.get("signature") == signature:
+            try:
+                return copy.deepcopy(cached)
+            except Exception:
+                pass
+    config = _load_config_uncached()
+    try:
+        cached_copy = copy.deepcopy(config)
+    except Exception:
+        cached_copy = None
+    if cached_copy is not None:
+        with _LOAD_CONFIG_CACHE_LOCK:
+            _LOAD_CONFIG_CACHE["signature"] = signature
+            _LOAD_CONFIG_CACHE["config"] = cached_copy
+    return config
+
+
+def invalidate_load_config_cache():
+    """保存配置后主动失效缓存（兜底，正常靠 mtime 签名即可感知变化）。"""
+    with _LOAD_CONFIG_CACHE_LOCK:
+        _LOAD_CONFIG_CACHE["signature"] = None
+        _LOAD_CONFIG_CACHE["config"] = None
+
+
+def _load_config_uncached():
     """Loads configuration from config.json with environment variable overrides."""
     default_config = {
         "telegram": {
@@ -2390,6 +2433,7 @@ def save_config(config):
         for legacy_key in HDHIVE_LEGACY_CONFIG_KEYS:
             config.pop(legacy_key, None)
     _atomic_write_json(CONFIG_FILE, config, indent=4)
+    invalidate_load_config_cache()
 
 
 def _parse_env_files(raw_env_files: str):
@@ -6272,12 +6316,51 @@ def _build_drama_summary_items(output_lines, err_lines, *, ok: bool, dry_run: bo
     }
 
 
+BUSINESS_LOG_MAX_BYTES = 10 * 1024 * 1024   # 业务日志超过 10MB 触发截尾
+BUSINESS_LOG_TRIM_BYTES = 5 * 1024 * 1024   # 截尾后保留末尾 5MB
+_BUSINESS_LOG_TRIM_STATE = {}
+_BUSINESS_LOG_TRIM_LOCK = threading.Lock()
+
+
+def _trim_business_log_file_if_needed(path: str) -> None:
+    """业务日志按大小截尾：_sweep_old_log_files 只按 mtime 清理旧文件，
+    持续追加中的活跃日志 mtime 永远是新的、永远扫不掉，会无限增大。
+    这里在追加后顺路检查（每文件 15s 节流），超限则只保留末尾 N MB。"""
+    now = time.monotonic()
+    with _BUSINESS_LOG_TRIM_LOCK:
+        last = float(_BUSINESS_LOG_TRIM_STATE.get(path) or 0)
+        if now - last < 15:
+            return
+        _BUSINESS_LOG_TRIM_STATE[path] = now
+    try:
+        size = os.path.getsize(path)
+    except Exception:
+        return
+    if size <= BUSINESS_LOG_MAX_BYTES:
+        return
+    keep_bytes = min(BUSINESS_LOG_TRIM_BYTES, size)
+    try:
+        with open(path, 'rb') as f:
+            if keep_bytes < size:
+                f.seek(-keep_bytes, os.SEEK_END)
+            data = f.read()
+        # 对齐到换行，避免首行残缺
+        nl = data.find(b'\n')
+        if 0 <= nl < len(data) - 1:
+            data = data[nl + 1:]
+        with open(path, 'wb') as f:
+            f.write(data)
+    except Exception:
+        pass
+
+
 def _append_drama_calendar_log(lines):
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(DRAMA_CALENDAR_LOG_FILE, 'a', encoding='utf-8') as f:
             for line in (lines or []):
                 f.write(str(line).rstrip('\n') + '\n')
+        _trim_business_log_file_if_needed(DRAMA_CALENDAR_LOG_FILE)
     except Exception:
         pass
 
@@ -6444,6 +6527,7 @@ def _append_emby_manage_log(lines) -> None:
         with open(EMBY_MANAGE_LOG_FILE, 'a', encoding='utf-8') as f:
             for line in (lines or []):
                 f.write(str(line).rstrip('\n') + '\n')
+        _trim_business_log_file_if_needed(EMBY_MANAGE_LOG_FILE)
     except Exception:
         pass
 
@@ -6661,6 +6745,7 @@ def _append_relay_bridge_log(lines) -> None:
         with open(HDHIVE_RELAY_BRIDGE_LOG_FILE, 'a', encoding='utf-8') as f:
             for line in (lines or []):
                 f.write(str(line).rstrip('\n') + '\n')
+        _trim_business_log_file_if_needed(HDHIVE_RELAY_BRIDGE_LOG_FILE)
     except Exception:
         pass
 
@@ -8404,6 +8489,7 @@ def _append_transfer_log_record(record: Optional[dict] = None, **fields) -> dict
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(TRANSFER_LOG_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(record_out, ensure_ascii=False, default=str) + "\n")
+        _trim_business_log_file_if_needed(TRANSFER_LOG_FILE)
     except Exception:
         pass
     return record_out
@@ -10099,6 +10185,17 @@ def _check_public_rate_limit(req, cfg: dict) -> Tuple[bool, int]:
             return False, retry_after
         history.append(now)
         _PUBLIC_RATE_LIMIT_CACHE[ip] = history
+        # 有界化：先顺路清理窗口内已无任何请求的 IP 键，再对总量兜底，
+        # 防止公开端点被大量不同 IP 访问时键无限增长。
+        if len(_PUBLIC_RATE_LIMIT_CACHE) > 4096:
+            for stale_ip, stale_history in list(_PUBLIC_RATE_LIMIT_CACHE.items()):
+                if not stale_history or stale_history[-1] < cutoff:
+                    _PUBLIC_RATE_LIMIT_CACHE.pop(stale_ip, None)
+            while len(_PUBLIC_RATE_LIMIT_CACHE) > 4096:
+                try:
+                    _PUBLIC_RATE_LIMIT_CACHE.pop(next(iter(_PUBLIC_RATE_LIMIT_CACHE)))
+                except Exception:
+                    break
 
     return True, 0
 
@@ -16370,6 +16467,7 @@ def _append_self_service_log(lines):
         with open(SELF_SERVICE_LOG_FILE, 'a', encoding='utf-8') as f:
             for line in (lines or []):
                 f.write(str(line).rstrip('\n') + '\n')
+        _trim_business_log_file_if_needed(SELF_SERVICE_LOG_FILE)
     except Exception:
         pass
 
@@ -16421,14 +16519,16 @@ def _save_self_service_results(data: dict) -> None:
             pass
 
 
-def _prune_self_service_results(data: dict) -> dict:
+def _prune_self_service_results(data: dict, return_changed: bool = False):
+    changed = False
     if not isinstance(data, dict):
-        return {}
+        return ({}, True) if return_changed else {}
     now = time.time()
     ttl = SELF_SERVICE_RESULT_TTL_SECONDS
     for key, value in list(data.items()):
         if not isinstance(value, dict):
             data.pop(key, None)
+            changed = True
             continue
         ts = value.get("updated_at") or value.get("created_at") or 0
         try:
@@ -16438,6 +16538,7 @@ def _prune_self_service_results(data: dict) -> dict:
         if isinstance(ttl, (int, float)) and ttl > 0:
             if ts_val and now - ts_val > ttl:
                 data.pop(key, None)
+                changed = True
 
     if len(data) > SELF_SERVICE_RESULT_MAX_ITEMS:
         def _score(item):
@@ -16449,7 +16550,8 @@ def _prune_self_service_results(data: dict) -> dict:
                 return 0
         ordered = sorted(data.items(), key=_score, reverse=True)
         data = dict(ordered[:SELF_SERVICE_RESULT_MAX_ITEMS])
-    return data
+        changed = True
+    return (data, changed) if return_changed else data
 
 
 def _extract_self_service_requester_from_entry(entry: dict) -> dict:
@@ -16531,8 +16633,9 @@ def _get_self_service_result(request_id: str) -> dict:
         return {}
     with _SELF_SERVICE_RESULT_LOCK:
         data = _load_self_service_results()
-        data = _prune_self_service_results(data)
-        _save_self_service_results(data)
+        data, changed = _prune_self_service_results(data, return_changed=True)
+        if changed:
+            _save_self_service_results(data)
         entry = data.get(rid) if isinstance(data, dict) else None
         return entry if isinstance(entry, dict) else {}
 
@@ -16553,8 +16656,9 @@ def _self_service_status_counts_as_record(status: str) -> bool:
 def _list_self_service_results(limit: int = 30) -> list:
     with _SELF_SERVICE_RESULT_LOCK:
         data = _load_self_service_results()
-        data = _prune_self_service_results(data)
-        _save_self_service_results(data)
+        data, changed = _prune_self_service_results(data, return_changed=True)
+        if changed:
+            _save_self_service_results(data)
     if not isinstance(data, dict):
         return []
     items = []
@@ -16587,8 +16691,9 @@ def _list_self_service_results_for_binding(binding: dict, limit: int = 30) -> li
         return []
     with _SELF_SERVICE_RESULT_LOCK:
         data = _load_self_service_results()
-        data = _prune_self_service_results(data)
-        _save_self_service_results(data)
+        data, changed = _prune_self_service_results(data, return_changed=True)
+        if changed:
+            _save_self_service_results(data)
     if not isinstance(data, dict):
         return []
     items = []
@@ -16638,9 +16743,10 @@ def _delete_self_service_result(request_id: str) -> bool:
         return False
     with _SELF_SERVICE_RESULT_LOCK:
         data = _load_self_service_results()
-        data = _prune_self_service_results(data)
+        data, changed = _prune_self_service_results(data, return_changed=True)
         if not isinstance(data, dict) or rid not in data:
-            _save_self_service_results(data if isinstance(data, dict) else {})
+            if changed:
+                _save_self_service_results(data if isinstance(data, dict) else {})
             return False
         data.pop(rid, None)
         _save_self_service_results(data)
@@ -20106,6 +20212,7 @@ def _append_emby_gap_fill_log(lines) -> None:
         with open(EMBY_GAP_FILL_LOG_FILE, 'a', encoding='utf-8') as f:
             for line in (lines or []):
                 f.write(str(line).rstrip('\n') + '\n')
+        _trim_business_log_file_if_needed(EMBY_GAP_FILL_LOG_FILE)
     except Exception:
         pass
 
@@ -21402,12 +21509,18 @@ def _search_douban_subject_id_by_title(
         _douban_role_record_request_result(status_code=200)
         with _DOUBAN_SUBJECT_SEARCH_CACHE_LOCK:
             _DOUBAN_SUBJECT_SEARCH_CACHE[cache_key] = result
+            if len(_DOUBAN_SUBJECT_SEARCH_CACHE) > 1024:
+                _DOUBAN_SUBJECT_SEARCH_CACHE.clear()
+                _DOUBAN_SUBJECT_SEARCH_CACHE[cache_key] = result
         return result
 
     err = "豆瓣自动检索未命中"
     _douban_role_record_request_result(status_code=200, err=err)
     with _DOUBAN_SUBJECT_SEARCH_CACHE_LOCK:
         _DOUBAN_SUBJECT_SEARCH_CACHE[cache_key] = ("", err)
+        if len(_DOUBAN_SUBJECT_SEARCH_CACHE) > 1024:
+            _DOUBAN_SUBJECT_SEARCH_CACHE.clear()
+            _DOUBAN_SUBJECT_SEARCH_CACHE[cache_key] = ("", err)
     return "", err
 
 
@@ -21712,6 +21825,10 @@ def _fetch_douban_celebrity_roles(subject_id: str) -> Tuple[dict, str]:
     result = (roles, "")
     with _DOUBAN_ROLE_CACHE_LOCK:
         _DOUBAN_ROLE_CACHE[sid] = result
+        # 有界化：value 是整个演员表 dict，单条较大，上限收紧到 512。
+        if len(_DOUBAN_ROLE_CACHE) > 512:
+            _DOUBAN_ROLE_CACHE.clear()
+            _DOUBAN_ROLE_CACHE[sid] = result
     return result
 
 
@@ -35727,6 +35844,7 @@ def _append_huangguo_short_drama_log(level: str, message: str, file_path: str = 
             line += f" {suffix}"
         with open(file_path or HUANGGUO_SHORT_DRAMA_LOG_FILE, "a", encoding="utf-8") as handle:
             handle.write(line + "\n")
+        _trim_business_log_file_if_needed(file_path or HUANGGUO_SHORT_DRAMA_LOG_FILE)
     except Exception:
         pass
 
@@ -38763,6 +38881,83 @@ def _bot_monitor_watchdog():
         time.sleep(10)
 
 threading.Thread(target=_bot_monitor_watchdog, name="bot-monitor-watchdog", daemon=True).start()
+
+
+def _telegram_credentials_configured():
+    """telegram_monitor 子进程至少需要 api_id + api_hash，缺失时子进程会立即退出。"""
+    try:
+        cfg = load_config()
+    except Exception:
+        return True
+    telegram_cfg = (cfg or {}).get('telegram', {}) or {}
+    api_id = os.environ.get('TELEGRAM_API_ID') or telegram_cfg.get('api_id')
+    api_hash = os.environ.get('TELEGRAM_API_HASH') or telegram_cfg.get('api_hash')
+    return bool(api_id and api_hash)
+
+
+def _monitor_children_watchdog():
+    """telegram_monitor / file_monitor 子进程看门狗。
+
+    此前只有 bot_monitor 有看门狗；这两个子进程崩溃后 Web 只显示"已停止"，
+    监控静默中断。这里沿用 bot 看门狗的成熟策略：
+    1. 仅在 desired_running（管理端期望其运行）且任务仍存在时拉起；
+    2. telegram 凭证缺失时暂停重启（每小时提示一次）；
+    3. 启动后 30 秒内退出视为闪崩，指数退避 20s -> 300s。
+    """
+    backoff = {"tg": 0, "file": 0}
+    warned_at = {"tg": 0.0}
+    time.sleep(15)  # 等模块级定义就绪，也给子进程首轮自然启动留时间
+    while True:
+        try:
+            cfg = load_config()
+        except Exception:
+            cfg = {}
+        # --- telegram_monitor ---
+        try:
+            mgr = tg_monitor_mgr
+            if mgr.desired_running and (
+                not mgr.process or mgr.process.poll() is not None
+            ) and _has_telegram_monitor_tasks(cfg):
+                if not _telegram_credentials_configured():
+                    now = time.time()
+                    if now - warned_at["tg"] >= 3600:
+                        print("Telegram 监控程序凭证缺失（API ID/Hash），看门狗暂停自动重启，直至配置补齐。")
+                        warned_at["tg"] = now
+                else:
+                    start_time = mgr.start_time or 0
+                    fast_exit = mgr.process is not None and (time.time() - start_time) < 30
+                    if fast_exit:
+                        backoff["tg"] = min(backoff["tg"] * 2 if backoff["tg"] else 20, 300)
+                        print(f"Telegram 监控程序启动后 30 秒内退出，看门狗退避 {backoff['tg']} 秒后重试。")
+                        time.sleep(backoff["tg"])
+                    else:
+                        backoff["tg"] = 0
+                    print("看门狗检测到 Telegram 监控程序已退出，正在自动拉起。")
+                    mgr.ensure_running()
+        except Exception as exc:
+            print(f"Telegram monitor watchdog error: {exc}")
+        # --- file_monitor ---
+        try:
+            mgr = file_monitor_mgr
+            if mgr.desired_running and (
+                not mgr.process or mgr.process.poll() is not None
+            ) and _has_file_monitor_tasks(cfg):
+                start_time = mgr.start_time or 0
+                fast_exit = mgr.process is not None and (time.time() - start_time) < 30
+                if fast_exit:
+                    backoff["file"] = min(backoff["file"] * 2 if backoff["file"] else 20, 300)
+                    print(f"文件监控程序启动后 30 秒内退出，看门狗退避 {backoff['file']} 秒后重试。")
+                    time.sleep(backoff["file"])
+                else:
+                    backoff["file"] = 0
+                print("看门狗检测到文件监控程序已退出，正在自动拉起。")
+                mgr.ensure_running()
+        except Exception as exc:
+            print(f"File monitor watchdog error: {exc}")
+        time.sleep(10)
+
+
+threading.Thread(target=_monitor_children_watchdog, name="monitor-children-watchdog", daemon=True).start()
 
 # Define buffers and processes for backward compatibility with templates and routes
 monitor_log_buffer = tg_monitor_mgr.log_buffer
@@ -42313,6 +42508,17 @@ def _tmdb_airing_facts(tmdb_id, api_key, language='zh-CN'):
     if result is not None:
         with _EMBY_COMPLETE_FINISH_CHECK_LOCK:
             _EMBY_COMPLETE_FINISH_CHECK_CACHE[tid] = (now, result)
+            # 有界化：先清掉已过 24h TTL 的键，仍超上限则整表清空重攒。
+            if len(_EMBY_COMPLETE_FINISH_CHECK_CACHE) > 2048:
+                for old_tid, old_hit in list(_EMBY_COMPLETE_FINISH_CHECK_CACHE.items()):
+                    try:
+                        if now - old_hit[0] >= 24 * 3600:
+                            _EMBY_COMPLETE_FINISH_CHECK_CACHE.pop(old_tid, None)
+                    except Exception:
+                        _EMBY_COMPLETE_FINISH_CHECK_CACHE.pop(old_tid, None)
+                if len(_EMBY_COMPLETE_FINISH_CHECK_CACHE) > 2048:
+                    _EMBY_COMPLETE_FINISH_CHECK_CACHE.clear()
+                    _EMBY_COMPLETE_FINISH_CHECK_CACHE[tid] = (now, result)
     return result
 
 
@@ -42462,6 +42668,11 @@ def _schedule_gap_recheck(base_url, api_key, user_id_cfg, item, key, cache_key,
         if cache_key in _EMBY_GAP_RECHECKED:
             return
         _EMBY_GAP_RECHECKED.add(cache_key)
+        # 有界化：集合只增不减会终身驻留；超上限时整体清空，
+        # 代价只是已复核过的键允许再复核一次，无害。
+        if len(_EMBY_GAP_RECHECKED) > 8192:
+            _EMBY_GAP_RECHECKED.clear()
+            _EMBY_GAP_RECHECKED.add(cache_key)
 
     def _run():
         time.sleep(delay)
