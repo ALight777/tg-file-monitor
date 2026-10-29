@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.35",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.35",
+  "changes": [
+   "修复播放访问记录用户「未识别」：SenPlayer 等客户端令牌放在 X-Emby-Authorization 头里（原先只认 api_key 参数）；同时加会话反推兜底——令牌查不动时按「正在播放该 item 的 Emby 会话」匹配出用户名",
+   "播放代理页实时化：访问记录 5 秒自动刷新、运行状态 15 秒自动刷新，谁开始播放几乎实时上表"
+  ]
+ },
+ {
   "version": "0.12.33",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.33",
