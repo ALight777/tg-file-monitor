@@ -37,6 +37,11 @@ _PLAY_ACCESS_MAX = 300
 # 同一 入口+用户+item 在该时间窗内合并为一条（更新时间与次数）
 _PLAY_ACCESS_DEDUP_SECONDS = 300
 
+# 活跃播放登记（用于账号并发阈值路由）：条目 TTL（秒），防止 Emby 会话无法反查时脏数据累积
+_ACTIVE_PLAY_TTL = 4 * 3600
+# Emby /Sessions 拉取缓存（秒）
+_EMBY_SESSIONS_TTL = 10
+
 # IP 归属地/运营商查询（ip-api.com 免费批量接口），结果缓存 24h
 _IP_GEO_TTL = 24 * 3600
 _ip_geo_cache: dict = {}  # ip -> (expire_ts, {"region": str, "isp": str})
@@ -208,18 +213,44 @@ def _as_list(value) -> list:
     return list(value)
 
 
-def parse_filepath_mapping(text: str) -> list:
-    """解析映射文本，返回 [(local_prefix, source_names, play_names, http_base_or_None, relay)]。
+def _split_priority_chain(text: str):
+    """解析优先级链 `小号@5 > 大号@5 > 主号` → (["小号","大号","主号"], [5,5,None])。
 
-    source_names / play_names 为账号名列表；http 映射两字段为 None。
+    每个账号可带 @N 并发阈值；末位不带 @N 视为不限（None）。
+    """
+    names = []
+    thresholds = []
+    for part in re.split(r">", str(text or "")):
+        part = part.strip().strip("/")
+        if not part:
+            continue
+        name, thr = part, None
+        if "@" in part:
+            name, _, t = part.partition("@")
+            name = name.strip().strip("/")
+            t = t.strip()
+            if t.isdigit():
+                thr = int(t)
+        if name:
+            names.append(name)
+            thresholds.append(thr)
+    return names, thresholds
+
+
+def parse_filepath_mapping(text: str) -> list:
+    """解析映射文本，返回 [(prefix, source_names, play_names, thresholds, http_base, relay)]。
+
+    source_names / play_names 为账号名列表；thresholds 为优先级链的并发阈值列表
+    （与 source_names 平行，非优先级模式为空列表）；http 映射两账号字段为 None。
 
     行格式：
       /CloudNAS/115open/ => 主号                  # 直接用「主号」出直链
-      /CloudNAS/115open/ => 主号,备号            # 随机选择：逗号分隔，随机挑一个账号出直链（Redia 同款）
+      /CloudNAS/115open/ => 主号,备号            # 随机选择：逗号分隔，随机挑一个账号出链，缺文件秒传兜底
+      /CloudNAS/115open/ => 小号@5 > 大号@5 > 主号  # 优先级链：优先小号，小号并发>=5 走大号，大号满走主号兜底
       /CloudNAS/115open/ => 主号 >> 小号          # 主号定位资源，秒传到小号播放
-      /CloudNAS/115open/ => 主号 >> 小号1,小号2   # 多目标小号：随机打乱依次秒传，成功即用（Redia 同款）
-      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 服务端代拉 302（HEAD 拿最终 CDN 直链再给播放器，Redia 同款）
-      /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发（内网源不暴露，占本服务带宽）
+      /CloudNAS/115open/ => 主号 >> 小号1,小号2   # 多目标小号：随机打乱依次秒传，成功即用
+      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 服务端代拉 302
+      /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发
     """
     rules = []
     for line in str(text or "").splitlines():
@@ -238,14 +269,17 @@ def parse_filepath_mapping(text: str) -> list:
             relay = True
             target = target[6:].strip()
         if target.lower().startswith("http://") or target.lower().startswith("https://"):
-            rules.append((prefix, None, None, target.rstrip("/") + "/", relay))
+            rules.append((prefix, None, None, [], target.rstrip("/") + "/", relay))
             continue
         if ">>" in target:
             src_raw, dst_raw = target.split(">>", 1)
             src = src_raw.strip().strip("/")
-            rules.append((prefix, [src] if src else [], _split_accounts(dst_raw), None, False))
+            rules.append((prefix, [src] if src else [], _split_accounts(dst_raw), [], None, False))
+        elif ">" in target:
+            names, thresholds = _split_priority_chain(target)
+            rules.append((prefix, names, [], thresholds, None, False))
         else:
-            rules.append((prefix, _split_accounts(target), [], None, False))
+            rules.append((prefix, _split_accounts(target), [], [], None, False))
     # 前缀最长优先
     rules.sort(key=lambda r: len(r[0]), reverse=True)
     return rules
@@ -1170,6 +1204,10 @@ class PlayProxyManager:
         self._scheduler_thread = None
         self._last_clean_mark = {}  # account -> 'YYYY-MM-DD'
         self.access_log = PlayAccessLog()
+        # 活跃播放登记： (device_id, item_id) -> {"account", "server", "ts"}，用于账号并发阈值路由
+        self._active_plays = {}
+        self._active_plays_lock = threading.Lock()
+        self._sessions_cache = {}   # host -> {"ts": float, "sessions": list|None}
 
     # ---------- 配置 ----------
     def reload(self):
@@ -1253,7 +1291,7 @@ class PlayProxyManager:
             return media_path
 
         rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
-        for prefix, src_names, play_names, http_base, relay in rules:
+        for prefix, src_names, play_names, thresholds, http_base, relay in rules:
             if not media_path.startswith(prefix):
                 continue
             remainder = media_path[len(prefix):]
@@ -1268,10 +1306,17 @@ class PlayProxyManager:
                 return self._resolve_http_redirect(url, user_agent)
             if not src_names:
                 continue
-            logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
-                         server_name, prefix, ",".join(src_names),
-                         f" >> {','.join(play_names)}" if play_names else "", remainder)
-            url = self._resolve_account_url(src_names, play_names, remainder, user_agent, meta)
+            if thresholds:
+                logger.debug("[PlayProxy] 入口「%s」命中优先级链 %s => %s，相对路径: %s",
+                             server_name, prefix,
+                             " > ".join(f"{n}@{t}" if t is not None else n for n, t in zip(src_names, thresholds)),
+                             remainder)
+            else:
+                logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
+                             server_name, prefix, ",".join(src_names),
+                             f" >> {','.join(play_names)}" if play_names else "", remainder)
+            url = self._resolve_account_url(src_names, play_names, remainder, user_agent, meta,
+                                            thresholds=thresholds, server_conf=server_conf)
             if url:
                 return url
             logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
@@ -1294,7 +1339,7 @@ class PlayProxyManager:
         media_path = str(media_path or "").replace("\\", "/")
         if not media_path or media_path.lower().startswith(("http://", "https://")):
             return None
-        for prefix, _src, _play, http_base, _relay in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
+        for prefix, _src, _play, _thr, http_base, _relay in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
             if http_base is None and media_path.startswith(prefix) and os.path.isfile(media_path):
                 return media_path
         return None
@@ -1314,7 +1359,7 @@ class PlayProxyManager:
         media_path = str(media_path or "").replace("\\", "/")
         if not media_path or media_path.lower().startswith(("http://", "https://")):
             return None
-        for prefix, _src, _play, http_base, relay in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
+        for prefix, _src, _play, _thr, http_base, relay in parse_filepath_mapping(server_conf.get("filepath_mapping") or ""):
             if http_base is not None and relay and media_path.startswith(prefix):
                 url = http_base + quote(media_path[len(prefix):])
                 logger.info("[PlayProxy] relay 代拉流: %s -> %s", media_path, url)
@@ -1353,17 +1398,19 @@ class PlayProxyManager:
         return final
 
     def _resolve_account_url(self, src_name, play_name, rel_path: str, user_agent: str = "",
-                             meta: dict = None):
+                             meta: dict = None, thresholds=None, server_conf: dict = None):
         """按账号类型分发：123 走开放平台出链，115 走原逻辑。
 
         src_name / play_name 可为单个账号名或账号名列表（多号随机打乱尝试）。
+        thresholds 非空时表示优先级链（按序 + 并发阈值路由，不随机）。
         """
         src_list = _as_list(src_name)
         play_list = _as_list(play_name)
 
         # 123 源优先逐个尝试（123 不支持跨号秒传）
         rnd_src = [n for n in src_list if n]
-        random.shuffle(rnd_src)
+        if not thresholds:
+            random.shuffle(rnd_src)
         for name in rnd_src:
             acct = self._accounts.get(name)
             if acct is not None and getattr(acct, "cloud", "115") == "123":
@@ -1375,7 +1422,8 @@ class PlayProxyManager:
                         meta["account"] = f"{acct.name}(123)"
                     return url
                 continue
-        return self._resolve_115_url(src_list, play_list, rel_path, user_agent, meta)
+        return self._resolve_115_url(src_list, play_list, rel_path, user_agent, meta,
+                                     thresholds=thresholds, server_conf=server_conf)
 
     def _resolve_123_url(self, account: "PlayAccount123", rel_path: str, user_agent: str = ""):
         if not account.available:
@@ -1397,7 +1445,7 @@ class PlayProxyManager:
         return url
 
     def _resolve_115_url(self, src_name, play_name, rel_path: str, user_agent: str = "",
-                         out_meta: dict = None):
+                         out_meta: dict = None, thresholds=None, server_conf: dict = None):
         src_list = _as_list(src_name)
         play_list = _as_list(play_name)
 
@@ -1409,6 +1457,11 @@ class PlayProxyManager:
             acct = self._accounts.get(name)
             if acct is not None and getattr(acct, "cloud", "115") == "115":
                 src_candidates.append(acct)
+
+        if thresholds:
+            # 优先级链：按序 + 并发阈值，不随机
+            return self._resolve_priority_select(src_candidates, thresholds, rel_path, user_agent, out_meta, server_conf)
+
         random.shuffle(src_candidates)
         if not src_candidates:
             logger.warning("[PlayProxy] 无可用 115 源账号: %s", src_list)
@@ -1484,6 +1537,120 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 随机选择秒传兜底: %s 缺文件，从 %s 秒传副本", src.name, holder.name)
             return self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta)
         return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+
+    def _resolve_priority_select(self, candidates, thresholds, rel_path: str, user_agent: str,
+                                 out_meta, server_conf: dict = None):
+        """优先级链（`=> 小号@5 > 大号@5 > 主号`）：按序选账号，并发超阈值跳过，缺文件秒传兜底。
+
+        candidates / thresholds 平行有序（不随机）。并发数来自代理登记 + Emby Sessions 过滤。
+        """
+        if not candidates:
+            return None
+
+        counts = self._account_concurrency(server_conf)
+
+        # 找一个有文件的账号作为秒传源
+        holder = holder_meta = None
+        for src in candidates:
+            if not src.available:
+                continue
+            meta = src.locate_file(rel_path)
+            if meta:
+                holder, holder_meta = src, meta
+                break
+        if holder is None:
+            logger.warning("[PlayProxy] 所有账号均未找到文件: %s", rel_path)
+            return None
+
+        # 按优先级 + 并发阈值选账号
+        for src, thr in zip(candidates, thresholds):
+            if not src.available:
+                continue
+            cur = counts.get(src.name, 0)
+            if thr is not None and cur >= thr:
+                logger.info("[PlayProxy] 账号 %s 并发 %d >= %d，跳过", src.name, cur, thr)
+                continue
+            if src is holder:
+                return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+            meta = src.locate_file(rel_path)
+            if meta:
+                return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta)
+            # 该账号缺文件：从 holder 秒传副本后再出链
+            logger.info("[PlayProxy] 优先级链秒传兜底: %s 缺文件，从 %s 秒传副本", src.name, holder.name)
+            return self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta)
+        # 全部超阈值：兜底走最后一个（不限阈值的账号）
+        return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+
+    # ---------- 并发统计（账号并发阈值路由） ----------
+    def register_active_play(self, device_id: str, item_id: str, account: str, server_name: str):
+        """登记一次出链：记录该设备/该 item 当前由哪个账号出链，用于并发计数。
+
+        只登记 115 账号（123 / HTTP 映射 / strm 直链不参与 115 并发路由）。
+        """
+        if not device_id or not item_id or not account:
+            return
+        acct = self._accounts.get(str(account))
+        if acct is None or getattr(acct, "cloud", "115") != "115":
+            return
+        key = (str(device_id), str(item_id))
+        with self._active_plays_lock:
+            self._active_plays[key] = {"account": str(account), "server": str(server_name), "ts": time.time()}
+
+    def _get_emby_sessions(self, host: str, api_key: str):
+        """拉 Emby /Sessions（10s 缓存）；成功返回 list（可能空），失败返回 None。"""
+        if not host or not api_key:
+            return None
+        host = host.rstrip("/")
+        ent = self._sessions_cache.get(host)
+        now = time.time()
+        if ent and now - ent.get("ts", 0) < _EMBY_SESSIONS_TTL:
+            return ent.get("sessions")
+        sessions = None
+        try:
+            resp = requests.get(f"{host}/emby/Sessions", params={"api_key": api_key}, timeout=6)
+            if resp.status_code == 200:
+                sessions = resp.json() or []
+        except Exception as exc:
+            logger.debug("[PlayProxy] 拉 Emby Sessions 失败: %s", exc)
+        self._sessions_cache[host] = {"ts": now, "sessions": sessions}
+        return sessions
+
+    def _account_concurrency(self, server_conf: dict = None) -> dict:
+        """统计各 115 账号当前活跃播放数（精确：代理登记出链 + Emby Sessions 过滤已停播会话）。
+
+        返回 {账号名: 活跃数}。Emby 会话拉取失败时保守不清登记（返回当前计数近似）。
+        """
+        with self._active_plays_lock:
+            if not self._active_plays:
+                return {}
+            host = api_key = ""
+            if server_conf:
+                host = str(server_conf.get("host") or "")
+                api_key = str(server_conf.get("api_key") or "")
+            sessions = self._get_emby_sessions(host, api_key)
+            active_keys = None
+            if sessions is not None:
+                active_keys = set()
+                for s in sessions:
+                    npi = s.get("NowPlayingItem") or {}
+                    if not npi.get("Id"):
+                        continue
+                    active_keys.add((str(s.get("DeviceId") or ""), str(npi.get("Id"))))
+            now = time.time()
+            stale = now - _ACTIVE_PLAY_TTL
+            counts = {}
+            for key, rec in list(self._active_plays.items()):
+                if rec.get("ts", 0) < stale:
+                    self._active_plays.pop(key, None)
+                    continue
+                if active_keys is not None and key not in active_keys:
+                    # 会话已停播，移除
+                    self._active_plays.pop(key, None)
+                    continue
+                acc = rec.get("account") or ""
+                if acc:
+                    counts[acc] = counts.get(acc, 0) + 1
+            return counts
 
     def _emit_115_url(self, src, play_candidates, meta, rel_path: str, user_agent: str, out_meta):
         """由 src 定位到的文件出直链；若配置了播放账号则随机逐个秒传副本，成功即用副本出链。"""
@@ -1737,8 +1904,12 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
             url = None
         if url:
+            account = str(_resolve_meta.get("account") or "")
+            device_id = _extract_emby_device_id(full_path, headers)
+            manager.register_active_play(device_id, match.group("item"), account,
+                                         str(server_conf.get("name") or ""))
             logger.info("[PlayProxy] 302 直链: %s %s -> %s", method, path, url)
-            _record_access("302直链", str(_resolve_meta.get("account") or ""))
+            _record_access("302直链", account)
             return {"type": "redirect", "url": url}
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:

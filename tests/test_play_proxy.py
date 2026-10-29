@@ -19,31 +19,39 @@ from app.play_proxy import (
 class TestParseFilepathMapping:
     def test_trailing_slash_on_account_name(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号/")
-        assert rules == [("/CloudNAS/115open/", ["主号"], [], None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号"], [], [], None, False)]
 
     def test_direct_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号\n")
-        assert rules == [("/CloudNAS/115open/", ["主号"], [], None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号"], [], [], None, False)]
 
     def test_random_select_multi_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号,备号")
-        assert rules == [("/CloudNAS/115open/", ["主号", "备号"], [], None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号", "备号"], [], [], None, False)]
 
     def test_random_select_chinese_comma(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号，备号，三号")
-        assert rules == [("/CloudNAS/115open/", ["主号", "备号", "三号"], [], None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号", "备号", "三号"], [], [], None, False)]
+
+    def test_priority_chain(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open/ => 小号@5 > 大号@5 > 主号")
+        assert rules == [("/CloudNAS/115open/", ["小号", "大号", "主号"], [], [5, 5, None], None, False)]
+
+    def test_priority_chain_no_threshold_tail(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open => 小号@3 > 主号")
+        assert rules == [("/CloudNAS/115open/", ["小号", "主号"], [], [3, None], None, False)]
 
     def test_cross_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open => 主号 >> 小号")
-        assert rules == [("/CloudNAS/115open/", ["主号"], ["小号"], None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号"], ["小号"], [], None, False)]
 
     def test_cross_account_multi_target(self):
         rules = parse_filepath_mapping("/CloudNAS/115open => 主号 >> 小号1,小号2")
-        assert rules == [("/CloudNAS/115open/", ["主号"], ["小号1", "小号2"], None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号"], ["小号1", "小号2"], [], None, False)]
 
     def test_http_target(self):
         rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/")
-        assert rules == [("/CloudNAS/光鸭云盘/", None, None, "http://192.168.5.7:5244/d/光鸭云盘/", False)]
+        assert rules == [("/CloudNAS/光鸭云盘/", None, None, [], "http://192.168.5.7:5244/d/光鸭云盘/", False)]
 
     def test_longest_prefix_first(self):
         rules = parse_filepath_mapping(
@@ -53,7 +61,7 @@ class TestParseFilepathMapping:
 
     def test_skip_comments_and_garbage(self):
         rules = parse_filepath_mapping("# 注释\n\n没有箭头\n/a/ => b\n")
-        assert rules == [("/a/", ["b"], [], None, False)]
+        assert rules == [("/a/", ["b"], [], [], None, False)]
 
 
 class TestTTLCache:
@@ -109,6 +117,9 @@ def _make_manager(**cfg_over):
     mgr._accounts = {}
     mgr._url_cache = _TTLCache()
     mgr._item_path_cache = _TTLCache()
+    mgr._active_plays = {}
+    mgr._active_plays_lock = threading.Lock()
+    mgr._sessions_cache = {}
     cfg = {
         "enabled": True,
         "url_cache_expire": 1800,
@@ -223,6 +234,67 @@ class TestResolve115Url:
         acc = _FakeAccount("主号", meta=None)
         mgr._accounts = {"主号": acc}
         assert mgr._resolve_115_url("主号", None, "movies/None.mkv") is None
+
+
+class TestPriorityChain:
+    def _mgr(self):
+        mgr = _make_manager()
+        small = _FakeAccount("小号", meta=_META, url="http://dl.115.com/small")
+        big = _FakeAccount("大号", meta=dict(_META, pickcode="pc-big"), url="http://dl.115.com/big")
+        main = _FakeAccount("主号", meta=dict(_META, pickcode="pc-main"), url="http://dl.115.com/main")
+        mgr._accounts = {"小号": small, "大号": big, "主号": main}
+        return mgr
+
+    def test_below_threshold_uses_first(self):
+        mgr = self._mgr()
+        url = mgr._resolve_115_url(["小号", "大号", "主号"], [], "movies/Movie.mkv",
+                                   thresholds=[5, 5, None], server_conf={})
+        assert url == "http://dl.115.com/small?pc=pc-src-1"
+
+    def test_over_threshold_skips_to_next(self):
+        mgr = self._mgr()
+        # 给小号登记 5 个活跃播放（并发满），应切大号
+        for i in range(5):
+            mgr.register_active_play(f"dev{i}", f"item{i}", "小号", "e1")
+        url = mgr._resolve_115_url(["小号", "大号", "主号"], [], "movies/Movie.mkv",
+                                   thresholds=[5, 5, None], server_conf={})
+        assert url == "http://dl.115.com/big?pc=pc-big"
+
+    def test_concurrency_counts_only_115_accounts(self):
+        mgr = self._mgr()
+        mgr.register_active_play("d1", "i1", "小号", "e1")
+        mgr.register_active_play("d2", "i2", "小号", "e1")
+        mgr.register_active_play("d3", "i3", "HTTP映射", "e1")  # 非 115 账号不登记
+        with mock.patch.object(mgr, "_get_emby_sessions", return_value=None):
+            counts = mgr._account_concurrency({"host": "", "api_key": ""})
+        assert counts.get("小号") == 2
+        assert "HTTP映射" not in counts
+
+    def test_stopped_session_is_pruned(self):
+        mgr = self._mgr()
+        mgr.register_active_play("d1", "i1", "小号", "e1")
+        mgr.register_active_play("d2", "i2", "小号", "e1")
+        # Emby 会话里只有 d1/i1 还活跃，d2/i2 已停播 → 小号并发应只算 1
+        sessions = [
+            {"DeviceId": "d1", "NowPlayingItem": {"Id": "i1"}},
+            {"DeviceId": "d2", "NowPlayingItem": None},
+        ]
+        with mock.patch.object(mgr, "_get_emby_sessions", return_value=sessions):
+            counts = mgr._account_concurrency({"host": "h", "api_key": "k"})
+        assert counts.get("小号") == 1
+
+    def test_missing_file_second_transfer_fallback(self):
+        mgr = self._mgr()
+        # 小号缺文件，优先级链选中它时应从有文件的 holder 秒传兜底
+        small = _FakeAccount("小号", meta=None, url="http://dl.115.com/small")
+        big = _FakeAccount("大号", meta=dict(_META, pickcode="pc-big"), url="http://dl.115.com/big")
+        main = _FakeAccount("主号", meta=dict(_META, pickcode="pc-main"), url="http://dl.115.com/main")
+        mgr._accounts = {"小号": small, "大号": big, "主号": main}
+        url = mgr._resolve_115_url(["小号", "大号", "主号"], [], "movies/Movie.mkv",
+                                   thresholds=[5, 5, None], server_conf={})
+        # 小号缺文件 → 从大号（holder）秒传副本，小号出链
+        assert small.transfer_calls == [("大号", "Movie.mkv", "999")]
+        assert url == "http://dl.115.com/small?pc=pc-copy-1"
 
 
 class TestResolvePlayUrl:
@@ -445,7 +517,7 @@ class TestLocalStreamFallback:
 
     def test_relay_mapping(self):
         rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/")
-        assert rules == [("/CloudNAS/光鸭云盘/", None, None, "http://192.168.5.7:5244/d/光鸭云盘/", True)]
+        assert rules == [("/CloudNAS/光鸭云盘/", None, None, [], "http://192.168.5.7:5244/d/光鸭云盘/", True)]
 
 
 class TestHttpRedirectResolve:
