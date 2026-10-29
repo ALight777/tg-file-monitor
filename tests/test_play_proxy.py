@@ -283,6 +283,44 @@ class TestPriorityChain:
             counts = mgr._account_concurrency({"host": "h", "api_key": "k"})
         assert counts.get("小号") == 1
 
+    def test_item_fallback_when_device_mismatch(self):
+        mgr = self._mgr()
+        mgr.register_active_play("devA", "i1", "小号", "e1")
+        # 代理提取的 device 与 Emby 会话 DeviceId 不一致，但同一 item 仍在播 → 兜底保留
+        sessions = [{"DeviceId": "DEV-B", "NowPlayingItem": {"Id": "i1"}}]
+        with mock.patch.object(mgr, "_get_emby_sessions", return_value=sessions):
+            counts = mgr._account_concurrency({"host": "h", "api_key": "k"})
+        assert counts.get("小号") == 1
+
+    def test_device_case_insensitive(self):
+        mgr = self._mgr()
+        mgr.register_active_play("f7a79fe1-e6ce", "i1", "小号", "e1")
+        sessions = [{"DeviceId": "F7A79FE1-E6CE", "NowPlayingItem": {"Id": "i1"}}]
+        with mock.patch.object(mgr, "_get_emby_sessions", return_value=sessions):
+            counts = mgr._account_concurrency({"host": "h", "api_key": "k"})
+        assert counts.get("小号") == 1
+
+    def test_active_plays_persist(self, tmp_path):
+        import json as _json
+        mgr = self._mgr()
+        mgr._active_plays_file = str(tmp_path / "active.json")
+        mgr.register_active_play("d1", "i1", "小号", "e1")
+        data = _json.load(open(mgr._active_plays_file, encoding="utf-8"))
+        assert "d1|i1" in data and data["d1|i1"]["account"] == "小号"
+        # 新实例加载恢复
+        mgr2 = self._mgr()
+        mgr2._active_plays_file = str(tmp_path / "active.json")
+        mgr2._load_active_plays()
+        assert ("d1", "i1") in mgr2._active_plays
+
+    def test_register_without_device_still_counts_via_item(self):
+        mgr = self._mgr()
+        mgr.register_active_play("", "i1", "小号", "e1")  # device 提取不到也登记
+        sessions = [{"DeviceId": "whatever", "NowPlayingItem": {"Id": "i1"}}]
+        with mock.patch.object(mgr, "_get_emby_sessions", return_value=sessions):
+            counts = mgr._account_concurrency({"host": "h", "api_key": "k"})
+        assert counts.get("小号") == 1
+
     def test_missing_file_second_transfer_fallback(self):
         mgr = self._mgr()
         # 小号缺文件，优先级链选中它时应从有文件的 holder 秒传兜底

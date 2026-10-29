@@ -41,6 +41,8 @@ _PLAY_ACCESS_DEDUP_SECONDS = 300
 _ACTIVE_PLAY_TTL = 4 * 3600
 # Emby /Sessions 拉取缓存（秒）
 _EMBY_SESSIONS_TTL = 10
+# 活跃播放登记落盘文件（重启后恢复，重启前开始的播放仍可被会话匹配续上）
+ACTIVE_PLAYS_FILE = os.path.join(CONFIG_DIR, "play_proxy_active.json")
 
 # IP 归属地/运营商查询（ip-api.com 免费批量接口），结果缓存 24h
 _IP_GEO_TTL = 24 * 3600
@@ -1207,7 +1209,9 @@ class PlayProxyManager:
         # 活跃播放登记： (device_id, item_id) -> {"account", "server", "ts"}，用于账号并发阈值路由
         self._active_plays = {}
         self._active_plays_lock = threading.Lock()
+        self._active_plays_file = ACTIVE_PLAYS_FILE
         self._sessions_cache = {}   # host -> {"ts": float, "sessions": list|None}
+        self._load_active_plays()
 
     # ---------- 配置 ----------
     def reload(self):
@@ -1596,15 +1600,45 @@ class PlayProxyManager:
         """登记一次出链：记录该设备/该 item 当前由哪个账号出链，用于并发计数。
 
         只登记 115 账号（123 / HTTP 映射 / strm 直链不参与 115 并发路由）。
+        登记同步落盘，代理重启后仍在播的会话可恢复匹配。
         """
-        if not device_id or not item_id or not account:
+        if not item_id or not account:
             return
         acct = self._accounts.get(str(account))
         if acct is None or getattr(acct, "cloud", "115") != "115":
             return
-        key = (str(device_id), str(item_id))
+        key = (str(device_id or ""), str(item_id))
         with self._active_plays_lock:
             self._active_plays[key] = {"account": str(account), "server": str(server_name), "ts": time.time()}
+        self._save_active_plays()
+
+    def _save_active_plays(self):
+        """活跃播放登记落盘（快照，键序列化为 "device|item"）。"""
+        try:
+            with self._active_plays_lock:
+                snapshot = {f"{d}|{i}": rec for (d, i), rec in self._active_plays.items()}
+            os.makedirs(os.path.dirname(self._active_plays_file) or ".", exist_ok=True)
+            with open(self._active_plays_file, "w", encoding="utf-8") as f:
+                json.dump(snapshot, f, ensure_ascii=False)
+        except Exception as exc:
+            logger.debug("[PlayProxy] 保存活跃播放登记失败: %s", exc)
+
+    def _load_active_plays(self):
+        """启动时恢复活跃播放登记（跳过过期条目）。"""
+        try:
+            if not os.path.isfile(self._active_plays_file):
+                return
+            with open(self._active_plays_file, encoding="utf-8") as f:
+                data = json.load(f) or {}
+            now = time.time()
+            for k, rec in data.items():
+                if not isinstance(rec, dict) or rec.get("ts", 0) < now - _ACTIVE_PLAY_TTL:
+                    continue
+                d, _, i = str(k).partition("|")
+                if d and i:
+                    self._active_plays[(d, i)] = rec
+        except Exception as exc:
+            logger.debug("[PlayProxy] 加载活跃播放登记失败: %s", exc)
 
     def _get_emby_sessions(self, host: str, api_key: str):
         """拉 Emby /Sessions（10s 缓存）；成功返回 list（可能空），失败返回 None。"""
@@ -1629,38 +1663,50 @@ class PlayProxyManager:
         """统计各 115 账号当前活跃播放数（精确：代理登记出链 + Emby Sessions 过滤已停播会话）。
 
         返回 {账号名: 活跃数}。Emby 会话拉取失败时保守不清登记（返回当前计数近似）。
+        匹配规则：优先 (device, item) 精确匹配（device 忽略大小写）；device 缺失/不一致时
+        降级按 item 匹配（该 item 仍有任意会话在播即算活跃）。
         """
+        host = api_key = ""
+        if server_conf:
+            host = str(server_conf.get("host") or "")
+            api_key = str(server_conf.get("api_key") or "")
+        sessions = self._get_emby_sessions(host, api_key)
+        active_keys = None
+        playing_items = None
+        if sessions is not None:
+            active_keys = set()
+            for s in sessions:
+                npi = s.get("NowPlayingItem") or {}
+                if not npi.get("Id"):
+                    continue
+                active_keys.add((str(s.get("DeviceId") or "").lower(), str(npi.get("Id"))))
+            playing_items = {it for (_d, it) in active_keys}
+
+        dirty = False
         with self._active_plays_lock:
             if not self._active_plays:
                 return {}
-            host = api_key = ""
-            if server_conf:
-                host = str(server_conf.get("host") or "")
-                api_key = str(server_conf.get("api_key") or "")
-            sessions = self._get_emby_sessions(host, api_key)
-            active_keys = None
-            if sessions is not None:
-                active_keys = set()
-                for s in sessions:
-                    npi = s.get("NowPlayingItem") or {}
-                    if not npi.get("Id"):
-                        continue
-                    active_keys.add((str(s.get("DeviceId") or ""), str(npi.get("Id"))))
             now = time.time()
             stale = now - _ACTIVE_PLAY_TTL
             counts = {}
             for key, rec in list(self._active_plays.items()):
                 if rec.get("ts", 0) < stale:
                     self._active_plays.pop(key, None)
+                    dirty = True
                     continue
-                if active_keys is not None and key not in active_keys:
-                    # 会话已停播，移除
-                    self._active_plays.pop(key, None)
-                    continue
+                if active_keys is not None:
+                    exact = (key[0].lower(), key[1]) in active_keys
+                    if not exact and key[1] not in playing_items:
+                        # 会话已停播，移除
+                        self._active_plays.pop(key, None)
+                        dirty = True
+                        continue
                 acc = rec.get("account") or ""
                 if acc:
                     counts[acc] = counts.get(acc, 0) + 1
-            return counts
+        if dirty:
+            self._save_active_plays()
+        return counts
 
     def _emit_115_url(self, src, play_candidates, meta, rel_path: str, user_agent: str, out_meta):
         """由 src 定位到的文件出直链；若配置了播放账号则随机逐个秒传副本，成功即用副本出链。"""
