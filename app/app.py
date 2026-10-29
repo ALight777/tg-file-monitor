@@ -245,6 +245,16 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
 
+@app.after_request
+def _add_no_cache_for_html(response):
+    """HTML 页面强制不缓存，避免升级后浏览器/反代沿用旧版页面 JS。"""
+    if response.mimetype == "text/html":
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 def _jinja_cid_alias_lines(value) -> str:
     if isinstance(value, str):
         return value

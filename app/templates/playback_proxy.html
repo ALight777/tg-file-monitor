@@ -458,11 +458,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 groups.push(`<div class="chip-group"><span class="chip-group-label">入口</span>${chips}</div>`);
             }
             if (st.accounts.length) {
-                // 正在播放的账号排最上面，并标出当前活跃播放数
+                // 正在播放的账号排最上面，并标出当前活跃播放数（绿色徽章）
                 const sorted = [...st.accounts].sort((x, y) => (y.active_plays || 0) - (x.active_plays || 0));
                 const chips = sorted.map(a => {
                     const playing = a.active_plays > 0
-                        ? `<span class="chip-sub text-success"><i class="bi bi-play-fill me-1"></i>${a.active_plays}</span>`
+                        ? `<span class="pp-playing-badge" title="正在播放 ${a.active_plays} 路"><i class="bi bi-play-fill"></i>${a.active_plays}</span>`
                         : '';
                     return `<span class="status-chip chip-account${a.active_plays > 0 ? ' chip-playing' : ''}" title="${a.init_error || ''}">${dot(a.available)}<b>${a.name}</b> <span class="chip-sub">${a.cloud || '115'}</span>${playing}</span>`;
                 }).join('');

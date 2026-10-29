@@ -18,6 +18,9 @@
     /* 正在播放的账号：绿色高亮 + 实底，醒目置顶 */
     #ppApp .chip-playing { border-color:rgba(25,135,84,.75); background:rgba(25,135,84,.18); box-shadow:0 0 0 1px rgba(25,135,84,.2); }
     :root[data-theme="dark"] #ppApp .chip-playing { background:rgba(25,135,84,.32); }
+    /* 活跃播放数徽章：绿色实底白字，一眼看到谁在扛量 */
+    #ppApp .pp-playing-badge { display:inline-flex; align-items:center; gap:2px; margin-left:6px; padding:1px 7px; border-radius:999px; background:#198754; color:#fff; font-size:.78rem; font-weight:700; line-height:1.4; }
+    #ppApp .pp-playing-badge i { font-size:.7rem; }
     #ppApp .accordion-button:not(.collapsed){ background:transparent; box-shadow:none; }
     #ppApp .accordion-button{ padding:.5rem .9rem; font-size:.9rem; width:auto; flex:1 1 auto; }
     #ppApp .accordion-body{ padding:.6rem .9rem; }
