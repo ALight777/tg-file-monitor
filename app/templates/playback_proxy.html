@@ -32,7 +32,7 @@
                 </div>
                 <div class="col">
                     <div class="d-flex flex-wrap gap-2" id="kpiRow"></div>
-                    <div class="d-flex flex-wrap gap-1 mt-2" id="statusStrip"></div>
+                    <div class="d-flex flex-wrap gap-2 mt-2" id="statusStrip"></div>
                 </div>
             </div>
         </div>
@@ -444,21 +444,29 @@ document.addEventListener('DOMContentLoaded', function () {
             kpis.push(kpi('待清理副本', `<span class="${st.play_copies.length ? 'text-warning' : 'text-secondary'}">${st.play_copies.length}</span>`));
             $('#kpiRow').innerHTML = kpis.join('');
 
-            // 状态条
+            // 状态条：入口 / 账号 分组展示，可读性优先
             const dot = ok => `<span class="dot me-1" style="background:${ok ? 'var(--bs-success,#198754)' : 'var(--bs-danger,#dc3545)'}"></span>`;
-            const chips = [];
-            st.servers.forEach(s => {
-                const ok = s.proxy_port ? s.running : s.switch;
-                const t = s.proxy_port ? `端口 ${s.proxy_port}${s.running ? ' 运行' : ' 未运行'}` : '内置路径';
-                chips.push(`<span class="status-chip" title="${s.mounted_path}">${dot(ok)}${s.name} · ${t}</span>`);
-            });
-            st.accounts.forEach(a => {
-                chips.push(`<span class="status-chip" title="${a.init_error || ''}">${dot(a.available)}${a.name} · ${a.cloud || '115'}</span>`);
-            });
-            if (st.play_copies.length) {
-                chips.push(`<span class="status-chip bg-warning-subtle" title="${st.play_copies.slice(0,20).map(r => '[' + r.account + '] ' + r.name).join('\n')}"><i class="bi bi-trash me-1"></i>待清理 ${st.play_copies.length}</span>`);
+            const groups = [];
+            if (st.servers.length) {
+                const chips = st.servers.map(s => {
+                    const ok = s.proxy_port ? s.running : s.switch;
+                    const t = s.proxy_port
+                        ? `<span class="chip-sub">:${s.proxy_port}</span> ${s.running ? '运行' : '未运行'}`
+                        : '内置路径';
+                    return `<span class="status-chip chip-entry" title="${s.mounted_path}">${dot(ok)}<b>${s.name}</b> ${t}</span>`;
+                }).join('');
+                groups.push(`<div class="chip-group"><span class="chip-group-label">入口</span>${chips}</div>`);
             }
-            $('#statusStrip').innerHTML = chips.join('') || '<span class="text-muted small">暂无入口 / 账号</span>';
+            if (st.accounts.length) {
+                const chips = st.accounts.map(a =>
+                    `<span class="status-chip chip-account" title="${a.init_error || ''}">${dot(a.available)}<b>${a.name}</b> <span class="chip-sub">${a.cloud || '115'}</span></span>`
+                ).join('');
+                groups.push(`<div class="chip-group"><span class="chip-group-label">账号</span>${chips}</div>`);
+            }
+            if (st.play_copies.length) {
+                groups.push(`<div class="chip-group"><span class="status-chip bg-warning-subtle" title="${st.play_copies.slice(0,20).map(r => '[' + r.account + '] ' + r.name).join('\n')}"><i class="bi bi-trash me-1"></i>待清理 ${st.play_copies.length}</span></div>`);
+            }
+            $('#statusStrip').innerHTML = groups.join('') || '<span class="text-muted small">暂无入口 / 账号</span>';
             $('#statusLastUpdated').textContent = new Date().toLocaleTimeString();
         } catch (e) {
             $('#kpiRow').innerHTML = `<div class="text-danger small">状态加载失败: ${e.message}</div>`;
