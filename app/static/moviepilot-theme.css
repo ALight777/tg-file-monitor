@@ -1,77 +1,11 @@
-:root {
-    color-scheme: light;
-    --mp-primary: #8b5cf6;
-    --mp-primary-strong: #7c3aed;
-    --mp-primary-soft: rgba(139, 92, 246, 0.12);
-    --mp-primary-gradient-end: #7c4de8;
-    --mp-info: #16b1ff;
-    --mp-info-ink: #087eaf;
-    --mp-success: #56ca00;
-    --mp-success-ink: #3b9800;
-    --mp-warning: #ffb400;
-    --mp-warning-ink: #b77d00;
-    --mp-error: #ff4c51;
-    --mp-secondary: #8a8d93;
-    --mp-background: #f4f5fa;
-    --mp-surface: #ffffff;
-    --mp-surface-soft: #fafafa;
-    --mp-ink: #3a3541;
-    --mp-muted: #5f5b67;
-    --mp-border: rgba(58, 53, 65, 0.12);
-    --mp-border-strong: rgba(58, 53, 65, 0.2);
-    --mp-hover: rgba(58, 53, 65, 0.05);
-    --mp-stripe: rgba(58, 53, 65, 0.025);
-    --mp-header-bg: rgba(255, 255, 255, 0.94);
-    --mp-placeholder: rgba(110, 107, 116, 0.65);
-    --mp-shadow: 0 2px 10px rgba(58, 53, 65, 0.08);
-    --accent-color: var(--mp-primary);
-    --accent-color-strong: var(--mp-primary-strong);
-    --accent-color-soft: #a370f7;
-    --icon-color: var(--mp-primary);
-    --icon-color-strong: var(--mp-primary-strong);
-    --page-ink: var(--mp-ink);
-    --page-muted: var(--mp-muted);
-    --glass-bg: var(--mp-surface);
-    --glass-bg-strong: var(--mp-surface);
-    --glass-border: var(--mp-border);
-    --panel-shadow: var(--mp-shadow);
-    --bs-primary: var(--mp-primary);
-    --bs-primary-rgb: 145, 85, 253;
-    --bs-link-color: var(--mp-primary);
-    --bs-link-hover-color: var(--mp-primary-strong);
-    --bs-border-radius: 0.5rem;
-    --mp-font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
+/* =========================================================================
+   moviepilot-theme.css · 旧组件样式层（令牌已下线）
+   -------------------------------------------------------------------------
+   2026-10-29 二期重构：本文件的 :root 令牌块（浅色/深色）已全部删除，
+   --mp-* / --accent-* / --bs-* / --glass-* 统一由 ui-tokens.css 映射提供，
+   本层只保留组件级样式规则，不再定义任何设计令牌。
+   ========================================================================= */
 
-:root[data-theme="dark"] {
-    color-scheme: dark;
-    --mp-primary: #6e66ed;
-    --mp-primary-strong: #8780f3;
-    --mp-primary-soft: rgba(110, 102, 237, 0.18);
-    --mp-primary-gradient-end: #8f87f5;
-    --mp-info: #16b1ff;
-    --mp-info-ink: #52c7ff;
-    --mp-success: #56ca00;
-    --mp-success-ink: #75d832;
-    --mp-warning: #ffb400;
-    --mp-warning-ink: #ffc343;
-    --mp-error: #ff4c51;
-    --mp-secondary: #a4a6ad;
-    --mp-background: #0e1116;
-    --mp-surface: #14161f;
-    --mp-surface-soft: #1a1d27;
-    --mp-ink: #e7e3fc;
-    --mp-muted: #c1bdce;
-    --mp-border: rgba(231, 227, 252, 0.12);
-    --mp-border-strong: rgba(231, 227, 252, 0.2);
-    --mp-hover: rgba(231, 227, 252, 0.06);
-    --mp-stripe: rgba(231, 227, 252, 0.025);
-    --mp-header-bg: rgba(20, 22, 31, 0.94);
-    --mp-placeholder: rgba(231, 227, 252, 0.52);
-    --mp-shadow: 0 3px 14px rgba(0, 0, 0, 0.3);
-    --accent-color-soft: #a370f7;
-    --bs-primary-rgb: 110, 102, 237;
-}
 
 html,
 body {

@@ -2,7 +2,7 @@
    TG File Monitor · UI Tokens
    统一设计令牌层 —— 全站视觉唯一真源
    -------------------------------------------------------------------------
-   加载顺序： bootstrap → compact-help → moviepilot-theme → ui-tokens → ui-polish
+   加载顺序： bootstrap → compact-help → moviepilot-theme → ui-tokens → ui-theme → ui-readability
    本层职责： 颜色 / 圆角 / 阴影 / 排版 / 动效 的统一定义与向后兼容映射
    ========================================================================= */
 
@@ -143,6 +143,9 @@
     --page-ink: var(--ui-ink);
     --page-muted: var(--ui-muted);
     --panel-shadow: var(--ui-shadow-sm);
+    --glass-bg: var(--ui-surface);
+    --glass-bg-strong: var(--ui-surface);
+    --glass-border: var(--ui-border);
 
     --bs-primary: var(--ui-primary);
     --bs-primary-rgb: 139, 92, 246;
