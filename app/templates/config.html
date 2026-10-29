@@ -1283,7 +1283,7 @@
                 {% set tg_metric_max = [config.restricted_channels | length, summary.group_count, summary.forwarding_count, 1] | max %}
                 <div class="settings-metrics-grid">
                     <div class="settings-metric-card">
-                        <div class="settings-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #9155fd;">
+                        <div class="settings-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #8b5cf6;">
                             <div class="settings-metric-value">{{ config.restricted_channels | length }}</div>
                         </div>
                         <div class="min-w-0">

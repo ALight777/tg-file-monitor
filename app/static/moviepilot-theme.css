@@ -1,9 +1,9 @@
 :root {
     color-scheme: light;
-    --mp-primary: #9155fd;
+    --mp-primary: #8b5cf6;
     --mp-primary-strong: #7c3aed;
-    --mp-primary-soft: rgba(145, 85, 253, 0.12);
-    --mp-primary-gradient-end: #a56dfd;
+    --mp-primary-soft: rgba(139, 92, 246, 0.12);
+    --mp-primary-gradient-end: #7c4de8;
     --mp-info: #16b1ff;
     --mp-info-ink: #087eaf;
     --mp-success: #56ca00;

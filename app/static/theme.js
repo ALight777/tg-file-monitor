@@ -33,7 +33,7 @@
 
         const themeColor = document.querySelector('meta[name="theme-color"]');
         if (themeColor) {
-            themeColor.setAttribute('content', normalized === 'dark' ? '#0E1116' : '#9155FD');
+            themeColor.setAttribute('content', normalized === 'dark' ? '#0E1116' : '#8b5cf6');
         }
 
         if (persist) {

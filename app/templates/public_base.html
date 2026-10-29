@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#9155FD">
+    <meta name="theme-color" content="#8b5cf6">
     <title>{% block title %}自助观影公共入口{% endblock %}</title>
     <link rel="manifest" href="{{ url_for('static', filename='site.webmanifest') }}">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
@@ -21,7 +21,7 @@
             --glass-bg: rgba(255, 255, 255, 0.82);
             --glass-bg-strong: rgba(246, 251, 255, 0.92);
             --glass-border: rgba(125, 160, 190, 0.2);
-            --accent-color: #0ea5e9;
+            --accent-color: var(--ui-primary, #8b5cf6);
         }
 
         body {

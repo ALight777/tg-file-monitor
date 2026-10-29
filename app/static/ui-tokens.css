@@ -80,7 +80,7 @@
     --ui-shadow-primary: 0 6px 20px -6px rgba(139, 92, 246, 0.45);
 
     /* ---------- 排版 ---------- */
-    --ui-font-sans: "Noto Sans SC", "Plus Jakarta Sans", "Inter", -apple-system,
+    --ui-font-sans: "Noto Sans SC", "Inter", -apple-system,
         BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
     --ui-font-mono: "JetBrains Mono", "SFMono-Regular", "Fira Code", Menlo, Consolas, monospace;
 

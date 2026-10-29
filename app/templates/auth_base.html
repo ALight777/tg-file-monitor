@@ -4,17 +4,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#9155FD">
+    <meta name="theme-color" content="#8b5cf6">
     <title>{% block title %}认证入口{% endblock %}</title>
     <link rel="manifest" href="{{ url_for('static', filename='site.webmanifest') }}">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon-32.png') }}" sizes="32x32" type="image/png">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
     <script src="{{ url_for('static', filename='theme.js') }}"></script>
-    <!-- Google Fonts (Plus Jakarta Sans & Inter) -->
+    <!-- Google Fonts (Inter & Noto Sans SC，字重已收敛) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
     <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css') }}" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='compact-help.css') }}">
@@ -25,7 +25,7 @@
             --auth-border: rgba(255, 255, 255, 0.45);
             --auth-text: #1e293b;
             --auth-muted: #475569;
-            --auth-accent: #2563eb;
+            --auth-accent: var(--ui-primary, #8b5cf6);
         }
 
         body {
@@ -37,7 +37,7 @@
             background-attachment: fixed;
             min-height: 100vh;
             color: var(--auth-text);
-            font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            font-family: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
             overflow-x: hidden;
         }
 
@@ -248,7 +248,7 @@
 
         .btn-primary:hover,
         .btn-primary:focus {
-            background: linear-gradient(135deg, #2563eb, #1e40af);
+            background: linear-gradient(135deg, #9a71f8, #7c4de8);
             color: #fff;
             transform: translateY(-1px);
             box-shadow: 0 6px 20px rgba(37, 99, 235, 0.35);
@@ -278,8 +278,8 @@
         }
 
         .btn-outline-primary {
-            color: #38bdf8;
-            border-color: rgba(56, 189, 248, 0.38);
+            color: var(--ui-primary, #8b5cf6);
+            border-color: rgba(139, 92, 246, 0.38);
         }
 
         .btn-outline-primary:hover,
@@ -303,15 +303,15 @@
         }
 
         .btn-outline-info {
-            color: #38bdf8;
-            border-color: rgba(56, 189, 248, 0.38);
+            color: var(--ui-primary, #8b5cf6);
+            border-color: rgba(139, 92, 246, 0.38);
         }
 
         .btn-outline-info:hover,
         .btn-outline-info:focus {
             color: #fff;
-            background: #0ea5e9;
-            border-color: #0ea5e9;
+            background: #8b5cf6;
+            border-color: #8b5cf6;
         }
 
         .btn-outline-danger {
