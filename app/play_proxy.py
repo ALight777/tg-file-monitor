@@ -980,7 +980,8 @@ def _resolve_user_by_session(host: str, api_key: str, item_id: str) -> str:
         except Exception as exc:
             logger.debug("[PlayProxy] 拉 Emby Sessions 失败: %s", exc)
         _pp_sessions_cache.set(skey, sessions, 10)
-    # 优先：正在播放该 item 的会话
+    # 仅按「正在播放该 item」精确匹配；不匹配就留空（未识别），绝不猜——
+    # 「只有一个活跃会话就归给它」会把其他用户错标成该用户
     if item_id:
         for s in sessions:
             npi = s.get("NowPlayingItem") or {}
@@ -988,10 +989,6 @@ def _resolve_user_by_session(host: str, api_key: str, item_id: str) -> str:
                 name = str(s.get("UserName") or "")
                 if name:
                     return name
-    # 次之：只有一个活跃播放会话时直接用
-    playing = [s for s in sessions if s.get("NowPlayingItem")]
-    if len(playing) == 1:
-        return str(playing[0].get("UserName") or "")
     return ""
 
 

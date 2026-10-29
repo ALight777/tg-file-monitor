@@ -47,7 +47,8 @@ def test_resolve_user_by_session_matches_now_playing(monkeypatch):
     assert name == "张三"
 
 
-def test_resolve_user_by_session_single_playing_fallback(monkeypatch):
+def test_resolve_user_by_session_no_match_returns_empty(monkeypatch):
+    """item 不匹配任何会话时必须返回空（宁可未识别，不可错标他人）。"""
     from app import play_proxy
     play_proxy._pp_sessions_cache.clear()
 
@@ -57,9 +58,8 @@ def test_resolve_user_by_session_single_playing_fallback(monkeypatch):
             return [{"UserName": "李四", "NowPlayingItem": {"Id": "zzz"}}]
 
     monkeypatch.setattr(play_proxy.requests, "get", lambda *a, **kw: _Resp())
-    # item 不匹配，但只有一个活跃播放会话 → 兜底用它
     name = play_proxy._resolve_user_by_session("http://emby:8096", "adminkey", "itemX")
-    assert name == "李四"
+    assert name == ""
 
 
 
