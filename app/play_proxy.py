@@ -926,7 +926,7 @@ class PlayAccessLog:
             logger.debug("[PlayProxy] 访问记录落盘失败: %s", exc)
 
     def record(self, entry: str, token: str, user: str, ua: str, ip: str,
-               item_id: str, item_name: str, action: str):
+               item_id: str, item_name: str, action: str, account: str = ""):
         now = time.time()
         with self._lock:
             self._load()
@@ -945,6 +945,8 @@ class PlayAccessLog:
                     rec["ts"] = now
                     rec["count"] = int(rec.get("count") or 1) + 1
                     rec["action"] = action
+                    if account:
+                        rec["account"] = account
                     if user and not rec.get("user"):
                         rec["user"] = user
                     if item_name and not rec.get("item_name"):
@@ -955,7 +957,7 @@ class PlayAccessLog:
             self._records.insert(0, {
                 "ts": now, "entry": entry, "user": user or "", "ua": ua or "",
                 "ip": ip or "", "item_id": item_id or "", "item_name": item_name or "",
-                "action": action, "count": 1, "token": token or "",
+                "action": action, "account": account or "", "count": 1, "token": token or "",
             })
             del self._records[self._max:]
             self._save()
@@ -1192,10 +1194,12 @@ class PlayProxyManager:
         return None
 
     # ---------- 解析主流程 ----------
-    def resolve_play_url(self, server_conf: dict, item_id: str, user_agent: str = ""):
+    def resolve_play_url(self, server_conf: dict, item_id: str, user_agent: str = "",
+                         meta: dict = None):
         """根据 Emby item id 解析出最终播放 URL；失败返回 None（调用方应回退反代）。
 
         user_agent: 播放器 UA，115 CDN 直链签名与 UA 绑定，必须用播放器自己的 UA 生成。
+        meta: 可选字典，命中时回填 {"account": 实际出链账号名/来源描述}，用于访问记录展示。
         """
         server_name = server_conf.get("name") or "?"
         host = str(server_conf.get("host") or "").rstrip("/")
@@ -1219,6 +1223,8 @@ class PlayProxyManager:
         # strm 内容本身就是 URL（如 AList 直链）：直接 302，无需映射
         if media_path.lower().startswith(("http://", "https://")):
             logger.info("[PlayProxy] 入口「%s」item=%s 为 URL 型 strm，直接 302: %s", server_name, item_id, media_path)
+            if meta is not None:
+                meta["account"] = "strm直链"
             return media_path
 
         rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
@@ -1232,12 +1238,14 @@ class PlayProxyManager:
                 url = http_base + quote(remainder)
                 logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url)
                 # 服务端代拉 302：HEAD 上游拿到最终 CDN 直链再给播放器（Redia 同款，填内网地址也能外网看）
+                if meta is not None:
+                    meta["account"] = "HTTP映射"
                 return self._resolve_http_redirect(url, user_agent)
             if not src_name:
                 continue
             logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
                          server_name, prefix, src_name, f" >> {play_name}" if play_name else "", remainder)
-            url = self._resolve_account_url(src_name, play_name, remainder, user_agent)
+            url = self._resolve_account_url(src_name, play_name, remainder, user_agent, meta)
             if url:
                 return url
             logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
@@ -1318,14 +1326,18 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 代拉 302: %s -> %s", url, final)
         return final
 
-    def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
+    def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = "",
+                             meta: dict = None):
         """按账号类型分发：123 走开放平台出链，115 走原逻辑。"""
         src = self._accounts.get(src_name)
         if src is not None and getattr(src, "cloud", "115") == "123":
             if play_name and play_name != src_name:
                 logger.warning("[PlayProxy] 123 账号不支持跨号秒传，忽略播放账号 %s", play_name)
-            return self._resolve_123_url(src, rel_path, user_agent)
-        return self._resolve_115_url(src_name, play_name, rel_path, user_agent)
+            url = self._resolve_123_url(src, rel_path, user_agent)
+            if url and meta is not None:
+                meta["account"] = f"{src.name}(123)"
+            return url
+        return self._resolve_115_url(src_name, play_name, rel_path, user_agent, meta)
 
     def _resolve_123_url(self, account: "PlayAccount123", rel_path: str, user_agent: str = ""):
         if not account.available:
@@ -1346,7 +1358,8 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 出链成功: 账号=%s(123) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
         return url
 
-    def _resolve_115_url(self, src_name: str, play_name, rel_path: str, user_agent: str = ""):
+    def _resolve_115_url(self, src_name: str, play_name, rel_path: str, user_agent: str = "",
+                         out_meta: dict = None):
         src = self._accounts.get(src_name)
         if not src or not src.available:
             logger.warning("[PlayProxy] 源账号不可用: %s", src_name)
@@ -1392,12 +1405,16 @@ class PlayProxyManager:
         url = self._url_cache.get(cache_key)
         if url:
             logger.debug("[PlayProxy] 直链缓存命中: %s / %s", account_for_url.name, meta["name"])
+            if out_meta is not None:
+                out_meta["account"] = account_for_url.name
             return url
         url = account_for_url.get_download_url(pickcode, user_agent=user_agent)
         if url:
             ttl = int(self.config.get("url_cache_expire") or 1800)
             self._url_cache.set(cache_key, url, ttl)
             logger.info("[PlayProxy] 出链成功: 账号=%s 文件=%s 缓存 %ds", account_for_url.name, meta["name"], ttl)
+            if out_meta is not None:
+                out_meta["account"] = account_for_url.name
         return url
 
     # ---------- 代理端口 ----------
@@ -1564,8 +1581,10 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
     path = urlsplit(full_path).path
     match = _PLAY_PATH_RE.match(path)
 
-    def _record_access(action: str):
-        """记录一次播放访问（谁/哪个入口/放了什么/怎么出的流）。"""
+    _resolve_meta: dict = {}  # resolve_play_url 回填的出链账号等附加信息
+
+    def _record_access(action: str, account: str = ""):
+        """记录一次播放访问（谁/哪个入口/放了什么/怎么出的流/走哪个账号）。"""
         try:
             token = _extract_emby_token(full_path, headers)
             ua = ""
@@ -1587,7 +1606,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             item_name = _resolve_emby_item_name(host, admin_key, item_id)
             manager.access_log.record(
                 str(server_conf.get("name") or ""), token, user, ua,
-                client_ip, item_id, item_name, action)
+                client_ip, item_id, item_name, action, account)
         except Exception as exc:
             logger.debug("[PlayProxy] 访问记录失败: %s", exc)
 
@@ -1598,13 +1617,14 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
                 ua = headers.get("User-Agent") or headers.get("user-agent") or ""
             except AttributeError:
                 ua = dict(headers).get("User-Agent", "")
-            url = manager.resolve_play_url(server_conf, match.group("item"), user_agent=ua)
+            url = manager.resolve_play_url(server_conf, match.group("item"), user_agent=ua,
+                                           meta=_resolve_meta)
         except Exception as exc:
             logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
             url = None
         if url:
             logger.info("[PlayProxy] 302 直链: %s %s -> %s", method, path, url)
-            _record_access("302直链")
+            _record_access("302直链", str(_resolve_meta.get("account") or ""))
             return {"type": "redirect", "url": url}
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:
