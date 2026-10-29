@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.53",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.53",
+  "changes": [
+   "修复播放访问记录表头叠字：吸附表头原来挂在 thead 上，浏览器支持不稳定，滚动时行内容透出与表头文字重叠；改为吸附在每个 th 上（不透明底色 + z-index），各浏览器行为一致",
+   "提示：升级后如仍看到旧样式，强制刷新一次页面（Cmd/Ctrl+Shift+R）清掉旧 CSS 缓存"
+  ]
+ },
+ {
   "version": "0.12.52",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.52",
