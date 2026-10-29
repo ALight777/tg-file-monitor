@@ -2341,7 +2341,7 @@ html.home-page-shell[data-theme="dark"] body::before {
    1b · 极光背景（深色）—— 深空底 + 高饱和极光
    -------------------------------------------------------------------------- */
 :root[data-theme="dark"] {
-    background: #07080e !important;
+    background: #14161f !important;
 }
 :root[data-theme="dark"] body::before {
     background:
