@@ -47295,7 +47295,12 @@ async def api_playback_proxy_access():
     except (TypeError, ValueError):
         limit = 100
     manager = play_proxy.get_manager()
-    return jsonify({'success': True, 'access': manager.access_log.recent(limit)})
+    records = manager.access_log.recent(limit)
+    # 批量解析来源 IP 归属地/运营商（局域网不查询，结果缓存 24h）
+    geo = play_proxy.resolve_ip_geo([r.get('ip') for r in records])
+    for r in records:
+        r['geo'] = geo.get(r.get('ip') or '', {"region": "", "isp": ""})
+    return jsonify({'success': True, 'access': records})
 
 
 @app.route('/api/playback_proxy/access/clear', methods=['POST'])

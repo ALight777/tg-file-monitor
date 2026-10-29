@@ -36,6 +36,71 @@ _PLAY_ACCESS_MAX = 300
 # 同一 入口+用户+item 在该时间窗内合并为一条（更新时间与次数）
 _PLAY_ACCESS_DEDUP_SECONDS = 300
 
+# IP 归属地/运营商查询（ip-api.com 免费批量接口），结果缓存 24h
+_IP_GEO_TTL = 24 * 3600
+_ip_geo_cache: dict = {}  # ip -> (expire_ts, {"region": str, "isp": str})
+_ip_geo_lock = threading.Lock()
+
+
+def _is_private_ip(ip: str) -> bool:
+    if not ip:
+        return False
+    try:
+        import ipaddress
+        addr = ipaddress.ip_address(ip)
+        return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
+    except Exception:
+        return False
+
+
+def resolve_ip_geo(ips) -> dict:
+    """批量查询 IP 归属地与运营商。
+
+    返回 {ip: {"region": "浙江 杭州", "isp": "电信"}}；局域网/失败返回空串。
+    查询结果缓存 24h，一次请求最多批量查 100 个。
+    """
+    result = {}
+    if not ips:
+        return result
+    now = time.time()
+    pending = []
+    with _ip_geo_lock:
+        for ip in dict.fromkeys(str(i).strip() for i in ips if i):
+            if _is_private_ip(ip):
+                result[ip] = {"region": "局域网", "isp": ""}
+                continue
+            hit = _ip_geo_cache.get(ip)
+            if hit and hit[0] > now:
+                result[ip] = hit[1]
+            else:
+                pending.append(ip)
+    if not pending:
+        return result
+    resolved = {}
+    try:
+        resp = requests.post(
+            "http://ip-api.com/batch?lang=zh-CN&fields=status,query,regionName,city,isp",
+            json=pending[:100], timeout=4,
+        )
+        if resp.status_code == 200:
+            for item in resp.json() or []:
+                if item.get("status") != "success":
+                    continue
+                parts = [p for p in (item.get("regionName"), item.get("city")) if p]
+                # 去重（直辖市 region==city）
+                dedup = list(dict.fromkeys(parts))
+                geo = {"region": " ".join(dedup), "isp": str(item.get("isp") or "")}
+                resolved[item.get("query") or ""] = geo
+    except Exception as exc:
+        logger.debug("[PlayProxy] IP 归属地查询失败: %s", exc)
+    with _ip_geo_lock:
+        for ip in pending:
+            geo = resolved.get(ip) or {"region": "", "isp": ""}
+            _ip_geo_cache[ip] = (now + _IP_GEO_TTL, geo)
+            result[ip] = geo
+    return result
+
+
 # strm 指向云端真实视频时的候选扩展名
 _VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".m2ts", ".rmvb", ".webm", ".mpg", ".vob")
 

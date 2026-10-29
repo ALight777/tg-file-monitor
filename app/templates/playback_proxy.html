@@ -481,6 +481,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 const t = r.ts ? new Date(r.ts * 1000) : null;
                 const timeStr = t ? t.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) : '';
                 const user = r.user || '<span class="text-muted">未识别</span>';
+                const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
+                const geoStr = geoParts.length ? `<br><span style="font-size:0.75em" class="text-body-secondary">${esc(geoParts.join(' · '))}</span>` : '';
                 const actionCls = r.action === '302直链' ? 'text-success' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary');
                 return `<tr>
                     <td class="text-nowrap text-muted">${timeStr}</td>
@@ -489,7 +491,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     <td class="text-truncate" style="max-width:340px" title="${esc(r.item_name || r.item_id)}">${esc(r.item_name || r.item_id || '-')}</td>
                     <td class="text-nowrap ${actionCls}">${esc(r.action)}</td>
                     <td class="text-nowrap text-muted" title="${esc(r.ua)}">${esc(shortUA(r.ua))}</td>
-                    <td class="text-nowrap text-muted">${esc(r.ip)}</td>
+                    <td class="text-nowrap text-muted">${esc(r.ip)}${geoStr}</td>
                     <td class="text-end">${r.count > 1 ? esc(r.count) : ''}</td>
                 </tr>`;
             });
