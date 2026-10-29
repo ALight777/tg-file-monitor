@@ -865,10 +865,17 @@ class PlayAccessLog:
         now = time.time()
         with self._lock:
             self._load()
-            # 时间窗内同 入口+token+item 合并
+            # 用户识别有延迟（Emby 会话注册晚于首个播放请求），
+            # 一旦某令牌解析出用户名，回填同入口同令牌的旧「未识别」记录
+            if user and token:
+                for old in self._records:
+                    if old.get("entry") == entry and old.get("token") == token \
+                            and not old.get("user"):
+                        old["user"] = user
+            # 时间窗内同 入口+token+item+IP 合并（IP 区分同令牌/无令牌的不同客户端）
             for rec in self._records:
                 if (rec.get("entry") == entry and rec.get("token") == token
-                        and rec.get("item_id") == item_id
+                        and rec.get("item_id") == item_id and rec.get("ip") == ip
                         and now - float(rec.get("ts") or 0) <= _PLAY_ACCESS_DEDUP_SECONDS):
                     rec["ts"] = now
                     rec["count"] = int(rec.get("count") or 1) + 1
@@ -1634,11 +1641,15 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
     def _handle(self, head_only: bool = False):
         host_header = self.headers.get("Host") or ""
         public_base = f"http://{host_header}" if host_header else ""
+        # 前置反代（Lucky/nginx）会带 X-Forwarded-For / X-Real-IP，优先取真实客户端 IP
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        real_ip = (self.headers.get("X-Real-IP") or "").strip()
+        client_ip = xff or real_ip or (self.client_address[0] if self.client_address else "")
         result = handle_emby_request(
             self.proxy_manager, self.server_conf, self.command, self.path,
             self.headers, body=self._read_body(), head_only=head_only,
             public_base=public_base,
-            client_ip=(self.client_address[0] if self.client_address else ""),
+            client_ip=client_ip,
         )
         if result["type"] == "redirect":
             self.send_response(302)

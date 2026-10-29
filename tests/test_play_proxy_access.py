@@ -108,3 +108,25 @@ def test_access_log_ring_buffer_limit(tmp_path):
     for i in range(15):
         log.record("e", f"tok{i}", "u", "ua", "ip", f"item{i}", "n", "透传反代")
     assert len(log.recent(100)) == 10
+
+
+def test_access_log_dedup_distinguishes_ip(tmp_path):
+    """同令牌同片但不同客户端 IP → 不合并（防不同观众串计数）。"""
+    log = PlayAccessLog(str(tmp_path / "access.json"))
+    log.record("e", "tok", "u", "ua", "1.1.1.1", "item1", "n", "302直链")
+    log.record("e", "tok", "u", "ua", "2.2.2.2", "item1", "n", "302直链")
+    assert len(log.recent()) == 2
+
+
+def test_access_log_backfills_user_for_same_token(tmp_path):
+    """旧记录未识别，同令牌后来识别出用户名 → 自动回填旧记录。"""
+    log = PlayAccessLog(str(tmp_path / "access.json"))
+    log.record("e", "tok1", "", "ua", "1.1.1.1", "itemA", "片A", "302直链")
+    log._records[0]["ts"] = time.time() - 400  # 移出合并窗口
+    log.record("e", "tok1", "王五", "ua", "1.1.1.1", "itemB", "片B", "302直链")
+    rec = log.recent()
+    assert len(rec) == 2
+    by_item = {r["item_id"]: r for r in rec}
+    assert by_item["itemA"]["user"] == "王五"
+    assert by_item["itemB"]["user"] == "王五"
+
