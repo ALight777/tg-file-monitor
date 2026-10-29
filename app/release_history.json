@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.51",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.51",
+  "changes": [
+   "播放访问记录显示实际出链账号：302 直链记录走的是哪个 115/123 账号（含跨号秒传与回退的真实账号），出流列下方小字展示；URL 型 strm / HTTP 映射也有对应标记",
+   "访问记录页新增近 24 小时直链调用趋势图：按整点分桶，302直链（绿）与其他出流（灰）堆叠展示，悬停看明细，纯 CSS 实现零依赖"
+  ]
+ },
+ {
   "version": "0.12.50",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.50",
