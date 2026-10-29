@@ -19,15 +19,27 @@ from app.play_proxy import (
 class TestParseFilepathMapping:
     def test_trailing_slash_on_account_name(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号/")
-        assert rules == [("/CloudNAS/115open/", "主号", None, None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号"], [], None, False)]
 
     def test_direct_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号\n")
-        assert rules == [("/CloudNAS/115open/", "主号", None, None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号"], [], None, False)]
+
+    def test_random_select_multi_account(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号,备号")
+        assert rules == [("/CloudNAS/115open/", ["主号", "备号"], [], None, False)]
+
+    def test_random_select_chinese_comma(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open/ => 主号，备号，三号")
+        assert rules == [("/CloudNAS/115open/", ["主号", "备号", "三号"], [], None, False)]
 
     def test_cross_account(self):
         rules = parse_filepath_mapping("/CloudNAS/115open => 主号 >> 小号")
-        assert rules == [("/CloudNAS/115open/", "主号", "小号", None, False)]
+        assert rules == [("/CloudNAS/115open/", ["主号"], ["小号"], None, False)]
+
+    def test_cross_account_multi_target(self):
+        rules = parse_filepath_mapping("/CloudNAS/115open => 主号 >> 小号1,小号2")
+        assert rules == [("/CloudNAS/115open/", ["主号"], ["小号1", "小号2"], None, False)]
 
     def test_http_target(self):
         rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/")
@@ -41,7 +53,7 @@ class TestParseFilepathMapping:
 
     def test_skip_comments_and_garbage(self):
         rules = parse_filepath_mapping("# 注释\n\n没有箭头\n/a/ => b\n")
-        assert rules == [("/a/", "b", None, None, False)]
+        assert rules == [("/a/", ["b"], [], None, False)]
 
 
 class TestTTLCache:
@@ -149,6 +161,42 @@ class TestResolve115Url:
         mgr._accounts = {"主号": src, "小号": dst}
         url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
         assert url == "http://dl.115.com/x?pc=pc-src-1"  # 回退主号直链
+
+    def test_multi_target_second_transfer_first_success(self):
+        mgr = _make_manager()
+        src = _FakeAccount("主号", meta=_META)
+        dst1 = _FakeAccount("小号1", url="http://dl.115.com/s1")
+        dst2 = _FakeAccount("小号2", url="http://dl.115.com/s2")
+        mgr._accounts = {"主号": src, "小号1": dst1, "小号2": dst2}
+        with mock.patch.object(play_proxy.random, "shuffle", side_effect=lambda x: None):
+            url = mgr._resolve_115_url(["主号"], ["小号1", "小号2"], "movies/Movie.mkv")
+        # 顺序不 shuffle：先秒传小号1，成功即用，不再试小号2
+        assert dst1.transfer_calls == [("主号", "Movie.mkv", "999")]
+        assert dst2.transfer_calls == []
+        assert url == "http://dl.115.com/s1?pc=pc-copy-1"
+
+    def test_multi_target_second_transfer_retry_next(self):
+        mgr = _make_manager()
+        src = _FakeAccount("主号", meta=_META)
+        dst1 = _FakeAccount("小号1", url="http://dl.115.com/s1")
+        dst1.second_transfer_from = lambda *a, **k: None
+        dst2 = _FakeAccount("小号2", url="http://dl.115.com/s2")
+        mgr._accounts = {"主号": src, "小号1": dst1, "小号2": dst2}
+        with mock.patch.object(play_proxy.random, "shuffle", side_effect=lambda x: None):
+            url = mgr._resolve_115_url(["主号"], ["小号1", "小号2"], "movies/Movie.mkv")
+        # 小号1 秒传失败，继续小号2 成功
+        assert dst2.transfer_calls == [("主号", "Movie.mkv", "999")]
+        assert url == "http://dl.115.com/s2?pc=pc-copy-1"
+
+    def test_random_select_multiple_sources(self):
+        mgr = _make_manager()
+        src1 = _FakeAccount("主号", meta=None)
+        src2 = _FakeAccount("备号", meta=_META)
+        mgr._accounts = {"主号": src1, "备号": src2}
+        with mock.patch.object(play_proxy.random, "shuffle", side_effect=lambda x: None):
+            url = mgr._resolve_115_url(["主号", "备号"], [], "movies/Movie.mkv")
+        # 主号无文件，落到备号出链
+        assert url == "http://dl.115.com/x?pc=pc-src-1"
 
     def test_missing_file_returns_none(self):
         mgr = _make_manager()

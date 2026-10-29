@@ -12,6 +12,7 @@
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -188,12 +189,35 @@ def load_playback_config() -> dict:
     return cfg
 
 
+def _split_accounts(text: str) -> list:
+    """按逗号（含中文逗号）拆分账号名，去空白/首尾斜杠、去空项。"""
+    result = []
+    for part in re.split(r"[,，]", str(text or "")):
+        part = part.strip().strip("/")
+        if part:
+            result.append(part)
+    return result
+
+
+def _as_list(value) -> list:
+    """归一化为账号名列表：None → []，str → [str]，list/tuple 原样返回。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value else []
+    return list(value)
+
+
 def parse_filepath_mapping(text: str) -> list:
-    """解析映射文本，返回 [(local_prefix, source_account, play_account_or_None, http_base_or_None, relay)]。
+    """解析映射文本，返回 [(local_prefix, source_names, play_names, http_base_or_None, relay)]。
+
+    source_names / play_names 为账号名列表；http 映射两字段为 None。
 
     行格式：
       /CloudNAS/115open/ => 主号                  # 直接用「主号」出直链
+      /CloudNAS/115open/ => 主号,备号            # 随机选择：逗号分隔，随机挑一个账号出直链（Redia 同款）
       /CloudNAS/115open/ => 主号 >> 小号          # 主号定位资源，秒传到小号播放
+      /CloudNAS/115open/ => 主号 >> 小号1,小号2   # 多目标小号：随机打乱依次秒传，成功即用（Redia 同款）
       /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 服务端代拉 302（HEAD 拿最终 CDN 直链再给播放器，Redia 同款）
       /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发（内网源不暴露，占本服务带宽）
     """
@@ -217,10 +241,11 @@ def parse_filepath_mapping(text: str) -> list:
             rules.append((prefix, None, None, target.rstrip("/") + "/", relay))
             continue
         if ">>" in target:
-            src, dst = target.split(">>", 1)
-            rules.append((prefix, src.strip().strip("/"), dst.strip().strip("/"), None, False))
+            src_raw, dst_raw = target.split(">>", 1)
+            src = src_raw.strip().strip("/")
+            rules.append((prefix, [src] if src else [], _split_accounts(dst_raw), None, False))
         else:
-            rules.append((prefix, target.strip().strip("/"), None, None, False))
+            rules.append((prefix, _split_accounts(target), [], None, False))
     # 前缀最长优先
     rules.sort(key=lambda r: len(r[0]), reverse=True)
     return rules
@@ -1228,7 +1253,7 @@ class PlayProxyManager:
             return media_path
 
         rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
-        for prefix, src_name, play_name, http_base, relay in rules:
+        for prefix, src_names, play_names, http_base, relay in rules:
             if not media_path.startswith(prefix):
                 continue
             remainder = media_path[len(prefix):]
@@ -1241,11 +1266,12 @@ class PlayProxyManager:
                 if meta is not None:
                     meta["account"] = "HTTP映射"
                 return self._resolve_http_redirect(url, user_agent)
-            if not src_name:
+            if not src_names:
                 continue
             logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
-                         server_name, prefix, src_name, f" >> {play_name}" if play_name else "", remainder)
-            url = self._resolve_account_url(src_name, play_name, remainder, user_agent, meta)
+                         server_name, prefix, ",".join(src_names),
+                         f" >> {','.join(play_names)}" if play_names else "", remainder)
+            url = self._resolve_account_url(src_names, play_names, remainder, user_agent, meta)
             if url:
                 return url
             logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
@@ -1326,18 +1352,30 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 代拉 302: %s -> %s", url, final)
         return final
 
-    def _resolve_account_url(self, src_name: str, play_name, rel_path: str, user_agent: str = "",
+    def _resolve_account_url(self, src_name, play_name, rel_path: str, user_agent: str = "",
                              meta: dict = None):
-        """按账号类型分发：123 走开放平台出链，115 走原逻辑。"""
-        src = self._accounts.get(src_name)
-        if src is not None and getattr(src, "cloud", "115") == "123":
-            if play_name and play_name != src_name:
-                logger.warning("[PlayProxy] 123 账号不支持跨号秒传，忽略播放账号 %s", play_name)
-            url = self._resolve_123_url(src, rel_path, user_agent)
-            if url and meta is not None:
-                meta["account"] = f"{src.name}(123)"
-            return url
-        return self._resolve_115_url(src_name, play_name, rel_path, user_agent, meta)
+        """按账号类型分发：123 走开放平台出链，115 走原逻辑。
+
+        src_name / play_name 可为单个账号名或账号名列表（多号随机打乱尝试）。
+        """
+        src_list = _as_list(src_name)
+        play_list = _as_list(play_name)
+
+        # 123 源优先逐个尝试（123 不支持跨号秒传）
+        rnd_src = [n for n in src_list if n]
+        random.shuffle(rnd_src)
+        for name in rnd_src:
+            acct = self._accounts.get(name)
+            if acct is not None and getattr(acct, "cloud", "115") == "123":
+                if play_list:
+                    logger.warning("[PlayProxy] 123 账号不支持跨号秒传，忽略播放账号 %s", ",".join(play_list))
+                url = self._resolve_123_url(acct, rel_path, user_agent)
+                if url:
+                    if meta is not None:
+                        meta["account"] = f"{acct.name}(123)"
+                    return url
+                continue
+        return self._resolve_115_url(src_list, play_list, rel_path, user_agent, meta)
 
     def _resolve_123_url(self, account: "PlayAccount123", rel_path: str, user_agent: str = ""):
         if not account.available:
@@ -1358,48 +1396,75 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 出链成功: 账号=%s(123) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
         return url
 
-    def _resolve_115_url(self, src_name: str, play_name, rel_path: str, user_agent: str = "",
+    def _resolve_115_url(self, src_name, play_name, rel_path: str, user_agent: str = "",
                          out_meta: dict = None):
-        src = self._accounts.get(src_name)
-        if not src or not src.available:
-            logger.warning("[PlayProxy] 源账号不可用: %s", src_name)
+        src_list = _as_list(src_name)
+        play_list = _as_list(play_name)
+
+        # 只保留 115 账号（123 已在上层 dispatch 处理）
+        src_candidates = []
+        for name in src_list:
+            if not name:
+                continue
+            acct = self._accounts.get(name)
+            if acct is not None and getattr(acct, "cloud", "115") == "115":
+                src_candidates.append(acct)
+        random.shuffle(src_candidates)
+        if not src_candidates:
+            logger.warning("[PlayProxy] 无可用 115 源账号: %s", src_list)
             return None
 
-        play = self._accounts.get(play_name) if play_name else src
-        if not play or not play.available:
-            logger.warning("[PlayProxy] 播放账号不可用: %s", play_name or src_name)
-            return None
+        play_candidates = []
+        for name in play_list:
+            if not name:
+                continue
+            p = self._accounts.get(name)
+            if p is not None and getattr(p, "cloud", "115") == "115":
+                play_candidates.append(p)
+        random.shuffle(play_candidates)
 
-        meta = src.locate_file(rel_path)
-        if not meta:
-            logger.warning("[PlayProxy] %s 中未找到文件: %s", src_name, rel_path)
-            return None
+        for src in src_candidates:
+            if not src.available:
+                logger.warning("[PlayProxy] 源账号不可用: %s", src.name)
+                continue
+            meta = src.locate_file(rel_path)
+            if not meta:
+                logger.warning("[PlayProxy] %s 中未找到文件: %s", src.name, rel_path)
+                continue
+            url = self._emit_115_url(src, play_candidates, meta, rel_path, user_agent, out_meta)
+            if url:
+                return url
+        return None
 
+    def _emit_115_url(self, src, play_candidates, meta, rel_path: str, user_agent: str, out_meta):
+        """由 src 定位到的文件出直链；若配置了播放账号则随机逐个秒传副本，成功即用副本出链。"""
         pickcode = meta.get("pickcode")
         account_for_url = src
 
-        if play is not src:
+        for play in play_candidates:
+            if play is src or not play.available:
+                continue
             # 跨号秒传播放：把资源秒传到播放账号
             logger.info("[PlayProxy] 跨号秒传播放: %s -> %s，文件 %s（%.1fMB）",
-                        src_name, play.name, meta["name"], meta.get("size", 0) / 1024 / 1024)
+                        src.name, play.name, meta["name"], meta.get("size", 0) / 1024 / 1024)
             play_cid = play.ensure_play_copy_cid()
-            if play_cid:
-                copied = play.second_transfer_from(src, meta, play_cid)
-                if copied:
-                    pickcode = copied["pickcode"]
-                    account_for_url = play
-                    if copied.get("reused"):
-                        logger.info("[PlayProxy] %s 播放目录已有副本，直接复用: %s", play.name, meta["name"])
-                    else:
-                        self.registry.add(play.name, copied.get("file_id") or "", copied.get("name") or meta["name"])
-                        logger.info("[PlayProxy] 秒传成功: %s 已复制到 %s 播放目录", meta["name"], play.name)
+            if not play_cid:
+                logger.warning("[PlayProxy] %s 播放目录不可用，尝试下一个播放账号", play.name)
+                continue
+            copied = play.second_transfer_from(src, meta, play_cid)
+            if copied:
+                pickcode = copied["pickcode"]
+                account_for_url = play
+                if copied.get("reused"):
+                    logger.info("[PlayProxy] %s 播放目录已有副本，直接复用: %s", play.name, meta["name"])
                 else:
-                    logger.warning("[PlayProxy] 跨号秒传失败，回退源账号 %s 直链", src_name)
-            else:
-                logger.warning("[PlayProxy] %s 播放目录不可用，回退源账号直链", play.name)
+                    self.registry.add(play.name, copied.get("file_id") or "", copied.get("name") or meta["name"])
+                    logger.info("[PlayProxy] 秒传成功: %s 已复制到 %s 播放目录", meta["name"], play.name)
+                break
+            logger.warning("[PlayProxy] 跨号秒传失败 %s，尝试下一个播放账号", play.name)
 
         if not pickcode:
-            logger.warning("[PlayProxy] %s 文件缺少 pickcode，无法出直链: %s", src_name, rel_path)
+            logger.warning("[PlayProxy] %s 文件缺少 pickcode，无法出直链: %s", src.name, rel_path)
             return None
         cache_key = f"url:{account_for_url.name}:{pickcode}:{user_agent}"
         url = self._url_cache.get(cache_key)
