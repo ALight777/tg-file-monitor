@@ -2,10 +2,11 @@
    moviepilot-theme.css · 旧组件样式层（令牌已下线）
    -------------------------------------------------------------------------
    2026-10-29 二期重构：本文件的 :root 令牌块（浅色/深色）已全部删除，
-   --mp-* / --accent-* / --bs-* / --glass-* 统一由 ui-tokens.css 映射提供，
+   --mp-* / --accent-* / --bs-* / --glass-* 统一由 ui-tokens.css 映射提供。
+   三期重构：35 条被 ui-theme / ui-readability 完全覆盖的死规则已移除
+   （同选择器、全属性覆盖、!important 兼容校验）。
    本层只保留组件级样式规则，不再定义任何设计令牌。
    ========================================================================= */
-
 
 html,
 body {
@@ -24,28 +25,6 @@ body::after,
 .sidebar::before,
 .sidebar::after {
     display: none !important;
-}
-
-::selection {
-    background: rgba(145, 85, 253, 0.22);
-}
-
-::-webkit-scrollbar-track {
-    background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-    background: rgba(138, 141, 147, 0.32);
-}
-
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
-    color: var(--mp-ink) !important;
-    letter-spacing: 0 !important;
 }
 
 .sidebar {
@@ -72,10 +51,6 @@ h6 {
     color: var(--mp-primary);
 }
 
-.sidebar-brand-main > i {
-    font-size: 1.35rem;
-}
-
 .sidebar-version-badge {
     background: var(--mp-primary-soft) !important;
     border-color: rgba(145, 85, 253, 0.22) !important;
@@ -95,13 +70,6 @@ h6 {
     font-size: 0.7rem;
     font-weight: 600;
     letter-spacing: 0.03em;
-}
-
-.sidebar-section-label::after {
-    content: "";
-    height: 1px;
-    flex: 1 1 auto;
-    background: var(--mp-border);
 }
 
 .sidebar .nav-link {
@@ -159,11 +127,6 @@ h6 {
     background: linear-gradient(270deg, var(--mp-primary) 0%, var(--mp-primary-gradient-end) 100%) !important;
     border-color: transparent !important;
     box-shadow: 0 4px 12px rgba(145, 85, 253, 0.28) !important;
-}
-
-.sidebar .nav-link.active i,
-.sidebar .nav-link.active:hover i {
-    color: #ffffff !important;
 }
 
 .sidebar-footer {
@@ -226,7 +189,6 @@ h6 {
     }
 }
 
-/* Dark dashboard sidebar: keep labels and icon colors above the dark surface. */
 html[data-theme="dark"].home-page-shell .sidebar {
     background: #15131f !important;
     border-right-color: rgba(235, 231, 255, 0.14) !important;
@@ -311,25 +273,6 @@ html[data-theme="dark"].home-page-shell .sidebar-footer {
     box-shadow: none;
 }
 
-.main-content {
-    background: var(--mp-background);
-}
-
-.card,
-.main-content .card {
-    background: var(--mp-surface) !important;
-    border: 1px solid var(--mp-border) !important;
-    border-radius: 0.5rem !important;
-    box-shadow: var(--mp-shadow) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-}
-
-.card:hover,
-.main-content .card:hover {
-    border-color: var(--mp-border-strong) !important;
-}
-
 .card-header,
 .main-content .card-header {
     background: var(--mp-surface) !important;
@@ -349,33 +292,6 @@ html[data-theme="dark"].home-page-shell .sidebar-footer {
     color: var(--mp-ink) !important;
 }
 
-.text-muted,
-.text-secondary,
-.form-text,
-small {
-    color: var(--mp-muted) !important;
-}
-
-.text-primary {
-    color: var(--mp-primary) !important;
-}
-
-.text-info {
-    color: var(--mp-info) !important;
-}
-
-.text-success {
-    color: var(--mp-success-ink) !important;
-}
-
-.text-warning {
-    color: var(--mp-warning-ink) !important;
-}
-
-.text-danger {
-    color: var(--mp-error) !important;
-}
-
 .form-control,
 .form-select,
 .input-group-text,
@@ -386,54 +302,14 @@ textarea.form-control {
     color: var(--mp-ink) !important;
 }
 
-.form-control:focus,
-.form-select:focus,
-textarea.form-control:focus {
-    border-color: var(--mp-primary) !important;
-    box-shadow: 0 0 0 0.16rem rgba(145, 85, 253, 0.14) !important;
-}
-
-.form-control::placeholder,
-textarea.form-control::placeholder {
-    color: var(--mp-placeholder) !important;
-}
-
 .form-check-input:checked {
     background-color: var(--mp-primary) !important;
     border-color: var(--mp-primary) !important;
     box-shadow: none !important;
 }
 
-.btn {
-    border-radius: 0.375rem !important;
-    letter-spacing: 0 !important;
-    box-shadow: none !important;
-}
-
 .btn:hover {
     transform: none !important;
-}
-
-.btn-primary,
-.modal .btn-primary {
-    background: var(--mp-primary) !important;
-    border-color: var(--mp-primary) !important;
-    color: #ffffff !important;
-}
-
-.btn-primary:hover,
-.btn-primary:focus,
-.modal .btn-primary:hover,
-.modal .btn-primary:focus {
-    background: var(--mp-primary-strong) !important;
-    border-color: var(--mp-primary-strong) !important;
-}
-
-.btn-outline-primary,
-.modal .btn-outline-primary {
-    background: transparent !important;
-    border-color: rgba(145, 85, 253, 0.45) !important;
-    color: var(--mp-primary) !important;
 }
 
 .btn-outline-primary:hover,
@@ -445,21 +321,6 @@ textarea.form-control::placeholder {
     color: var(--mp-primary-strong) !important;
 }
 
-.btn-outline-secondary,
-.btn-outline-light {
-    background: transparent !important;
-    border-color: rgba(138, 141, 147, 0.36) !important;
-    color: var(--mp-secondary) !important;
-}
-
-.btn-outline-secondary:hover,
-.btn-outline-secondary:focus,
-.btn-outline-light:hover,
-.btn-outline-light:focus {
-    background: rgba(138, 141, 147, 0.1) !important;
-    color: var(--mp-ink) !important;
-}
-
 .bg-primary,
 .badge.bg-primary {
     background: var(--mp-primary) !important;
@@ -468,10 +329,6 @@ textarea.form-control::placeholder {
 .bg-success,
 .badge.bg-success {
     background: var(--mp-success) !important;
-}
-
-.bg-secondary {
-    background: rgba(138, 141, 147, 0.14) !important;
 }
 
 .bg-light,
@@ -487,20 +344,6 @@ textarea.form-control::placeholder {
     background: var(--mp-surface) !important;
     border-color: var(--mp-border) !important;
     color: var(--mp-ink) !important;
-}
-
-.accordion-button:not(.collapsed) {
-    background: var(--mp-primary-soft) !important;
-    color: var(--mp-primary-strong) !important;
-    box-shadow: none;
-}
-
-.table > :not(caption) > * > * {
-    border-bottom-color: var(--mp-border) !important;
-}
-
-.table-striped > tbody > tr:nth-of-type(odd) > * {
-    background: var(--mp-stripe) !important;
 }
 
 .modal-content {
@@ -779,12 +622,6 @@ textarea.form-control::placeholder {
     background: rgba(255, 180, 0, 0.12) !important;
     border-color: rgba(255, 180, 0, 0.24) !important;
     color: var(--mp-warning-ink) !important;
-}
-
-.status-result-badge.is-error {
-    background: rgba(255, 76, 81, 0.12) !important;
-    border-color: rgba(255, 76, 81, 0.24) !important;
-    color: var(--mp-error) !important;
 }
 
 .tg-compact {
@@ -1290,44 +1127,12 @@ textarea.form-control::placeholder {
     color: inherit !important;
 }
 
-.btn-light {
-    background: var(--mp-surface-soft) !important;
-    border-color: var(--mp-border) !important;
-    color: var(--mp-ink) !important;
-}
-
-.btn-light:hover,
-.btn-light:focus {
-    background: var(--mp-hover) !important;
-    border-color: var(--mp-border-strong) !important;
-    color: var(--mp-ink) !important;
-}
-
 .compact-help-trigger {
     background: var(--mp-surface-soft) !important;
     border-color: rgba(110, 102, 237, 0.34) !important;
     color: var(--mp-primary) !important;
     box-shadow: none !important;
 }
-
-.compact-help-trigger:hover,
-.compact-help-trigger:focus {
-    background: var(--mp-primary) !important;
-    border-color: var(--mp-primary) !important;
-    color: #ffffff !important;
-}
-
-.compact-help-popover,
-.compact-help-popover .popover-header,
-.compact-help-popover .popover-body {
-    background: var(--mp-surface) !important;
-    border-color: var(--mp-border) !important;
-    color: var(--mp-ink) !important;
-}
-
-/* Readability pass: the dashboard had several deliberately tiny labels that
-   became difficult to scan on normal desktop scaling and high-DPI displays. */
-html.home-page-shell .sidebar-section-label { font-size: 0.78rem !important; }
 html.home-page-shell .sidebar .nav-link { font-size: 0.94rem !important; font-weight: 600 !important; color: #514c5a !important; }
 html.home-page-shell .sidebar-section-label { color: #625d69 !important; font-weight: 700 !important; }
 html.home-page-shell .sidebar .nav-link i {
@@ -1532,10 +1337,6 @@ html.home-page-shell .quick-label { font-size: 0.78rem !important; }
     --bs-table-color: var(--mp-ink);
     --bs-table-striped-color: var(--mp-ink);
     --bs-table-hover-color: var(--mp-ink);
-    color: var(--mp-ink) !important;
-}
-
-.table > :not(caption) > * > * {
     color: var(--mp-ink) !important;
 }
 
@@ -1893,7 +1694,6 @@ html.home-page-shell .quick-label { font-size: 0.78rem !important; }
     color: var(--mp-error) !important;
 }
 
-/* Sections moved into modals no longer inherit their original page scope. */
 :root[data-theme="dark"] #fileTaskEditorModal .file-subcard,
 :root[data-theme="dark"] #fileSectionModal .file-subcard {
     background: var(--mp-surface-soft) !important;

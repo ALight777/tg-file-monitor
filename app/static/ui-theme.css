@@ -1532,10 +1532,6 @@ html.home-page-shell .service-actions button:hover {
     /* 卡片头部分区底色 */
     --ui-card-header-bg: linear-gradient(180deg, #fbfbfe 0%, #f5f6fa 100%);
     --ui-card-accent: var(--ui-primary);
-
-    /* 图底关系：页面底色比卡片表面深一档，让卡片真正「浮」起来 */
-    --ui-bg: #edeff5;
-    --ui-bg-tint: rgba(139, 92, 246, 0.09);
 }
 
 :root[data-theme="dark"] {
@@ -1544,7 +1540,6 @@ html.home-page-shell .service-actions button:hover {
     --ui-card-shadow-hover: 0 2px 6px rgba(0, 0, 0, 0.44),
         0 26px 52px -22px rgba(0, 0, 0, 0.72);
     --ui-card-header-bg: linear-gradient(180deg, #1e212b 0%, #181b23 100%);
-    --ui-bg: #0c0d12;
 }
 
 /* =========================================================================

@@ -10,8 +10,8 @@
     color-scheme: light;
 
     /* ---------- 基础色 · 浅色 ---------- */
-    --ui-bg: #f5f6fa;
-    --ui-bg-tint: rgba(139, 92, 246, 0.07);
+    --ui-bg: #edeff5;
+    --ui-bg-tint: rgba(139, 92, 246, 0.09);
     --ui-surface: #ffffff;
     --ui-surface-soft: #f8f9fc;
     --ui-surface-sunken: #f1f2f7;
@@ -162,7 +162,7 @@
 :root[data-theme="dark"] {
     color-scheme: dark;
 
-    --ui-bg: #0f1017;
+    --ui-bg: #0c0d12;
     --ui-bg-tint: rgba(139, 92, 246, 0.10);
     --ui-surface: #171922;
     --ui-surface-soft: #1d2029;
