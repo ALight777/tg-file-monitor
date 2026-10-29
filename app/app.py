@@ -47307,7 +47307,8 @@ async def api_playback_proxy_access():
 def _play_access_trend(records, hours: int = 24) -> dict:
     """把访问记录按小时分桶，给「直链调用曲线」用。
 
-    302 直链与其余出流方式分开计数（记录本身是 5 分钟合并的，次数用 count 字段）。
+    302 直链按出链账号分开计数（记录本身是 5 分钟合并的，次数用 count 字段），
+    其余出流方式合并进 other。账号集合动态收集，前端按账号分色堆叠。
     """
     import time as _time
     now = _time.time()
@@ -47316,7 +47317,7 @@ def _play_access_trend(records, hours: int = 24) -> dict:
     for i in range(hours - 1, -1, -1):
         t0 = hour_start - i * 3600
         buckets.append({"ts": t0, "label": _time.strftime("%H:00", _time.localtime(t0)),
-                        "direct": 0, "other": 0})
+                        "accounts": {}, "other": 0})
     first_ts = buckets[0]["ts"]
     for r in records:
         ts = float(r.get("ts") or 0)
@@ -47327,11 +47328,17 @@ def _play_access_trend(records, hours: int = 24) -> dict:
             continue
         n = int(r.get("count") or 1)
         if r.get("action") == "302直链":
-            buckets[idx]["direct"] += n
+            acct = str(r.get("account") or "").strip() or "未标记"
+            acc = buckets[idx]["accounts"]
+            acc[acct] = acc.get(acct, 0) + n
         else:
             buckets[idx]["other"] += n
+    totals = {}
+    for b in buckets:
+        for name, n in b["accounts"].items():
+            totals[name] = totals.get(name, 0) + n
     return {"hours": hours, "buckets": buckets,
-            "total_direct": sum(b["direct"] for b in buckets),
+            "account_totals": totals,
             "total_other": sum(b["other"] for b in buckets)}
 
 

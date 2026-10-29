@@ -50,16 +50,15 @@
                 </div>
             </div>
             <div id="accessTrend" class="mb-2" style="display:none">
-                <div class="d-flex align-items-center gap-3 mb-1" style="font-size:0.72rem">
-                    <span class="text-muted">近 24 小时出流趋势</span>
-                    <span class="text-muted"><span class="d-inline-block rounded-1 me-1" style="width:8px;height:8px;background:#198754"></span>302直链 <b id="trendTotalDirect" class="text-success"></b></span>
-                    <span class="text-muted"><span class="d-inline-block rounded-1 me-1" style="width:8px;height:8px;background:#adb5bd"></span>其他 <b id="trendTotalOther"></b></span>
+                <div class="d-flex align-items-center flex-wrap gap-3 mb-1" style="font-size:0.82rem">
+                    <span class="text-muted fw-semibold">近 24 小时出流趋势（按账号分色）</span>
+                    <span id="trendLegend" class="d-inline-flex align-items-center flex-wrap gap-3"></span>
                 </div>
-                <div id="accessTrendBars" class="d-flex align-items-end gap-1" style="height:64px"></div>
-                <div id="accessTrendLabels" class="d-flex gap-1 text-muted" style="font-size:0.65rem"></div>
+                <div id="accessTrendBars" class="d-flex align-items-end gap-1" style="height:84px"></div>
+                <div id="accessTrendLabels" class="d-flex gap-1 text-muted" style="font-size:0.75rem"></div>
             </div>
             <div class="table-responsive" style="max-height:320px;overflow-y:auto;">
-                <table class="table table-sm table-hover align-middle mb-0 small">
+                <table class="table table-sm table-hover align-middle mb-0">
                     <thead class="table-light sticky-top">
                         <tr>
                             <th class="text-nowrap">时间</th>
@@ -481,30 +480,49 @@ document.addEventListener('DOMContentLoaded', function () {
         const m = ua.match(/^([^\s/(]+)/);
         return m ? m[1] : ua.slice(0, 24);
     }
-    // 近 24 小时出流趋势柱状图（302直链绿色 / 其他灰色，堆叠）
+    // 近 24 小时出流趋势柱状图（按出链账号分色堆叠，其他出流灰色）
+    const TREND_COLORS = ['#0d6efd', '#198754', '#6f42c1', '#fd7e14', '#20c997', '#d63384', '#ffc107', '#0dcaf0'];
     function renderAccessTrend(trend) {
         const box = $('#accessTrend');
         const buckets = trend && trend.buckets || [];
-        const total = buckets.reduce((s, b) => s + b.direct + b.other, 0);
-        if (!buckets.length || !total) { box.style.display = 'none'; return; }
+        const totals = trend && trend.account_totals || {};
+        const otherTotal = trend && trend.total_other || 0;
+        const acctNames = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
+        const grand = Object.values(totals).reduce((s, n) => s + n, 0) + otherTotal;
+        if (!buckets.length || !grand) { box.style.display = 'none'; return; }
         box.style.display = '';
-        const peak = Math.max(...buckets.map(b => b.direct + b.other));
+        const colorOf = {};
+        acctNames.forEach((n, i) => colorOf[n] = TREND_COLORS[i % TREND_COLORS.length]);
+        const series = [...acctNames, '其他'];
+        const segOf = (b, name) => name === '其他' ? (b.other || 0) : ((b.accounts || {})[name] || 0);
+        const bucketSum = b => series.reduce((s, n) => s + segOf(b, n), 0);
+        const peak = Math.max(...buckets.map(bucketSum));
         $('#accessTrendBars').innerHTML = buckets.map(b => {
-            const sum = b.direct + b.other;
-            const hAll = sum ? Math.max(2, Math.round(sum / peak * 100)) : 0;
-            const hDir = sum ? Math.round(b.direct / sum * hAll) : 0;
-            const hOth = hAll - hDir;
-            const tip = `${b.label}  302直链 ${b.direct} 次 · 其他 ${b.other} 次`;
-            return `<div class="flex-fill d-flex flex-column justify-content-end" style="height:100%" title="${esc(tip)}">` +
-                (hOth ? `<div style="height:${hOth}%;background:#adb5bd;border-radius:2px 2px 0 0"></div>` : '') +
-                (hDir ? `<div style="height:${hDir}%;background:#198754;border-radius:${hOth ? '0' : '2px 2px 0 0'}"></div>` : '') +
-                `</div>`;
+            const sum = bucketSum(b);
+            if (!sum) return `<div class="flex-fill" style="height:100%"></div>`;
+            const hAll = Math.max(3, Math.round(sum / peak * 100));
+            const tipParts = series.filter(n => segOf(b, n)).map(n => `${n} ${segOf(b, n)} 次`);
+            const tip = `${b.label}\n${tipParts.join('\n')}`;
+            let segs = '';
+            series.forEach((n, i) => {
+                const v = segOf(b, n);
+                if (!v) return;
+                const h = Math.max(2, Math.round(v / sum * hAll));
+                const isFirst = !segs;
+                const color = n === '其他' ? '#adb5bd' : colorOf[n];
+                segs += `<div style="height:${h}%;background:${color};${isFirst ? 'border-radius:2px 2px 0 0' : ''}" title="${esc(tip)}"></div>`;
+            });
+            return `<div class="flex-fill d-flex flex-column justify-content-end" style="height:100%">${segs}</div>`;
         }).join('');
-        // 每 4 小时出一个刻度标签
+        // 每 3 小时一个刻度
         $('#accessTrendLabels').innerHTML = buckets.map((b, i) =>
-            `<div class="flex-fill text-center">${i % 4 === 0 ? esc(b.label) : ''}</div>`).join('');
-        $('#trendTotalDirect').textContent = trend.total_direct || 0;
-        $('#trendTotalOther').textContent = trend.total_other || 0;
+            `<div class="flex-fill text-center">${i % 3 === 0 ? esc(b.label) : ''}</div>`).join('');
+        // 图例：每个账号一块颜色 + 24h 总次数
+        const legend = acctNames.map(n =>
+            `<span class="text-body"><span class="d-inline-block rounded-1 me-1" style="width:10px;height:10px;background:${colorOf[n]}"></span>${esc(n)} <b>${totals[n]}</b></span>`);
+        if (otherTotal) legend.push(
+            `<span class="text-muted"><span class="d-inline-block rounded-1 me-1" style="width:10px;height:10px;background:#adb5bd"></span>其他 <b>${otherTotal}</b></span>`);
+        $('#trendLegend').innerHTML = legend.join('');
     }
     async function loadAccess() {
         try {
@@ -516,8 +534,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 const timeStr = t ? t.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) : '';
                 const user = r.user || '<span class="text-muted">未识别</span>';
                 const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
-                const geoStr = geoParts.length ? `<br><span style="font-size:0.75em" class="text-body-secondary">${esc(geoParts.join(' · '))}</span>` : '';
-                const acctStr = r.account ? `<br><span style="font-size:0.75em" class="text-body-secondary"><i class="bi bi-hdd-network"></i> ${esc(r.account)}</span>` : '';
+                const geoStr = geoParts.length ? `<br><span style="font-size:0.85em" class="text-body-secondary fw-semibold">${esc(geoParts.join(' · '))}</span>` : '';
+                const acctStr = r.account ? `<br><span style="font-size:0.85em" class="text-body fw-semibold"><i class="bi bi-hdd-network me-1"></i>${esc(r.account)}</span>` : '';
                 const actionCls = r.action === '302直链' ? 'text-success' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary');
                 return `<tr>
                     <td class="text-nowrap text-muted">${timeStr}</td>
