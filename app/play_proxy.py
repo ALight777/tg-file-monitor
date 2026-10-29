@@ -1024,7 +1024,10 @@ def _resolve_user_by_session(host: str, api_key: str, item_id: str, device_id: s
 
 
 def _resolve_emby_item_name(host: str, api_key: str, item_id: str) -> str:
-    """按 item id 取片名（管理 key），带缓存；失败返回 ""。"""
+    """按 item id 取展示名（管理 key），带缓存；失败返回 ""。
+
+    剧集拼「剧名 S01E12 第12集」，电影直接用片名。
+    """
     if not host or not api_key or not item_id:
         return ""
     key = f"i:{host}|{item_id}"
@@ -1034,12 +1037,26 @@ def _resolve_emby_item_name(host: str, api_key: str, item_id: str) -> str:
     name = ""
     try:
         resp = requests.get(f"{host.rstrip('/')}/emby/Items",
-                            params={"Ids": item_id, "api_key": api_key, "Fields": "Name"},
+                            params={"Ids": item_id, "api_key": api_key,
+                                    "Fields": "Name,SeriesName,ParentIndexNumber,IndexNumber,ProductionYear"},
                             timeout=6)
         if resp.status_code == 200:
             items = (resp.json() or {}).get("Items") or []
             if items:
-                name = str(items[0].get("Name") or "")
+                it = items[0]
+                base = str(it.get("Name") or "")
+                series = str(it.get("SeriesName") or "")
+                if series:
+                    # 剧集：剧名 + S01E12 + 集名
+                    s_no = it.get("ParentIndexNumber")
+                    e_no = it.get("IndexNumber")
+                    se = ""
+                    if isinstance(s_no, int) and isinstance(e_no, int):
+                        se = f" S{s_no:02d}E{e_no:02d}"
+                    name = f"{series}{se} {base}".strip()
+                else:
+                    year = it.get("ProductionYear")
+                    name = f"{base} ({year})" if year else base
     except Exception as exc:
         logger.debug("[PlayProxy] 取 item 名称失败 %s: %s", item_id, exc)
     _pp_item_name_cache.set(key, name or "\x00", 3600 if name else 300)

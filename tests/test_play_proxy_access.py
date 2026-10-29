@@ -29,6 +29,29 @@ def test_extract_token_from_authorization_header():
     assert t == "abcdef0123456789"
 
 
+def test_resolve_item_name_formats_episode(monkeypatch):
+    """剧集拼 剧名 S01E12 集名；电影拼 片名 (年份)。"""
+    from app import play_proxy
+
+    class _Resp:
+        status_code = 200
+        def __init__(self, items):
+            self._items = items
+        def json(self):
+            return {"Items": self._items}
+
+    play_proxy._pp_item_name_cache.clear()
+    monkeypatch.setattr(play_proxy.requests, "get",
+                        lambda *a, **kw: _Resp([{"Name": "第12集", "SeriesName": "藏锋",
+                                                 "ParentIndexNumber": 1, "IndexNumber": 12}]))
+    assert play_proxy._resolve_emby_item_name("http://emby:8096", "k", "item1") == "藏锋 S01E12 第12集"
+
+    play_proxy._pp_item_name_cache.clear()
+    monkeypatch.setattr(play_proxy.requests, "get",
+                        lambda *a, **kw: _Resp([{"Name": "敦煌英雄", "ProductionYear": 2026}]))
+    assert play_proxy._resolve_emby_item_name("http://emby:8096", "k", "item2") == "敦煌英雄 (2026)"
+
+
 def test_resolve_user_by_session_matches_now_playing(monkeypatch):
     from app import play_proxy
     fake_sessions = [
