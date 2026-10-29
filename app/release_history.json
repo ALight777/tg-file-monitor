@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.36",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.36",
+  "changes": [
+   "播放访问记录显示真实客户端 IP：端口模式来源 IP 优先取 X-Forwarded-For / X-Real-IP，不再显示反代（Lucky/nginx）自身 IP",
+   "播放访问记录「未识别」自动回填：同一令牌后续识别出用户名时，自动补上同入口同令牌的旧记录（含已落盘历史）；合并键加来源 IP，同令牌/无令牌的不同观众不再串计数"
+  ]
+ },
+ {
   "version": "0.12.35",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.35",
