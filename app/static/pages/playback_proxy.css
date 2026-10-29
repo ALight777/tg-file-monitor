@@ -15,6 +15,9 @@
     #ppApp .chip-account { border-color:rgba(25,135,84,.35); background:rgba(25,135,84,.06); }
     :root[data-theme="dark"] #ppApp .chip-entry { background:rgba(13,110,253,.16); }
     :root[data-theme="dark"] #ppApp .chip-account { background:rgba(25,135,84,.16); }
+    /* 正在播放的账号：绿色高亮 + 实底，醒目置顶 */
+    #ppApp .chip-playing { border-color:rgba(25,135,84,.75); background:rgba(25,135,84,.18); box-shadow:0 0 0 1px rgba(25,135,84,.2); }
+    :root[data-theme="dark"] #ppApp .chip-playing { background:rgba(25,135,84,.32); }
     #ppApp .accordion-button:not(.collapsed){ background:transparent; box-shadow:none; }
     #ppApp .accordion-button{ padding:.5rem .9rem; font-size:.9rem; width:auto; flex:1 1 auto; }
     #ppApp .accordion-body{ padding:.6rem .9rem; }

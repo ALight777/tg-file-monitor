@@ -458,9 +458,14 @@ document.addEventListener('DOMContentLoaded', function () {
                 groups.push(`<div class="chip-group"><span class="chip-group-label">入口</span>${chips}</div>`);
             }
             if (st.accounts.length) {
-                const chips = st.accounts.map(a =>
-                    `<span class="status-chip chip-account" title="${a.init_error || ''}">${dot(a.available)}<b>${a.name}</b> <span class="chip-sub">${a.cloud || '115'}</span></span>`
-                ).join('');
+                // 正在播放的账号排最上面，并标出当前活跃播放数
+                const sorted = [...st.accounts].sort((x, y) => (y.active_plays || 0) - (x.active_plays || 0));
+                const chips = sorted.map(a => {
+                    const playing = a.active_plays > 0
+                        ? `<span class="chip-sub text-success"><i class="bi bi-play-fill me-1"></i>${a.active_plays}</span>`
+                        : '';
+                    return `<span class="status-chip chip-account${a.active_plays > 0 ? ' chip-playing' : ''}" title="${a.init_error || ''}">${dot(a.available)}<b>${a.name}</b> <span class="chip-sub">${a.cloud || '115'}</span>${playing}</span>`;
+                }).join('');
                 groups.push(`<div class="chip-group"><span class="chip-group-label">账号</span>${chips}</div>`);
             }
             if (st.play_copies.length) {

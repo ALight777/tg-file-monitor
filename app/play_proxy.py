@@ -1242,10 +1242,20 @@ class PlayProxyManager:
                     "switch": bool(conf.get("switch")),
                     "running": port in self._servers,
                 })
+            accounts = []
+            # 取第一个启用的入口 host/api_key，用于并发统计（查 Emby Sessions）
+            stats_server = next(
+                (c for c in (self.config.get("emby_servers") or [])
+                 if c.get("switch") and c.get("host") and c.get("api_key")), None)
+            concurrency = self._account_concurrency(stats_server)
+            for a in self._accounts.values():
+                s = a.status()
+                s["active_plays"] = concurrency.get(a.name, 0)
+                accounts.append(s)
             return {
                 "enabled": bool(self.config.get("enabled")),
                 "servers": servers,
-                "accounts": [a.status() for a in self._accounts.values()],
+                "accounts": accounts,
                 "url_cache": self._url_cache.stats(),
                 "play_copies": self.registry.all(),
             }
