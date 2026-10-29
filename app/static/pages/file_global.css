@@ -1,0 +1,342 @@
+/* file_global.html 页面样式（2026-10-29 三期重构：自模板 <style> 块原样提取，位置等价） */
+
+    .file-global-page {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+    }
+
+    .file-config-topbar {
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        border-radius: 0.85rem;
+        background:
+            radial-gradient(circle at top right, rgba(84, 208, 255, 0.14), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.84), rgba(236, 244, 252, 0.88));
+        box-shadow: 0 18px 36px rgba(37, 78, 122, 0.08);
+        color: #1d3650;
+    }
+
+    .file-config-title {
+        margin: 0;
+        color: #1d3650;
+        font-size: 1.45rem;
+        font-weight: 800;
+    }
+
+    .file-config-desc {
+        max-width: 54ch;
+        margin: 0.35rem 0 0;
+        color: #617a93;
+        font-size: 0.82rem;
+        line-height: 1.45;
+    }
+
+    .file-config-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin-top: 0.75rem;
+    }
+
+    .file-config-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 0.2rem 0.5rem;
+        border-radius: 999px;
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
+        font-size: 0.72rem;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
+    }
+
+    .file-config-chip::before {
+        content: "";
+        width: 0.42rem;
+        height: 0.42rem;
+        border-radius: 999px;
+        background: currentColor;
+        opacity: 0.72;
+        flex-shrink: 0;
+    }
+
+    .file-config-chip.is-on {
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
+    }
+
+    .file-config-metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.8rem;
+        margin-top: 1rem;
+    }
+
+    .file-config-metric {
+        padding: 1rem 1.05rem;
+        border: 1px solid rgba(125, 160, 190, 0.16);
+        border-radius: 0.8rem;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(241, 247, 252, 0.84));
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+    }
+
+    .file-config-metric-label {
+        margin-bottom: 0.35rem;
+        color: #69829a;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .file-config-metric-value {
+        color: #17314c;
+        font-size: 1.55rem;
+        line-height: 1;
+        font-weight: 800;
+    }
+
+    .file-config-metric-note {
+        margin-top: 0.38rem;
+        color: #617a93;
+        font-size: 0.8rem;
+        line-height: 1.45;
+    }
+
+    .file-config-title[data-help-content] {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+    }
+
+    .file-config-desc,
+    .file-config-metric-note {
+        display: none;
+    }
+
+    .file-config-metric {
+        min-height: 5.1rem;
+        display: flex;
+        align-items: center;
+        gap: 0.82rem;
+        padding: 0.82rem 0.95rem;
+        border-radius: 0.85rem;
+    }
+
+    .file-config-metric-pie {
+        --metric-percent: 0%;
+        --metric-accent: #4d6d88;
+        position: relative;
+        width: 3.15rem;
+        height: 3.15rem;
+        flex: 0 0 3.15rem;
+        display: grid;
+        place-items: center;
+        border-radius: 999px;
+        background: conic-gradient(var(--metric-accent) var(--metric-percent), rgba(125, 160, 190, 0.18) 0);
+        box-shadow: inset 0 0 0 1px rgba(125, 160, 190, 0.14);
+    }
+
+    .file-config-metric-pie::after {
+        content: "";
+        position: absolute;
+        inset: 0.36rem;
+        border-radius: inherit;
+        background: rgba(248, 252, 255, 0.94);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    }
+
+    .file-config-metric-pie .file-config-metric-value {
+        position: relative;
+        z-index: 1;
+        font-size: 1.08rem;
+        letter-spacing: 0;
+    }
+
+    .file-config-metric-copy {
+        min-width: 0;
+    }
+
+    .file-config-metric-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        margin: 0;
+        color: #1d3650;
+        letter-spacing: 0;
+        text-transform: none;
+        font-size: 0.86rem;
+    }
+
+    .file-config-nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    .file-config-nav .btn {
+        min-width: 118px;
+        border-width: 1.5px;
+        border-radius: 0.8rem;
+        font-weight: 800;
+        box-shadow: 0 12px 22px rgba(37, 78, 122, 0.12);
+    }
+
+    .file-global-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.25rem 0 0.35rem;
+    }
+
+    .file-global-title {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        margin: 0.2rem 0 0;
+        color: #0f172a;
+        font-size: 1.45rem;
+        font-weight: 800;
+    }
+
+    .file-global-title i {
+        color: #475569;
+    }
+
+    .file-global-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.4fr) minmax(280px, 0.8fr);
+        gap: 0.9rem;
+        align-items: start;
+    }
+
+    .file-global-card {
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.5rem;
+        background: rgba(255, 255, 255, 0.74);
+        box-shadow: 0 14px 28px rgba(37, 78, 122, 0.08);
+        overflow: hidden;
+    }
+
+    .file-global-card-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 1rem 1rem 0.75rem;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+
+    .file-global-card-title {
+        margin: 0;
+        color: #0f172a;
+        font-size: 1rem;
+        font-weight: 800;
+    }
+
+    .file-global-card-desc {
+        margin: 0.25rem 0 0;
+        color: #64748b;
+        font-size: 0.78rem;
+        line-height: 1.45;
+    }
+
+    .file-global-card-title[data-help-content] {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+    }
+
+    .file-global-card-desc {
+        display: none;
+    }
+
+    .file-global-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2.3rem;
+        height: 2.3rem;
+        border-radius: 0.5rem;
+        background: rgba(71, 85, 105, 0.1);
+        color: #475569;
+        font-size: 1.05rem;
+        flex-shrink: 0;
+    }
+
+    .file-global-card-body {
+        padding: 1rem;
+    }
+
+    .file-global-info {
+        display: grid;
+        gap: 0.65rem;
+    }
+
+    .file-global-info-row {
+        padding: 0.75rem;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.5rem;
+        background: rgba(248, 250, 252, 0.82);
+    }
+
+    .file-global-info-label {
+        color: #64748b;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .file-global-info-value {
+        margin-top: 0.25rem;
+        color: #0f172a;
+        font-size: 0.86rem;
+        font-weight: 800;
+        overflow-wrap: anywhere;
+    }
+
+    .file-global-page .btn-primary {
+        background: linear-gradient(135deg, #587792, #3f607d) !important;
+        border-color: rgba(63, 96, 125, 0.72) !important;
+        color: #fff !important;
+        box-shadow: 0 12px 24px rgba(37, 78, 122, 0.14);
+    }
+
+    .file-global-page .btn-primary:hover,
+    .file-global-page .btn-primary:focus {
+        background: linear-gradient(135deg, #66839b, #4d6d88) !important;
+        border-color: rgba(77, 109, 136, 0.84) !important;
+    }
+
+    .file-global-page .btn-outline-primary {
+        color: #4d6d88 !important;
+        border-color: rgba(77, 109, 136, 0.36) !important;
+    }
+
+    .file-global-page .btn-outline-primary:hover,
+    .file-global-page .btn-outline-primary:focus {
+        background: rgba(77, 109, 136, 0.12) !important;
+        color: #1d3650 !important;
+    }
+
+    .file-global-subcard {
+        padding: 0.85rem;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 0.5rem;
+        background: rgba(248, 250, 252, 0.82);
+    }
+
+    @media (max-width: 991.98px) {
+        .file-config-metrics,
+        .file-global-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    @media (max-width: 575.98px) {
+        .file-global-head {
+            flex-direction: column;
+        }
+    }

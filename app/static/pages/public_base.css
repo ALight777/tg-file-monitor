@@ -1,0 +1,234 @@
+/* public_base.html 页面样式（2026-10-29 三期重构：自模板 <style> 块原样提取，位置等价） */
+
+        :root {
+            --bs-body-font-size: 0.875rem;
+            --bs-border-radius: 0.85rem;
+            --glass-bg: rgba(255, 255, 255, 0.82);
+            --glass-bg-strong: rgba(246, 251, 255, 0.92);
+            --glass-border: rgba(125, 160, 190, 0.2);
+            --accent-color: var(--ui-primary, #8b5cf6);
+        }
+
+        body {
+            background:
+                radial-gradient(circle at top right, rgba(56, 189, 248, 0.18), transparent 30%),
+                radial-gradient(circle at 12% 18%, rgba(14, 165, 233, 0.14), transparent 28%),
+                radial-gradient(circle at 74% 78%, rgba(125, 211, 252, 0.16), transparent 24%),
+                linear-gradient(135deg, #f8fcff 0%, #edf5fc 100%);
+            background-attachment: fixed;
+            min-height: 100vh;
+            color: #1d3650;
+            font-family: 'Inter', -apple-system, sans-serif;
+            overflow-x: hidden;
+        }
+
+        .public-shell {
+            max-width: 1120px;
+        }
+
+        .public-topbar {
+            margin-bottom: 1rem;
+            text-align: center;
+        }
+
+        .public-topbar-kicker {
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #0284c7;
+            margin-bottom: 0.25rem;
+        }
+
+        .public-topbar-title {
+            margin: 0;
+            font-size: 1.35rem;
+            font-weight: 800;
+            color: #0f172a;
+        }
+
+        .public-topbar-desc {
+            margin-top: 0.35rem;
+            color: #5f7892;
+            font-size: 0.82rem;
+            line-height: 1.45;
+        }
+
+        .card {
+            background: linear-gradient(180deg, var(--glass-bg-strong), var(--glass-bg));
+            backdrop-filter: blur(16px) saturate(145%);
+            -webkit-backdrop-filter: blur(16px) saturate(145%);
+            border: 1px solid var(--glass-border);
+            border-radius: var(--bs-border-radius);
+            box-shadow:
+                0 16px 30px rgba(37, 78, 122, 0.08),
+                inset 0 1px 0 rgba(255, 255, 255, 0.7);
+        }
+
+        .card-header {
+            background: rgba(84, 208, 255, 0.12) !important;
+            border-bottom: 1px solid var(--glass-border);
+            padding: 0.75rem 1.25rem;
+            color: #17314c !important;
+        }
+
+        .public-shell,
+        .card-body,
+        .card-body p,
+        .card-body li,
+        .card-body span,
+        .card-body div {
+            color: #1d3650;
+        }
+
+        .text-muted,
+        .text-secondary,
+        small,
+        .small,
+        .form-text {
+            color: #617a93 !important;
+        }
+
+        .text-dark,
+        .fw-bold,
+        .fw-semibold {
+            color: #1d3650 !important;
+        }
+
+        .btn-outline-primary,
+        .btn-outline-secondary,
+        .btn-outline-info,
+        .btn-outline-danger,
+        .btn-outline-warning,
+        .btn-outline-light {
+            background: rgba(255, 255, 255, 0.76);
+            border-color: rgba(125, 160, 190, 0.2);
+        }
+
+        .form-control,
+        .form-select,
+        textarea.form-control {
+            background: rgba(255, 255, 255, 0.92);
+            border: 1px solid rgba(125, 160, 190, 0.2);
+            color: #1f3348;
+        }
+
+        .form-control::placeholder,
+        textarea.form-control::placeholder {
+            color: rgba(100, 116, 139, 0.72);
+        }
+
+        .form-control:focus,
+        .form-select:focus,
+        textarea.form-control:focus {
+            background: rgba(255, 255, 255, 0.98);
+            border-color: rgba(56, 189, 248, 0.35);
+            color: #0f172a;
+            box-shadow: 0 0 0 0.16rem rgba(56, 189, 248, 0.16);
+        }
+
+        .btn-primary {
+            background: var(--accent-color);
+            color: #fff;
+            border: none;
+            font-weight: 700;
+            letter-spacing: 0.01em;
+            box-shadow: 0 10px 18px rgba(37, 99, 235, 0.14);
+        }
+
+        .btn {
+            font-weight: 700;
+            letter-spacing: 0.01em;
+        }
+
+        .btn-outline-primary,
+        .btn-outline-secondary,
+        .btn-outline-info,
+        .btn-outline-danger,
+        .btn-outline-warning,
+        .btn-outline-light {
+            background: rgba(255, 255, 255, 0.16);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border-width: 1.5px;
+        }
+
+        .btn-outline-primary {
+            color: #1d4ed8;
+            border-color: rgba(37, 99, 235, 0.38);
+        }
+
+        .btn-outline-primary:hover,
+        .btn-outline-primary:focus {
+            color: #fff;
+            background: rgba(37, 99, 235, 0.92);
+            border-color: rgba(37, 99, 235, 0.92);
+        }
+
+        .btn-outline-secondary {
+            color: #334155;
+            border-color: rgba(100, 116, 139, 0.4);
+        }
+
+        .btn-outline-secondary:hover,
+        .btn-outline-secondary:focus {
+            color: #fff;
+            background: rgba(71, 85, 105, 0.92);
+            border-color: rgba(71, 85, 105, 0.92);
+        }
+
+        .btn-outline-info {
+            color: #075985;
+            border-color: rgba(8, 145, 178, 0.38);
+        }
+
+        .btn-outline-info:hover,
+        .btn-outline-info:focus {
+            color: #fff;
+            background: rgba(8, 145, 178, 0.92);
+            border-color: rgba(8, 145, 178, 0.92);
+        }
+
+        .btn-outline-danger {
+            color: #b91c1c;
+            border-color: rgba(220, 38, 38, 0.34);
+        }
+
+        .btn-outline-danger:hover,
+        .btn-outline-danger:focus {
+            color: #fff;
+            background: rgba(220, 38, 38, 0.9);
+            border-color: rgba(220, 38, 38, 0.9);
+        }
+
+        .btn-outline-warning {
+            color: #92400e;
+            border-color: rgba(245, 158, 11, 0.34);
+        }
+
+        .btn-outline-warning:hover,
+        .btn-outline-warning:focus {
+            color: #fff;
+            background: rgba(217, 119, 6, 0.92);
+            border-color: rgba(217, 119, 6, 0.92);
+        }
+
+        .btn-outline-light {
+            color: #334155;
+            border-color: rgba(148, 163, 184, 0.36);
+            background: rgba(255, 255, 255, 0.8);
+        }
+
+        .btn-outline-light:hover,
+        .btn-outline-light:focus {
+            color: #0f172a;
+            background: rgba(255, 255, 255, 0.96);
+            border-color: rgba(255, 255, 255, 0.96);
+        }
+
+        .form-text {
+            color: #334155;
+            font-weight: 500;
+            line-height: 1.45;
+        }
+    

@@ -1,0 +1,603 @@
+/* relay_bridge_log.html 页面样式（2026-10-29 三期重构：自模板 <style> 块原样提取，位置等价） */
+
+    .log-page {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+    }
+
+    .log-hero {
+        border: 1px solid rgba(245, 158, 11, 0.18);
+        background:
+            radial-gradient(circle at top right, rgba(245, 158, 11, 0.18), transparent 32%),
+            radial-gradient(circle at 12% 18%, rgba(59, 130, 246, 0.1), transparent 28%),
+            linear-gradient(135deg, rgba(255, 255, 255, 0.56), rgba(248, 250, 252, 0.3));
+    }
+
+    .log-title {
+        margin: 0;
+        color: #0f172a;
+        font-size: 1.28rem;
+        font-weight: 800;
+    }
+
+    .log-desc {
+        margin-top: 0.32rem;
+        color: #64748b;
+        font-size: 0.78rem;
+        line-height: 1.38;
+    }
+
+    .log-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        margin-top: 0.55rem;
+    }
+
+    .log-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.32rem;
+        padding: 0.2rem 0.52rem;
+        border-radius: 999px;
+        background: rgba(226, 232, 240, 0.9);
+        color: #334155;
+        font-size: 0.7rem;
+        font-weight: 800;
+        border: 1px solid rgba(71, 85, 105, 0.14);
+    }
+
+    .log-chip.is-on {
+        background: rgba(209, 250, 229, 0.94);
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
+    }
+
+    .log-hero-actions {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 0.5rem;
+        min-width: min(100%, 34rem);
+    }
+
+    .log-hero-nav,
+    .log-hero-control-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 0.38rem;
+    }
+
+    .log-hero-control-row form {
+        margin: 0;
+    }
+
+    .log-hero-refresh {
+        display: flex;
+        align-items: center;
+        min-height: 2rem;
+        margin: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        padding-right: 0.72rem;
+        border-radius: 999px;
+        background: rgba(248, 250, 252, 0.8);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+
+    .log-hero-control-row .btn {
+        border-radius: 999px;
+        white-space: nowrap;
+    }
+
+    .log-viewer-card {
+        overflow: hidden;
+    }
+
+    .log-viewer-title {
+        font-size: 0.86rem;
+        font-weight: 800;
+    }
+
+    .log-console {
+        max-height: 72vh;
+        overflow-y: auto;
+        border-top: 1px solid rgba(148, 163, 184, 0.18);
+        background: #f8fafc;
+    }
+
+    .relay-log-output {
+        min-height: 360px;
+        padding: 0.5rem;
+        white-space: pre-wrap;
+        word-break: break-all;
+        overflow-wrap: anywhere;
+    }
+
+    .relay-log-summary {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        padding: 0.3rem 0.25rem 0.55rem;
+        background: linear-gradient(180deg, #f8fafc 72%, rgba(248, 250, 252, 0));
+    }
+
+    .relay-log-summary-chip {
+        display: inline-flex;
+        align-items: center;
+        min-height: 1.46rem;
+        padding: 0.18rem 0.48rem;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        background: #fff;
+        color: #334155;
+        font-size: 0.7rem;
+        font-weight: 800;
+        white-space: nowrap;
+    }
+
+    .relay-log-summary-chip.is-ok {
+        background: #ecfdf5;
+        color: #047857;
+        border-color: rgba(4, 120, 87, 0.18);
+    }
+
+    .relay-log-summary-chip.is-warning {
+        background: #fffbeb;
+        color: #b45309;
+        border-color: rgba(180, 83, 9, 0.2);
+    }
+
+    .relay-log-summary-chip.is-danger {
+        background: #fef2f2;
+        color: #b91c1c;
+        border-color: rgba(185, 28, 28, 0.2);
+    }
+
+    .relay-log-list {
+        display: grid;
+        gap: 0.32rem;
+    }
+
+    .relay-log-item {
+        display: grid;
+        grid-template-columns: minmax(7.4rem, 8.2rem) minmax(0, 1fr);
+        gap: 0.4rem;
+        padding: 0.36rem 0.48rem;
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        border-left: 3px solid rgba(37, 99, 235, 0.45);
+        border-radius: 0.48rem;
+        background: #fff;
+        box-shadow: 0 5px 14px rgba(15, 23, 42, 0.035);
+    }
+
+    .relay-log-item.is-warn {
+        border-left-color: #f59e0b;
+    }
+
+    .relay-log-item.is-error {
+        border-left-color: #ef4444;
+    }
+
+    .relay-log-item-raw {
+        grid-template-columns: 1fr;
+        border-left-color: #64748b;
+    }
+
+    .relay-log-item-raw .relay-log-message {
+        margin-bottom: 0.16rem;
+        color: #0f172a;
+        font-size: 0.78rem;
+        font-weight: 800;
+        overflow-wrap: anywhere;
+    }
+
+    .relay-log-status {
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 0.18rem;
+        align-items: flex-start;
+    }
+
+    .relay-log-badge,
+    .relay-log-level,
+    .relay-log-duration,
+    .relay-log-status-message {
+        display: inline-flex;
+        align-items: center;
+        width: fit-content;
+        max-width: 100%;
+        min-height: 1.16rem;
+        padding: 0.08rem 0.36rem;
+        border-radius: 999px;
+        font-size: 0.64rem;
+        font-weight: 850;
+        line-height: 1.2;
+        white-space: normal;
+    }
+
+    .relay-log-badge.is-ok,
+    .relay-log-duration.is-ok {
+        background: #dcfce7;
+        color: #166534;
+    }
+
+    .relay-log-badge.is-warning,
+    .relay-log-duration.is-warning {
+        background: #fef3c7;
+        color: #92400e;
+    }
+
+    .relay-log-badge.is-danger,
+    .relay-log-duration.is-danger {
+        background: #fee2e2;
+        color: #991b1b;
+    }
+
+    .relay-log-badge.is-muted,
+    .relay-log-duration.is-muted {
+        background: #e2e8f0;
+        color: #475569;
+    }
+
+    .relay-log-level.is-info {
+        background: #dbeafe;
+        color: #1d4ed8;
+    }
+
+    .relay-log-level.is-warning {
+        background: #fef3c7;
+        color: #92400e;
+    }
+
+    .relay-log-level.is-danger {
+        background: #fee2e2;
+        color: #991b1b;
+    }
+
+    .relay-log-status-message {
+        max-width: 100%;
+        flex-basis: 100%;
+        background: transparent;
+        color: #0f172a;
+        border-color: transparent;
+        padding-left: 0;
+        padding-right: 0;
+        border-radius: 0;
+        font-size: 0.72rem;
+        font-weight: 850;
+        overflow-wrap: anywhere;
+    }
+
+    .relay-log-main {
+        min-width: 0;
+    }
+
+    .relay-log-headline {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.16rem 0.42rem;
+        align-items: center;
+        margin-bottom: 0.12rem;
+    }
+
+    .relay-log-time {
+        color: #64748b;
+        font-size: 0.68rem;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .relay-log-route {
+        color: #0f172a;
+        font-size: 0.76rem;
+        font-weight: 850;
+    }
+
+    .relay-log-raw-line {
+        display: block;
+        width: 100%;
+        padding: 0.32rem 0.45rem;
+        border-radius: 0.42rem;
+        background: #f1f5f9;
+        color: #334155;
+        font-size: 0.72rem;
+        line-height: 1.32;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+
+    .relay-log-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.22rem;
+        margin: 0 0 0.16rem;
+    }
+
+    .relay-log-client-chip,
+    .relay-log-field,
+    .relay-log-unlock-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.2rem;
+        max-width: 100%;
+        padding: 0.1rem 0.34rem;
+        border-radius: 999px;
+        background: #f8fafc;
+        color: #475569;
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        font-size: 0.65rem;
+        overflow-wrap: anywhere;
+    }
+
+    .relay-log-client-chip b,
+    .relay-log-field b,
+    .relay-log-unlock-chip b {
+        color: #0f172a;
+    }
+
+    .relay-log-unlock-chip {
+        border-color: rgba(37, 99, 235, 0.16);
+        background: #eff6ff;
+        color: #1e40af;
+    }
+
+    .relay-log-unlock-chip a {
+        color: #1d4ed8;
+        text-decoration: none;
+        overflow-wrap: anywhere;
+    }
+
+    .relay-log-details {
+        display: inline-flex;
+        align-items: center;
+        margin: 0;
+    }
+
+    .relay-log-details summary {
+        width: fit-content;
+        cursor: pointer;
+        color: #2563eb;
+        font-size: 0.66rem;
+        font-weight: 850;
+    }
+
+    .relay-log-details[open] {
+        display: block;
+        flex-basis: 100%;
+        width: 100%;
+        margin-top: 0.12rem;
+    }
+
+    .relay-log-fields {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.22rem;
+        margin: 0.22rem 0;
+    }
+
+    .relay-log-empty {
+        display: grid;
+        min-height: 320px;
+        place-items: center;
+        gap: 0.35rem;
+        color: #64748b;
+        text-align: center;
+        font-weight: 800;
+    }
+
+    .relay-log-filterbar {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 0.42rem;
+        margin-top: 0.62rem;
+    }
+
+    .relay-log-filterbar .form-control,
+    .relay-log-filterbar .form-select,
+    .relay-log-filterbar .btn {
+        min-height: 2rem;
+        border-radius: 0.55rem;
+        font-size: 0.74rem;
+    }
+
+    .relay-filter-actions {
+        display: flex;
+        gap: 0.35rem;
+    }
+
+    @media (max-width: 1199.98px) {
+        .log-hero-actions {
+            min-width: 0;
+        }
+
+        .relay-log-filterbar {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+    }
+
+    @media (max-width: 767.98px) {
+        .log-page {
+            gap: 0.56rem;
+        }
+
+        .log-hero .card-body {
+            padding: 0.85rem !important;
+        }
+
+        .log-title {
+            font-size: 1.05rem;
+            line-height: 1.24;
+        }
+
+        .log-desc {
+            font-size: 0.72rem;
+        }
+
+        .log-chip-row {
+            flex-wrap: nowrap;
+            margin-right: -0.2rem;
+            padding-bottom: 0.08rem;
+            overflow-x: auto;
+            scrollbar-width: thin;
+        }
+
+        .log-chip {
+            flex: 0 0 auto;
+            font-size: 0.64rem;
+        }
+
+        .log-viewer-card .card-header {
+            padding: 0.72rem !important;
+        }
+
+        .log-viewer-title {
+            font-size: 0.82rem;
+        }
+
+        .log-hero-actions {
+            align-items: stretch;
+        }
+
+        .log-hero-nav,
+        .log-hero-control-row {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.34rem;
+        }
+
+        .log-hero-control-row .btn,
+        .log-hero-control-row form,
+        .log-hero-control-row form .btn,
+        .log-hero-nav .btn {
+            width: 100%;
+            min-width: 0;
+        }
+
+        .log-hero-refresh {
+            justify-content: flex-start;
+            width: 100%;
+        }
+
+        .relay-log-output {
+            min-height: 280px;
+            padding: 0.38rem;
+        }
+
+        .relay-log-filterbar {
+            grid-template-columns: 1fr 1fr;
+            gap: 0.36rem;
+            margin-top: 0.52rem;
+        }
+
+        .relay-log-filterbar .form-control,
+        .relay-log-filterbar .form-select,
+        .relay-log-filterbar .btn {
+            min-height: 2rem;
+            font-size: 0.7rem;
+        }
+
+        .relay-filter-actions {
+            grid-column: span 2;
+        }
+
+        .relay-log-item {
+            grid-template-columns: 1fr;
+            gap: 0.26rem;
+            padding: 0.34rem 0.4rem;
+            border-radius: 0.5rem;
+        }
+
+        .relay-log-status {
+            flex-direction: row;
+            flex-wrap: wrap;
+            gap: 0.22rem;
+        }
+
+        .relay-log-badge,
+        .relay-log-level,
+        .relay-log-duration,
+        .relay-log-status-message {
+            min-height: 1.18rem;
+            padding: 0.1rem 0.34rem;
+            font-size: 0.62rem;
+        }
+
+        .relay-log-status-message {
+            min-height: auto;
+            padding: 0;
+            font-size: 0.68rem;
+        }
+
+        .relay-log-headline {
+            gap: 0.18rem 0.38rem;
+            margin-bottom: 0.18rem;
+        }
+
+        .relay-log-time {
+            flex-basis: 100%;
+            font-size: 0.66rem;
+        }
+
+        .relay-log-route {
+            font-size: 0.74rem;
+        }
+
+        .relay-log-raw-line {
+            padding: 0.28rem 0.36rem;
+            border-radius: 0.36rem;
+            font-size: 0.66rem;
+        }
+
+        .relay-log-meta,
+        .relay-log-fields {
+            gap: 0.22rem;
+        }
+
+        .relay-log-client-chip,
+        .relay-log-field,
+        .relay-log-unlock-chip {
+            min-width: 0;
+            padding: 0.12rem 0.34rem;
+            border-radius: 0.5rem;
+            font-size: 0.63rem;
+        }
+    }
+
+    @media (max-width: 575.98px) {
+        .log-hero-nav,
+        .log-hero-control-row {
+            grid-template-columns: 1fr;
+        }
+
+        .relay-log-summary {
+            flex-wrap: nowrap;
+            margin-right: -0.2rem;
+            overflow-x: auto;
+            scrollbar-width: thin;
+        }
+
+        .relay-log-summary-chip {
+            flex: 0 0 auto;
+            font-size: 0.64rem;
+        }
+
+        .relay-log-filterbar {
+            grid-template-columns: 1fr;
+        }
+
+        .relay-filter-actions {
+            grid-column: auto;
+        }
+
+        .relay-filter-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+        }
+    }
+	

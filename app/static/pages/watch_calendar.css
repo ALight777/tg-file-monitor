@@ -1,0 +1,462 @@
+/* watch_calendar.html 页面样式（2026-10-29 三期重构：自模板 <style> 块原样提取，位置等价） */
+
+    .watch-calendar-page {
+        --calendar-border: rgba(148, 163, 184, 0.22);
+        --calendar-surface: rgba(255, 255, 255, 0.78);
+        --calendar-surface-soft: rgba(248, 250, 252, 0.72);
+        --calendar-ink: #263043;
+        --calendar-muted: #7a8496;
+        --calendar-accent: #7c3aed;
+        --calendar-success: #38b000;
+        min-width: 0;
+    }
+
+    .watch-calendar-toolbar {
+        display: grid;
+        grid-template-columns: minmax(220px, 1fr) auto minmax(220px, 1fr);
+        align-items: center;
+        gap: 1rem;
+        margin-bottom: 1rem;
+        padding: 0.85rem 1rem;
+        border: 1px solid var(--calendar-border);
+        border-radius: 1rem;
+        background: var(--calendar-surface);
+        box-shadow: 0 14px 35px rgba(15, 23, 42, 0.05);
+        backdrop-filter: blur(16px);
+    }
+
+    .watch-calendar-heading {
+        min-width: 0;
+    }
+
+    .watch-calendar-title {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+        margin: 0;
+        color: var(--calendar-ink);
+        font-size: 1.15rem;
+        font-weight: 800;
+    }
+
+    .watch-calendar-subtitle {
+        margin-top: 0.2rem;
+        color: var(--calendar-muted);
+        font-size: 0.75rem;
+    }
+
+    .watch-calendar-nav {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.85rem;
+    }
+
+    .watch-calendar-month {
+        min-width: 9rem;
+        color: var(--calendar-ink);
+        font-size: 1.35rem;
+        font-weight: 700;
+        text-align: center;
+        letter-spacing: -0.03em;
+    }
+
+    .watch-calendar-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 2.35rem;
+        height: 2.35rem;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--calendar-ink);
+        transition: 0.18s ease;
+    }
+
+    .watch-calendar-icon-btn:hover {
+        border-color: rgba(124, 58, 237, 0.22);
+        background: rgba(124, 58, 237, 0.09);
+        color: var(--calendar-accent);
+    }
+
+    .watch-calendar-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 0.5rem;
+    }
+
+    .watch-calendar-search {
+        width: min(230px, 100%);
+        border-radius: 999px;
+        font-size: 0.78rem;
+    }
+
+    .watch-calendar-summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-bottom: 0.85rem;
+    }
+
+    .watch-calendar-summary-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.3rem 0.65rem;
+        border: 1px solid var(--calendar-border);
+        border-radius: 999px;
+        background: var(--calendar-surface-soft);
+        color: var(--calendar-muted);
+        font-size: 0.72rem;
+    }
+
+    .watch-calendar-summary-chip strong {
+        color: var(--calendar-ink);
+        font-weight: 800;
+    }
+
+    .watch-calendar-shell {
+        overflow: hidden;
+        border: 1px solid var(--calendar-border);
+        border-radius: 1rem;
+        background: var(--calendar-surface);
+        box-shadow: 0 16px 38px rgba(15, 23, 42, 0.06);
+    }
+
+    .watch-calendar-scroll {
+        overflow-x: auto;
+    }
+
+    .watch-calendar-grid {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(150px, 1fr));
+        min-width: 1080px;
+    }
+
+    .watch-calendar-weekday {
+        padding: 0.68rem 0.45rem;
+        border-right: 1px solid var(--calendar-border);
+        border-bottom: 1px solid var(--calendar-border);
+        color: var(--calendar-ink);
+        font-size: 0.78rem;
+        font-weight: 650;
+        text-align: center;
+    }
+
+    .watch-calendar-weekday:nth-child(7) {
+        border-right: 0;
+    }
+
+    .watch-calendar-day {
+        min-height: 214px;
+        padding: 0.45rem;
+        border-right: 1px solid var(--calendar-border);
+        border-bottom: 1px solid var(--calendar-border);
+        background: rgba(255, 255, 255, 0.18);
+    }
+
+    .watch-calendar-day:nth-child(7n) {
+        border-right: 0;
+    }
+
+    .watch-calendar-day.is-outside {
+        background: rgba(148, 163, 184, 0.05);
+    }
+
+    .watch-calendar-day.is-outside .watch-calendar-day-number {
+        color: rgba(122, 132, 150, 0.42);
+    }
+
+    .watch-calendar-day-head {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        height: 1.55rem;
+        margin-bottom: 0.2rem;
+    }
+
+    .watch-calendar-day-number {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 1.55rem;
+        height: 1.55rem;
+        border-radius: 999px;
+        color: var(--calendar-ink);
+        font-size: 0.8rem;
+        font-weight: 650;
+    }
+
+    .watch-calendar-day.is-today .watch-calendar-day-number {
+        background: var(--calendar-accent);
+        color: #fff;
+        box-shadow: 0 6px 14px rgba(124, 58, 237, 0.24);
+    }
+
+    .watch-calendar-events {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+    }
+
+    .watch-calendar-card {
+        display: grid;
+        grid-template-columns: 44px minmax(0, 1fr);
+        gap: 0.42rem;
+        min-height: 68px;
+        padding: 0.32rem;
+        border: 1px solid rgba(148, 163, 184, 0.14);
+        border-radius: 0.58rem;
+        background: rgba(255, 255, 255, 0.68);
+        color: inherit;
+        text-align: left;
+        box-shadow: 0 5px 14px rgba(15, 23, 42, 0.04);
+        transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+    }
+
+    .watch-calendar-card:hover {
+        z-index: 2;
+        border-color: rgba(124, 58, 237, 0.28);
+        box-shadow: 0 10px 22px rgba(15, 23, 42, 0.11);
+        transform: translateY(-1px);
+    }
+
+    .watch-calendar-poster {
+        position: relative;
+        width: 44px;
+        height: 64px;
+        overflow: hidden;
+        border-radius: 0.42rem;
+        background: linear-gradient(145deg, #dbe4f0, #eef2f7);
+    }
+
+    .watch-calendar-poster img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+    }
+
+    .watch-calendar-poster-placeholder {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+        color: #94a3b8;
+        font-size: 1.1rem;
+    }
+
+    .watch-calendar-library-check {
+        position: absolute;
+        top: -0.2rem;
+        right: -0.2rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.15rem;
+        height: 1.15rem;
+        border: 2px solid #fff;
+        border-radius: 999px;
+        background: #45c800;
+        color: #fff;
+        font-size: 0.62rem;
+    }
+
+    .watch-calendar-card-content {
+        min-width: 0;
+        padding-top: 0.05rem;
+    }
+
+    .watch-calendar-card-title {
+        display: -webkit-box;
+        overflow: hidden;
+        color: var(--calendar-ink);
+        font-size: 0.76rem;
+        font-weight: 800;
+        line-height: 1.22;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+    }
+
+    .watch-calendar-card-line {
+        display: flex;
+        align-items: center;
+        gap: 0.22rem;
+        min-width: 0;
+        margin-top: 0.16rem;
+        color: var(--calendar-muted);
+        font-size: 0.63rem;
+        line-height: 1.18;
+    }
+
+    .watch-calendar-card-line span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .watch-calendar-card-line.is-complete,
+    .watch-calendar-card-line.is-partial {
+        color: var(--calendar-success);
+        font-weight: 700;
+    }
+
+    .watch-calendar-card-line.is-partial {
+        color: #d98b00;
+    }
+
+    .watch-calendar-more {
+        width: 100%;
+        padding: 0.3rem;
+        border: 1px dashed rgba(124, 58, 237, 0.3);
+        border-radius: 0.5rem;
+        background: rgba(124, 58, 237, 0.06);
+        color: var(--calendar-accent);
+        font-size: 0.68rem;
+        font-weight: 750;
+    }
+
+    .watch-calendar-loading,
+    .watch-calendar-state {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 430px;
+        padding: 2rem;
+        color: var(--calendar-muted);
+        text-align: center;
+    }
+
+    .watch-calendar-state i {
+        margin-bottom: 0.75rem;
+        color: var(--calendar-accent);
+        font-size: 2.2rem;
+    }
+
+    .watch-calendar-state strong {
+        color: var(--calendar-ink);
+        font-size: 1rem;
+    }
+
+    .watch-calendar-mobile {
+        display: none;
+    }
+
+    .watch-calendar-mobile-day {
+        margin-bottom: 1rem;
+    }
+
+    .watch-calendar-mobile-date {
+        display: flex;
+        align-items: baseline;
+        gap: 0.5rem;
+        margin-bottom: 0.45rem;
+        color: var(--calendar-ink);
+        font-size: 1rem;
+        font-weight: 800;
+    }
+
+    .watch-calendar-mobile-date small {
+        color: var(--calendar-muted);
+        font-size: 0.7rem;
+        font-weight: 500;
+    }
+
+    @media (max-width: 1050px) {
+        .watch-calendar-toolbar {
+            grid-template-columns: 1fr auto;
+        }
+
+        .watch-calendar-nav {
+            grid-column: 1 / -1;
+            grid-row: 1;
+        }
+
+        .watch-calendar-heading {
+            grid-row: 2;
+        }
+
+        .watch-calendar-actions {
+            grid-row: 2;
+        }
+    }
+
+    @media (max-width: 760px) {
+        .watch-calendar-toolbar {
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            padding: 0.8rem;
+        }
+
+        .watch-calendar-heading {
+            text-align: center;
+        }
+
+        .watch-calendar-title {
+            justify-content: center;
+        }
+
+        .watch-calendar-actions {
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+
+        .watch-calendar-search {
+            flex: 1 1 100%;
+            width: 100%;
+        }
+
+        .watch-calendar-shell {
+            display: none;
+        }
+
+        .watch-calendar-mobile {
+            display: block;
+        }
+
+        .watch-calendar-mobile .watch-calendar-card {
+            grid-template-columns: 54px minmax(0, 1fr);
+            min-height: 80px;
+            margin-bottom: 0.45rem;
+            padding: 0.42rem;
+        }
+
+        .watch-calendar-mobile .watch-calendar-poster {
+            width: 54px;
+            height: 78px;
+        }
+
+        .watch-calendar-mobile .watch-calendar-card-title {
+            font-size: 0.88rem;
+        }
+
+        .watch-calendar-mobile .watch-calendar-card-line {
+            font-size: 0.72rem;
+        }
+    }
+
+    :root[data-theme="dark"] .watch-calendar-page {
+        --calendar-border: rgba(148, 163, 184, 0.16);
+        --calendar-surface: rgba(18, 25, 38, 0.9);
+        --calendar-surface-soft: rgba(30, 41, 59, 0.72);
+        --calendar-ink: #e6ebf4;
+        --calendar-muted: #9aa6b8;
+        --calendar-accent: #a78bfa;
+    }
+
+    :root[data-theme="dark"] .watch-calendar-day,
+    :root[data-theme="dark"] .watch-calendar-card {
+        background: rgba(15, 23, 42, 0.7);
+    }
+
+    :root[data-theme="dark"] .watch-calendar-day.is-outside {
+        background: rgba(2, 6, 23, 0.34);
+    }
+
+    :root[data-theme="dark"] .watch-calendar-library-check {
+        border-color: #0f172a;
+    }
