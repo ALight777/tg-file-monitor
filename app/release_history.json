@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.55",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.55",
+  "changes": [
+   "播放代理映射支持 Redia 多账号语法：`主号 >> 小号1,小号2` 多目标小号随机打乱依次秒传副本，成功即出链、全失败回退主号直链；`=> 主号,备号` 随机选择一个能定位并出链成功的账号直出（支持中文逗号）",
+   "稳定性与资源占用优化：配置读取加 mtime 缓存（每 2~5 秒的全量 load_config 改为文件变更才重载）；5 个无界缓存收口（限流/豆瓣角色/豆瓣搜索/完结检查/断档重查）；自助查询读路径无变化不再写盘；7 个业务日志按大小截尾（10MB 上限、留 5MB）；telegram/file monitor 子进程新增看门狗（凭证缺失暂停、闪崩退避重启 20s~300s）"
+  ]
+ },
+ {
   "version": "0.12.53",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.53",
