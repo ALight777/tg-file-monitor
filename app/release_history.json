@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.50",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.50",
+  "changes": [
+   "播放访问记录显示来源 IP 归属地与运营商：批量查询 ip-api.com（一次请求最多 100 个 IP），结果缓存 24 小时，IP 下方小号字显示「地区 · 运营商」",
+   "局域网 IP（192.168.x 等）不查询直接标记「局域网」；查询失败自动降级为空，不影响访问记录页面加载"
+  ]
+ },
+ {
   "version": "0.12.39",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.39",
