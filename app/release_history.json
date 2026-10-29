@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.58",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.58",
+  "changes": [
+   "修复运行状态「正在播放」不显示：活跃播放登记改为落盘持久化（config/play_proxy_active.json），代理重启后自动恢复——重启前就已开始的播放不再丢失，能正确计入账号并发",
+   "并发会话匹配放宽：设备 ID 精确匹配失败时按 item 兜底（该 item 只要有会话在播即算活跃）、设备 ID 忽略大小写、设备 ID 提取不到也照常登记，SenPlayer 等客户端不再漏记"
+  ]
+ },
+ {
   "version": "0.12.56",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.56",
