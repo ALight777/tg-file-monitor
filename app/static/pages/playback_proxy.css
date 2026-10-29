@@ -18,6 +18,8 @@
     #ppApp .accordion-button:not(.collapsed){ background:transparent; box-shadow:none; }
     #ppApp .accordion-button{ padding:.5rem .9rem; font-size:.9rem; width:auto; flex:1 1 auto; }
     #ppApp .accordion-body{ padding:.6rem .9rem; }
+    /* 访问记录表头吸附：sticky 须落在 th 上且背景不透明，否则行内容透出叠字 */
+    #ppApp .table-responsive thead th { position:sticky; top:0; z-index:3; background:var(--ui-surface-soft,#f8f9fc) !important; box-shadow:0 1px 0 var(--ui-border,#dee2e6); }
     /* 移动端：圆环与 KPI 上下堆叠，KPI 两列网格，不再横排挤压 */
     #ppApp .kpi { flex:1 1 auto; }
     @media (max-width: 575.98px) {
