@@ -1,5 +1,13 @@
 [
  {
+  "version": "0.12.60",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.60",
+  "changes": [
+   "播放访问记录标记「正在播放」：当前还在播的记录（查 Emby Sessions 的正在播放项）自动排到表格最上面，并带绿色「播放中」呼吸徽章 + 行淡绿高亮，一眼看出谁正在看、走哪个账号"
+  ]
+ },
+ {
   "version": "0.12.59",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.59",
