@@ -926,6 +926,26 @@ def _extract_emby_token(full_path: str, headers) -> str:
     return ""
 
 
+def _extract_emby_device_id(full_path: str, headers) -> str:
+    """从请求里取 Emby 设备 ID（query deviceId / X-Emby-DeviceId / Authorization 头）。"""
+    try:
+        query = parse_qs(urlsplit(full_path).query)
+        for key in ("deviceId", "DeviceId", "deviceid"):
+            if query.get(key):
+                return query[key][0]
+        if hasattr(headers, "get"):
+            did = headers.get("X-Emby-DeviceId") or ""
+            if did:
+                return did
+            auth = headers.get("X-Emby-Authorization") or ""
+            m = re.search(r'DeviceId="?([^",]+)"?', auth)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
 # 用户令牌 → 用户名 缓存（"" 表示解析失败的负缓存）
 _pp_user_cache = _TTLCache()
 _pp_user_cache_lock = threading.Lock()
@@ -960,11 +980,13 @@ def _resolve_emby_user_name(host: str, user_token: str) -> str:
 _pp_sessions_cache = _TTLCache()
 
 
-def _resolve_user_by_session(host: str, api_key: str, item_id: str) -> str:
-    """用户反查兜底：管理 key 拉 /emby/Sessions，按正在播放的 item 匹配出用户名。
+def _resolve_user_by_session(host: str, api_key: str, item_id: str, device_id: str = "") -> str:
+    """用户反查兜底：管理 key 拉 /emby/Sessions，按 正在播放的 item / 设备ID 匹配出用户名。
 
-    有些客户端的播放令牌 /Users/Me 查不动（或请求里根本没带令牌），
-    但「此刻谁在放这个 item」在 Emby 会话里是明牌。
+    匹配优先级（都讲求精确，宁可空也不猜）：
+    1. 会话的 NowPlayingItem.Id == item_id → 该会话用户
+    2. 会话的 DeviceId == 播放请求里的 deviceId（每台设备+客户端唯一）→ 该设备用户
+       （同名用户多会话取其一；多个不同用户名则放弃，防串号）
     """
     if not host or not api_key:
         return ""
@@ -980,8 +1002,7 @@ def _resolve_user_by_session(host: str, api_key: str, item_id: str) -> str:
         except Exception as exc:
             logger.debug("[PlayProxy] 拉 Emby Sessions 失败: %s", exc)
         _pp_sessions_cache.set(skey, sessions, 10)
-    # 仅按「正在播放该 item」精确匹配；不匹配就留空（未识别），绝不猜——
-    # 「只有一个活跃会话就归给它」会把其他用户错标成该用户
+    # 1. 按正在播放的 item 精确匹配
     if item_id:
         for s in sessions:
             npi = s.get("NowPlayingItem") or {}
@@ -989,6 +1010,16 @@ def _resolve_user_by_session(host: str, api_key: str, item_id: str) -> str:
                 name = str(s.get("UserName") or "")
                 if name:
                     return name
+    # 2. 按设备 ID 匹配
+    if device_id:
+        matched = [s for s in sessions
+                   if str(s.get("DeviceId") or "") == str(device_id) and s.get("UserName")]
+        if matched:
+            # 正在播放的会话优先
+            playing = [s for s in matched if s.get("NowPlayingItem")]
+            names = {str(s.get("UserName")) for s in (playing or matched)}
+            if len(names) == 1:
+                return names.pop()
     return ""
 
 
@@ -1463,10 +1494,11 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             host = str(server_conf.get("host") or "").rstrip("/")
             item_id = match.group("item") if match else ""
             admin_key = str(server_conf.get("api_key") or "")
+            device_id = _extract_emby_device_id(full_path, headers)
             user = _resolve_emby_user_name(host, token) if token else ""
             if not user:
-                # 兜底：按正在播放的 item 从 Emby 会话反推用户
-                user = _resolve_user_by_session(host, admin_key, item_id)
+                # 兜底：按正在播放的 item / 设备 ID 从 Emby 会话反推用户
+                user = _resolve_user_by_session(host, admin_key, item_id, device_id)
             if token and not user:
                 logger.info("[PlayProxy] 入口「%s」令牌反查用户失败（item=%s），已尝试会话兜底",
                             server_conf.get("name"), item_id)

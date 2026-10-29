@@ -47,6 +47,53 @@ def test_resolve_user_by_session_matches_now_playing(monkeypatch):
     assert name == "张三"
 
 
+def test_resolve_user_by_session_matches_device_id(monkeypatch):
+    """令牌失效时按 deviceId 匹配会话用户（item 无会话时）。"""
+    from app import play_proxy
+    play_proxy._pp_sessions_cache.clear()
+
+    class _Resp:
+        status_code = 200
+        def json(self):
+            return [
+                {"UserName": "home", "DeviceId": "dev-android"},
+                {"UserName": "zhuangmiao", "DeviceId": "dev-iphone-1"},
+            ]
+
+    monkeypatch.setattr(play_proxy.requests, "get", lambda *a, **kw: _Resp())
+    name = play_proxy._resolve_user_by_session("http://emby:8096", "adminkey", "itemX", "dev-iphone-1")
+    assert name == "zhuangmiao"
+
+
+def test_resolve_user_by_session_device_ambiguous_returns_empty(monkeypatch):
+    """同 deviceId 出现多个不同用户名且无播放指示 → 放弃，不猜。"""
+    from app import play_proxy
+    play_proxy._pp_sessions_cache.clear()
+
+    class _Resp:
+        status_code = 200
+        def json(self):
+            return [
+                {"UserName": "张三", "DeviceId": "dev1"},
+                {"UserName": "李四", "DeviceId": "dev1"},
+            ]
+
+    monkeypatch.setattr(play_proxy.requests, "get", lambda *a, **kw: _Resp())
+    assert play_proxy._resolve_user_by_session("http://emby:8096", "adminkey", "", "dev1") == ""
+
+
+def test_extract_device_id_from_query():
+    from app.play_proxy import _extract_emby_device_id
+    t = _extract_emby_device_id("/emby/videos/abc/stream.mkv?deviceId=dev-123&api_key=tok", {})
+    assert t == "dev-123"
+
+
+def test_extract_device_id_from_authorization_header():
+    from app.play_proxy import _extract_emby_device_id
+    auth = 'MediaBrowser Client="SenPlayer", Device="iPhone", DeviceId="dev-abc-999", Token="tok123"'
+    assert _extract_emby_device_id("/emby/videos/abc/stream.mkv", {"X-Emby-Authorization": auth}) == "dev-abc-999"
+
+
 def test_resolve_user_by_session_no_match_returns_empty(monkeypatch):
     """item 不匹配任何会话时必须返回空（宁可未识别，不可错标他人）。"""
     from app import play_proxy
