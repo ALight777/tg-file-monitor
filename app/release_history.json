@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.38",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.38",
+  "changes": [
+   "修复播放访问记录用户误识别：移除「只有一个活跃播放会话就归给它」的猜测逻辑——其他用户播放时恰逢只有一人在播，会被错标成该用户；现会话反推只按「正在播放的 item」精确匹配，宁可显示未识别也绝不张冠李戴",
+   "建议：升级后点一次访问记录的清空按钮，清掉被误标的历史记录"
+  ]
+ },
+ {
   "version": "0.12.36",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.36",
