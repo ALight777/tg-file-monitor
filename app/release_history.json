@@ -1,5 +1,14 @@
 [
  {
+  "version": "0.12.39",
+  "date": "2026-10-29",
+  "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.39",
+  "changes": [
+   "修复播放访问记录用户大面积「未识别」：Emby 4.10 移除了 /Users/Me 端点（请求被路由成 /Users/{Id} 报 500），令牌反查在该版本完全失效；现改走设备指纹识别——从播放请求提取 deviceId，与 Emby 会话表按设备精确匹配用户名（每台设备+客户端唯一，出现歧义时宁可未识别也不猜）",
+   "识别顺序：令牌反查（老版本 Emby 可用）→ 正在播放的 item 匹配 → 设备 ID 匹配，三级兜底"
+  ]
+ },
+ {
   "version": "0.12.38",
   "date": "2026-10-29",
   "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.38",
