@@ -1573,6 +1573,7 @@ class PlayProxyManager:
         rnd_src = [n for n in src_list if n]
         if not thresholds:
             random.shuffle(rnd_src)
+        has_115 = False
         for name in rnd_src:
             acct = self._accounts.get(name)
             if acct is not None and getattr(acct, "cloud", "115") == "123":
@@ -1593,6 +1594,10 @@ class PlayProxyManager:
                         meta["account"] = f"{acct.name}(光鸭)"
                     return url
                 continue
+            has_115 = True  # 115 账号或未配置的名字（未配置留给 115 逻辑报警）
+        if not has_115:
+            # 全是 123/光鸭源且都失败了：不再落入 115 逻辑刷「无可用 115 源账号」噪音
+            return None
         return self._resolve_115_url(src_list, play_list, rel_path, user_agent, meta,
                                      thresholds=thresholds, server_conf=server_conf)
 

@@ -219,11 +219,12 @@ class ClientGuangya:
         return self._post(paths[-1], payload)
 
     def fs_files(self, parent_id: str = "", page: int = 0, page_size: int = 100) -> dict:
+        # 注意：请求里带 resType=2 会被服务端当成「只看文件夹」过滤（纯文件目录返回空），
+        # 定位文件会永远失败；不过滤、由调用方按 item.resType 自行区分文件/目录。
         payload = {
             "parentId": str(parent_id or ""),
             "page": int(page or 0),
             "pageSize": int(page_size or 100),
-            "resType": 2,
             "needSubFolderStat": True,
             "orderBy": 0,
             "sortType": 0,

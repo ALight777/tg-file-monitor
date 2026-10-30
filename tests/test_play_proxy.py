@@ -982,3 +982,49 @@ class TestPlayingMarkPredicate:
         # 会话无用户名（异常数据）同样保守匹配
         assert self._is_playing({"item_id": "100", "user": "zhoujun"},
                                 [{"item_id": "100", "user": ""}])
+
+
+class TestGuangyaDispatchNo115Fallback:
+    """映射源全是 123/光鸭时不落入 115 逻辑（避免「无可用 115 源账号」噪音）。"""
+
+    def test_pure_guangya_failure_returns_none(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        mgr = PlayProxyManager()
+        acc = play_proxy.PlayAccountGuangya("光鸭", {"access_token": "at", "refresh_token": "rt"})
+        client = mock.Mock()
+        client.fs_files.return_value = {"code": 0, "data": {"list": []}}
+        acc.client = client
+        mgr._accounts["光鸭"] = acc
+        called = []
+        monkeypatch.setattr(mgr, "_resolve_115_url", lambda *a, **k: called.append(1) or "X")
+        assert mgr._resolve_account_url(["光鸭"], [], "不存在.mkv") is None
+        assert called == []  # 未触碰 115 逻辑
+
+    def test_mixed_src_still_falls_to_115(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        mgr = PlayProxyManager()
+        acc = play_proxy.PlayAccountGuangya("光鸭", {"access_token": "at", "refresh_token": "rt"})
+        client = mock.Mock()
+        client.fs_files.return_value = {"code": 0, "data": {"list": []}}
+        acc.client = client
+        mgr._accounts["光鸭"] = acc
+        called = []
+        monkeypatch.setattr(mgr, "_resolve_115_url", lambda *a, **k: called.append(1) or "X")
+        assert mgr._resolve_account_url(["光鸭", "主号"], [], "a.mkv") == "X"
+        assert called == [1]
+
+
+class TestGuangyaFsFilesNoFilter:
+    """fs_files 请求不再带 resType=2（服务端会当成只看文件夹过滤，纯文件目录返回空）。"""
+
+    def test_payload_has_no_restype_filter(self):
+        from app.api_guangya import ClientGuangya
+        c = ClientGuangya("at", "rt")
+        captured = {}
+        def fake_post(paths, payload):
+            captured["payload"] = payload
+            return {"code": 0, "data": {"list": []}}
+        with mock.patch.object(c, "_post_first_available", side_effect=fake_post):
+            c.fs_files(parent_id="123", page=0, page_size=100)
+        assert "resType" not in captured["payload"]
+        assert captured["payload"]["needSubFolderStat"] is True
