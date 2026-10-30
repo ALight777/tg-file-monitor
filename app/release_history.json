@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.62",
+    "date": "2026-10-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.62",
+    "changes": [
+      "光鸭直出定位文件修复：fs_files 请求不再带 resType=2 过滤（服务端会当成只看文件夹，纯文件目录返回空导致永远「未找到文件」），光鸭原生直链现在能正常出 signedURL",
+      "「播放中」标记修复：别人正在看同一部片时不再误标自己昨天的观看记录（item+用户双匹配）；Emby 僵死会话（客户端被强杀/关机残留，最后活动超 2 小时）不再计入在播",
+      "日志降噪：映射源全是 123/光鸭且解析失败时，不再刷「无可用 115 源账号」误导警告"
+    ]
+  },
+  {
     "version": "0.12.61",
     "date": "2026-10-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.61",
