@@ -733,3 +733,167 @@ class TestPlayAccount123Unwrap:
         dl = f"https://web-pro2.cjjd18.com/download-v2/?params={params}"
         with mock.patch.object(play_proxy.requests, "get", side_effect=Exception("boom")):
             assert acc._unwrap_download_url(dl) == dl
+
+
+class TestPlayAccountGuangya:
+    """光鸭原生出链：逐级 fs_files 定位 fileId → get_res_download_url 拿 signedURL。"""
+
+    def _make_acc(self, **conf):
+        base = {"access_token": "at", "refresh_token": "rt"}
+        base.update(conf)
+        return play_proxy.PlayAccountGuangya("光鸭", base)
+
+    def _mock_client(self, acc):
+        client = mock.Mock()
+        acc.client = client
+        return client
+
+    def test_available_requires_token(self):
+        acc = play_proxy.PlayAccountGuangya("光鸭", {})
+        assert not acc.available
+        assert self._make_acc().available
+        assert self._make_acc(access_token="").available  # 仅 refresh_token 也可用（自动续期）
+
+    def test_locate_file_walks_dirs(self):
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+
+        def fs_files(parent_id="", page=0, page_size=100):
+            assert page == 0
+            if parent_id == "":
+                return {"code": 0, "data": {"list": [
+                    {"fileId": "d1", "fileName": "剧集", "resType": 2},
+                ]}}
+            if parent_id == "d1":
+                return {"code": 0, "data": {"list": [
+                    {"fileId": "d2", "fileName": "尚公主", "resType": 2},
+                ]}}
+            if parent_id == "d2":
+                return {"code": 0, "data": {"list": [
+                    {"fileId": "f9", "fileName": "S01E02.mkv", "fileSize": 1234, "resType": 1},
+                ]}}
+            return {"code": 0, "data": {"list": []}}
+
+        client.fs_files.side_effect = fs_files
+        meta = acc.locate_file("剧集/尚公主/S01E02.mkv")
+        assert meta == {"file_id": "f9", "name": "S01E02.mkv", "size": 1234}
+
+    def test_locate_file_strm_fallback(self):
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+        client.fs_files.return_value = {"code": 0, "data": {"list": [
+            {"fileId": "f1", "fileName": "Movie.2024.mkv", "fileSize": 100, "resType": 1},
+        ]}}
+        meta = acc.locate_file("Movie.2024.strm")
+        assert meta["file_id"] == "f1" and meta["name"] == "Movie.2024.mkv"
+
+    def test_locate_file_missing_negative_cache(self):
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+        client.fs_files.return_value = {"code": 0, "data": {"list": []}}
+        assert acc.locate_file("无此文件.mkv") is None
+        calls = client.fs_files.call_count
+        assert acc.locate_file("无此文件.mkv") is None
+        assert client.fs_files.call_count == calls  # 负缓存命中，不再请求
+
+    def test_locate_file_auth_error_sets_init_error(self):
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+        client.fs_files.side_effect = play_proxy.GuangyaAuthError("token 失效")
+        assert acc.locate_file("a/b.mkv") is None
+        assert "token 失效" in acc._init_error
+
+    def test_get_download_url(self):
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+        client.get_download_url.return_value = ("https://guangyacdn.com/x?sign=1", "")
+        assert acc.get_download_url("f9") == "https://guangyacdn.com/x?sign=1"
+        client.get_download_url.assert_called_once_with("f9")
+
+    def test_get_download_url_failure(self):
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+        client.get_download_url.return_value = ("", "配额不足")
+        assert acc.get_download_url("f9") is None
+
+    def test_manager_dispatch_and_cache(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        mgr = PlayProxyManager()
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+        client.fs_files.return_value = {"code": 0, "data": {"list": [
+            {"fileId": "f9", "fileName": "S01E02.mkv", "fileSize": 1, "resType": 1},
+        ]}}
+        client.get_download_url.return_value = ("https://guangyacdn.com/s01e02", "")
+        mgr._accounts["光鸭"] = acc
+
+        meta = {}
+        url = mgr._resolve_account_url(["光鸭"], [], "S01E02.mkv", meta=meta)
+        assert url == "https://guangyacdn.com/s01e02"
+        assert meta["account"] == "光鸭(光鸭)"
+        # 第二次命中直链缓存，不再调用 get_download_url
+        url2 = mgr._resolve_account_url(["光鸭"], [], "S01E02.mkv")
+        assert url2 == url
+        assert client.get_download_url.call_count == 1
+
+    def test_manager_dispatch_ignores_play_accounts(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        mgr = PlayProxyManager()
+        acc = self._make_acc()
+        client = self._mock_client(acc)
+        client.fs_files.return_value = {"code": 0, "data": {"list": [
+            {"fileId": "f1", "fileName": "a.mkv", "fileSize": 1, "resType": 1},
+        ]}}
+        client.get_download_url.return_value = ("https://guangyacdn.com/a", "")
+        mgr._accounts["光鸭"] = acc
+        # 光鸭不支持 >> 秒传，play 账号被忽略仍直出
+        url = mgr._resolve_account_url(["光鸭"], ["小号"], "a.mkv")
+        assert url == "https://guangyacdn.com/a"
+
+
+class TestClientGuangyaDownloadUrl:
+    """ClientGuangya.get_download_url 的响应解析（signedURL 优先，downloadUrl 兜底）。"""
+
+    def _client(self):
+        from app.api_guangya import ClientGuangya
+        return ClientGuangya("at", "rt")
+
+    def test_signed_url_preferred(self):
+        c = self._client()
+        with mock.patch.object(c, "_post", return_value={
+            "code": 0,
+            "data": {"signedURL": "https://cdn/signed", "downloadUrl": "https://cdn/plain"},
+        }) as mp:
+            url, err = c.get_download_url("f1")
+        assert url == "https://cdn/signed" and err == ""
+        assert mp.call_args.args[0] == "/nd.bizuserres.s/v1/get_res_download_url"
+        assert mp.call_args.args[1] == {"fileId": "f1"}
+
+    def test_download_url_fallback(self):
+        c = self._client()
+        with mock.patch.object(c, "_post", return_value={
+            "code": 0, "data": {"downloadUrl": "https://cdn/plain"},
+        }):
+            url, err = c.get_download_url("f1")
+        assert url == "https://cdn/plain"
+
+    def test_api_error(self):
+        c = self._client()
+        with mock.patch.object(c, "_post", return_value={"code": 500, "msg": "boom"}):
+            url, err = c.get_download_url("f1")
+        assert url == "" and "boom" in err
+
+    def test_empty_file_id(self):
+        c = self._client()
+        url, err = c.get_download_url("")
+        assert url == "" and err
+
+    def test_auth_error_propagates(self):
+        from app.api_guangya import GuangyaAuthError
+        c = self._client()
+        with mock.patch.object(c, "_post", side_effect=GuangyaAuthError("失效")):
+            try:
+                c.get_download_url("f1")
+            except GuangyaAuthError:
+                return
+            raise AssertionError("GuangyaAuthError 应向上抛出")

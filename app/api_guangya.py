@@ -509,6 +509,33 @@ class ClientGuangya:
                 return items, ""
             page += 1
 
+    def get_download_url(self, file_id: str) -> Tuple[str, str]:
+        """按文件 ID 取 CDN 签名直链（与 AList 光鸭驱动同款接口）。
+
+        返回 (url, err)。url 优先取 signedURL，回退 downloadUrl。
+        """
+        file_id = str(file_id or "").strip()
+        if not file_id:
+            return "", "缺少文件 ID"
+        if not self.access_token and not self.refresh_token_value:
+            return "", "未配置光鸭 Access Token"
+        try:
+            data = self._post("/nd.bizuserres.s/v1/get_res_download_url", {"fileId": file_id})
+        except GuangyaAuthError:
+            raise
+        except Exception as exc:
+            return "", f"获取下载直链失败：{exc}"
+        if not self._ok(data):
+            return "", self._message(data, "获取下载直链失败")
+        payload = data.get("data") if isinstance(data.get("data"), dict) else {}
+        url = str(
+            payload.get("signedURL") or payload.get("signedUrl")
+            or payload.get("downloadUrl") or payload.get("downloadURL") or ""
+        ).strip()
+        if not url:
+            return "", "下载直链接口返回为空"
+        return url, ""
+
     def fs_rename(self, file_id: str, new_name: str) -> Tuple[bool, str]:
         file_id = str(file_id or "").strip()
         new_name = self._safe_folder_name(new_name)

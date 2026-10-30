@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import requests
 
 from app.api_115 import Client115
+from app.api_guangya import ClientGuangya, GuangyaAuthError
 
 logger = logging.getLogger("play_proxy")
 
@@ -159,6 +160,7 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "enabled": False,
     "url_cache_expire": 1800,
     "accounts_115": [],
+    "accounts_guangya": [],
     "emby_servers": [],
     # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
     "log_level": "INFO",
@@ -192,6 +194,7 @@ def load_playback_config() -> dict:
     except Exception as exc:
         logger.warning("[PlayProxy] 读取配置失败: %s", exc)
     cfg["accounts_115"] = [a for a in (cfg.get("accounts_115") or []) if isinstance(a, dict)]
+    cfg["accounts_guangya"] = [a for a in (cfg.get("accounts_guangya") or []) if isinstance(a, dict)]
     cfg["emby_servers"] = [s for s in (cfg.get("emby_servers") or []) if isinstance(s, dict)]
     return cfg
 
@@ -251,7 +254,8 @@ def parse_filepath_mapping(text: str) -> list:
       /CloudNAS/115open/ => 小号@5 > 大号@5 > 主号  # 优先级链：优先小号，小号并发>=5 走大号，大号满走主号兜底
       /CloudNAS/115open/ => 主号 >> 小号          # 主号定位资源，秒传到小号播放
       /CloudNAS/115open/ => 主号 >> 小号1,小号2   # 多目标小号：随机打乱依次秒传，成功即用
-      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 服务端代拉 302
+      /CloudNAS/光鸭云盘/ => 光鸭                                    # 光鸭原生 API 直出（accounts_guangya）
+      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 服务端代拉 302（AList 等 HTTP 源）
       /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发
     """
     rules = []
@@ -867,6 +871,146 @@ class PlayAccount123:
             return url
 
 
+class PlayAccountGuangya:
+    """光鸭云盘播放账号（原生 API 直出 signedURL，不经过 AList）。
+
+    配置：name + access_token（refresh_token 可选，access_token 失效时自动续期）。
+    出链：逐级 fs_files 定位 fileId（目录/文件缓存）→ get_res_download_url 拿 CDN 签名直链。
+    与 123 一样不支持跨号秒传，不参与 115 并发阈值路由。
+    """
+
+    cloud = "guangya"
+
+    def __init__(self, name: str, conf: dict):
+        self.name = name
+        self.access_token = str(conf.get("access_token") or "").strip()
+        self.refresh_token = str(conf.get("refresh_token") or "").strip()
+        self._init_error = ""
+        self.client = None
+        if self.access_token or self.refresh_token:
+            try:
+                self.client = ClientGuangya(self.access_token, self.refresh_token)
+            except Exception as exc:
+                self._init_error = f"光鸭客户端初始化失败: {exc}"
+        self._dir_id_cache = _TTLCache()    # "dir:{parent_id}:{名称小写}" -> fileId
+        self._file_meta_cache = _TTLCache() # "file:{parent_id}:{名称小写}" -> meta / False
+
+    @property
+    def available(self) -> bool:
+        return bool(self.client and (self.access_token or self.refresh_token))
+
+    def status(self) -> dict:
+        return {
+            "name": self.name,
+            "cloud": "guangya",
+            "configured": bool(self.access_token or self.refresh_token),
+            "available": self.available,
+            "init_error": self._init_error or ("" if self.client else "未配置光鸭 Token"),
+        }
+
+    # ---------- 目录 / 文件定位 ----------
+    def _list_children(self, parent_id: str):
+        items = []
+        page = 0
+        while True:
+            data = self.client.fs_files(parent_id=parent_id, page=page, page_size=100)
+            if not ClientGuangya._ok(data):
+                logger.warning("[PlayProxy] %s 光鸭列目录失败: %s", self.name,
+                               ClientGuangya._message(data, "未知错误"))
+                return items
+            batch = [ClientGuangya._normalize_item(raw) for raw in ClientGuangya._extract_items(data)]
+            items.extend(batch)
+            if len(batch) < 100:
+                return items
+            page += 1
+
+    def _find_child(self, parent_id: str, name: str, want_dir: bool):
+        name_l = name.lower()
+        for item in self._list_children(parent_id):
+            if bool(item.get("is_dir")) == want_dir and str(item.get("name", "")).lower() == name_l:
+                return item
+        return None
+
+    def locate_file(self, rel_path: str):
+        """按网盘相对路径定位文件，返回 {file_id,name,size} 或 None（.strm 自动回退同名视频文件）。"""
+        parts = [p for p in str(rel_path).split("/") if p]
+        if not parts:
+            return None
+        try:
+            parent_id = ""
+            for part in parts[:-1]:
+                cache_key = f"dir:{parent_id}:{part.lower()}"
+                dir_id = self._dir_id_cache.get(cache_key)
+                if dir_id is None:
+                    item = self._find_child(parent_id, part, want_dir=True)
+                    dir_id = str(item.get("id") or "") if item else ""
+                    if dir_id:
+                        self._dir_id_cache.set(cache_key, dir_id, 3600)
+                if not dir_id:
+                    logger.warning("[PlayProxy] %s 中未找到目录: %s（%s）", self.name, part, rel_path)
+                    return None
+                parent_id = dir_id
+
+            file_key = f"file:{parent_id}:{parts[-1].lower()}"
+            cached = self._file_meta_cache.get(file_key)
+            if cached is not None:
+                return cached or None
+
+            item = self._find_child(parent_id, parts[-1], want_dir=False)
+            if not item and parts[-1].lower().endswith(".strm"):
+                # Emby 的 .strm 在云端对应同名真实视频文件
+                stem = parts[-1][:-5].lower()
+                for cand in self._list_children(parent_id):
+                    if cand.get("is_dir"):
+                        continue
+                    cstem, cext = os.path.splitext(str(cand.get("name") or ""))
+                    if cstem.lower() == stem and cext.lower() in _VIDEO_EXTS:
+                        logger.info("[PlayProxy] strm 命中云端文件: %s -> %s", parts[-1], cand.get("name"))
+                        item = cand
+                        break
+            if not item:
+                logger.warning("[PlayProxy] %s 中未找到文件: %s", self.name, rel_path)
+                self._file_meta_cache.set(file_key, False, 60)
+                return None
+            try:
+                size = int(item.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            meta = {
+                "file_id": str(item.get("id") or ""),
+                "name": str(item.get("name") or parts[-1]),
+                "size": size,
+            }
+            if not meta["file_id"]:
+                return None
+            self._file_meta_cache.set(file_key, meta, 300)
+            return meta
+        except GuangyaAuthError as exc:
+            self._init_error = str(exc)
+            logger.warning("[PlayProxy] %s 光鸭鉴权失败: %s", self.name, exc)
+            return None
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 光鸭定位文件异常 %s: %s", self.name, rel_path, exc)
+            return None
+
+    def get_download_url(self, file_id: str, user_agent: str = ""):
+        if not self.available:
+            return None
+        try:
+            url, err = self.client.get_download_url(file_id)
+        except GuangyaAuthError as exc:
+            self._init_error = str(exc)
+            logger.warning("[PlayProxy] %s 光鸭鉴权失败: %s", self.name, exc)
+            return None
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 获取光鸭直链异常: %s", self.name, exc)
+            return None
+        if not url:
+            logger.warning("[PlayProxy] %s 获取光鸭直链失败: %s", self.name, err or "未知错误")
+            return None
+        return url
+
+
 class PlayCopyRegistry:
     """登记播放副本，供定时清理。"""
 
@@ -1230,6 +1374,10 @@ class PlayProxyManager:
                 name = str(conf.get("name") or "").strip()
                 if name:
                     self._accounts[name] = PlayAccount123(name, conf)
+            for conf in self.config.get("accounts_guangya") or []:
+                name = str(conf.get("name") or "").strip()
+                if name:
+                    self._accounts[name] = PlayAccountGuangya(name, conf)
         if self.config.get("enabled"):
             self.start_servers()
         self.ensure_scheduler()
@@ -1421,7 +1569,7 @@ class PlayProxyManager:
         src_list = _as_list(src_name)
         play_list = _as_list(play_name)
 
-        # 123 源优先逐个尝试（123 不支持跨号秒传）
+        # 123 / 光鸭源优先逐个尝试（均不支持跨号秒传）
         rnd_src = [n for n in src_list if n]
         if not thresholds:
             random.shuffle(rnd_src)
@@ -1434,6 +1582,15 @@ class PlayProxyManager:
                 if url:
                     if meta is not None:
                         meta["account"] = f"{acct.name}(123)"
+                    return url
+                continue
+            if acct is not None and getattr(acct, "cloud", "115") == "guangya":
+                if play_list:
+                    logger.warning("[PlayProxy] 光鸭账号不支持跨号秒传，忽略播放账号 %s", ",".join(play_list))
+                url = self._resolve_guangya_url(acct, rel_path, user_agent)
+                if url:
+                    if meta is not None:
+                        meta["account"] = f"{acct.name}(光鸭)"
                     return url
                 continue
         return self._resolve_115_url(src_list, play_list, rel_path, user_agent, meta,
@@ -1456,6 +1613,26 @@ class PlayProxyManager:
             ttl = int(self.config.get("url_cache_expire") or 1800)
             self._url_cache.set(cache_key, url, ttl)
             logger.info("[PlayProxy] 出链成功: 账号=%s(123) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
+        return url
+
+    def _resolve_guangya_url(self, account: "PlayAccountGuangya", rel_path: str, user_agent: str = ""):
+        if not account.available:
+            logger.warning("[PlayProxy] 光鸭账号不可用: %s（%s）", account.name,
+                           account._init_error or "未配置光鸭 Token")
+            return None
+        meta = account.locate_file(rel_path)
+        if not meta:
+            return None
+        cache_key = f"urlgy:{account.name}:{meta['file_id']}"
+        url = self._url_cache.get(cache_key)
+        if url:
+            logger.debug("[PlayProxy] 光鸭直链缓存命中: %s / %s", account.name, meta["name"])
+            return url
+        url = account.get_download_url(meta["file_id"], user_agent=user_agent)
+        if url:
+            ttl = int(self.config.get("url_cache_expire") or 1800)
+            self._url_cache.set(cache_key, url, ttl)
+            logger.info("[PlayProxy] 出链成功: 账号=%s(光鸭) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
         return url
 
     def _resolve_115_url(self, src_name, play_name, rel_path: str, user_agent: str = "",

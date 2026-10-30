@@ -855,6 +855,7 @@ def _default_playback_proxy_config() -> dict:
         "url_cache_expire": 1800,
         "accounts_115": [],
         "accounts_123": [],
+        "accounts_guangya": [],
         "emby_servers": [],
     }
 
@@ -47330,6 +47331,11 @@ async def api_playback_proxy_get_config():
         acc.pop('client_secret', None)
         acc['password_masked'] = '********' if acc.get('password') else ''
         acc.pop('password', None)
+    for acc in safe.get('accounts_guangya') or []:
+        acc['access_token_masked'] = '********' if acc.get('access_token') else ''
+        acc.pop('access_token', None)
+        acc['refresh_token_masked'] = '********' if acc.get('refresh_token') else ''
+        acc.pop('refresh_token', None)
     return jsonify({'success': True, 'config': safe})
 
 
@@ -47412,6 +47418,32 @@ async def api_playback_proxy_save_config():
         accounts_123.append({'name': name, 'username': username, 'password': password,
                              'client_id': client_id, 'client_secret': client_secret})
     new_block['accounts_123'] = accounts_123
+
+    old_accounts_gy = {
+        str(a.get('name') or ''): a
+        for a in ((config.get('playback_proxy') or {}).get('accounts_guangya') or [])
+        if isinstance(a, dict)
+    }
+    accounts_guangya = []
+    seen_gy = set()
+    for raw in block.get('accounts_guangya') or []:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get('name') or '').strip()
+        if not name or name in seen_gy:
+            continue
+        seen_gy.add(name)
+        access_token = str(raw.get('access_token') or '').strip()
+        if not access_token:
+            # 留空 = 保留旧 token
+            access_token = str((old_accounts_gy.get(name) or {}).get('access_token') or '').strip()
+        refresh_token = str(raw.get('refresh_token') or '').strip()
+        if not refresh_token:
+            refresh_token = str((old_accounts_gy.get(name) or {}).get('refresh_token') or '').strip()
+        if not access_token and not refresh_token:
+            continue
+        accounts_guangya.append({'name': name, 'access_token': access_token, 'refresh_token': refresh_token})
+    new_block['accounts_guangya'] = accounts_guangya
 
     servers = []
     seen_ports = set()

@@ -4,7 +4,7 @@
 <div class="container-fluid py-3" id="ppApp">
     <div class="d-flex justify-content-between align-items-center mb-2">
         <h5 class="mb-0 fw-bold"><i class="bi bi-play-btn me-2 text-primary"></i>播放代理</h5>
-        <span class="text-muted small d-none d-md-inline">115 直链 · 跨号秒传 · 123 / 光鸭代拉</span>
+        <span class="text-muted small d-none d-md-inline">115 直链 · 跨号秒传 · 123 / 光鸭直出</span>
     </div>
 
     <!-- 运行状态 Dashboard（置顶） -->
@@ -128,6 +128,20 @@
 
         <div class="accordion-item">
             <h2 class="accordion-header d-flex align-items-center">
+                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBodyGuangya">
+                    <i class="bi bi-cloud me-2 text-warning"></i>光鸭播放账号
+                </button>
+                <button class="btn btn-sm btn-outline-warning me-2 flex-shrink-0" id="btnAddAccountGuangya" title="添加账号"><i class="bi bi-plus-lg"></i></button>
+            </h2>
+            <div id="ppBodyGuangya" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
+                <div class="accordion-body py-2" id="accountsGuangyaList">
+                    <div class="text-muted small" id="accountsGuangyaEmpty">尚未配置光鸭账号</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="accordion-item">
+            <h2 class="accordion-header d-flex align-items-center">
                 <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBodyServer">
                     <i class="bi bi-collection-play me-2 text-success"></i>Emby 播放入口
                 </button>
@@ -239,6 +253,29 @@
     </div>
 </template>
 
+<template id="tplAccountGuangya">
+    <div class="border rounded p-2 mb-2 account-guangya-item">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-2">
+                <label class="form-label small mb-1 text-nowrap">账号名</label>
+                <input type="text" class="form-control form-control-sm accgy-name" placeholder="如：光鸭">
+            </div>
+            <div class="col-md-5">
+                <label class="form-label small mb-1 text-nowrap">Access Token <span class="text-muted accgy-token-hint"></span></label>
+                <input type="password" class="form-control form-control-sm accgy-token" placeholder="留空保持不变" autocomplete="new-password">
+            </div>
+            <div class="col-md-4">
+                <label class="form-label small mb-1 text-nowrap">Refresh Token（推荐） <span class="text-muted accgy-refresh-hint"></span></label>
+                <input type="password" class="form-control form-control-sm accgy-refresh" placeholder="留空保持不变" autocomplete="new-password">
+            </div>
+            <div class="col-md-1 text-end">
+                <button class="btn btn-sm btn-outline-danger accgy-remove"><i class="bi bi-trash"></i></button>
+            </div>
+        </div>
+        <div class="form-text small mb-0">原生 API 直出 signedURL，不经过 AList。Token 与监控版块的光鸭配置同源（浏览器登录光鸭网页版后从 LocalStorage / AList 配置里取）；填了 Refresh Token 后 Access Token 失效会自动续期。</div>
+    </div>
+</template>
+
 <template id="tplServer">
     <div class="border rounded p-2 mb-2 server-item">
         <div class="row g-2">
@@ -344,6 +381,17 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#accounts123List').appendChild(node);
     }
 
+    function addAccountGuangya(data) {
+        const node = $('#tplAccountGuangya').content.cloneNode(true);
+        const item = $('.account-guangya-item', node);
+        $('.accgy-name', item).value = data?.name || '';
+        if (data?.access_token_masked) $('.accgy-token-hint', item).textContent = '(已保存)';
+        if (data?.refresh_token_masked) $('.accgy-refresh-hint', item).textContent = '(已保存)';
+        $('.accgy-remove', item).addEventListener('click', () => item.remove());
+        $('#accountsGuangyaEmpty').style.display = 'none';
+        $('#accountsGuangyaList').appendChild(node);
+    }
+
     function addServer(data) {
         const node = $('#tplServer').content.cloneNode(true);
         const item = $('.server-item', node);
@@ -380,6 +428,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 client_id: $('.acc123-clientid', item).value.trim(),
                 client_secret: $('.acc123-secret', item).value,
             })).filter(a => a.name && (a.username || a.client_id)),
+            accounts_guangya: $$('.account-guangya-item').map(item => ({
+                name: $('.accgy-name', item).value.trim(),
+                access_token: $('.accgy-token', item).value.trim(),
+                refresh_token: $('.accgy-refresh', item).value.trim(),
+            })).filter(a => a.name),
             emby_servers: $$('.server-item').map(item => ({
                 name: $('.srv-name', item).value.trim(),
                 host: $('.srv-host', item).value.trim(),
@@ -401,6 +454,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#ppUrlCacheExpire').value = cfg.url_cache_expire || 1800;
         (cfg.accounts_115 || []).forEach(addAccount);
         (cfg.accounts_123 || []).forEach(addAccount123);
+        (cfg.accounts_guangya || []).forEach(addAccountGuangya);
         (cfg.emby_servers || []).forEach(addServer);
         refreshTestServerOptions();
     }
@@ -480,6 +534,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     $('#btnAddAccount').addEventListener('click', () => addAccount());
     $('#btnAddAccount123').addEventListener('click', () => addAccount123());
+    $('#btnAddAccountGuangya').addEventListener('click', () => addAccountGuangya());
     $('#btnAddServer').addEventListener('click', () => addServer());
     $('#btnRefreshStatus').addEventListener('click', loadStatus);
 
