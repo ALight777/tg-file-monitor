@@ -1008,6 +1008,9 @@ class TestGuangyaDispatchNo115Fallback:
         client.fs_files.return_value = {"code": 0, "data": {"list": []}}
         acc.client = client
         mgr._accounts["光鸭"] = acc
+        acc115 = mock.Mock()
+        acc115.cloud = "115"
+        mgr._accounts["主号"] = acc115
         called = []
         monkeypatch.setattr(mgr, "_resolve_115_url", lambda *a, **k: called.append(1) or "X")
         assert mgr._resolve_account_url(["光鸭", "主号"], [], "a.mkv") == "X"
@@ -1028,3 +1031,30 @@ class TestGuangyaFsFilesNoFilter:
             c.fs_files(parent_id="123", page=0, page_size=100)
         assert "resType" not in captured["payload"]
         assert captured["payload"]["needSubFolderStat"] is True
+
+
+class TestUnknownAccountName:
+    """映射引用未配置的账号名（笔误）：明确告警且不落入 115 逻辑。"""
+
+    def test_unknown_name_warns_and_skips(self, tmp_path, monkeypatch, caplog):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        mgr = PlayProxyManager()
+        mgr._accounts["光鸭"] = play_proxy.PlayAccountGuangya("光鸭", {"access_token": "at"})
+        called = []
+        monkeypatch.setattr(mgr, "_resolve_115_url", lambda *a, **k: called.append(1))
+        with caplog.at_level("WARNING", logger="play_proxy"):
+            assert mgr._resolve_account_url(["光鸭云盘"], [], "a.mkv") is None
+        assert called == []
+        assert any("未配置的账号" in r.getMessage() and "光鸭云盘" in r.getMessage()
+                   for r in caplog.records)
+
+    def test_unknown_mixed_with_115_still_runs_115(self, tmp_path, monkeypatch, caplog):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        mgr = PlayProxyManager()
+        acc115 = mock.Mock()
+        acc115.cloud = "115"
+        mgr._accounts["主号"] = acc115
+        monkeypatch.setattr(mgr, "_resolve_115_url", lambda *a, **k: "X")
+        with caplog.at_level("WARNING", logger="play_proxy"):
+            assert mgr._resolve_account_url(["写错了", "主号"], [], "a.mkv") == "X"
+        assert any("未配置的账号" in r.getMessage() for r in caplog.records)

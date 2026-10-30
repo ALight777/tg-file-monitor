@@ -1576,7 +1576,12 @@ class PlayProxyManager:
         has_115 = False
         for name in rnd_src:
             acct = self._accounts.get(name)
-            if acct is not None and getattr(acct, "cloud", "115") == "123":
+            if acct is None:
+                # 映射引用了没配置的账号名（常见：笔误，如账号叫「光鸭」映射写「光鸭云盘」）
+                logger.warning("[PlayProxy] 映射引用了未配置的账号: %s（已配置: %s）",
+                               name, "、".join(self._accounts) or "无")
+                continue
+            if getattr(acct, "cloud", "115") == "123":
                 if play_list:
                     logger.warning("[PlayProxy] 123 账号不支持跨号秒传，忽略播放账号 %s", ",".join(play_list))
                 url = self._resolve_123_url(acct, rel_path, user_agent)
@@ -1585,7 +1590,7 @@ class PlayProxyManager:
                         meta["account"] = f"{acct.name}(123)"
                     return url
                 continue
-            if acct is not None and getattr(acct, "cloud", "115") == "guangya":
+            if getattr(acct, "cloud", "115") == "guangya":
                 if play_list:
                     logger.warning("[PlayProxy] 光鸭账号不支持跨号秒传，忽略播放账号 %s", ",".join(play_list))
                 url = self._resolve_guangya_url(acct, rel_path, user_agent)
@@ -1594,7 +1599,7 @@ class PlayProxyManager:
                         meta["account"] = f"{acct.name}(光鸭)"
                     return url
                 continue
-            has_115 = True  # 115 账号或未配置的名字（未配置留给 115 逻辑报警）
+            has_115 = True
         if not has_115:
             # 全是 123/光鸭源且都失败了：不再落入 115 逻辑刷「无可用 115 源账号」噪音
             return None
