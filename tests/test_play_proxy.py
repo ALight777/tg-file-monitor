@@ -897,3 +897,88 @@ class TestClientGuangyaDownloadUrl:
             except GuangyaAuthError:
                 return
             raise AssertionError("GuangyaAuthError 应向上抛出")
+
+
+class TestPlayingSessions:
+    """「播放中」标记：僵死会话过滤 + 会话时间解析。"""
+
+    def _mgr(self, monkeypatch, sessions):
+        mgr = PlayProxyManager()
+        mgr.config = {"emby_servers": [{"switch": True, "host": "http://emby", "api_key": "k"}]}
+        monkeypatch.setattr(mgr, "_get_emby_sessions", lambda host, key: sessions)
+        return mgr
+
+    def test_fresh_session_kept(self, monkeypatch):
+        from datetime import datetime, timezone, timedelta
+        recent = (datetime.now(timezone.utc) - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+        mgr = self._mgr(monkeypatch, [
+            {"NowPlayingItem": {"Id": "100"}, "UserName": "lu", "LastActivityDate": recent},
+        ])
+        assert mgr.playing_sessions() == [{"item_id": "100", "user": "lu"}]
+        assert mgr.playing_item_ids() == {"100"}
+
+    def test_stale_session_filtered(self, monkeypatch):
+        """昨天残留的会话（客户端被强杀）不再算在播。"""
+        from datetime import datetime, timezone, timedelta
+        old = (datetime.now(timezone.utc) - timedelta(hours=13)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+        mgr = self._mgr(monkeypatch, [
+            {"NowPlayingItem": {"Id": "100"}, "UserName": "zhoujun", "LastActivityDate": old},
+        ])
+        assert mgr.playing_sessions() == []
+        assert mgr.playing_item_ids() == set()
+
+    def test_mixed_fresh_and_stale(self, monkeypatch):
+        from datetime import datetime, timezone, timedelta
+        fresh = (datetime.now(timezone.utc) - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old = (datetime.now(timezone.utc) - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        mgr = self._mgr(monkeypatch, [
+            {"NowPlayingItem": {"Id": "200"}, "UserName": "a", "LastActivityDate": old},
+            {"NowPlayingItem": {"Id": "100"}, "UserName": "lu", "LastActivityDate": fresh},
+            {"NowPlayingItem": {}, "UserName": "idle", "LastActivityDate": fresh},  # 无在播项
+        ])
+        assert mgr.playing_sessions() == [{"item_id": "100", "user": "lu"}]
+
+    def test_missing_activity_date_kept(self, monkeypatch):
+        """会话不带 LastActivityDate（老版本 Emby）时保守保留。"""
+        mgr = self._mgr(monkeypatch, [{"NowPlayingItem": {"Id": "100"}, "UserName": "lu"}])
+        assert mgr.playing_item_ids() == {"100"}
+
+    def test_parse_emby_dt_seven_digits(self):
+        dt = play_proxy.PlayProxyManager._parse_emby_dt("2026-10-30T01:20:33.0000000Z")
+        assert dt is not None and dt.year == 2026 and dt.tzinfo is not None
+        assert play_proxy.PlayProxyManager._parse_emby_dt("") is None
+        assert play_proxy.PlayProxyManager._parse_emby_dt("not-a-date") is None
+
+    def test_no_enabled_server(self, monkeypatch):
+        mgr = PlayProxyManager()
+        mgr.config = {"emby_servers": [{"switch": False, "host": "h", "api_key": "k"}]}
+        assert mgr.playing_sessions() == []
+
+
+class TestPlayingMarkPredicate:
+    """访问记录「播放中」判定：item + 用户双匹配（别人在播同片不误标我的历史记录）。"""
+
+    @staticmethod
+    def _is_playing(record, sessions):
+        rec_item = record.get('item_id') or ''
+        rec_user = str(record.get('user') or '').strip().lower()
+        return any(
+            p['item_id'] == rec_item
+            and (not p['user'] or not rec_user or p['user'].strip().lower() == rec_user)
+            for p in sessions
+        )
+
+    def test_other_user_playing_same_item_does_not_mark(self):
+        sessions = [{"item_id": "100", "user": "lu"}]
+        assert not self._is_playing({"item_id": "100", "user": "zhoujun"}, sessions)
+        assert self._is_playing({"item_id": "100", "user": "lu"}, sessions)
+        # 大小写不敏感
+        assert self._is_playing({"item_id": "100", "user": "LU"}, sessions)
+
+    def test_empty_user_falls_back_to_item_match(self):
+        sessions = [{"item_id": "100", "user": "lu"}]
+        # 记录未识别出用户时保持原 item 匹配行为
+        assert self._is_playing({"item_id": "100", "user": ""}, sessions)
+        # 会话无用户名（异常数据）同样保守匹配
+        assert self._is_playing({"item_id": "100", "user": "zhoujun"},
+                                [{"item_id": "100", "user": ""}])

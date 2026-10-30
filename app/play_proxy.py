@@ -1836,20 +1836,58 @@ class PlayProxyManager:
         self._sessions_cache[host] = {"ts": now, "sessions": sessions}
         return sessions
 
-    def playing_item_ids(self) -> set:
-        """返回 Emby 当前正在播放的 item id 集合（字符串），用于访问记录「播放中」标记。"""
+    # 会话最后活动时间超过该值视为僵死（客户端被杀/电视关机没停播，Emby 会话会残留）
+    _PLAYING_SESSION_STALE_SECONDS = 2 * 3600
+
+    @staticmethod
+    def _parse_emby_dt(value: str):
+        """解析 Emby 的 ISO 时间（7 位小数的 UTC，如 2026-10-30T01:20:33.0000000Z）。"""
+        from datetime import datetime, timezone
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            # fromisoformat 最多接受 6 位小数，截掉第 7 位
+            raw = re.sub(r"(\.\d{6})\d+", r"\1", raw)
+            dt = datetime.fromisoformat(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+        except Exception:
+            return None
+
+    def playing_sessions(self) -> list:
+        """Emby 当前正在播放的会话 [{item_id, user}]，用于访问记录「播放中」标记。
+
+        过滤僵死会话：LastActivityDate 超过 2h 未动的会话不算在播
+        （客户端被强杀/关机后 Emby 会话会长期残留，会把昨天看同一部片的历史记录误标「播放中」）。
+        """
         srv = next((c for c in (self.config.get("emby_servers") or [])
                     if c.get("switch") and c.get("host") and c.get("api_key")), None)
         if not srv:
-            return set()
+            return []
         sessions = self._get_emby_sessions(str(srv.get("host") or ""), str(srv.get("api_key") or ""))
-        ids = set()
-        if sessions:
-            for s in sessions:
-                npi = s.get("NowPlayingItem") or {}
-                if npi.get("Id"):
-                    ids.add(str(npi.get("Id")))
-        return ids
+        out = []
+        if not sessions:
+            return out
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        for s in sessions:
+            npi = s.get("NowPlayingItem") or {}
+            item_id = str(npi.get("Id") or "")
+            if not item_id:
+                continue
+            last = self._parse_emby_dt(s.get("LastActivityDate") or "")
+            if last is not None and (now - last).total_seconds() > self._PLAYING_SESSION_STALE_SECONDS:
+                continue
+            out.append({"item_id": item_id, "user": str(s.get("UserName") or "")})
+        return out
+
+    def playing_item_ids(self) -> set:
+        """当前正在播放的 item id 集合（含僵死会话过滤）。"""
+        return {p["item_id"] for p in self.playing_sessions()}
 
     def _account_concurrency(self, server_conf: dict = None) -> dict:
         """统计各 115 账号当前活跃播放数（精确：代理登记出链 + Emby Sessions 过滤已停播会话）。

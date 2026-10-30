@@ -47549,13 +47549,20 @@ async def api_playback_proxy_access():
         limit = 100
     manager = play_proxy.get_manager()
     records = manager.access_log.recent(limit)
-    # 当前正在播放的 item id 集合（查 Emby Sessions），用于标记「播放中」
-    playing_ids = manager.playing_item_ids()
+    # 当前正在播放的会话（查 Emby Sessions，已滤僵死会话），用于标记「播放中」
+    # item 匹配之外还要同用户：别人正在看同一部片时，不能把昨天自己的观看记录误标「播放中」
+    playing_sessions = manager.playing_sessions()
     # 批量解析来源 IP 归属地/运营商（局域网不查询，结果缓存 24h）
     geo = play_proxy.resolve_ip_geo([r.get('ip') for r in records])
     for r in records:
         r['geo'] = geo.get(r.get('ip') or '', {"region": "", "isp": ""})
-        r['playing'] = (r.get('item_id') or '') in playing_ids
+        rec_item = r.get('item_id') or ''
+        rec_user = str(r.get('user') or '').strip().lower()
+        r['playing'] = any(
+            p['item_id'] == rec_item
+            and (not p['user'] or not rec_user or p['user'].strip().lower() == rec_user)
+            for p in playing_sessions
+        )
     return jsonify({'success': True, 'access': records,
                     'trend': _play_access_trend(records)})
 
