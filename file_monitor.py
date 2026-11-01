@@ -3269,14 +3269,26 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                 filepath, filename, publish_dir, handle_duplicate, client_115,
                 remove_source=action_type in ('move', 'copy_and_delete') or delete_source_after_transfer,
             )
+        # move 的本地回退同样是「复制+删源」，中途检测命中可提前止损，与 copy 等价。
+        # 但同一文件系统内 move 是瞬时 rename（快速移动），无需中途检测，保持原路径。
+        move_is_cross_device = False
+        if action_type == "move" and os.path.isfile(filepath):
+            try:
+                move_is_cross_device = os.stat(filepath).st_dev != os.stat(destination_dir).st_dev
+            except OSError:
+                move_is_cross_device = False
         use_mid_check = (
             enable_mid_copy_check
             and client_115
             and file_sha1
             and file_size
             and target
-            and action_type in ("copy", "copy_and_delete")
+            and (
+                action_type in ("copy", "copy_and_delete")
+                or (action_type == "move" and move_is_cross_device)
+            )
         )
+        mid_check_copy_used = False
 
         if atomic_directory_publish and os.path.isdir(filepath):
             atomic_result = _atomic_publish_directory(
@@ -3317,6 +3329,7 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
             if atomic_result.get("skipped"):
                 return True
         elif use_mid_check:
+            mid_check_copy_used = True
             result = copy_with_mid_check(
                 filepath,
                 filename,
@@ -3437,7 +3450,12 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                 ]
 
         # 核心逻辑：如果是 'copy_and_delete' 或者是 'copy' 且配置了“删除源文件”，则执行删除
-        should_delete = (action_type == "copy_and_delete") or (action_type == "copy" and delete_source_after_transfer)
+        # move 经中途秒传检测路径时是「复制+删源」，同样需要在复制完成后删除源文件
+        should_delete = (
+            (action_type == "copy_and_delete")
+            or (action_type == "copy" and delete_source_after_transfer)
+            or (action_type == "move" and mid_check_copy_used)
+        )
         if (
             should_delete
             and os.path.exists(filepath)

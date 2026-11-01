@@ -185,6 +185,141 @@ class FileMonitorSecondTransferTestCase(unittest.TestCase):
             self.assertEqual(client.copy_calls[0]["target_cid"], "999")
             self.assertEqual(client.copy_calls[0]["file_name"], "episode.mkv")
 
+    def _patch_cross_device(self, dst_dir):
+        """伪装目标目录在另一设备上（st_dev+1），触发 move 的中途秒传检测路径。"""
+        real_stat = os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if str(path).startswith(dst_dir):
+                return os.stat_result((
+                    result.st_mode, result.st_ino, result.st_dev + 1,
+                    result.st_nlink, result.st_uid, result.st_gid,
+                    result.st_size, result.st_atime, result.st_mtime,
+                    result.st_ctime,
+                ))
+            return result
+
+        return patch("os.stat", side_effect=fake_stat)
+
+    def test_mid_copy_move_cross_device_copies_and_deletes_source(self):
+        """move 跨设备回退走复制+删源，中途检测参与且完成后删除源文件。"""
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
+            content = b"move-mid-check-payload"
+            src = self._make_file(src_dir, "move_sample.mkv", content)
+            sha1 = file_monitor.compute_sha1(src)
+            client = _HitClient(check_result={
+                "success": True,
+                "can_transfer": False,
+                "need_upload": True,
+            })
+
+            with self._patch_cross_device(dst_dir), patch.object(file_monitor, "log_message"):
+                ok = file_monitor.perform_local_action(
+                    src,
+                    "move_sample.mkv",
+                    dst_dir,
+                    "move",
+                    "rename",
+                    enable_mid_copy_check=True,
+                    client_115=client,
+                    file_sha1=sha1,
+                    file_size=len(content),
+                    target="U_1_123",
+                    check_interval=0,
+                    chunk_size=1,
+                    delete_source_after_transfer=False,
+                )
+
+            self.assertTrue(ok)
+            self.assertFalse(os.path.exists(src))
+            moved = os.path.join(dst_dir, "move_sample.mkv")
+            self.assertTrue(os.path.exists(moved))
+            with open(moved, "rb") as f:
+                self.assertEqual(f.read(), content)
+            self.assertEqual(len(client.copy_calls), 0)
+
+    def test_mid_copy_move_hit_completes_via_115_and_deletes_source(self):
+        """move 中途检测命中：停止本地复制，走 115 完成并删除源文件。"""
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
+            content = b"move-hit-payload"
+            src = self._make_file(src_dir, "move_hit.mkv", content)
+            sha1 = file_monitor.compute_sha1(src)
+            client = _HitClient(
+                check_result={
+                    "success": True,
+                    "can_transfer": True,
+                    "already_exists": True,
+                    "transferred": False,
+                    "file_id": "fid-move",
+                },
+                copy_result={
+                    "success": True,
+                    "transferred": True,
+                },
+            )
+
+            with self._patch_cross_device(dst_dir), patch.object(file_monitor, "log_message"):
+                ok = file_monitor.perform_local_action(
+                    src,
+                    "move_hit.mkv",
+                    dst_dir,
+                    "move",
+                    "rename",
+                    enable_mid_copy_check=True,
+                    client_115=client,
+                    file_sha1=sha1,
+                    file_size=len(content),
+                    target="U_1_123",
+                    check_interval=0,
+                    chunk_size=1,
+                    delete_source_after_transfer=False,
+                )
+
+            self.assertTrue(ok)
+            self.assertFalse(os.path.exists(src))
+            self.assertEqual(len(client.copy_calls), 1)
+            self.assertEqual(client.copy_calls[0]["target_cid"], "123")
+            self.assertFalse(os.path.exists(os.path.join(dst_dir, "move_hit.mkv")))
+
+    def test_mid_copy_move_same_device_keeps_fast_rename(self):
+        """move 同设备（瞬时 rename）不启用中途检测，客户端不被调用。"""
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
+            content = b"fast-move-payload"
+            src = self._make_file(src_dir, "fast_move.mkv", content)
+            sha1 = file_monitor.compute_sha1(src)
+
+            class _CountingClient:
+                def __init__(self):
+                    self.calls = 0
+
+                def check_file_exists(self, *args, **kwargs):
+                    self.calls += 1
+                    return {"success": True, "can_transfer": False, "need_upload": True}
+
+            client = _CountingClient()
+            with patch.object(file_monitor, "log_message"):
+                ok = file_monitor.perform_local_action(
+                    src,
+                    "fast_move.mkv",
+                    dst_dir,
+                    "move",
+                    "rename",
+                    enable_mid_copy_check=True,
+                    client_115=client,
+                    file_sha1=sha1,
+                    file_size=len(content),
+                    target="U_1_123",
+                    check_interval=0,
+                    chunk_size=1,
+                    delete_source_after_transfer=False,
+                )
+
+            self.assertTrue(ok)
+            self.assertEqual(client.calls, 0)
+            self.assertFalse(os.path.exists(src))
+            self.assertTrue(os.path.exists(os.path.join(dst_dir, "fast_move.mkv")))
+
     def test_mid_copy_hit_with_115_completion_failure_falls_back_to_local_copy(self):
         with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as dst_dir:
             content = b"abcdefghij1234567890"
