@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.63",
+    "date": "2026-11-01",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.63",
+    "changes": [
+      "复制中秒传复检对 move 任务生效：此前中途检测只对 copy/copy_and_delete 生效，move 任务（如 pt订阅）勾选「复制中秒传检测」也永远不触发；现 move 跨设备回退（本地复制+删源）同样每 30 秒复检一次，命中即停止本地复制改走 115 秒传完成并按 move 策略删除源文件",
+      "同设备 move 行为不变：同一文件系统内的移动仍是瞬时 rename（快速移动），不启用中途检测，不产生多余 115 查询"
+    ]
+  },
+  {
     "version": "0.12.62",
     "date": "2026-10-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.62",
