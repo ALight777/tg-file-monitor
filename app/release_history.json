@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.65",
+    "date": "2026-11-02",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.65",
+    "changes": [
+      "黄果内容新增「AI 成人漫剧」栏目：站点新栏目 ai-manju 接入统一下载任务，支持栏目勾选、独立保存目录（默认 downloads/黄果AI成人漫剧）、下载记录按类别清除与 Emby 校对，多集连更结构自动按季抓全集",
+      "黄果站点域名迁移：旧域名 db6sgy.frmdvopen.cc 已 301 至 283.dsqqahhno.cc，默认栏目地址全部更新；存量配置中的旧地址在加载时自动迁移到新域名，无需手动修改"
+    ]
+  },
+  {
     "version": "0.12.63",
     "date": "2026-11-01",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.63",
