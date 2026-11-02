@@ -132,11 +132,12 @@
   },
   "huangguo_short_drama": {
     "enabled": false,
-    "category_url": "https://db6sgy.frmdvopen.cc/ai-duanju/",
+    "category_url": "https://283.dsqqahhno.cc/ai-duanju/",
     "category_urls": [
-      "https://db6sgy.frmdvopen.cc/ai-duanju/",
-      "https://db6sgy.frmdvopen.cc/ai-huanlian/",
-      "https://db6sgy.frmdvopen.cc/ai-mogai/"
+      "https://283.dsqqahhno.cc/ai-duanju/",
+      "https://283.dsqqahhno.cc/ai-huanlian/",
+      "https://283.dsqqahhno.cc/ai-mogai/",
+      "https://283.dsqqahhno.cc/ai-manju/"
     ],
     "interval_minutes": 360,
     "cron_expr": "",
@@ -147,7 +148,8 @@
     "category_save_paths": {
       "duanju": "downloads/黄果短剧",
       "huanlian": "downloads/黄果AI换脸",
-      "mogai": "downloads/黄果AI魔改"
+      "mogai": "downloads/黄果AI魔改",
+      "manju": "downloads/黄果AI成人漫剧"
     },
     "quality_mode": "balanced_hd",
     "request_timeout_seconds": 25,

@@ -74,6 +74,7 @@ try:
         HUANGGUO_DEFAULT_CATEGORY_URL,
         HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
         HUANGGUO_AI_MOGAI_CATEGORY_URL,
+        HUANGGUO_AI_MANJU_CATEGORY_URL,
         HuangguoEpisode,
         HuangguoSeries,
         iter_page_urls,
@@ -89,6 +90,7 @@ except ImportError:
         HUANGGUO_DEFAULT_CATEGORY_URL,
         HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
         HUANGGUO_AI_MOGAI_CATEGORY_URL,
+        HUANGGUO_AI_MANJU_CATEGORY_URL,
         HuangguoEpisode,
         HuangguoSeries,
         iter_page_urls,
@@ -836,16 +838,18 @@ def _default_moviepilot_sync_config() -> dict:
     }
 
 
-HUANGGUO_CATEGORY_KEYS = ("duanju", "huanlian", "mogai")
+HUANGGUO_CATEGORY_KEYS = ("duanju", "huanlian", "mogai", "manju")
 HUANGGUO_CATEGORY_LABELS = {
     "duanju": "黄果短剧",
     "huanlian": "AI 换脸",
     "mogai": "AI 魔改",
+    "manju": "AI 成人漫剧",
 }
 HUANGGUO_BUILTIN_CATEGORY_URLS = {
     "duanju": HUANGGUO_DEFAULT_CATEGORY_URL,
     "huanlian": HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
     "mogai": HUANGGUO_AI_MOGAI_CATEGORY_URL,
+    "manju": HUANGGUO_AI_MANJU_CATEGORY_URL,
 }
 
 
@@ -868,6 +872,7 @@ def _default_huangguo_short_drama_config() -> dict:
             HUANGGUO_DEFAULT_CATEGORY_URL,
             HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
             HUANGGUO_AI_MOGAI_CATEGORY_URL,
+            HUANGGUO_AI_MANJU_CATEGORY_URL,
         ],
         # Which built-in columns take part in a run. Empty selection falls back
         # to all three so a saved configuration never ends up doing nothing.
@@ -886,6 +891,7 @@ def _default_huangguo_short_drama_config() -> dict:
             "duanju": os.path.join("downloads", "黄果短剧"),
             "huanlian": os.path.join("downloads", "黄果AI换脸"),
             "mogai": os.path.join("downloads", "黄果AI魔改"),
+            "manju": os.path.join("downloads", "黄果AI成人漫剧"),
         },
         "quality_mode": "balanced_hd",
         "request_timeout_seconds": 25,
@@ -1003,7 +1009,7 @@ def _apply_huangguo_category_selection(cfg: dict) -> dict:
                 continue
             existing_path = urlsplit(existing).path
             new_path, replaced = re.subn(
-                r"ai-(?:duanju|huanlian|mogai)", builtin_slug, existing_path, count=1,
+                r"ai-(?:duanju|huanlian|mogai|manju)", builtin_slug, existing_path, count=1,
             )
             if replaced:
                 restored_url = urlunsplit(urlsplit(existing)._replace(path=new_path))
@@ -1038,6 +1044,7 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
                 HUANGGUO_DEFAULT_CATEGORY_URL,
                 HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
                 HUANGGUO_AI_MOGAI_CATEGORY_URL,
+                HUANGGUO_AI_MANJU_CATEGORY_URL,
             ):
                 try:
                     built_in = normalize_category_url(built_in)
@@ -1103,16 +1110,16 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
     if isinstance(raw_paths, dict):
         category_save_paths = {
             key: str(raw_paths.get(key) or cfg["save_path"]).strip()
-            for key in ("duanju", "huanlian", "mogai")
+            for key in HUANGGUO_CATEGORY_KEYS
         }
     elif raw_dict:
         # Existing unified configurations only had one save_path. Keep that
         # directory for every source until the user chooses separate paths.
-        category_save_paths = {key: cfg["save_path"] for key in ("duanju", "huanlian", "mogai")}
+        category_save_paths = {key: cfg["save_path"] for key in HUANGGUO_CATEGORY_KEYS}
     else:
         category_save_paths = {
             key: str(default_paths.get(key) or cfg["save_path"]).strip()
-            for key in ("duanju", "huanlian", "mogai")
+            for key in HUANGGUO_CATEGORY_KEYS
         }
     cfg["category_save_paths"] = category_save_paths
     cfg["quality_mode"] = str(cfg.get("quality_mode") or "balanced_hd").strip()
@@ -1134,7 +1141,7 @@ def _normalize_huangguo_ai_huanlian_config(raw) -> dict:
     category_save_paths = dict(defaults.get("category_save_paths") or {})
     raw_paths = raw_dict.get("category_save_paths")
     if isinstance(raw_paths, dict):
-        for key in ("duanju", "huanlian", "mogai"):
+        for key in ("duanju", "huanlian", "mogai", "manju"):
             value = str(raw_paths.get(key) or "").strip()
             if value:
                 category_save_paths[key] = value
@@ -1158,7 +1165,7 @@ def _normalize_huangguo_ai_mogai_config(raw) -> dict:
     category_save_paths = dict(defaults.get("category_save_paths") or {})
     raw_paths = raw_dict.get("category_save_paths")
     if isinstance(raw_paths, dict):
-        for key in ("duanju", "huanlian", "mogai"):
+        for key in ("duanju", "huanlian", "mogai", "manju"):
             value = str(raw_paths.get(key) or "").strip()
             if value:
                 category_save_paths[key] = value
@@ -35924,13 +35931,13 @@ def _huangguo_record_category_key(record: dict, cfg: dict = None) -> str:
     if category_key:
         return category_key
     category_key = str(record.get("category_key") or "").strip().lower()
-    if category_key in ("duanju", "huanlian", "mogai"):
+    if category_key in HUANGGUO_CATEGORY_KEYS:
         return category_key
     path = str(record.get("path") or "").strip()
     if not path or not isinstance(cfg, dict):
         return ""
     category_paths = cfg.get("category_save_paths") or {}
-    for key in ("duanju", "huanlian", "mogai"):
+    for key in HUANGGUO_CATEGORY_KEYS:
         raw_path = str(category_paths.get(key) or "").strip()
         if not raw_path:
             continue
@@ -35947,7 +35954,7 @@ def _huangguo_record_category_key(record: dict, cfg: dict = None) -> str:
 
 def _clear_huangguo_download_records(category_key: str, config: dict = None) -> int:
     category_key = str(category_key or "").strip().lower()
-    valid_keys = {"duanju", "huanlian", "mogai", "all"}
+    valid_keys = {"duanju", "huanlian", "mogai", "manju", "all"}
     if category_key not in valid_keys:
         raise ValueError("无效的黄果内容类别")
     cfg = _normalize_huangguo_short_drama_config(
@@ -35981,7 +35988,7 @@ def _clear_huangguo_download_records(category_key: str, config: dict = None) -> 
             # Incrementing even when no record matched invalidates snapshots
             # held by tasks that were already in progress.
             _save_huangguo_short_drama_state(state, state_file=state_file)
-    label = {"duanju": "黄果短剧", "huanlian": "AI 换脸", "mogai": "AI 魔改", "all": "全部黄果内容"}[category_key]
+    label = {**HUANGGUO_CATEGORY_LABELS, "all": "全部黄果内容"}[category_key]
     _append_huangguo_short_drama_log(
         "INFO", "黄果下载记录已清除", category=label, count=removed
     )
@@ -36004,6 +36011,8 @@ def _huangguo_category_key(value: str) -> str:
         return "huanlian"
     if "ai-mogai" in text:
         return "mogai"
+    if "ai-manju" in text:
+        return "manju"
     if "ai-duanju" in text:
         return "duanju"
     return ""
@@ -36770,6 +36779,8 @@ def _huangguo_category_label(category_url: str, fallback: str = "黄果短剧") 
         return "黄果AI换脸"
     if "ai-mogai" in value:
         return "黄果AI魔改"
+    if "ai-manju" in value:
+        return "黄果AI成人漫剧"
     return fallback
 
 
@@ -41052,6 +41063,7 @@ def extension_config():
                 "duanju": (request.form.get('huangguo_short_drama_save_path_duanju') or '').strip(),
                 "huanlian": (request.form.get('huangguo_short_drama_save_path_huanlian') or '').strip(),
                 "mogai": (request.form.get('huangguo_short_drama_save_path_mogai') or '').strip(),
+                "manju": (request.form.get('huangguo_short_drama_save_path_manju') or '').strip(),
             }
             if any(category_save_paths.values()):
                 raw_cfg['category_save_paths'] = category_save_paths
@@ -44402,7 +44414,7 @@ def clear_huangguo_download_records():
     category = request.form.get('category') or request.args.get('category') or ''
     try:
         removed = _clear_huangguo_download_records(category)
-        labels = {"duanju": "黄果短剧", "huanlian": "AI 换脸", "mogai": "AI 魔改", "all": "全部黄果内容"}
+        labels = {**HUANGGUO_CATEGORY_LABELS, "all": "全部黄果内容"}
         flash(f"已清除 {labels.get(str(category).strip().lower(), '黄果内容')} 下载记录 {removed} 条；已下载文件未删除。", "info")
     except ValueError as exc:
         flash(str(exc), "error")

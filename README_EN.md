@@ -81,7 +81,7 @@ docker compose up -d
 ### 🎬 Huangguo scheduled content downloads
 
 在 Web 管理 → 扩展配置 → 黄果短剧中填写保存目录并启用任务。程序会定时抓取
-`https://db6sgy.frmdvopen.cc/ai-duanju/` 的最新短剧详情和集数，使用镜像内置的
+`https://283.dsqqahhno.cc/ai-duanju/` 的最新短剧详情和集数，使用镜像内置的
 `yt-dlp + FFmpeg` 下载 HLS 视频，并在 `config/huangguo_short_drama_state.json`
 中记录已完成的集数，避免重复下载。任务默认关闭；可配置轮询间隔或 Cron、抓取页数、
 每轮下载上限、画质、失败重试次数以及下载器代理。

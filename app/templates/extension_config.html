@@ -128,7 +128,7 @@
             {{ plugin_card('section-hdhive', 'HDHive / Symedia 桥接', '授权网关、OpenAPI 中转和 Symedia 桥接', 'bi-diagram-3', 'gray', '已配置' if hdhive_ready else '待配置', hdhive_ready, 'service') }}
             {{ plugin_card('section-self-service', '自助观影申请', '一页提交片单申请，管理候选源和公共入口', 'bi-ticket-perforated', 'purple', '已启用' if self_service_ready else '未启用', self_service_ready, 'service') }}
             {{ plugin_card('section-drama-linkage', 'MP 联动 / TMDB 判定', 'MoviePilot 订阅同步、完结清理和 TMDB 判定', 'bi-stars', 'green', '已配置' if drama_link_ready else '未配置', drama_link_ready, 'service') }}
-            {{ plugin_card('section-huangguo-short-drama', '黄果内容', '统一抓取黄果短剧、AI 换脸、AI 魔改栏目并使用 yt-dlp 下载', 'bi-camera-reels', 'purple', '已启用' if huangguo_short_drama_ready else '未启用', huangguo_short_drama_ready, 'service') }}
+            {{ plugin_card('section-huangguo-short-drama', '黄果内容', '统一抓取黄果短剧、AI 换脸、AI 魔改、AI 成人漫剧栏目并使用 yt-dlp 下载', 'bi-camera-reels', 'purple', '已启用' if huangguo_short_drama_ready else '未启用', huangguo_short_drama_ready, 'service') }}
             {{ plugin_card('section-avdb', 'AVdb 自动下载', '按关键词、板块执行全量或增量资源追踪', 'bi-cloud-download', 'cyan', '已启用' if config.get('avdb', {}).get('enabled') else '未启用', config.get('avdb', {}).get('enabled'), 'service', url_for('avdb_page')) }}
             {{ plugin_card('section-local-rename', '本地文件重命名', '对本地目录中的现有文件执行正则替换和顺序编号', 'bi-pencil-square', 'orange', '可用', true, 'storage') }}
             {{ plugin_card('section-bot', 'Bot Token', '机器人凭证和 Bot 监控通知能力', 'bi-robot', 'cyan', '已配置' if bot_token_ready else '未配置', bot_token_ready, 'bot') }}
@@ -723,7 +723,7 @@
             {% set hg_summary = hg_state.get('last_summary', {}) %}
             <div class="extension-form-card">
                 <div class="alert alert-light border small mb-3">
-                    统一抓取黄果短剧、AI 换脸、AI 魔改栏目中的最新视频，并调用 yt-dlp 下载。仅处理公开可访问且你有权保存的内容。
+                    统一抓取黄果短剧、AI 换脸、AI 魔改、AI 成人漫剧栏目中的最新视频，并调用 yt-dlp 下载。仅处理公开可访问且你有权保存的内容。
                 </div>
                 <div class="d-flex flex-wrap justify-content-end gap-2 mb-3">
                     <a href="{{ url_for('huangguo_short_drama_log') }}" class="btn btn-outline-secondary btn-sm">
@@ -739,22 +739,22 @@
                     <div class="row g-2">
                         <div class="col-12">
                             <label class="form-label">参与下载的栏目</label>
-                            {% set hg_categories = hg.get('enabled_categories') or ['duanju', 'huanlian', 'mogai'] %}
+                            {% set hg_categories = hg.get('enabled_categories') or ['duanju', 'huanlian', 'mogai', 'manju'] %}
                             <div class="d-flex flex-wrap gap-3 align-items-center border rounded px-3 py-2">
-                                {% for category_key, category_label in [('duanju', '黄果短剧'), ('huanlian', 'AI 换脸'), ('mogai', 'AI 魔改')] %}
+                                {% for category_key, category_label in [('duanju', '黄果短剧'), ('huanlian', 'AI 换脸'), ('mogai', 'AI 魔改'), ('manju', 'AI 成人漫剧')] %}
                                 <div class="form-check mb-0">
                                     <input class="form-check-input" type="checkbox" id="huangguo_short_drama_category_{{ category_key }}" name="huangguo_short_drama_category_{{ category_key }}" {% if category_key in hg_categories %}checked{% endif %}>
                                     <label class="form-check-label small fw-semibold" for="huangguo_short_drama_category_{{ category_key }}">{{ category_label }}</label>
                                 </div>
                                 {% endfor %}
                             </div>
-                            <div class="form-text">只有勾选的栏目会被抓取和下载，取消勾选的栏目整轮跳过（定时任务与“保存后立即抓取一次”都生效）；三个都不勾等于恢复全部栏目。</div>
+                            <div class="form-text">只有勾选的栏目会被抓取和下载，取消勾选的栏目整轮跳过（定时任务与“保存后立即抓取一次”都生效）；全都不勾等于恢复全部栏目。</div>
                         </div>
                         <div class="col-12">
                             <label class="form-label" for="huangguo_short_drama_category_urls">栏目地址（每行一个，可选）</label>
-                            <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="3" placeholder="https://db6sgy.frmdvopen.cc/ai-duanju/&#10;https://db6sgy.frmdvopen.cc/ai-huanlian/&#10;https://db6sgy.frmdvopen.cc/ai-mogai/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
+                            <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="4" placeholder="https://283.dsqqahhno.cc/ai-duanju/&#10;https://283.dsqqahhno.cc/ai-huanlian/&#10;https://283.dsqqahhno.cc/ai-mogai/&#10;https://283.dsqqahhno.cc/ai-manju/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
                             <input type="hidden" name="huangguo_short_drama_category_url" value="{{ hg.get('category_url', '') }}">
-                            <div class="form-text">三个内置栏目地址按上面的勾选自动生效，这里只用于追加自定义栏目地址。统一调度、保存目录、增量状态和日志。</div>
+                            <div class="form-text">内置栏目地址按上面的勾选自动生效，这里只用于追加自定义栏目地址。统一调度、保存目录、增量状态和日志。</div>
                         </div>
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_short_drama_interval_minutes">执行间隔（分钟）</label>
@@ -801,6 +801,10 @@
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_short_drama_save_path_mogai">AI 魔改保存目录</label>
                             <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_mogai" name="huangguo_short_drama_save_path_mogai" value="{{ hg_paths.get('mogai', '') }}" placeholder="默认目录">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="huangguo_short_drama_save_path_manju">AI 成人漫剧保存目录</label>
+                            <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_manju" name="huangguo_short_drama_save_path_manju" value="{{ hg_paths.get('manju', '') }}" placeholder="默认目录">
                         </div>
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_short_drama_quality_mode">下载画质</label>
@@ -858,7 +862,7 @@
                     <div class="small fw-semibold mb-2">清除下载记录</div>
                     <div class="form-text mb-2">只清除增量下载记录，不删除已下载的视频和海报；清除后对应类别会重新进入下载队列。</div>
                     <div class="d-flex flex-wrap gap-2">
-                        {% for category_key, category_label in [('duanju', '黄果短剧'), ('huanlian', 'AI 换脸'), ('mogai', 'AI 魔改')] %}
+                        {% for category_key, category_label in [('duanju', '黄果短剧'), ('huanlian', 'AI 换脸'), ('mogai', 'AI 魔改'), ('manju', 'AI 成人漫剧')] %}
                         <form action="{{ url_for('clear_huangguo_download_records') }}" method="post" class="flex-grow-1">
                             <input type="hidden" name="category" value="{{ category_key }}">
                             <button type="submit" class="btn btn-outline-warning btn-sm w-100" onclick="return confirm('确认清除{{ category_label }}的下载记录吗？已下载文件不会删除。');">
@@ -904,7 +908,7 @@
                     <div class="row g-2">
                         <div class="col-12">
                             <label class="form-label" for="huangguo_ai_huanlian_category_url">栏目地址</label>
-                            <input class="form-control form-control-sm" type="url" id="huangguo_ai_huanlian_category_url" name="huangguo_ai_huanlian_category_url" value="{{ ha.get('category_url', '') }}" placeholder="https://db6sgy.frmdvopen.cc/ai-huanlian/">
+                            <input class="form-control form-control-sm" type="url" id="huangguo_ai_huanlian_category_url" name="huangguo_ai_huanlian_category_url" value="{{ ha.get('category_url', '') }}" placeholder="https://283.dsqqahhno.cc/ai-huanlian/">
                         </div>
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_ai_huanlian_interval_minutes">执行间隔（分钟）</label>
@@ -998,7 +1002,7 @@
                     <div class="row g-2">
                         <div class="col-12">
                             <label class="form-label" for="huangguo_ai_mogai_category_url">栏目地址</label>
-                            <input class="form-control form-control-sm" type="url" id="huangguo_ai_mogai_category_url" name="huangguo_ai_mogai_category_url" value="{{ hm.get('category_url', '') }}" placeholder="https://db6sgy.frmdvopen.cc/ai-mogai/">
+                            <input class="form-control form-control-sm" type="url" id="huangguo_ai_mogai_category_url" name="huangguo_ai_mogai_category_url" value="{{ hm.get('category_url', '') }}" placeholder="https://283.dsqqahhno.cc/ai-mogai/">
                         </div>
                         <div class="col-md-4">
                             <label class="form-label" for="huangguo_ai_mogai_interval_minutes">执行间隔（分钟）</label>

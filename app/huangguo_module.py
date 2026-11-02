@@ -13,9 +13,16 @@ from typing import Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 
-HUANGGUO_DEFAULT_CATEGORY_URL = "https://db6sgy.frmdvopen.cc/ai-duanju/"
-HUANGGUO_AI_HUANLIAN_CATEGORY_URL = "https://db6sgy.frmdvopen.cc/ai-huanlian/"
-HUANGGUO_AI_MOGAI_CATEGORY_URL = "https://db6sgy.frmdvopen.cc/ai-mogai/"
+HUANGGUO_DEFAULT_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-duanju/"
+HUANGGUO_AI_HUANLIAN_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-huanlian/"
+HUANGGUO_AI_MOGAI_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-mogai/"
+HUANGGUO_AI_MANJU_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-manju/"
+# Hosts the site previously lived on. Saved configurations pointing at a
+# retired host are rewritten to the current one at normalize time so old
+# installs keep working without relying on the site's 301 redirects.
+HUANGGUO_LEGACY_HOSTS = {
+    "db6sgy.frmdvopen.cc": "283.dsqqahhno.cc",
+}
 # The site's crypto-worker decrypts image responses with these values before
 # handing the resulting JPEG/PNG bytes to the browser.
 _COVER_AES_KEY = bytes((int(value) for value in "102_53_100_57_54_53_100_102_55_53_51_51_54_50_55_48".split("_")))
@@ -75,6 +82,12 @@ def normalize_category_url(value: str) -> str:
     raw = str(value or "").strip() or HUANGGUO_DEFAULT_CATEGORY_URL
     if not re.match(r"^https?://", raw, flags=re.IGNORECASE):
         raise ValueError("黄果短剧栏目地址必须以 http:// 或 https:// 开头。")
+    parts = urlsplit(raw)
+    host = (parts.netloc or "").lower()
+    replacement = HUANGGUO_LEGACY_HOSTS.get(host)
+    if replacement:
+        parts = parts._replace(netloc=replacement)
+        raw = urlunsplit(parts)
     return raw.rstrip("/") + "/"
 
 

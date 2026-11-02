@@ -779,6 +779,8 @@ class FileMonitorExtensionWhitelistTestCase(unittest.TestCase):
             "/app/downloads/黄果短剧",
             "/app/downloads/ai换脸",
             "/app/downloads/ai魔改",
+            "/app/downloads/黄果AI成人漫剧",
+            "/app/downloads/ai_manju",
         ):
             with self.subTest(source_dir=source_dir):
                 self.assertTrue(file_monitor._uses_atomic_recursive_directory_publish({

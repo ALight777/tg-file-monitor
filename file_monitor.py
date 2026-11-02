@@ -360,7 +360,7 @@ def _uses_atomic_recursive_directory_publish(task):
     ).casefold()
     return any(
         marker in paths
-        for marker in ("黄果", "huangguo", "ai换脸", "ai魔改", "ai_huanlian", "ai_mogai")
+        for marker in ("黄果", "huangguo", "ai换脸", "ai魔改", "ai成人漫剧", "ai_huanlian", "ai_mogai", "ai_manju")
     )
 
 

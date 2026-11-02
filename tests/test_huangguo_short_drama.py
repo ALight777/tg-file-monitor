@@ -435,15 +435,40 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertEqual(cfg["quality_mode"], "fast_compatible")
             self.assertTrue(cfg["incremental_only"])
 
-    def test_unified_huangguo_config_defaults_to_all_three_categories(self):
+    def test_unified_huangguo_config_defaults_to_all_four_categories(self):
         cfg = app_module._normalize_huangguo_short_drama_config({})
         self.assertEqual(
             cfg["category_urls"],
             [
-                "https://db6sgy.frmdvopen.cc/ai-duanju/",
-                "https://db6sgy.frmdvopen.cc/ai-huanlian/",
-                "https://db6sgy.frmdvopen.cc/ai-mogai/",
+                "https://283.dsqqahhno.cc/ai-duanju/",
+                "https://283.dsqqahhno.cc/ai-huanlian/",
+                "https://283.dsqqahhno.cc/ai-mogai/",
+                "https://283.dsqqahhno.cc/ai-manju/",
             ],
+        )
+
+    def test_legacy_frmdvopen_host_is_migrated_to_current_domain(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({
+            "enabled_categories": ["duanju"],
+            "category_urls": ["https://db6sgy.frmdvopen.cc/ai-duanju/"],
+        })
+        self.assertEqual(cfg["category_urls"], ["https://283.dsqqahhno.cc/ai-duanju/"])
+        self.assertEqual(cfg["category_url"], "https://283.dsqqahhno.cc/ai-duanju/")
+
+    def test_manju_is_a_builtin_category(self):
+        self.assertIn("manju", app_module.HUANGGUO_CATEGORY_KEYS)
+        self.assertEqual(app_module.HUANGGUO_CATEGORY_LABELS["manju"], "AI 成人漫剧")
+        self.assertEqual(
+            app_module.HUANGGUO_BUILTIN_CATEGORY_URLS["manju"],
+            "https://283.dsqqahhno.cc/ai-manju/",
+        )
+        self.assertEqual(
+            app_module._huangguo_category_key("https://283.dsqqahhno.cc/ai-manju/"),
+            "manju",
+        )
+        self.assertEqual(
+            app_module._huangguo_category_label("https://283.dsqqahhno.cc/ai-manju/"),
+            "黄果AI成人漫剧",
         )
 
     def test_extension_config_saves_unified_huangguo_category_urls(self):
@@ -475,9 +500,10 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 [
                     "https://example.test/ai-mogai/",
                     "https://example.test/ai-huanlian/",
-                    # All three columns are selected by default, so the missing
-                    # duanju column is healed on the same custom domain.
+                    # All four columns are selected by default, so the missing
+                    # duanju/manju columns are healed on the same custom domain.
                     "https://example.test/ai-duanju/",
+                    "https://example.test/ai-manju/",
                 ],
             )
             self.assertEqual(saved["huangguo_short_drama"]["category_url"], "https://example.test/ai-mogai/")
@@ -506,6 +532,8 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 "duanju": "/downloads/duanju",
                 "huanlian": "/downloads/huanlian",
                 "mogai": "/downloads/mogai",
+                # 未提交的栏目回退到默认保存目录
+                "manju": "/downloads/huangguo",
             })
 
     def test_huangguo_episode_save_path_uses_category_specific_directory(self):
@@ -518,7 +546,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             },
         })
         episode = type("Episode", (), {
-            "category_url": "https://db6sgy.frmdvopen.cc/ai-mogai/",
+            "category_url": "https://283.dsqqahhno.cc/ai-mogai/",
         })()
         with patch.object(app_module, "_resolve_huangguo_save_path", side_effect=lambda value: value["save_path"]):
             self.assertEqual(app_module._resolve_huangguo_episode_save_path(cfg, episode), "/downloads/mogai")
@@ -537,6 +565,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             "duanju": "/downloads/duanju-custom",
             "huanlian": "/downloads/huanlian-new",
             "mogai": "/downloads/mogai-custom",
+            "manju": "downloads/黄果AI成人漫剧",
         })
 
         mogai_cfg = app_module._normalize_huangguo_ai_mogai_config({
@@ -547,6 +576,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             "duanju": "/downloads/duanju-custom",
             "huanlian": "/downloads/huanlian-old",
             "mogai": "/downloads/mogai-new",
+            "manju": "downloads/黄果AI成人漫剧",
         })
 
     def test_unified_fetch_interleaves_all_huangguo_categories(self):
@@ -555,6 +585,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             "ai-duanju": ("101", "短剧示例"),
             "ai-huanlian": ("202", "换脸示例"),
             "ai-mogai": ("303", "魔改示例"),
+            "ai-manju": ("404", "漫剧示例"),
         }
 
         def fake_get(url, **_kwargs):
@@ -575,8 +606,8 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             episodes, pages, series_count, error = app_module._fetch_huangguo_short_drama_episodes(
                 {}, cfg
             )
-        self.assertEqual((pages, series_count, error), (3, 3, ""))
-        self.assertEqual([episode.series_id for episode in episodes], ["101", "202", "303"])
+        self.assertEqual((pages, series_count, error), (4, 4, ""))
+        self.assertEqual([episode.series_id for episode in episodes], ["101", "202", "303", "404"])
 
     def test_extension_config_saves_ai_huanlian_settings_independently(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -613,6 +644,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 "duanju": "downloads/黄果短剧",
                 "huanlian": "/downloads/huanlian",
                 "mogai": "downloads/黄果AI魔改",
+                "manju": "downloads/黄果AI成人漫剧",
             })
             self.assertEqual(saved["huangguo_short_drama"]["save_path"], "/short-drama")
 
@@ -646,6 +678,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 "duanju": "/downloads/duanju-custom",
                 "huanlian": "/downloads/huanlian-old",
                 "mogai": "/downloads/mogai-custom",
+                "manju": "downloads/黄果AI成人漫剧",
             })
 
     def test_extension_config_saves_ai_mogai_settings_independently(self):
@@ -679,6 +712,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 "duanju": "downloads/黄果短剧",
                 "huanlian": "downloads/黄果AI换脸",
                 "mogai": "/downloads/mogai",
+                "manju": "downloads/黄果AI成人漫剧",
             })
 
     def test_extension_config_keeps_ai_mogai_other_paths_when_form_is_empty(self):
@@ -711,6 +745,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 "duanju": "/downloads/duanju-custom",
                 "huanlian": "/downloads/huanlian-custom",
                 "mogai": "/downloads/mogai-old",
+                "manju": "downloads/黄果AI成人漫剧",
             })
 
     def test_scheduler_downloads_only_new_episodes_and_persists_state(self):
@@ -1084,35 +1119,35 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
         self.addCleanup(self._log_patch.stop)
         self.addCleanup(self._log_tmpdir.cleanup)
 
-    def test_missing_selection_keeps_all_three_columns(self):
+    def test_missing_selection_keeps_all_four_columns(self):
         cfg = app_module._normalize_huangguo_short_drama_config({})
-        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai"])
-        self.assertEqual(len(cfg["category_urls"]), 3)
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai", "manju"])
+        self.assertEqual(len(cfg["category_urls"]), 4)
 
-    def test_empty_selection_falls_back_to_all_three_columns(self):
+    def test_empty_selection_falls_back_to_all_four_columns(self):
         cfg = app_module._normalize_huangguo_short_drama_config({"enabled_categories": []})
-        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai"])
-        self.assertEqual(len(cfg["category_urls"]), 3)
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai", "manju"])
+        self.assertEqual(len(cfg["category_urls"]), 4)
 
     def test_selection_drops_unchecked_columns(self):
         cfg = app_module._normalize_huangguo_short_drama_config({
             "enabled_categories": ["huanlian"],
         })
         self.assertEqual(list(cfg["enabled_categories"]), ["huanlian"])
-        self.assertEqual(cfg["category_urls"], ["https://db6sgy.frmdvopen.cc/ai-huanlian/"])
-        self.assertEqual(cfg["category_url"], "https://db6sgy.frmdvopen.cc/ai-huanlian/")
+        self.assertEqual(cfg["category_urls"], ["https://283.dsqqahhno.cc/ai-huanlian/"])
+        self.assertEqual(cfg["category_url"], "https://283.dsqqahhno.cc/ai-huanlian/")
 
     def test_selection_keeps_custom_category_urls(self):
         cfg = app_module._normalize_huangguo_short_drama_config({
             "enabled_categories": ["mogai"],
             "category_urls": [
-                "https://db6sgy.frmdvopen.cc/ai-duanju/",
-                "https://db6sgy.frmdvopen.cc/ai-mogai/",
+                "https://283.dsqqahhno.cc/ai-duanju/",
+                "https://283.dsqqahhno.cc/ai-mogai/",
                 "https://example.test/custom-channel/",
             ],
         })
         self.assertEqual(cfg["category_urls"], [
-            "https://db6sgy.frmdvopen.cc/ai-mogai/",
+            "https://283.dsqqahhno.cc/ai-mogai/",
             "https://example.test/custom-channel/",
         ])
 
@@ -1123,8 +1158,8 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
         })
         self.assertEqual(cfg["category_urls"], [
             "https://example.test/custom-channel/",
-            "https://db6sgy.frmdvopen.cc/ai-duanju/",
-            "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+            "https://283.dsqqahhno.cc/ai-duanju/",
+            "https://283.dsqqahhno.cc/ai-huanlian/",
         ])
 
     def test_legacy_merge_cannot_re_add_unchecked_columns(self):
@@ -1133,14 +1168,14 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
         })
         merged_urls = list(cfg["category_urls"])
         for legacy_url in (
-            "https://db6sgy.frmdvopen.cc/ai-huanlian/",
-            "https://db6sgy.frmdvopen.cc/ai-mogai/",
+            "https://283.dsqqahhno.cc/ai-huanlian/",
+            "https://283.dsqqahhno.cc/ai-mogai/",
         ):
             if legacy_url not in merged_urls:
                 merged_urls.append(legacy_url)
         cfg["category_urls"] = app_module._normalize_huangguo_category_urls(merged_urls)
         app_module._apply_huangguo_category_selection(cfg)
-        self.assertEqual(cfg["category_urls"], ["https://db6sgy.frmdvopen.cc/ai-duanju/"])
+        self.assertEqual(cfg["category_urls"], ["https://283.dsqqahhno.cc/ai-duanju/"])
 
     def test_extension_config_persists_column_selection(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1161,8 +1196,8 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
             saved = json.loads(config_path.read_text(encoding="utf-8"))["huangguo_short_drama"]
             self.assertEqual(list(saved["enabled_categories"]), ["duanju", "mogai"])
             self.assertEqual(saved["category_urls"], [
-                "https://db6sgy.frmdvopen.cc/ai-duanju/",
-                "https://db6sgy.frmdvopen.cc/ai-mogai/",
+                "https://283.dsqqahhno.cc/ai-duanju/",
+                "https://283.dsqqahhno.cc/ai-mogai/",
             ])
 
     def test_unified_run_only_fetches_selected_columns(self):
@@ -1185,7 +1220,7 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", side_effect=fake_fetch):
             app_module._run_huangguo_short_drama_once(config)
 
-        self.assertEqual(captured["category_urls"], ["https://db6sgy.frmdvopen.cc/ai-huanlian/"])
+        self.assertEqual(captured["category_urls"], ["https://283.dsqqahhno.cc/ai-huanlian/"])
         self.assertEqual(captured["columns"], ["huanlian"])
 
     def test_legacy_column_task_skips_when_column_unchecked(self):
@@ -1193,7 +1228,7 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
             "huangguo_short_drama": {"enabled_categories": ["duanju"]},
             "huangguo_ai_huanlian": {
                 "enabled": True,
-                "category_url": "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+                "category_url": "https://283.dsqqahhno.cc/ai-huanlian/",
                 "save_path": "/unused",
             },
         }
@@ -1214,7 +1249,7 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
             "huangguo_short_drama": {"enabled_categories": ["duanju", "huanlian"]},
             "huangguo_ai_huanlian": {
                 "enabled": True,
-                "category_url": "https://db6sgy.frmdvopen.cc/ai-huanlian/",
+                "category_url": "https://283.dsqqahhno.cc/ai-huanlian/",
                 "save_path": "/unused",
             },
         }

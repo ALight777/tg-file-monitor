@@ -148,6 +148,8 @@ class UISmokeTestCase(unittest.TestCase):
         self.assertIn('name="huangguo_short_drama_save_path_duanju"', extension_body)
         self.assertIn('name="huangguo_short_drama_save_path_huanlian"', extension_body)
         self.assertIn('name="huangguo_short_drama_save_path_mogai"', extension_body)
+        self.assertIn('name="huangguo_short_drama_save_path_manju"', extension_body)
+        self.assertIn('name="huangguo_short_drama_category_manju"', extension_body)
         self.assertIn('name="category" value="duanju"', extension_body)
         self.assertIn('name="category" value="huanlian"', extension_body)
         self.assertIn('name="category" value="mogai"', extension_body)
