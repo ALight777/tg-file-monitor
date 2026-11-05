@@ -173,7 +173,7 @@ _PLAY_PATH_RE = re.compile(
 
 _HOP_BY_HOP_HEADERS = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-    "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
+    "te", "trailers", "transfer-encoding", "upgrade", "host",
     "accept-encoding",
 }
 
@@ -2381,8 +2381,11 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
             return
 
         self.send_response(result["status"])
+        has_length = any(k.lower() == "content-length" for k, _ in result["headers"])
         for key, value in result["headers"]:
             self.send_header(key, value)
+        if not has_length:
+            self.send_header("Connection", "close")
         self.end_headers()
         resp = result.get("response")
         if head_only or resp is None:
