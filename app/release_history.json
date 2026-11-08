@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.66",
+    "date": "2026-11-08",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.66",
+    "changes": [
+      "黄果下载修复：站点改版后视频页不再直接给播放地址（改由 JS 走播放接口取签名 HLS），直接下页面会报 Unsupported URL 导致整批失败；现下载前先解析播放接口拿到真实 m3u8 再交给 yt-dlp，并随站点 301 自动迁移到 canonical 域名 huangguoai.io",
+      "光鸭重复转存去重：转存前按季目录与集数合并去重——分享里的 Season 1/Season 01/Season 1 (N) 归并进已有的同一季目录，目标已存在的同集文件自动跳过，不再每次转存都生成「Season 1(N)」目录和「name(N).mp4」副本；全部已存在时直接不转存并提示跳过数量",
+      "光鸭 Token 持久化修复：刷新后的 Access/Refresh Token 此前因调用了未定义的保存函数而无法写回配置，现改为原子写回；并补充每次转存的去重/改名结果日志，便于排查个别文件漏改名"
+    ]
+  },
+  {
     "version": "0.12.65",
     "date": "2026-11-02",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.65",
