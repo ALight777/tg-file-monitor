@@ -697,6 +697,120 @@ class ClientGuangya:
         name = re.sub(r"\s+", " ", name).strip(" .")
         return name.encode("utf-8")[:240].decode("utf-8", errors="ignore").rstrip(" .")
 
+    def _plan_share_restore(
+        self,
+        items: List[dict],
+        dest_folder_id: str,
+        share_access_token: str,
+    ) -> Tuple[list, int]:
+        """Group share items by destination folder, merging season dirs into the
+        existing one and dropping files already stored.
+
+        Without this, every re-transfer of the same share lets the cloud create
+        'Season 1 (N)' folders and 'name (N).mp4' copies. A file counts as a
+        duplicate when the destination already holds a video with the same
+        season+episode (parsed from its name), or — when no episode can be
+        parsed — the exact same file name.
+        Returns (plan, skipped) where plan = [(parent_id, [file_ids, ...]), ...].
+        """
+        def index_folder(folder_id: str, season_hint: int) -> set:
+            sigs = set()
+            for entry in self._fs_files_all(folder_id):
+                if entry.get("is_dir"):
+                    continue
+                name = (entry.get("name") or "").strip()
+                if not name:
+                    continue
+                file_season, episode = self._parse_episode_number(name)
+                if episode:
+                    sigs.add(("ep", file_season or season_hint, episode))
+                sigs.add(("name", name.lower()))
+            return sigs
+
+        def find_season_dir(entries: List[dict], season: int) -> str:
+            fallback = ""
+            canonical = f"Season {season}".lower()
+            for entry in entries:
+                if not entry.get("is_dir"):
+                    continue
+                name = (entry.get("name") or "").strip()
+                if self._season_from_dir_name(name) != season:
+                    continue
+                # Prefer the canonical 'Season N' folder; otherwise reuse any
+                # existing season dir (including 'Season 01' or 'Season 1 (2)')
+                # instead of letting the cloud spawn yet another copy.
+                if name.lower() == canonical:
+                    return str(entry.get("id") or "").strip()
+                if not fallback:
+                    fallback = str(entry.get("id") or "").strip()
+            return fallback
+
+        root_entries = self._fs_files_all(dest_folder_id)
+        root_sigs = index_folder(dest_folder_id, 1)
+        plan: List[Tuple[str, List[str]]] = []
+        skipped = 0
+        for item in items:
+            name = (item.get("name") or "").strip()
+            item_id = str(item.get("id") or "").strip()
+            if not item_id:
+                continue
+            if item.get("is_dir"):
+                season = self._season_from_dir_name(name)
+                if not season:
+                    plan.append((dest_folder_id, [item_id]))
+                    continue
+                dest_season_id = find_season_dir(root_entries, season)
+                if not dest_season_id:
+                    dest_season_id, err = self.ensure_folder_path(
+                        f"Season {season}", parent_id=dest_folder_id
+                    )
+                    if err or not dest_season_id:
+                        plan.append((dest_folder_id, [item_id]))
+                        continue
+                    # Refresh so later seasons see the folder we just ensured.
+                    root_entries = self._fs_files_all(dest_folder_id)
+                children, cerr = self._share_files_list(share_access_token, parent_id=item_id)
+                if cerr or not children:
+                    continue
+                season_sigs = index_folder(dest_season_id, season)
+                ids = []
+                for child in children:
+                    child_id = str(child.get("id") or "").strip()
+                    if not child_id:
+                        continue
+                    if child.get("is_dir"):
+                        ids.append(child_id)
+                        continue
+                    cname = (child.get("name") or "").strip()
+                    cs, ce = self._parse_episode_number(cname)
+                    if ce and ("ep", cs or season, ce) in season_sigs:
+                        skipped += 1
+                        continue
+                    if not ce and ("name", cname.lower()) in season_sigs:
+                        skipped += 1
+                        continue
+                    ids.append(child_id)
+                if ids:
+                    plan.append((dest_season_id, ids))
+                continue
+            fs, fe = self._parse_episode_number(name)
+            if fe and ("ep", fs or 1, fe) in root_sigs:
+                skipped += 1
+                continue
+            if not fe and ("name", name.lower()) in root_sigs:
+                skipped += 1
+                continue
+            plan.append((dest_folder_id, [item_id]))
+        # Merge groups sharing the same destination, preserving order.
+        merged: Dict[str, List[str]] = {}
+        order: List[str] = []
+        for parent_id, ids in plan:
+            if parent_id not in merged:
+                merged[parent_id] = []
+                order.append(parent_id)
+            merged[parent_id].extend(ids)
+        return [(pid, merged[pid]) for pid in order], skipped
+
     def receive_share_link(
         self,
         link: str,
@@ -747,6 +861,7 @@ class ClientGuangya:
                     return {"success": False, "message": err}
                 if not children:
                     return {"success": False, "message": "分享文件夹为空，未转存"}
+                items = children
                 selected_ids = [item["id"] for item in children if item.get("id")]
             if not selected_ids:
                 return {"success": False, "message": "分享文件列表缺少文件 ID"}
@@ -755,16 +870,67 @@ class ClientGuangya:
                 return {"success": False, "message": err or "创建标题文件夹失败"}
             target_cid = folder_id
 
-        data = self._post(
-            "/userres/v1/restore_share",
-            {"accessToken": access_token, "fileIds": selected_ids, "parentId": target_cid},
-        )
-        if not self._ok(data):
-            return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
+        skipped_existing = 0
+        if folder_name:
+            # Merge season dirs into the existing one and skip episodes already
+            # stored, so re-transfers never spawn 'Season 1 (N)' folders or
+            # 'name (N).mp4' duplicates. Fall back to the plain restore on any
+            # planning error — the transfer itself must never be blocked by it.
+            try:
+                selected_set = set(selected_ids)
+                selected_items = [
+                    item for item in items
+                    if str(item.get("id") or "").strip() in selected_set
+                ]
+                plan, skipped_existing = self._plan_share_restore(
+                    selected_items, target_cid, access_token
+                )
+            except Exception:
+                plan = None
+                skipped_existing = 0
+            if plan is not None:
+                if not plan:
+                    result = {
+                        "success": True,
+                        "message": f"光鸭转存完成，{skipped_existing} 个已存在文件已跳过",
+                        "folder_name": folder_name, "target_cid": target_cid,
+                        "skipped_existing": skipped_existing,
+                    }
+                    try:
+                        result["rename"] = self.rename_files_with_title(target_cid, folder_name)
+                    except Exception as exc:
+                        result["rename"] = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 1,
+                                            "items": [], "error": str(exc)}
+                    return result
+                last_data: dict = {}
+                for dest_id, ids in plan:
+                    last_data = self._post(
+                        "/userres/v1/restore_share",
+                        {"accessToken": access_token, "fileIds": ids, "parentId": dest_id},
+                    )
+                    if not self._ok(last_data):
+                        return {"success": False, "message": self._message(last_data, "光鸭转存失败"), "raw": last_data}
+                data = last_data
+            else:
+                data = self._post(
+                    "/userres/v1/restore_share",
+                    {"accessToken": access_token, "fileIds": selected_ids, "parentId": target_cid},
+                )
+                if not self._ok(data):
+                    return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
+        else:
+            data = self._post(
+                "/userres/v1/restore_share",
+                {"accessToken": access_token, "fileIds": selected_ids, "parentId": target_cid},
+            )
+            if not self._ok(data):
+                return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
         result = {
             "success": True, "message": "光鸭转存完成", "raw": data,
             "folder_name": folder_name, "target_cid": target_cid,
         }
+        if skipped_existing:
+            result["skipped_existing"] = skipped_existing
         if folder_name:
             try:
                 result["rename"] = self.rename_files_with_title(target_cid, folder_name)

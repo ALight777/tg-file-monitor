@@ -101,12 +101,17 @@ def test_card_transfer_replaces_obfuscated_wrapper_and_reuses_title_directory():
     client = ClientGuangya(access_token='token')
     root = [item('source', '律·界·战·争 (2026)', True)]
     children = [item('ep1', 'episode.mkv'), item('season2', 'Season 02', True)]
+    season2_children = [item('s2e1', '律界战争 S02E01.mkv')]
     with patch.object(client, '_share_access_token', return_value=('access', '')), \
-         patch.object(client, '_share_files_list', side_effect=[(root, ''), (children, '')]) as listing, \
+         patch.object(client, '_share_files_list', side_effect=[
+             (root, ''), (children, ''), (season2_children, ''),
+         ]) as listing, \
          patch.object(client, 'fs_files', return_value={'data': {'list': [
              {'fileId': 'existing', 'fileName': '律界战争 (2026)', 'resType': 2},
+             {'fileId': 'season02', 'fileName': 'Season 02', 'resType': 2},
          ]}}), \
          patch.object(client, '_post', return_value={'code': 0}) as post, \
+         patch.object(client, 'rename_files_with_title', return_value={}), \
          patch.object(bot_monitor, '_sync_guangya_tokens_to_config'):
         result = asyncio.run(bot_monitor._receive_guangya_share_link_auto_all(
             client, {}, LINK, target_cid='target',
@@ -116,9 +121,13 @@ def test_card_transfer_replaces_obfuscated_wrapper_and_reuses_title_directory():
     assert result['folder_name'] == '律界战争 (2026)'
     assert result['target_cid'] == 'existing'
     listing.assert_any_call('access', parent_id='source')
-    post.assert_called_once_with('/userres/v1/restore_share', {
-        'accessToken': 'access', 'fileIds': ['ep1', 'season2'], 'parentId': 'existing',
-    })
+    restores = [call for call in post.call_args_list if call.args[0] == '/userres/v1/restore_share']
+    # Plain file lands in the title folder; the shared season dir is expanded
+    # into the existing 'Season 02' folder instead of creating a duplicate.
+    assert [call.args[1] for call in restores] == [
+        {'accessToken': 'access', 'fileIds': ['ep1'], 'parentId': 'existing'},
+        {'accessToken': 'access', 'fileIds': ['s2e1'], 'parentId': 'season02'},
+    ]
 
 
 def _restore_share_call(post):
@@ -132,16 +141,95 @@ def _restore_share_call(post):
 ])
 def test_multiple_items_and_season_folders_preserve_structure(root):
     client = ClientGuangya(access_token='token')
+    # Season dirs are expanded one level; each maps to its own destination.
+    listing_side_effect = [(root, '')] + [
+        ([item(f"{entry['id']}e1", 'E01.mkv')], '')
+        for entry in root if entry.get('is_dir')
+    ]
     with patch.object(client, '_share_access_token', return_value=('access', '')), \
-         patch.object(client, '_share_files_list', return_value=(root, '')) as listing, \
+         patch.object(client, '_share_files_list', side_effect=listing_side_effect) as listing, \
          patch.object(client, 'ensure_folder_path', return_value=('named', '')), \
+         patch.object(client, 'fs_files', return_value={'code': 0, 'data': {'list': []}}), \
          patch.object(client, '_post', return_value={'code': 0}) as post:
         result = client.receive_share_link(LINK, target_cid='target', accept_all=True, folder_name='剧名')
     assert result['success']
-    listing.assert_called_once_with('access')
-    restore = _restore_share_call(post)
-    assert restore.args[1]['fileIds'] == [x['id'] for x in root]
-    assert restore.args[1]['parentId'] == 'named'
+    restores = [call.args[1] for call in post.call_args_list if call.args[0] == '/userres/v1/restore_share']
+    if all(not entry.get('is_dir') for entry in root):
+        # Plain files transfer as-is into the title folder.
+        assert restores == [{'accessToken': 'access', 'fileIds': [x['id'] for x in root], 'parentId': 'named'}]
+    else:
+        # Season dirs are expanded into per-season folders (never duplicated).
+        actual_ids = sorted(fid for call in restores for fid in call['fileIds'])
+        assert actual_ids == sorted(f"{entry['id']}e1" for entry in root if entry.get('is_dir'))
+        assert all(call['parentId'] == 'named' for call in restores)
+
+
+def test_retransfer_skips_existing_episode_and_merges_duplicate_season_dir():
+    """Re-transferring the same share must not create 'Season 1 (N)' folders or
+    'name (N).mp4' copies: files whose episode already exists are skipped and
+    the rest land in the existing season folder, even if the cloud had named
+    it 'Season 1 (2)'."""
+    client = ClientGuangya(access_token='token')
+    share_root = [item('sw', '伟大的长征 (2026)', True)]
+    wrapper_children = [item('sd', 'Season 1', True)]
+    season_children = [item('f16', '16_4K.mp4'), item('f17', '17_4K.mp4')]
+
+    def fs_files(parent_id='', **kwargs):
+        listing = {
+            'target': [
+                {'fileId': 'title_dir', 'fileName': '伟大的长征 (2026)', 'resType': 2},
+            ],
+            'title_dir': [
+                {'fileId': 's1dup', 'fileName': 'Season 1 (2)', 'resType': 2},
+            ],
+            's1dup': [
+                {'fileId': 'old16', 'fileName': '伟大的长征 S01E16.mp4'},
+            ],
+        }
+        return {'code': 0, 'data': {'list': listing.get(str(parent_id or ''), [])}}
+
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', side_effect=[
+             (share_root, ''), (wrapper_children, ''), (season_children, ''),
+         ]), \
+         patch.object(client, 'fs_files', side_effect=fs_files), \
+         patch.object(client, '_post', return_value={'code': 0}) as post, \
+         patch.object(client, 'rename_files_with_title', return_value={}):
+        result = client.receive_share_link(
+            LINK, target_cid='target', folder_name='伟大的长征 (2026)'
+        )
+    assert result['success']
+    assert result['skipped_existing'] == 1
+    restores = [call.args[1] for call in post.call_args_list if call.args[0] == '/userres/v1/restore_share']
+    # Only the missing episode 17 is transferred, straight into the existing
+    # season folder; no create_dir call may happen.
+    assert restores == [{'accessToken': 'access', 'fileIds': ['f17'], 'parentId': 's1dup'}]
+    assert not any(call.args[0] == '/userres/v1/file/create_dir' for call in post.call_args_list)
+
+
+def test_retransfer_with_everything_existing_skips_restore_call():
+    client = ClientGuangya(access_token='token')
+    share_files = [item('f1', 'E01.mkv'), item('f2', 'E02.mkv')]
+
+    def fs_files(parent_id='', **kwargs):
+        listing = {
+            'target': [{'fileId': 'title_dir', 'fileName': '剧名', 'resType': 2}],
+            'title_dir': [
+                {'fileId': 'x1', 'fileName': '剧名 S01E01.mp4'},
+                {'fileId': 'x2', 'fileName': '剧名 S01E02.mp4'},
+            ],
+        }
+        return {'code': 0, 'data': {'list': listing.get(str(parent_id or ''), [])}}
+
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', return_value=(share_files, '')), \
+         patch.object(client, 'fs_files', side_effect=fs_files), \
+         patch.object(client, '_post', return_value={'code': 0}) as post, \
+         patch.object(client, 'rename_files_with_title', return_value={}):
+        result = client.receive_share_link(LINK, target_cid='target', accept_all=True, folder_name='剧名')
+    assert result['success']
+    assert result['skipped_existing'] == 2
+    assert not any(call.args[0] == '/userres/v1/restore_share' for call in post.call_args_list)
 
 
 def test_link_without_title_keeps_original_folder():

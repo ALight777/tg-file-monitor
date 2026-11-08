@@ -1049,13 +1049,15 @@ def _guangya_title_naming_enabled(config: dict, message=None) -> bool:
 
 def _format_guangya_rename_line(result: dict) -> str:
     rename = (result or {}).get("rename")
+    skipped_existing = int((result or {}).get("skipped_existing") or 0)
+    prefix = f"去重：{skipped_existing} 个已存在文件未重复转存\n" if skipped_existing else ""
     if not isinstance(rename, dict):
-        return ""
+        return prefix.rstrip("\n")
     renamed = int(rename.get("renamed") or 0)
     failed = int(rename.get("failed") or 0)
     conflicts = int(rename.get("conflicts") or 0)
     if not renamed and not failed and not conflicts:
-        return ""
+        return prefix.rstrip("\n")
     line = f"重命名：{renamed} 个已按标题+集数规范命名"
     extras = []
     if conflicts:
@@ -1064,7 +1066,7 @@ def _format_guangya_rename_line(result: dict) -> str:
         extras.append(f"{failed} 个失败")
     if extras:
         line += "（" + "，".join(extras) + "）"
-    return line
+    return prefix + line
 
 
 def _extract_guangya_target_cid(text: str, config: dict) -> str:
