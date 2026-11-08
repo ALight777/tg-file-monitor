@@ -384,7 +384,8 @@ def compute_sha1(file_path, chunk_size=8 * 1024 * 1024):
                     break
                 h.update(data)
         return h.hexdigest()
-    except Exception:
+    except Exception as e:
+        log_message(f"⚠️ 计算文件 SHA1 失败（文件可能被占用/移动或挂载暂不可读）: {file_path}: {e}", level="WARNING")
         return None
 
 def _verify_file_integrity_with_metadata_once(source_path, target_path):
@@ -2786,6 +2787,10 @@ def _process_directory_with_second_transfer(
                 else:
                     log_message(f"🔍 秒传前校验文件 SHA1（读取源文件，不上传内容）: {rel_path}")
                     file_sha1 = source_meta["sha1"] if cross_account else compute_sha1(source_file)
+                    if not file_sha1:
+                        failed += 1
+                        log_message(f"⏳ 源文件暂不可读（SHA1 计算失败），保留源文件等待重试: {rel_path}", level="WARNING")
+                        continue
                     if not cross_account:
                         after_hash = os.stat(source_file)
                         if f"{after_hash.st_size}:{after_hash.st_mtime_ns}" != source_fingerprint:

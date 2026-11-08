@@ -662,6 +662,14 @@ class Client115:
         Returns:
             包含秒传结果的字典
         """
+        if not file_sha1:
+            return {
+                'success': False,
+                'message': '文件 SHA1 为空（源文件读取失败），保留源文件等待重试',
+                'can_transfer': False,
+                'error': 'EMPTY_FILE_SHA1',
+            }
+
         if not self.cookie:
             return {
                 'success': False,
