@@ -84,6 +84,7 @@ try:
         parse_detail_episodes,
         parse_next_page,
         decrypt_cover_bytes,
+        resolve_playback_stream_url,
     )
 except ImportError:
     from huangguo_module import (
@@ -100,6 +101,7 @@ except ImportError:
         parse_detail_episodes,
         parse_next_page,
         decrypt_cover_bytes,
+        resolve_playback_stream_url,
     )
 try:
     from api_115 import Client115
@@ -37625,8 +37627,23 @@ def _run_huangguo_short_drama_once(
                 is_ai_duanju = config_key == "huangguo_short_drama" and _huangguo_category_key(
                     getattr(episode, "category_url", "")
                 ) in ("", "duanju")
+                # The site no longer exposes a playable <video src>; pages are
+                # populated by JS through the playback API. Resolve the signed
+                # HLS URL first, otherwise yt-dlp reports "Unsupported URL".
+                download_url = episode.url
+                try:
+                    stream_url = resolve_playback_stream_url(episode.url, proxy=proxy or "")
+                except Exception:
+                    stream_url = ""
+                if stream_url:
+                    download_url = stream_url
+                    _append_huangguo_short_drama_log(
+                        "INFO", f"{task_label}解析播放地址", file_path=log_file,
+                        index=current_index, total=len(candidates),
+                        title=getattr(episode, "title", ""), url=episode.url,
+                    )
                 result_path = worker_downloader.download_video(
-                    episode.url,
+                    download_url,
                     series_save_path,
                     proxy=proxy,
                     quality_mode_override=cfg.get("quality_mode"),

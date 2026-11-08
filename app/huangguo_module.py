@@ -13,15 +13,18 @@ from typing import Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 
-HUANGGUO_DEFAULT_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-duanju/"
-HUANGGUO_AI_HUANLIAN_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-huanlian/"
-HUANGGUO_AI_MOGAI_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-mogai/"
-HUANGGUO_AI_MANJU_CATEGORY_URL = "https://283.dsqqahhno.cc/ai-manju/"
+HUANGGUO_DEFAULT_CATEGORY_URL = "https://huangguoai.io/ai-duanju/"
+HUANGGUO_AI_HUANLIAN_CATEGORY_URL = "https://huangguoai.io/ai-huanlian/"
+HUANGGUO_AI_MOGAI_CATEGORY_URL = "https://huangguoai.io/ai-mogai/"
+HUANGGUO_AI_MANJU_CATEGORY_URL = "https://huangguoai.io/ai-manju/"
 # Hosts the site previously lived on. Saved configurations pointing at a
 # retired host are rewritten to the current one at normalize time so old
 # installs keep working without relying on the site's 301 redirects.
 HUANGGUO_LEGACY_HOSTS = {
-    "db6sgy.frmdvopen.cc": "283.dsqqahhno.cc",
+    "db6sgy.frmdvopen.cc": "huangguoai.io",
+    "283.dsqqahhno.cc": "huangguoai.io",
+    "cab3f.nt17g20k.cc": "huangguoai.io",
+    "26d.gitiecgad.cc": "huangguoai.io",
 }
 # The site's crypto-worker decrypts image responses with these values before
 # handing the resulting JPEG/PNG bytes to the browser.
@@ -267,3 +270,102 @@ def iter_page_urls(category_url: str, max_pages: int) -> Iterable[str]:
     limit = max(1, min(int(max_pages or 1), 100))
     for page in range(1, limit + 1):
         yield _page_number_url(category_url, page)
+
+
+# ---------------------------------------------------------------------------
+# Playback resolution
+#
+# Since 2026-11 the video pages no longer expose a playable <video src>: the
+# embed page is populated by JS via ``POST /api/videos/<id>[/episodes/<ep>]/playback``
+# which returns a signed HLS manifest. Feeding the page URL to yt-dlp only
+# yields ``ERROR: Unsupported URL``. Resolve the stream URL ourselves and hand
+# the m3u8 (segments/key carry their own auth_key signatures) to yt-dlp.
+# ---------------------------------------------------------------------------
+_PLAYBACK_VIDEO_URL_RE = re.compile(
+    r"/(?:video|videos)/(?P<id>\d+)(?:/ep(?:isode)?[-_/]?(?P<ep>\d+))?/?(?:[?#].*)?$",
+    re.IGNORECASE,
+)
+
+_PLAYBACK_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "Chrome/122 Safari/537.36"
+)
+
+
+def extract_playback_ids(episode_url: str) -> Optional[tuple]:
+    """Return (video_id, episode_number_or_None) for a /video/<id>[/ep-N]/ URL."""
+    match = _PLAYBACK_VIDEO_URL_RE.search(str(episode_url or "").strip())
+    if not match:
+        return None
+    ep = match.group("ep")
+    return match.group("id"), (int(ep) if ep else None)
+
+
+def build_playback_api_url(origin: str, video_id: str, episode: Optional[int] = None) -> str:
+    base = f"{origin.rstrip('/')}/api/videos/{video_id}"
+    if episode:
+        base += f"/episodes/{int(episode)}"
+    return base + "/playback"
+
+
+def resolve_playback_stream_url(
+    episode_url: str,
+    *,
+    proxy: str = "",
+    timeout: int = 20,
+    http_get=None,
+    http_post=None,
+) -> str:
+    """Resolve a Huangguo video page URL to a signed HLS (m3u8) stream URL.
+
+    Returns an empty string when the URL is not a video page or the playback
+    API cannot be reached; callers should fall back to the original URL.
+    ``http_get``/``http_post`` are injectable for tests (default: requests).
+    """
+    ids = extract_playback_ids(episode_url)
+    if not ids:
+        return ""
+    video_id, episode = ids
+    if http_get is None or http_post is None:
+        import requests  # lazy import keeps the module light for unit tests
+
+        http_get = http_get or requests.get
+        http_post = http_post or requests.post
+    proxies = {"http": proxy, "https": proxy} if proxy else None
+    headers = {"User-Agent": _PLAYBACK_UA, "Referer": episode_url}
+    parts = urlsplit(episode_url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    try:
+        # Mirror hosts rotate often; follow redirects to the live origin.
+        resp = http_get(episode_url, headers=headers, timeout=timeout,
+                        allow_redirects=True, proxies=proxies)
+        final = urlsplit(getattr(resp, "url", "") or episode_url)
+        if final.scheme and final.netloc:
+            origin = f"{final.scheme}://{final.netloc}"
+    except Exception:
+        pass
+    api_url = build_playback_api_url(origin, video_id, episode)
+    try:
+        resp = http_post(
+            api_url,
+            json={},
+            headers={
+                **headers,
+                "Origin": origin,
+                "Content-Type": "application/json",
+            },
+            timeout=timeout,
+            proxies=proxies,
+        )
+        payload = resp.json()
+    except Exception:
+        return ""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return ""
+    streams = data.get("streams") or {}
+    for key in ("main", "hevc", "preview"):
+        url = str(streams.get(key) or "").strip()
+        if url.startswith("http"):
+            return url
+    return ""
