@@ -2923,6 +2923,20 @@ def get_guangya_client(config: dict):
     return CLIENT_GUANGYA, ""
 
 
+def _save_config_to_disk(config: dict) -> None:
+    """原子写回 config.json 并使 load_config 的 mtime 缓存失效。
+
+    只用于后台任务对配置的零散修补（如光鸭刷新后的 token 持久化）；
+    Web 配置页仍走 app.py 自己的保存路径。
+    """
+    tmp_path = CONFIG_FILE + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(config, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, CONFIG_FILE)
+    _LOAD_CONFIG_CACHE["signature"] = None
+    _LOAD_CONFIG_CACHE["config"] = None
+
+
 def _sync_guangya_tokens_to_config(config: dict, client_guangya) -> None:
     global CLIENT_GUANGYA_TOKEN, CLIENT_GUANGYA_REFRESH_TOKEN
     if not isinstance(config, dict) or client_guangya is None:
@@ -2940,7 +2954,7 @@ def _sync_guangya_tokens_to_config(config: dict, client_guangya) -> None:
         changed = True
     if changed:
         try:
-            save_config(config)
+            _save_config_to_disk(config)
         except Exception:
             logger.exception("Failed to persist refreshed Guangya token")
 
@@ -3115,6 +3129,23 @@ async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict,
     try:
         result = await asyncio.wait_for(task, timeout=timeout_seconds)
         _sync_guangya_tokens_to_config(config, client_guangya)
+        if isinstance(result, dict) and result.get('success'):
+            rename = result.get('rename') or {}
+            logger.info(
+                "Guangya transfer done link=%s folder=%r target=%s skipped_existing=%s "
+                "rename(renamed=%s skipped=%s conflicts=%s failed=%s)",
+                link, result.get('folder_name') or '', result.get('target_cid') or '',
+                result.get('skipped_existing') or 0,
+                rename.get('renamed', '-'), rename.get('skipped', '-'),
+                rename.get('conflicts', '-'), rename.get('failed', '-'),
+            )
+            for entry in (rename.get('items') or [])[:20]:
+                if entry.get('status') != 'renamed':
+                    logger.warning(
+                        "Guangya rename not applied: %r -> %r status=%s %s",
+                        entry.get('name'), entry.get('target'),
+                        entry.get('status'), entry.get('message') or '',
+                    )
         return result
     except asyncio.TimeoutError:
         CLIENT_GUANGYA = None
