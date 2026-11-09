@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.69",
+    "date": "2026-11-09",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.69",
+    "changes": [
+      "跨挂载秒传零读取：单文件整理事件此前一律把整个源文件读一遍算 SHA1 再问 115 秒传（CloudDrive2 里会显示成动辄几 GB 的「下载任务」，实为秒传前的哈希预读）；现任务配置了源账号元数据（source_115_account + source_cid）时，先按相对路径走 115 API 拿到 sha1/size/pickcode，命中即零读取秒传，不再整读文件",
+      "秒传元数据兜底加固：API 走不到源文件（源账号未配置、目录改名、CD2 缓存滞后等）时自动回退本地 SHA1 校验，行为与原先一致，不影响未配置源目录的任务；并支持按相对路径逐级下钻到子目录定位文件",
+      "跨挂载任务账号归属修复指引：副号挂载（如「115open(原石)」）做同步时，source_115_account 未配会默认走主号 API 查副号 CID 而查空，导致秒传捷径失效；已明确 source_115_account=secondary 时按副号 Cookie 取元数据，配齐后跨挂载秒传不再整读文件"
+    ]
+  },
+  {
     "version": "0.12.68",
     "date": "2026-11-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.68",
