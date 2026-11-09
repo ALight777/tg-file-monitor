@@ -1134,6 +1134,10 @@ def _confirm_cloudfs_staging_persistence(client_115, mount_root, staging_path, e
         # 115 挂载但本实例没有 115 Cookie：API 确认不可用，退化为挂载视图校验，
         # 否则这类部署的同步会永远停在“等待云端上传完成”。
         return _confirm_cloudfs_mount_staging_persistence(staging_path, expected_files)
+    # fs_files 被 115 风控（405）冷却期内，改走挂载视图校验，不再刷读目录接口。
+    cooling = getattr(client_115, "fs_files_cooling_down", None)
+    if callable(cooling) and cooling():
+        return _confirm_cloudfs_mount_staging_persistence(staging_path, expected_files)
     remote_path = _remote_persistence_path(mount_root, staging_path)
     if not remote_path:
         return False, "无法把 CloudFS 暂存路径转换为 115 目录路径"
@@ -3757,6 +3761,10 @@ def _find_source_file_meta_via_api(filepath, task):
     source_cid = str(task.get("source_cid") or "").strip()
     source_dir = str(task.get("source_dir") or "").strip()
     if not source_client or not source_cid or not source_dir:
+        return None
+    # fs_files 被 115 风控（405）冷却期内，不走 API 目录读取，回退本地 SHA1。
+    cooling = getattr(source_client, "fs_files_cooling_down", None)
+    if callable(cooling) and cooling():
         return None
     try:
         rel = os.path.relpath(filepath, source_dir)

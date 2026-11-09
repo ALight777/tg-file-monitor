@@ -39,6 +39,12 @@ _P115_SHARE_SNAP_RETRY_DELAY_SECONDS = max(0.0, float(os.environ.get("P115_SHARE
 _P115_SHARE_USE_OPERATION_LOCK = os.environ.get("P115_SHARE_USE_OPERATION_LOCK", "").lower() in ("1", "true", "yes", "on")
 _P115_UPLOAD_INIT_RESTRICTED = "UPLOAD_INIT_RESTRICTED"
 _P115_DEFAULT_APP_VERSION = "36.2.28"
+# 115 对 fs_files（读目录）接口风控后返回 HTTP 405；冷却期内应避免继续调用，
+# 否则持续刷会加重风控。该常量控制每次命中 405 后的退避时长（秒）。
+_P115_FS_FILES_405_COOLDOWN_SECONDS = max(
+    1.0,
+    float(os.environ.get("P115_FS_FILES_405_COOLDOWN_SECONDS", "600") or "600"),
+)
 _P115_FOLDER_CONFIRM_ATTEMPTS = max(1, int(os.environ.get("P115_FOLDER_CONFIRM_ATTEMPTS", "5") or "5"))
 _P115_FOLDER_CONFIRM_DELAY_SECONDS = max(
     0.0,
@@ -163,6 +169,15 @@ def _p115_response_failure(resp: Dict[str, Any]) -> tuple[bool, Any, str]:
     return failed, error_code, message
 
 
+def _is_405_rate_limit(failure) -> bool:
+    """True when an fs_files failure looks like 115's HTTP 405 rate-limit."""
+    code = getattr(failure, "code", None)
+    if code == 405:
+        return True
+    text = str(failure or "")
+    return "405" in text and ("Method Not Allowed" in text or "HTTP Error 405" in text)
+
+
 class _P115SerializedOperation:
     def __init__(self, name: str, wait_seconds: int = None):
         self.name = str(name or "p115_operation")
@@ -262,6 +277,9 @@ class Client115:
                 logger.warning("[P115Client] 初始化失败: %s", e, exc_info=True)
             else:
                 logger.info("[P115Client] 初始化成功，文件复制功能已启用")
+        # fs_files（读目录）接口被 115 风控后进入冷却；冷却期内避免再调用，
+        # 否则持续刷会延长风控。monotonic 时间戳，0 表示未风控。
+        self._fs_files_405_until = 0.0
     
     def set_cookie(self, cookie: str):
         """设置Cookie"""
@@ -282,6 +300,18 @@ class Client115:
             self.p115_client = None
             self.p115_client_init_error = P115CLIENT_IMPORT_ERROR or "p115client 不可用"
     
+    def fs_files_cooling_down(self) -> bool:
+        """115 对 fs_files（读目录）接口风控后，冷却期内应避免继续调用。"""
+        return time.monotonic() < self._fs_files_405_until
+
+    def _mark_fs_files_rate_limited(self) -> None:
+        """记录 fs_files 命中 405 风控，冷却期内短路后续目录读取。"""
+        self._fs_files_405_until = time.monotonic() + _P115_FS_FILES_405_COOLDOWN_SECONDS
+        logger.warning(
+            "[P115Client] fs_files 触发 405 风控，冷却 %.0f 秒内不再调用读目录接口",
+            _P115_FS_FILES_405_COOLDOWN_SECONDS,
+        )
+
     def _extract_userid_from_cookie(self) -> Optional[str]:
         """从Cookie中提取用户ID"""
         if not self.cookie:
@@ -1131,6 +1161,13 @@ class Client115:
 
     def list_folder_items(self, target_cid: str, offset: int = 0, limit: int = 200) -> Dict[str, Any]:
         """列出目录中的文件/目录信息。"""
+        if self.fs_files_cooling_down():
+            return {
+                "success": False,
+                "message": "115 读目录接口处于风控冷却中，暂不调用 fs_files",
+                "error": "FS_FILES_RATE_LIMITED_COOLDOWN",
+                "items": [],
+            }
         if not self.p115_client:
             return {
                 "success": False,
@@ -1164,6 +1201,8 @@ class Client115:
                 resp = self._call_p115_metadata(self.p115_client.fs_files, payload)
             failed, error_code, failure_message = _p115_response_failure(resp)
             if failed:
+                if _is_405_rate_limit(failure_message) or error_code == 405:
+                    self._mark_fs_files_rate_limited()
                 return {
                     "success": False,
                     "message": f"读取目录失败: {failure_message or '115 接口返回失败'}",
@@ -1187,6 +1226,8 @@ class Client115:
                 "limit": safe_limit,
             }
         except Exception as e:
+            if _is_405_rate_limit(e):
+                self._mark_fs_files_rate_limited()
             return {
                 "success": False,
                 "message": f"读取目录失败: {e}",
