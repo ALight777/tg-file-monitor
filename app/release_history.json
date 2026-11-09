@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.80",
+    "date": "2026-11-09",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.80",
+    "changes": [
+      "115 读目录接口（fs_files）405 风控退避：命中 HTTP 405 后进入冷却（默认 600 秒，可 env P115_FS_FILES_405_COOLDOWN_SECONDS 调节），冷却期内不再真正调用 fs_files，避免风控期间持续刷目录加重封禁；单文件秒传捷径与整剧暂存持久化确认在冷却期自动回退本地 SHA1 / 挂载视图兜底，风控解除后自动恢复",
+      "fs_files 405 识别加固：同时识别 urllib 异常（HTTPError code=405）与 115 响应体中的 405（Method Not Allowed），两者命中均触发冷却，不误伤普通目录读取失败"
+    ]
+  },
+  {
     "version": "0.12.69",
     "date": "2026-11-09",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.69",
