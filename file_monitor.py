@@ -3743,6 +3743,63 @@ def _sync_keyword_destination_for_item(filepath, filename, destination_dir, task
     return destination_dir, ""
 
 
+def _find_source_file_meta_via_api(filepath, task):
+    """Locate the source file through the 115 API and return its metadata.
+
+    When the task carries ``source_client_115`` + ``source_cid`` the source
+    tree lives on a 115 account we can query.  Walking the API instead of
+    hashing the mounted file avoids reading the whole file through CloudFS
+    (which shows up as a CD2 "download task") before the second transfer.
+    Returns ``None`` whenever the API path cannot confirm the file, so the
+    caller falls back to the mounted-file SHA1.
+    """
+    source_client = task.get("source_client_115")
+    source_cid = str(task.get("source_cid") or "").strip()
+    source_dir = str(task.get("source_dir") or "").strip()
+    if not source_client or not source_cid or not source_dir:
+        return None
+    try:
+        rel = os.path.relpath(filepath, source_dir)
+    except ValueError:
+        return None
+    if not rel or rel.startswith("..") or rel == os.curdir:
+        return None
+    parts = [part for part in rel.split(os.sep) if part and part != os.curdir]
+    if not parts:
+        return None
+    try:
+        cid = source_cid
+        for part in parts[:-1]:
+            listing = source_client.list_folder_items(cid, limit=1150)
+            items = listing.get("items") or []
+            nxt = next(
+                (
+                    item
+                    for item in items
+                    if item.get("is_dir") and _remote_name_key(item.get("name")) == _remote_name_key(part)
+                ),
+                None,
+            )
+            if not nxt:
+                return None
+            cid = nxt["id"]
+        listing = source_client.list_folder_items(cid, limit=1150)
+        items = listing.get("items") or []
+        meta = next(
+            (
+                item
+                for item in items
+                if not item.get("is_dir") and _remote_name_key(item.get("name")) == _remote_name_key(parts[-1])
+            ),
+            None,
+        )
+        if meta and meta.get("sha1") and meta.get("size"):
+            return meta
+    except Exception:
+        return None
+    return None
+
+
 def process_stable_item(filepath, filename, destination_dir, action_type, handle_duplicate, task, is_file, is_dir, current_state, client_115, last_check):
     incomplete_directory = bool(is_dir and _directory_has_incomplete_download(filepath))
     if incomplete_directory and (
@@ -3952,17 +4009,37 @@ def process_stable_item(filepath, filename, destination_dir, action_type, handle
             return {"success": False, "cooldown": True}
 
         debug_log(f"🔍 检查秒传: {filename}")
-        debug_log(f"计算 SHA1: {filename}")
-        sha1 = compute_sha1(filepath)
-        file_size = current_state.get('size', 0) if is_file else 0
-        debug_log(f"SHA1: {sha1}, 文件大小: {file_size} bytes, 目标: {target}")
-        check = client_115.check_file_exists(
-            sha1,
-            file_size,
-            filename,
-            target=target,
-            file_path=filepath,
-        )
+        api_meta = _find_source_file_meta_via_api(filepath, task) if is_file else None
+        if api_meta:
+            debug_log(f"源账号 API 元数据命中，跳过本地 SHA1 计算: {filename}")
+            sha1 = api_meta["sha1"]
+            file_size = int(api_meta.get("size") or 0)
+            source_client_for_range = task.get("source_client_115")
+            pickcode = api_meta.get("pickcode")
+            range_reader = (
+                (lambda sign_check, _pc=pickcode, _sc=source_client_for_range: _sc.read_remote_range(_pc, sign_check))
+                if pickcode and source_client_for_range
+                else None
+            )
+            check = client_115.check_file_exists(
+                api_meta["sha1"],
+                file_size,
+                filename,
+                target=target,
+                file_path=None,
+                range_reader=range_reader,
+            )
+        else:
+            debug_log(f"计算 SHA1: {filename}")
+            sha1 = compute_sha1(filepath)
+            file_size = current_state.get('size', 0) if is_file else 0
+            check = client_115.check_file_exists(
+                sha1,
+                file_size,
+                filename,
+                target=target,
+                file_path=filepath,
+            )
         debug_log(f"秒传检查结果: {check}")
 
         if check.get('success') and check.get('can_transfer') and check.get('already_exists'):
