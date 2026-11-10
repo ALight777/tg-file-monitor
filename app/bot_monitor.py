@@ -750,15 +750,14 @@ def _unknown_115_cid_alias_reply(token: str, config: dict) -> str:
     return f"❌ 未识别的目录 `{token}`。可用别名：{hint}；或直接用数字 `cid=123456`。"
 
 
-def _forwarded_channel_offline_cid_raw(config: dict, message) -> str:
-    """Raw offline_target_cid of the monitor channel a message was forwarded
-    from ('' when unmatched/unset). Kept raw so aliases can be resolved
-    against the account that ends up serving the transfer."""
+def _forwarded_channel_entry(config: dict, message):
+    """Matched restricted_channels entry for the monitor channel a message was
+    forwarded from (None when unmatched)."""
     if message is None:
-        return ''
+        return None
     source_id = _forwarded_source_channel_id(message)
     if source_id is None:
-        return ''
+        return None
     try:
         source_aliases = _telegram_channel_id_aliases(source_id)
     except Exception:
@@ -772,8 +771,27 @@ def _forwarded_channel_offline_cid_raw(config: dict, message) -> str:
             entry_aliases = set()
         if not source_aliases.intersection(entry_aliases):
             continue
-        return str(entry.get('offline_target_cid') or '').strip()
-    return ''
+        return entry
+    return None
+
+
+def _forwarded_channel_offline_cid_raw(config: dict, message) -> str:
+    """Raw offline_target_cid of the monitor channel a message was forwarded
+    from ('' when unmatched/unset). Kept raw so aliases can be resolved
+    against the account that ends up serving the transfer."""
+    entry = _forwarded_channel_entry(config, message)
+    if not entry:
+        return ''
+    return str(entry.get('offline_target_cid') or '').strip()
+
+
+def _forwarded_channel_share_folder_clean(config: dict, message) -> str:
+    """Per-channel 目录名清洗 override: 'on' / 'off' / '' (跟随全局)."""
+    entry = _forwarded_channel_entry(config, message)
+    if not entry:
+        return ''
+    value = str(entry.get('share_folder_clean') or '').strip().lower()
+    return value if value in ('on', 'off') else ''
 
 
 def _offline_cid_from_forwarded_channel(config: dict, message, account: str = 'primary') -> str:
@@ -3024,17 +3042,21 @@ def _get_share_folder_clean_config(config: dict) -> dict:
     }
 
 
-def _clean_received_115_share_folders_sync(config: dict, target_cid: str, items: list) -> list:
+def _clean_received_115_share_folders_sync(config: dict, target_cid: str, items: list, clean_override: str = '') -> list:
     """115 分享转存成功后，清洗目标目录下刚收到的顶层文件夹名。
 
+    clean_override: 'on' 强制开 / 'off' 强制关 / '' 跟随全局配置。
     返回 [(old_name, new_name), ...]。任何失败只记日志，绝不抛异常影响转存结果。
     """
     renames = []
     try:
         if share_folder_cleaner is None:
             return renames
+        override = str(clean_override or '').strip().lower()
+        if override == 'off':
+            return renames
         clean_cfg = _get_share_folder_clean_config(config)
-        if not clean_cfg.get("enabled"):
+        if override != 'on' and not clean_cfg.get("enabled"):
             return renames
         cid = str(target_cid or "").strip()
         if not cid:
@@ -3092,7 +3114,7 @@ def _clean_received_115_share_folders_sync(config: dict, target_cid: str, items:
     return renames
 
 
-async def _post_clean_115_share_folders(config: dict, kwargs: dict, result: dict) -> dict:
+async def _post_clean_115_share_folders(config: dict, kwargs: dict, result: dict, clean_override: str = '') -> dict:
     if not isinstance(result, dict) or not result.get('success'):
         return result
     try:
@@ -3101,6 +3123,7 @@ async def _post_clean_115_share_folders(config: dict, kwargs: dict, result: dict
             config,
             (kwargs or {}).get('target_cid'),
             result.get('items'),
+            clean_override,
         )
     except Exception:
         logger.exception("share folder clean hook failed")
@@ -3117,6 +3140,10 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
     timeout_seconds = _get_115_transfer_timeout(config)
     kwargs.setdefault("api_timeout_seconds", _get_115_share_api_timeout(config, timeout_seconds))
     kwargs.setdefault("share_snap_max_attempts", _get_115_share_snap_max_attempts(config))
+    # 目录名清洗的频道级覆盖（'on'/'off'/'')，内部消费，不能传给 115 接口
+    clean_override = str(kwargs.pop('share_folder_clean_override', '') or '').strip().lower()
+    if clean_override not in ('on', 'off'):
+        clean_override = ''
 
     async def _receive_once(active_client):
         if _should_process_isolate_115_share(active_client, config):
@@ -3174,7 +3201,7 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
                     _reset_115_client_cache(retry_client)
             elif retry_error:
                 logger.warning("115 share receive connection retry skipped: %s", retry_error)
-        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(result))
+        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(result), clean_override)
     except asyncio.TimeoutError:
         _reset_115_client_cache(client_115)
         logger.warning("115 share receive timed out after %ss link=%s", timeout_seconds, link)
@@ -3201,7 +3228,7 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
                             or _115_transfer_result_is_retriable_connection(retry_result)
                         ):
                             _reset_115_client_cache(retry_client)
-                        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(retry_result))
+                        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(retry_result), clean_override)
                 except Exception as retry_exc:
                     logger.warning("115 share receive connection retry failed link=%s: %s", link, retry_exc)
             elif retry_error:
@@ -3516,6 +3543,8 @@ async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **k
     alt_target_cid = kwargs.pop('alt_target_cid', '')
     explicit_cid = kwargs.pop('explicit_cid', '')
     cid_token = (kwargs.pop('cid_token', '') or '').strip()
+    # 目录名清洗的频道级覆盖只在分享转存分支有效，不能漏进离线接口
+    clean_override = kwargs.pop('share_folder_clean_override', '')
     if link_type in ('ed2k', 'magnet'):
         start_preferred = _route_token_preferred_account(cid_token, config, 'primary')
         start_client, start_account, _err = _pick_offline_start_client(config, start_preferred)
@@ -3622,6 +3651,7 @@ async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **k
             client_115,
             config,
             link,
+            share_folder_clean_override=clean_override,
             **kwargs,
         )
     return {
@@ -3950,6 +3980,7 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
                 target_cid=target_cid,
                 file_ids=selected_ids,
                 accept_all=False,
+                share_folder_clean_override=_forwarded_channel_share_folder_clean(cfg, getattr(event, 'message', None)),
             )
             _log_bot_share_transfer_result(
                 result,
@@ -3994,6 +4025,7 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
                 cfg,
                 share_link,
                 target_cid=target_cid,
+                share_folder_clean_override=_forwarded_channel_share_folder_clean(cfg, getattr(event, 'message', None)),
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -5137,6 +5169,7 @@ async def main():
                     target_cid=target_cid,
                     file_ids=selected_ids,
                     accept_all=False,
+                    share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
                 )
                 _log_bot_share_transfer_result(
                     result,
@@ -5190,6 +5223,7 @@ async def main():
                 config,
                 share_link,
                 target_cid=target_cid,
+                share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -5305,6 +5339,7 @@ async def main():
                 config,
                 lsp115_link,
                 target_cid=target_cid,
+                share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
             )
             if result.get('need_select'):
                 items = result.get('items') or []
@@ -5429,6 +5464,7 @@ async def main():
                 alt_target_cid=hdhive_alt_cid,
                 explicit_cid=_extract_explicit_115_cid(text, config),
                 cid_token=hdhive_route_token,
+                share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
             )
             if link_type == '115' and result.get('need_select'):
                 items = result.get('items') or []

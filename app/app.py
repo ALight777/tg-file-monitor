@@ -40064,6 +40064,9 @@ def manage_config():
             use_drama_library = request.form.get('use_drama_library') == 'on'
             guangya_use_message_title_channel = request.form.get('guangya_use_message_title_channel') == 'on'
             offline_target_cid = (request.form.get('offline_target_cid') or '').strip()
+            share_folder_clean_channel = (request.form.get('share_folder_clean_channel') or '').strip().lower()
+            if share_folder_clean_channel not in ('on', 'off'):
+                share_folder_clean_channel = ''
             monitor_types = request.form.getlist('monitor_types')
             forward_only = False
             forward_enabled = keep_video_message or force_forward_all
@@ -40120,6 +40123,7 @@ def manage_config():
                             entry['use_drama_library'] = use_drama_library
                             entry['guangya_use_message_title'] = guangya_use_message_title_channel
                             entry['offline_target_cid'] = offline_target_cid
+                            entry['share_folder_clean'] = share_folder_clean_channel
                             # 自动点击功能已下线：编辑时清掉历史残留字段
                             for _k in list(entry.keys()):
                                 if _k.startswith('auto_click'):
@@ -40163,6 +40167,7 @@ def manage_config():
                         "use_drama_library": use_drama_library,
                         "guangya_use_message_title": guangya_use_message_title_channel,
                         "offline_target_cid": offline_target_cid,
+                        "share_folder_clean": share_folder_clean_channel,
                         "monitor_types": monitor_types,
                         "forward_only": forward_only,
                         "enabled": True,

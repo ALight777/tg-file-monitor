@@ -405,6 +405,18 @@
                                                             name="offline_target_cid" placeholder="数字 CID 或目录别名（如：电影），留空用全局默认">
                                                         <div class="form-text small">该频道监控到的 115 分享 / ed2k / 磁力链接转存到此目录；别名在扩展配置的「115 目录别名」里维护。消息里显式 <code>cid=</code> 优先于本设置。</div>
                                                     </div>
+                                                    <div class="col-md-12 mb-2">
+                                                        <label for="share_folder_clean_channel" class="form-label small">转存目录名清洗 <span
+                                                                class="badge bg-light text-dark fw-normal border"
+                                                                style="font-size: 0.65rem;">symedia 识别</span>:</label>
+                                                        <select class="form-select form-select-sm" id="share_folder_clean_channel"
+                                                            name="share_folder_clean_channel">
+                                                            <option value="">跟随全局（默认开）</option>
+                                                            <option value="on">开：该频道强制清洗改名</option>
+                                                            <option value="off">关：该频道保留原目录名</option>
+                                                        </select>
+                                                        <div class="form-text small">115 分享转存后自动把顶层文件夹名里的 4K/HDR/高码率 等标签剥掉并补年份，方便 symedia/Emby 识别。</div>
+                                                    </div>
                                                     <div class="col-md-6 mb-2">
                                                         <div class="form-check pt-2">
                                                             <input type="checkbox" class="form-check-input" id="download_video"
@@ -1399,6 +1411,7 @@
         safeSetChecked('use_drama_library', data.use_drama_library !== false);
         safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
         safeSetValue('offline_target_cid', data.offline_target_cid || '');
+        safeSetValue('share_folder_clean_channel', data.share_folder_clean || '');
 
         safeSetChecked('download_video', data.download_video);
         safeSetChecked('keep_video_message', data.keep_video_message);
@@ -1535,6 +1548,7 @@
         safeReset('guangya_use_message_title_channel');
         safeSetChecked('guangya_use_message_title_channel', true);
         safeReset('offline_target_cid');
+        safeReset('share_folder_clean_channel');
         safeReset('download_video');
         safeReset('keep_video_message');
         safeReset('force_forward_all');
