@@ -41311,6 +41311,11 @@ def extension_config():
             config['115_auto_cleanup_cid'] = auto_cleanup_cid
             config['115_auto_cleanup_interval_minutes'] = auto_cleanup_interval_minutes
             config['115_auto_cleanup_include_dirs'] = auto_cleanup_include_dirs
+            if 'share_folder_clean_present' in request.form:
+                clean_cfg = config.get('share_folder_clean') if isinstance(config.get('share_folder_clean'), dict) else {}
+                clean_cfg['enabled'] = request.form.get('share_folder_clean_enabled') == 'on'
+                clean_cfg['append_year'] = request.form.get('share_folder_clean_append_year') == 'on'
+                config['share_folder_clean'] = clean_cfg
             save_config(config)
             restart_file_monitor = True
             if auto_cleanup_enabled and not (auto_cleanup_cid or target_115_cid):
@@ -44248,6 +44253,11 @@ def manage_file_config():
             config['115_auto_cleanup_cid'] = auto_cleanup_cid
             config['115_auto_cleanup_interval_minutes'] = auto_cleanup_interval_minutes
             config['115_auto_cleanup_include_dirs'] = auto_cleanup_include_dirs
+            if 'share_folder_clean_present' in request.form:
+                clean_cfg = config.get('share_folder_clean') if isinstance(config.get('share_folder_clean'), dict) else {}
+                clean_cfg['enabled'] = request.form.get('share_folder_clean_enabled') == 'on'
+                clean_cfg['append_year'] = request.form.get('share_folder_clean_append_year') == 'on'
+                config['share_folder_clean'] = clean_cfg
             save_config(config)
             if auto_cleanup_enabled and not (auto_cleanup_cid or target_115_cid):
                 flash("115 设置已更新；定时清理已开启但未配置清理目录 CID，任务不会执行。", "warning")

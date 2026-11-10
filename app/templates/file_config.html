@@ -536,6 +536,30 @@
 
                                         <div class="col-12 mb-2">
                                             <div class="file-subcard">
+                                                <div class="small fw-bold mb-2 text-dark">转存目录名清洗（全局默认）</div>
+                                                <input type="hidden" name="share_folder_clean_present" value="1">
+                                                <div class="form-check form-switch">
+                                                    <input class="form-check-input" type="checkbox" id="share_folder_clean_enabled"
+                                                        name="share_folder_clean_enabled"
+                                                        {% if config.get('share_folder_clean', {}).get('enabled', True) %}checked{% endif %}>
+                                                    <label class="form-check-label small" for="share_folder_clean_enabled">
+                                                        清洗目录名（剥掉 4K/HDR/高码率 等标签，方便 symedia/Emby 识别）
+                                                    </label>
+                                                </div>
+                                                <div class="form-check form-switch mt-1">
+                                                    <input class="form-check-input" type="checkbox" id="share_folder_clean_append_year"
+                                                        name="share_folder_clean_append_year"
+                                                        {% if config.get('share_folder_clean', {}).get('append_year', True) %}checked{% endif %}>
+                                                    <label class="form-check-label small" for="share_folder_clean_append_year">
+                                                        清洗后补上年份（走 TMDB 查询）
+                                                    </label>
+                                                </div>
+                                                <div class="form-text small">监控频道可在频道配置里单独覆盖本设置。</div>
+                                            </div>
+                                        </div>
+
+                                        <div class="col-12 mb-2">
+                                            <div class="file-subcard">
                                                 <div class="small fw-bold mb-2 text-dark">115 定时清理</div>
 
                                                 <div class="form-check form-switch">

@@ -1226,6 +1226,28 @@
                     </div>
                     <div class="col-12">
                         <div class="extension-muted-box">
+                            <input type="hidden" name="share_folder_clean_present" value="1">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" id="share_folder_clean_enabled"
+                                    name="share_folder_clean_enabled"
+                                    {% if config.get('share_folder_clean', {}).get('enabled', True) %}checked{% endif %}>
+                                <label class="form-check-label small fw-semibold" for="share_folder_clean_enabled">
+                                    转存目录名清洗（全局默认）
+                                </label>
+                            </div>
+                            <div class="form-text small">115 分享转存后自动把顶层文件夹名里的 4K/HDR/高码率 等标签剥掉，方便 symedia/Emby 识别；监控频道可单独覆盖本设置。</div>
+                            <div class="form-check form-switch mt-2">
+                                <input class="form-check-input" type="checkbox" id="share_folder_clean_append_year"
+                                    name="share_folder_clean_append_year"
+                                    {% if config.get('share_folder_clean', {}).get('append_year', True) %}checked{% endif %}>
+                                <label class="form-check-label small" for="share_folder_clean_append_year">
+                                    清洗后补上年份（如「玫瑰战争 (2025)」，走 TMDB 查询）
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <div class="extension-muted-box">
                             <div class="form-check form-switch">
                                 <input class="form-check-input" type="checkbox" id="auto_cleanup_115_enabled"
                                     name="auto_cleanup_115_enabled"
