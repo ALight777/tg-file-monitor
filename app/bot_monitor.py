@@ -52,6 +52,10 @@ except Exception:
     except Exception:
         ClientGuangya = None
         GuangyaAuthError = RuntimeError
+try:
+    import share_folder_cleaner
+except Exception:
+    share_folder_cleaner = None
 
 # Setup logging after config is loaded
 def setup_logging():
@@ -3006,6 +3010,109 @@ def _get_115_share_snap_max_attempts(config: dict) -> int:
     return 2
 
 
+def _get_share_folder_clean_config(config: dict) -> dict:
+    raw = config.get('share_folder_clean') if isinstance(config, dict) and isinstance(config.get('share_folder_clean'), dict) else {}
+    def _flag(value, default=True):
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ('true', '1', 'on', 'yes')
+    return {
+        "enabled": _flag(raw.get('enabled'), True),
+        "append_year": _flag(raw.get('append_year'), True),
+    }
+
+
+def _clean_received_115_share_folders_sync(config: dict, target_cid: str, items: list) -> list:
+    """115 分享转存成功后，清洗目标目录下刚收到的顶层文件夹名。
+
+    返回 [(old_name, new_name), ...]。任何失败只记日志，绝不抛异常影响转存结果。
+    """
+    renames = []
+    try:
+        if share_folder_cleaner is None:
+            return renames
+        clean_cfg = _get_share_folder_clean_config(config)
+        if not clean_cfg.get("enabled"):
+            return renames
+        cid = str(target_cid or "").strip()
+        if not cid:
+            return renames
+        dir_names = []
+        for item in items or []:
+            if isinstance(item, dict) and item.get('is_dir'):
+                name = str(item.get('name') or '').strip()
+                if name and name not in dir_names:
+                    dir_names.append(name)
+        if not dir_names:
+            return renames
+        client, err = get_115_client(config)
+        if client is None:
+            logger.warning("share folder clean skipped: %s", err)
+            return renames
+        listed = client.list_folder_items(cid, limit=1150)
+        if not listed.get('success'):
+            logger.warning("share folder clean list failed cid=%s: %s", cid, listed.get('message'))
+            return renames
+        existing = [it for it in (listed.get('items') or []) if isinstance(it, dict)]
+        existing_names = {str(it.get('name') or '') for it in existing}
+        tmdb_key = share_folder_cleaner.resolve_tmdb_api_key(config if isinstance(config, dict) else {})
+        for name in dir_names:
+            entry = next(
+                (it for it in existing if it.get('is_dir') and str(it.get('name') or '') == name),
+                None,
+            )
+            if not entry:
+                continue
+            try:
+                new_name = share_folder_cleaner.build_clean_folder_name(
+                    name,
+                    tmdb_api_key=tmdb_key,
+                    append_year=clean_cfg.get("append_year"),
+                )
+            except Exception:
+                logger.exception("share folder clean build name failed: %s", name)
+                continue
+            if not new_name or new_name == name or new_name in existing_names:
+                continue
+            result = client.rename_item(entry.get('id'), new_name)
+            if isinstance(result, dict) and result.get('success'):
+                logger.info("share folder renamed: %s -> %s (cid=%s)", name, new_name, cid)
+                renames.append((name, new_name))
+                existing_names.discard(name)
+                existing_names.add(new_name)
+            else:
+                logger.warning(
+                    "share folder rename failed: %s -> %s: %s",
+                    name, new_name, (result or {}).get('message') if isinstance(result, dict) else result,
+                )
+    except Exception:
+        logger.exception("share folder clean failed")
+    return renames
+
+
+async def _post_clean_115_share_folders(config: dict, kwargs: dict, result: dict) -> dict:
+    if not isinstance(result, dict) or not result.get('success'):
+        return result
+    try:
+        renames = await asyncio.to_thread(
+            _clean_received_115_share_folders_sync,
+            config,
+            (kwargs or {}).get('target_cid'),
+            result.get('items'),
+        )
+    except Exception:
+        logger.exception("share folder clean hook failed")
+        return result
+    if renames:
+        result = dict(result)
+        suffix = "；目录已改名: " + ", ".join(f"{old}→{new}" for old, new in renames)
+        result['message'] = str(result.get('message') or '').rstrip('；。') + suffix
+        result['folder_renames'] = [{"old": old, "new": new} for old, new in renames]
+    return result
+
+
 async def _receive_115_share_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
     timeout_seconds = _get_115_transfer_timeout(config)
     kwargs.setdefault("api_timeout_seconds", _get_115_share_api_timeout(config, timeout_seconds))
@@ -3067,7 +3174,7 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
                     _reset_115_client_cache(retry_client)
             elif retry_error:
                 logger.warning("115 share receive connection retry skipped: %s", retry_error)
-        return _sanitize_115_transfer_connection_error(result)
+        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(result))
     except asyncio.TimeoutError:
         _reset_115_client_cache(client_115)
         logger.warning("115 share receive timed out after %ss link=%s", timeout_seconds, link)
@@ -3094,7 +3201,7 @@ async def _receive_115_share_link_with_timeout(client_115, config: dict, link: s
                             or _115_transfer_result_is_retriable_connection(retry_result)
                         ):
                             _reset_115_client_cache(retry_client)
-                        return _sanitize_115_transfer_connection_error(retry_result)
+                        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(retry_result))
                 except Exception as retry_exc:
                     logger.warning("115 share receive connection retry failed link=%s: %s", link, retry_exc)
             elif retry_error:

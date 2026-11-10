@@ -1335,6 +1335,10 @@ def _load_config_uncached():
         "self_service_open_api_rate_limit_per_minute": 3,
         "self_service_open_api_no_site_fallback": True,
         "self_service_storage_mode": "any",
+        "share_folder_clean": {
+            "enabled": True,
+            "append_year": True
+        },
         "pansou_enabled": False,
         "pansou_base_url": "http://127.0.0.1:8888",
         "pansou_auth_token": "",

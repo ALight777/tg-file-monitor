@@ -1236,6 +1236,46 @@ class Client115:
                 "cid": cid,
             }
 
+    def rename_item(self, item_id: str, new_name: str) -> Dict[str, Any]:
+        """重命名文件或目录（fs_rename 对文件和目录通用）。"""
+        if not self.p115_client:
+            return {
+                "success": False,
+                "message": "p115client未初始化，无法重命名",
+                "error": "P115CLIENT_NOT_AVAILABLE",
+            }
+        fid = str(item_id or "").strip()
+        name = str(new_name or "").strip()
+        if not fid or not name:
+            return {
+                "success": False,
+                "message": "重命名参数为空",
+                "error": "EMPTY_RENAME_ARGS",
+            }
+        try:
+            with _P115SerializedOperation("fs_rename"):
+                resp = self._call_p115_metadata(self.p115_client.fs_rename, (fid, name))
+            failed, error_code, failure_message = _p115_response_failure(resp)
+            if failed:
+                return {
+                    "success": False,
+                    "message": f"重命名失败: {failure_message or '115 接口返回失败'}",
+                    "error": "FS_RENAME_FAILED",
+                    "error_code": error_code,
+                    "response": resp,
+                }
+            return {
+                "success": True,
+                "message": "重命名成功",
+                "response": resp,
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "message": f"重命名异常: {e}",
+                "error": "FS_RENAME_EXCEPTION",
+            }
+
     def ensure_folder_path(self, parent_cid: str, path_parts: Iterable[str]) -> Dict[str, Any]:
         """查找或逐层创建目录，返回最末级目录 CID。"""
         if not self.p115_client:
