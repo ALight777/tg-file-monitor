@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.82",
+    "date": "2026-11-11",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.82",
+    "changes": [
+      "光鸭转存去重加固：目标目录/季目录列表读取失败（如光鸭限流「操作过于频繁」）时自动重试 3 次（2s/4s 间隔），仍失败则中止本次转存并明确提示「去重检查失败，为避免产生重复文件夹本次未转存，请稍后重试」，不再静默退化为原始转存而生成 Season 1(N) 重复文件夹",
+      "光鸭季目录子列表读取失败同样中止转存，杜绝因单边列表失败导致整季文件被静默丢弃或重复转存"
+    ]
+  },
+  {
     "version": "0.12.81",
     "date": "2026-11-10",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.81",
