@@ -362,3 +362,71 @@ def test_repeated_full_page_fails_instead_of_looping_or_silently_truncating():
     assert not items
     assert '分页重复' in error
     assert post.call_count == 2
+
+
+def test_plan_listing_failure_aborts_without_raw_restore():
+    """When the destination listing keeps failing (e.g. cloud rate limit), the
+    transfer must abort with a clear error instead of silently falling back to
+    a raw restore that spawns 'Season 1 (N)' duplicates."""
+    client = ClientGuangya(access_token='token')
+    share_root = [item('sw', '伟大的长征 (2026)', True)]
+    wrapper_children = [item('sd', 'Season 1', True)]
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', side_effect=[
+             (share_root, ''), (wrapper_children, ''),
+         ]), \
+         patch.object(client, 'ensure_folder_path', return_value=('named', '')), \
+         patch.object(client, 'fs_files', return_value={'code': 145, 'msg': '操作过于频繁'}), \
+         patch('app.api_guangya.time.sleep'), \
+         patch.object(client, '_post', return_value={'code': 0}) as post:
+        result = client.receive_share_link(LINK, target_cid='target', folder_name='伟大的长征 (2026)')
+    assert not result['success']
+    assert '去重检查失败' in result['message']
+    assert '操作过于频繁' in result['message']
+    assert not any(call.args[0] == '/userres/v1/restore_share' for call in post.call_args_list)
+
+
+def test_season_children_listing_failure_aborts_without_raw_restore():
+    """A failed listing of the shared season dir must not silently drop the
+    season's files nor fall back to restoring the whole season dir."""
+    client = ClientGuangya(access_token='token')
+    share_root = [item('sw', '伟大的长征 (2026)', True)]
+    wrapper_children = [item('sd', 'Season 1', True)]
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', side_effect=[
+             (share_root, ''), (wrapper_children, ''),
+             ([], '获取分享文件列表失败'),
+         ]), \
+         patch.object(client, 'ensure_folder_path', return_value=('named', '')), \
+         patch.object(client, 'fs_files', return_value={'code': 0, 'data': {'list': []}}), \
+         patch.object(client, '_post', return_value={'code': 0}) as post:
+        result = client.receive_share_link(LINK, target_cid='target', folder_name='伟大的长征 (2026)')
+    assert not result['success']
+    assert '去重检查失败' in result['message']
+    assert not any(call.args[0] == '/userres/v1/restore_share' for call in post.call_args_list)
+
+
+def test_plan_listing_retries_transient_failure_then_succeeds():
+    """A single rate-limited listing response is retried; the transfer
+    proceeds once the cloud answers."""
+    client = ClientGuangya(access_token='token')
+    share_files = [item('f1', 'E01.mkv')]
+    calls = {'n': 0}
+
+    def fs_files(parent_id='', **kwargs):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            return {'code': 145, 'msg': '操作过于频繁'}
+        return {'code': 0, 'data': {'list': []}}
+
+    with patch.object(client, '_share_access_token', return_value=('access', '')), \
+         patch.object(client, '_share_files_list', return_value=(share_files, '')), \
+         patch.object(client, 'ensure_folder_path', return_value=('named', '')), \
+         patch.object(client, 'fs_files', side_effect=fs_files), \
+         patch('app.api_guangya.time.sleep') as sleep_mock, \
+         patch.object(client, '_post', return_value={'code': 0}) as post, \
+         patch.object(client, 'rename_files_with_title', return_value={}):
+        result = client.receive_share_link(LINK, target_cid='target', accept_all=True, folder_name='剧名')
+    assert result['success']
+    assert sleep_mock.called
+    assert _restore_share_call(post).args[1]['fileIds'] == ['f1']

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
 from typing import Dict, List, Optional, Tuple
 
 import requests
+
+logger = logging.getLogger(__name__)
 
 
 _GUANGYA_SHARE_URL_RE = re.compile(
@@ -607,12 +610,30 @@ class ClientGuangya:
             return m.group(1).strip(), m.group(2)
         return name, ""
 
-    def _fs_files_all(self, parent_id: str) -> List[dict]:
+    def _fs_files_all(self, parent_id: str, strict: bool = False) -> List[dict]:
         items: List[dict] = []
         page = 0
         while True:
-            data = self.fs_files(parent_id=parent_id, page=page, page_size=100)
+            data = {}
+            last_err = ""
+            for attempt in range(3 if strict else 1):
+                try:
+                    data = self.fs_files(parent_id=parent_id, page=page, page_size=100)
+                except GuangyaAuthError:
+                    raise
+                except Exception as exc:
+                    data = {}
+                    last_err = str(exc)
+                if self._ok(data):
+                    break
+                last_err = last_err or self._message(data, "读取目录失败")
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
             if not self._ok(data):
+                if strict:
+                    raise RuntimeError(
+                        f"光鸭目录读取失败（fileId={parent_id or '根目录'}）：{last_err or '未知错误'}"
+                    )
                 break
             batch = [self._normalize_item(raw) for raw in self._extract_items(data)]
             items.extend(batch)
@@ -712,10 +733,13 @@ class ClientGuangya:
         season+episode (parsed from its name), or — when no episode can be
         parsed — the exact same file name.
         Returns (plan, skipped) where plan = [(parent_id, [file_ids, ...]), ...].
+        Raises RuntimeError when any listing call fails — silently degrading
+        to a raw restore would let the cloud spawn 'Season 1 (N)' duplicates,
+        which is exactly what this planner exists to prevent.
         """
         def index_folder(folder_id: str, season_hint: int) -> set:
             sigs = set()
-            for entry in self._fs_files_all(folder_id):
+            for entry in self._fs_files_all(folder_id, strict=True):
                 if entry.get("is_dir"):
                     continue
                 name = (entry.get("name") or "").strip()
@@ -745,7 +769,7 @@ class ClientGuangya:
                     fallback = str(entry.get("id") or "").strip()
             return fallback
 
-        root_entries = self._fs_files_all(dest_folder_id)
+        root_entries = self._fs_files_all(dest_folder_id, strict=True)
         root_sigs = index_folder(dest_folder_id, 1)
         plan: List[Tuple[str, List[str]]] = []
         skipped = 0
@@ -765,12 +789,15 @@ class ClientGuangya:
                         f"Season {season}", parent_id=dest_folder_id
                     )
                     if err or not dest_season_id:
-                        plan.append((dest_folder_id, [item_id]))
-                        continue
+                        raise RuntimeError(
+                            f"无法确认目标季目录 Season {season}：{err or '缺少目录 ID'}"
+                        )
                     # Refresh so later seasons see the folder we just ensured.
-                    root_entries = self._fs_files_all(dest_folder_id)
+                    root_entries = self._fs_files_all(dest_folder_id, strict=True)
                 children, cerr = self._share_files_list(share_access_token, parent_id=item_id)
-                if cerr or not children:
+                if cerr:
+                    raise RuntimeError(f"读取分享目录 {name} 失败：{cerr}")
+                if not children:
                     continue
                 season_sigs = index_folder(dest_season_id, season)
                 ids = []
@@ -874,8 +901,10 @@ class ClientGuangya:
         if folder_name:
             # Merge season dirs into the existing one and skip episodes already
             # stored, so re-transfers never spawn 'Season 1 (N)' folders or
-            # 'name (N).mp4' duplicates. Fall back to the plain restore on any
-            # planning error — the transfer itself must never be blocked by it.
+            # 'name (N).mp4' duplicates. If the dedupe plan cannot be built
+            # (e.g. the cloud rate-limits a listing call), abort the transfer
+            # with a clear error — a silent raw restore would recreate the
+            # exact duplicate-folder mess this planner exists to prevent.
             try:
                 selected_set = set(selected_ids)
                 selected_items = [
@@ -885,39 +914,36 @@ class ClientGuangya:
                 plan, skipped_existing = self._plan_share_restore(
                     selected_items, target_cid, access_token
                 )
-            except Exception:
-                plan = None
-                skipped_existing = 0
-            if plan is not None:
-                if not plan:
-                    result = {
-                        "success": True,
-                        "message": f"光鸭转存完成，{skipped_existing} 个已存在文件已跳过",
-                        "folder_name": folder_name, "target_cid": target_cid,
-                        "skipped_existing": skipped_existing,
-                    }
-                    try:
-                        result["rename"] = self.rename_files_with_title(target_cid, folder_name)
-                    except Exception as exc:
-                        result["rename"] = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 1,
-                                            "items": [], "error": str(exc)}
-                    return result
-                last_data: dict = {}
-                for dest_id, ids in plan:
-                    last_data = self._post(
-                        "/userres/v1/restore_share",
-                        {"accessToken": access_token, "fileIds": ids, "parentId": dest_id},
-                    )
-                    if not self._ok(last_data):
-                        return {"success": False, "message": self._message(last_data, "光鸭转存失败"), "raw": last_data}
-                data = last_data
-            else:
-                data = self._post(
+            except GuangyaAuthError:
+                raise
+            except Exception as exc:
+                logger.warning("光鸭转存去重规划失败，已中止本次转存: %s", exc)
+                return {
+                    "success": False,
+                    "message": f"光鸭去重检查失败（{exc}），为避免产生重复文件夹本次未转存，请稍后重试",
+                }
+            if not plan:
+                result = {
+                    "success": True,
+                    "message": f"光鸭转存完成，{skipped_existing} 个已存在文件已跳过",
+                    "folder_name": folder_name, "target_cid": target_cid,
+                    "skipped_existing": skipped_existing,
+                }
+                try:
+                    result["rename"] = self.rename_files_with_title(target_cid, folder_name)
+                except Exception as exc:
+                    result["rename"] = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 1,
+                                        "items": [], "error": str(exc)}
+                return result
+            last_data: dict = {}
+            for dest_id, ids in plan:
+                last_data = self._post(
                     "/userres/v1/restore_share",
-                    {"accessToken": access_token, "fileIds": selected_ids, "parentId": target_cid},
+                    {"accessToken": access_token, "fileIds": ids, "parentId": dest_id},
                 )
-                if not self._ok(data):
-                    return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
+                if not self._ok(last_data):
+                    return {"success": False, "message": self._message(last_data, "光鸭转存失败"), "raw": last_data}
+            data = last_data
         else:
             data = self._post(
                 "/userres/v1/restore_share",
