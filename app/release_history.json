@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.83",
+    "date": "2026-11-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.83",
+    "changes": [
+      "115 云下载目录番号自动改名（115_jav_rename）：file_monitor 周期扫描指定 CID，将长标题文件改为纯番号.扩展名，解决长名导致 mdc 番号识别失败、路径超 255 字节、CloudFS(115) rename/copy 报 ENOENT 移动永久失败的问题",
+      "改名任务幂等防误伤：已是纯番号短名、目标名重名、文件过新（mtime<120s）均跳过；番号正则支持 FC2 与常见 2-6 字母番号前缀，数字后紧跟数字/小数点的不动",
+      "api_115._extract_fs_items 增加 mtime 字段；_has_file_monitor_tasks 纳入 jav_rename 开关；新增配置 115_jav_rename_enabled/cid/interval_minutes(默认5)/min_age_seconds(默认120)"
+    ]
+  },
+  {
     "version": "0.12.82",
     "date": "2026-11-11",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.82",
