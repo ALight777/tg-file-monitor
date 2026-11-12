@@ -603,6 +603,44 @@
                                         </div>
 
                                         <div class="col-12 mb-2">
+                                            <div class="file-subcard">
+                                                <div class="small fw-bold mb-2 text-dark">115 番号自动改名</div>
+
+                                                <div class="form-check form-switch">
+                                                    <input class="form-check-input" type="checkbox" id="jav_rename_115_enabled"
+                                                        name="jav_rename_115_enabled"
+                                                        {% if config.get('115_jav_rename_enabled', False) %}checked{% endif %}>
+                                                    <label class="form-check-label small" for="jav_rename_115_enabled">
+                                                        <i class="bi bi-tag me-1"></i>启用 115 云下载目录番号自动改名
+                                                    </label>
+                                                </div>
+                                                <div class="form-text small">周期扫描指定目录，把「番号+长标题」文件改为纯番号.扩展名，避免长名导致 mdc 识别失败、路径超 255 字节、CloudFS 报 ENOENT。已是纯番号/目标重名/文件过新均跳过，幂等。</div>
+
+                                                <div class="row g-2 mt-2">
+                                                    <div class="col-md-6">
+                                                        <label for="jav_rename_115_cid" class="form-label small">改名目录 CID</label>
+                                                        <input type="text" id="jav_rename_115_cid" name="jav_rename_115_cid"
+                                                            class="form-control form-control-sm"
+                                                            placeholder="云下载目录 CID（必填）"
+                                                            value="{{ config.get('115_jav_rename_cid', '') }}">
+                                                    </div>
+                                                    <div class="col-md-3">
+                                                        <label for="jav_rename_115_interval_minutes" class="form-label small">扫描间隔(分钟)</label>
+                                                        <input type="number" id="jav_rename_115_interval_minutes" name="jav_rename_115_interval_minutes"
+                                                            class="form-control form-control-sm" min="1" max="43200"
+                                                            value="{{ config.get('115_jav_rename_interval_minutes', 5) }}">
+                                                    </div>
+                                                    <div class="col-md-3">
+                                                        <label for="jav_rename_115_min_age_seconds" class="form-label small">最小年龄(秒)</label>
+                                                        <input type="number" id="jav_rename_115_min_age_seconds" name="jav_rename_115_min_age_seconds"
+                                                            class="form-control form-control-sm" min="0" max="86400"
+                                                            value="{{ config.get('115_jav_rename_min_age_seconds', 120) }}">
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div class="col-12 mb-2">
                                             <label for="cookie_115" class="form-label small">115 Cookie</label>
                                             <textarea id="cookie_115" name="cookie_115" rows="3"
                                                 class="form-control form-control-sm"

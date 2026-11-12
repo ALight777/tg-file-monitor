@@ -1400,6 +1400,10 @@ def _load_config_uncached():
         "115_auto_cleanup_cid": "",
         "115_auto_cleanup_interval_minutes": 1440,
         "115_auto_cleanup_include_dirs": False,
+        "115_jav_rename_enabled": False,
+        "115_jav_rename_cid": "",
+        "115_jav_rename_interval_minutes": 5,
+        "115_jav_rename_min_age_seconds": 120,
         "guangya_access_token": "",
         "guangya_refresh_token": "",
         "guangya_target_cid": "",
@@ -1556,6 +1560,14 @@ def _load_config_uncached():
                     config["115_auto_cleanup_interval_minutes"] = default_config["115_auto_cleanup_interval_minutes"]
                 if "115_auto_cleanup_include_dirs" not in config:
                     config["115_auto_cleanup_include_dirs"] = default_config["115_auto_cleanup_include_dirs"]
+                if "115_jav_rename_enabled" not in config:
+                    config["115_jav_rename_enabled"] = default_config["115_jav_rename_enabled"]
+                if "115_jav_rename_cid" not in config:
+                    config["115_jav_rename_cid"] = default_config["115_jav_rename_cid"]
+                if "115_jav_rename_interval_minutes" not in config:
+                    config["115_jav_rename_interval_minutes"] = default_config["115_jav_rename_interval_minutes"]
+                if "115_jav_rename_min_age_seconds" not in config:
+                    config["115_jav_rename_min_age_seconds"] = default_config["115_jav_rename_min_age_seconds"]
                 if "download_concurrency" not in config:
                     config["download_concurrency"] = default_config["download_concurrency"]
                 if "startup_tv_whitelist_scan_limit" not in config:
@@ -41306,6 +41318,23 @@ def extension_config():
                 auto_cleanup_interval_minutes = 1440
                 flash("115 定时清理间隔无效，已回退为 1440 分钟。", "warning")
             auto_cleanup_interval_minutes = max(1, min(auto_cleanup_interval_minutes, 60 * 24 * 30))
+            jav_rename_enabled = request.form.get('jav_rename_115_enabled') == 'on'
+            jav_rename_cid = (request.form.get('jav_rename_115_cid') or '').strip()
+            jav_rename_cid = jav_rename_cid.split('_')[-1] if jav_rename_cid.startswith('U_') else jav_rename_cid
+            jav_interval_raw = (request.form.get('jav_rename_115_interval_minutes') or '').strip()
+            try:
+                jav_rename_interval_minutes = int(jav_interval_raw or 5)
+            except Exception:
+                jav_rename_interval_minutes = 5
+                flash("115 番号改名间隔无效，已回退为 5 分钟。", "warning")
+            jav_rename_interval_minutes = max(1, min(jav_rename_interval_minutes, 60 * 24 * 30))
+            jav_min_age_raw = (request.form.get('jav_rename_115_min_age_seconds') or '').strip()
+            try:
+                jav_rename_min_age_seconds = int(jav_min_age_raw or 120)
+            except Exception:
+                jav_rename_min_age_seconds = 120
+                flash("115 番号改名最小文件年龄无效，已回退为 120 秒。", "warning")
+            jav_rename_min_age_seconds = max(0, min(jav_rename_min_age_seconds, 86400))
             _set_115_cookie(config, cookie_115)
             config['115_secondary_cookie'] = secondary_cookie_115
             config['115_secondary_target_cid'] = secondary_target_cid
@@ -41317,6 +41346,10 @@ def extension_config():
             config['115_auto_cleanup_cid'] = auto_cleanup_cid
             config['115_auto_cleanup_interval_minutes'] = auto_cleanup_interval_minutes
             config['115_auto_cleanup_include_dirs'] = auto_cleanup_include_dirs
+            config['115_jav_rename_enabled'] = jav_rename_enabled
+            config['115_jav_rename_cid'] = jav_rename_cid
+            config['115_jav_rename_interval_minutes'] = jav_rename_interval_minutes
+            config['115_jav_rename_min_age_seconds'] = jav_rename_min_age_seconds
             if 'share_folder_clean_present' in request.form:
                 clean_cfg = config.get('share_folder_clean') if isinstance(config.get('share_folder_clean'), dict) else {}
                 clean_cfg['enabled'] = request.form.get('share_folder_clean_enabled') == 'on'
@@ -41326,6 +41359,8 @@ def extension_config():
             restart_file_monitor = True
             if auto_cleanup_enabled and not (auto_cleanup_cid or target_115_cid):
                 flash("115 设置已更新；定时清理已开启但未配置清理目录 CID，任务不会执行。", "warning")
+            elif jav_rename_enabled and not jav_rename_cid:
+                flash("115 设置已更新；番号改名已开启但未配置目录 CID，任务不会执行。", "warning")
             else:
                 flash("115 设置已更新！", "success")
 
@@ -44248,6 +44283,23 @@ def manage_file_config():
                 auto_cleanup_interval_minutes = 1440
                 flash("115 定时清理间隔无效，已回退为 1440 分钟。", "warning")
             auto_cleanup_interval_minutes = max(1, min(auto_cleanup_interval_minutes, 60 * 24 * 30))
+            jav_rename_enabled = request.form.get('jav_rename_115_enabled') == 'on'
+            jav_rename_cid = (request.form.get('jav_rename_115_cid') or '').strip()
+            jav_rename_cid = jav_rename_cid.split('_')[-1] if jav_rename_cid.startswith('U_') else jav_rename_cid
+            jav_interval_raw = (request.form.get('jav_rename_115_interval_minutes') or '').strip()
+            try:
+                jav_rename_interval_minutes = int(jav_interval_raw or 5)
+            except Exception:
+                jav_rename_interval_minutes = 5
+                flash("115 番号改名间隔无效，已回退为 5 分钟。", "warning")
+            jav_rename_interval_minutes = max(1, min(jav_rename_interval_minutes, 60 * 24 * 30))
+            jav_min_age_raw = (request.form.get('jav_rename_115_min_age_seconds') or '').strip()
+            try:
+                jav_rename_min_age_seconds = int(jav_min_age_raw or 120)
+            except Exception:
+                jav_rename_min_age_seconds = 120
+                flash("115 番号改名最小文件年龄无效，已回退为 120 秒。", "warning")
+            jav_rename_min_age_seconds = max(0, min(jav_rename_min_age_seconds, 86400))
             _set_115_cookie(config, cookie_115)
             config['115_secondary_cookie'] = secondary_cookie_115
             config['115_secondary_target_cid'] = secondary_target_cid
@@ -44259,6 +44311,10 @@ def manage_file_config():
             config['115_auto_cleanup_cid'] = auto_cleanup_cid
             config['115_auto_cleanup_interval_minutes'] = auto_cleanup_interval_minutes
             config['115_auto_cleanup_include_dirs'] = auto_cleanup_include_dirs
+            config['115_jav_rename_enabled'] = jav_rename_enabled
+            config['115_jav_rename_cid'] = jav_rename_cid
+            config['115_jav_rename_interval_minutes'] = jav_rename_interval_minutes
+            config['115_jav_rename_min_age_seconds'] = jav_rename_min_age_seconds
             if 'share_folder_clean_present' in request.form:
                 clean_cfg = config.get('share_folder_clean') if isinstance(config.get('share_folder_clean'), dict) else {}
                 clean_cfg['enabled'] = request.form.get('share_folder_clean_enabled') == 'on'
@@ -44267,6 +44323,8 @@ def manage_file_config():
             save_config(config)
             if auto_cleanup_enabled and not (auto_cleanup_cid or target_115_cid):
                 flash("115 设置已更新；定时清理已开启但未配置清理目录 CID，任务不会执行。", "warning")
+            elif jav_rename_enabled and not jav_rename_cid:
+                flash("115 设置已更新；番号改名已开启但未配置目录 CID，任务不会执行。", "warning")
             else:
                 flash("115 设置已更新！", "success")
 
