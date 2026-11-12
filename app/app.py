@@ -39019,10 +39019,16 @@ def _has_file_monitor_tasks(cfg: dict) -> bool:
         return True
 
     cleanup_enabled = bool((cfg or {}).get("115_auto_cleanup_enabled", False))
-    if not cleanup_enabled:
-        return False
     cleanup_cid = str((cfg or {}).get("115_auto_cleanup_cid") or (cfg or {}).get("115_target_cid") or "").strip()
-    return bool(cleanup_cid)
+    if cleanup_enabled and cleanup_cid:
+        return True
+
+    jav_rename_enabled = bool((cfg or {}).get("115_jav_rename_enabled", False))
+    jav_rename_cid = str((cfg or {}).get("115_jav_rename_cid") or "").strip()
+    if jav_rename_enabled and jav_rename_cid:
+        return True
+
+    return False
 
 def _has_telegram_monitor_tasks(cfg: dict) -> bool:
     channels = (cfg or {}).get('restricted_channels', [])

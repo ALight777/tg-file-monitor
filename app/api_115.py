@@ -1155,6 +1155,7 @@ class Client115:
                     "size": size,
                     "sha1": str(sha1 or "").upper(),
                     "pickcode": str(pickcode or ""),
+                    "mtime": entry.get("t") or entry.get("up_pt") or entry.get("user_pt") or 0,
                 }
             )
         return items

@@ -79,6 +79,10 @@ _DEFAULT_CONFIG = {
     "115_auto_cleanup_cid": "",
     "115_auto_cleanup_interval_minutes": 1440,
     "115_auto_cleanup_include_dirs": False,
+    "115_jav_rename_enabled": False,
+    "115_jav_rename_cid": "",
+    "115_jav_rename_interval_minutes": 5,
+    "115_jav_rename_min_age_seconds": 120,
 }
 
 _CONFIG_CACHE = None
@@ -92,6 +96,77 @@ _CLOUDFS_PERSISTENCE_CONFIRM_TIMEOUT_SECONDS = 30 * 60
 _CLOUDFS_PERSISTENCE_CONFIRM_POLL_SECONDS = 10
 _SYNC_STEM_MAX_BYTES = 220
 _SYNC_NAME_MAX_BYTES = 240
+
+_JAV_CODE_FC2_RE = re.compile(r"FC2-\d{5,8}(?![\d.])", re.IGNORECASE)
+_JAV_CODE_GENERIC_RE = re.compile(r"[A-Za-z]{2,6}-\d{2,5}(?![\d.])")
+_JAV_VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".rmvb", ".m4v", ".mpg", ".mpeg", ".flv", ".iso"}
+
+
+def _extract_jav_code(filename: str):
+    """从文件名中提取番号。返回大写番号；无法可靠识别返回 None。
+
+    编号数字后紧跟数字或小数点的（如 HMN-7880.11.2）视为脏编号，不识别，
+    避免错误改名——这种文件留给人工处理。
+    """
+    stem = os.path.splitext(str(filename or ""))[0]
+    if not stem:
+        return None
+    m = _JAV_CODE_FC2_RE.search(stem)
+    if not m:
+        m = _JAV_CODE_GENERIC_RE.search(stem)
+    if not m:
+        return None
+    return m.group(0).upper()
+
+
+def _rename_jav_files_in_115_folder(client_115, target_cid: str, min_age_seconds: int = 120):
+    """把指定 115 目录里"番号+长标题"的视频文件重命名为 纯番号.扩展名。
+
+    幂等：已是纯番号名 / 识别不出番号 / 目标名已存在 / 太新的文件均跳过。
+    返回 (renamed, scanned, message)。
+    """
+    renamed = 0
+    scanned = 0
+    errors = []
+    offset = 0
+    now_ts = time.time()
+    while True:
+        result = client_115.list_folder_items(target_cid, offset=offset, limit=1150)
+        if not result.get("success"):
+            return renamed, scanned, f"读取目录失败: {result.get('message') or '未知错误'}"
+        items = result.get("items") or []
+        if not items:
+            break
+        names_seen = {str(it.get("name") or "") for it in items}
+        for item in items:
+            scanned += 1
+            if item.get("is_dir"):
+                continue
+            name = str(item.get("name") or "")
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in _JAV_VIDEO_EXTS:
+                continue
+            stem = name[: len(name) - len(ext)]
+            code = _extract_jav_code(name)
+            if not code or stem.upper() == code:
+                continue
+            mtime = item.get("mtime") or 0
+            if mtime and (now_ts - float(mtime)) < min_age_seconds:
+                continue
+            new_name = f"{code}{ext}"
+            if new_name in names_seen:
+                errors.append(f"目标名已存在，跳过: {name}")
+                continue
+            rename_result = client_115.rename_item(item.get("id"), new_name)
+            if rename_result.get("success"):
+                renamed += 1
+                log_message(f"🏷️ 115 番号改名: {name} -> {new_name}")
+            else:
+                errors.append(f"{name}: {rename_result.get('message') or '重命名失败'}")
+        # 改名后目录已变化，继续翻页风险高；一轮最多扫 1150 条，剩余下轮处理
+        break
+    message = "; ".join(errors[:5]) if errors else ""
+    return renamed, scanned, message
 
 
 def _load_config_from_disk():
@@ -4196,6 +4271,9 @@ def monitor_files():
     last_115_cleanup_run_mono = 0.0
     last_115_cleanup_signature = None
     last_115_cleanup_skip_key = None
+    last_115_jav_rename_run_mono = 0.0
+    last_115_jav_rename_signature = None
+    last_115_jav_rename_skip_key = None
     
     # 115 客户端（如果配置中提供 cookie 会初始化）
     client_115 = None
@@ -4511,7 +4589,79 @@ def monitor_files():
                             )
                     except Exception as e:
                         log_message(f"❌ 115 定时清理异常: {e}", level="ERROR")
-        
+
+        # ============ 115 番号改名（云下载目录长文件名 -> 纯番号） ============
+        jav_rename_enabled = bool(config.get("115_jav_rename_enabled", _DEFAULT_CONFIG.get("115_jav_rename_enabled", False)))
+        jav_rename_cid_raw = str(
+            config.get("115_jav_rename_cid")
+            or _DEFAULT_CONFIG.get("115_jav_rename_cid", "")
+        ).strip()
+        jav_rename_cid = _extract_target_cid(jav_rename_cid_raw)
+        try:
+            jav_rename_interval_minutes = int(
+                config.get(
+                    "115_jav_rename_interval_minutes",
+                    _DEFAULT_CONFIG.get("115_jav_rename_interval_minutes", 5),
+                ) or 5
+            )
+        except Exception:
+            jav_rename_interval_minutes = 5
+        jav_rename_interval_minutes = max(1, jav_rename_interval_minutes)
+        try:
+            jav_rename_min_age = int(
+                config.get(
+                    "115_jav_rename_min_age_seconds",
+                    _DEFAULT_CONFIG.get("115_jav_rename_min_age_seconds", 120),
+                ) or 120
+            )
+        except Exception:
+            jav_rename_min_age = 120
+
+        jav_rename_signature = (
+            jav_rename_enabled,
+            jav_rename_cid,
+            jav_rename_interval_minutes,
+            jav_rename_min_age,
+        )
+        if jav_rename_signature != last_115_jav_rename_signature:
+            last_115_jav_rename_signature = jav_rename_signature
+            last_115_jav_rename_run_mono = 0.0
+            last_115_jav_rename_skip_key = None
+            if jav_rename_enabled:
+                log_message(
+                    f"🏷️ 115 番号改名已启用: CID={jav_rename_cid or '未设置'} | 间隔={jav_rename_interval_minutes}分钟 | 最小年龄={jav_rename_min_age}秒"
+                )
+
+        if jav_rename_enabled:
+            if not jav_rename_cid:
+                skip_key = "jav_rename_missing_cid"
+                if last_115_jav_rename_skip_key != skip_key:
+                    log_message("⚠️ 115 番号改名已启用，但未配置目录 CID（115_jav_rename_cid），已跳过本轮。", level="ERROR")
+                    last_115_jav_rename_skip_key = skip_key
+            elif not client_115:
+                skip_key = "jav_rename_client_unavailable"
+                if last_115_jav_rename_skip_key != skip_key:
+                    log_message("⚠️ 115 番号改名已启用，但 115 客户端不可用（请检查 Cookie/依赖）。", level="ERROR")
+                    last_115_jav_rename_skip_key = skip_key
+            else:
+                now_jav = time.monotonic()
+                if (now_jav - last_115_jav_rename_run_mono) >= jav_rename_interval_minutes * 60:
+                    last_115_jav_rename_run_mono = now_jav
+                    last_115_jav_rename_skip_key = None
+                    try:
+                        with client_115_lock:
+                            renamed_count, scanned_count, rename_err = _rename_jav_files_in_115_folder(
+                                client_115,
+                                jav_rename_cid,
+                                min_age_seconds=jav_rename_min_age,
+                            )
+                        if renamed_count:
+                            log_message(f"✅ 115 番号改名完成: 本轮改名 {renamed_count} 个（扫描 {scanned_count} 项）")
+                        if rename_err:
+                            log_message(f"⚠️ 115 番号改名部分失败: {rename_err}", level="WARNING")
+                    except Exception as e:
+                        log_message(f"❌ 115 番号改名异常: {e}", level="ERROR")
+
         if not tasks:
             time.sleep(max(3, scan_interval))
             continue
