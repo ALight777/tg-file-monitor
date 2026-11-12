@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.85",
+    "date": "2026-11-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.85",
+    "changes": [
+      "115 番号自动改名新增配置面板入口：扩展配置页与文件监控页的 115 设置区均加入「番号自动改名」卡片，可视化配置开关 / 目录 CID（支持浏览目录选取）/ 扫描间隔（默认 5 分钟）/ 最小文件年龄（默认 120 秒），无需手改 config.json",
+      "保存逻辑接入两个 update_115 处理器，CID 自动剥 U_ 前缀，间隔与年龄非法输入自动回退默认值并提示；开启但未填 CID 时保存给出明确警告"
+    ]
+  },
+  {
     "version": "0.12.83",
     "date": "2026-11-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.83",
