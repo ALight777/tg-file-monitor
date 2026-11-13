@@ -339,7 +339,7 @@ class TestResolvePlayUrl:
     def _mgr_with_emby(self, mapping):
         mgr = _make_manager()
         mgr._accounts = {"主号": _FakeAccount("主号", meta=_META)}
-        mgr._item_path_cache.set("item:http://emby:8096:it1", "/CloudNAS/115open/movies/Movie.mkv", 600)
+        mgr._item_path_cache.set("item:http://emby:8096:it1:", "/CloudNAS/115open/movies/Movie.mkv", 600)
         return mgr, {
             "name": "e1", "host": "http://emby:8096", "api_key": "k",
             "proxy_port": 9000, "filepath_mapping": mapping, "switch": True,
@@ -405,11 +405,51 @@ class TestEmbyClientStrm:
             path = EmbyClient("http://emby:8096", "k").item_path("abc123")
         assert path == "/media/电影/x.mkv"
 
+    def test_media_source_id_selects_version(self):
+        """多版本：按 MediaSourceId 选对应源，不再永远命中第一个。"""
+        from app.play_proxy import EmbyClient
+        payload = {
+            "Path": "/CloudNAS/光鸭云盘/电影/x.mkv",
+            "MediaSources": [
+                {"Id": "ms_guangya", "Path": "/CloudNAS/光鸭云盘/电影/x.mkv"},
+                {"Id": "ms_115", "Path": "/CloudNAS/115open/电影/x.mkv"},
+            ],
+        }
+        with self._mock_emby(payload):
+            client = EmbyClient("http://emby:8096", "k")
+            assert client.item_path("abc123", "ms_115") == "/CloudNAS/115open/电影/x.mkv"
+            assert client.item_path("abc123", "ms_guangya") == "/CloudNAS/光鸭云盘/电影/x.mkv"
+
+    def test_media_source_id_no_match_fallback(self):
+        """MediaSourceId 匹配不到时回退默认源，不返回 None。"""
+        from app.play_proxy import EmbyClient
+        payload = {
+            "Path": "/CloudNAS/光鸭云盘/电影/x.mkv",
+            "MediaSources": [{"Id": "ms_guangya", "Path": "/CloudNAS/光鸭云盘/电影/x.mkv"}],
+        }
+        with self._mock_emby(payload):
+            path = EmbyClient("http://emby:8096", "k").item_path("abc123", "ms_unknown")
+        assert path == "/CloudNAS/光鸭云盘/电影/x.mkv"
+
+    def test_media_source_id_case_insensitive(self):
+        """MediaSourceId 匹配大小写不敏感（Emby 的 Id 是 hex，客户端可能改大小写）。"""
+        from app.play_proxy import EmbyClient
+        payload = {
+            "Path": "/a/x.mkv",
+            "MediaSources": [
+                {"Id": "AA11", "Path": "/a/x.mkv"},
+                {"Id": "BB22", "Path": "/b/x.mkv"},
+            ],
+        }
+        with self._mock_emby(payload):
+            path = EmbyClient("http://emby:8096", "k").item_path("abc123", "bb22")
+        assert path == "/b/x.mkv"
+
 
 class TestUrlTypeStrm:
     def test_url_strm_passthrough(self):
         mgr = _make_manager()
-        mgr._item_path_cache.set("item:http://emby:8096:abc123", "http://192.168.5.7:5244/d/光鸭云盘/x.mkv", 600)
+        mgr._item_path_cache.set("item:http://emby:8096:abc123:", "http://192.168.5.7:5244/d/光鸭云盘/x.mkv", 600)
         srv = {"name": "e1", "host": "http://emby:8096", "api_key": "k", "filepath_mapping": "", "switch": True}
         assert mgr.resolve_play_url(srv, "abc123") == "http://192.168.5.7:5244/d/光鸭云盘/x.mkv"
 
@@ -418,7 +458,7 @@ class TestHandleEmbyRequest:
     def _mgr(self):
         mgr = _make_manager()
         mgr._accounts = {"主号": _FakeAccount("主号", meta=_META)}
-        mgr._item_path_cache.set("item:http://emby:8096:abc123", "/CloudNAS/115open/movies/Movie.mkv", 600)
+        mgr._item_path_cache.set("item:http://emby:8096:abc123:", "/CloudNAS/115open/movies/Movie.mkv", 600)
         return mgr
 
     _SRV = {"name": "e1", "host": "http://emby:8096", "api_key": "k",

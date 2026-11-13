@@ -1068,7 +1068,7 @@ class EmbyClient:
         self.host = host.rstrip("/")
         self.api_key = api_key
 
-    def item_path(self, item_id: str):
+    def item_path(self, item_id: str, media_source_id: str = ""):
         try:
             # 注意：Emby 4.10 对 GET /Items/{id} 会 404，必须用 Ids= 查询形式
             resp = requests.get(
@@ -1087,6 +1087,21 @@ class EmbyClient:
             return None
         path = data.get("Path")
         media_sources = data.get("MediaSources") or []
+        # 多版本：客户端在播放请求里带 MediaSourceId 指定版本，必须按 Id 取对应源的 Path，
+        # 否则永远命中第一个源（选版本失效，全部播放同一版本）
+        if media_source_id:
+            wanted = str(media_source_id).strip().lower()
+            for s in media_sources:
+                if str(s.get("Id") or "").strip().lower() == wanted:
+                    ms_path = s.get("Path")
+                    if ms_path:
+                        logger.info("[PlayProxy] item %s 按 MediaSourceId=%s 选版本: %s",
+                                    item_id, media_source_id, ms_path)
+                        return ms_path
+                    break
+            else:
+                logger.info("[PlayProxy] item %s 未匹配到 MediaSourceId=%s，回退默认源",
+                            item_id, media_source_id)
         ms_path = next((s.get("Path") for s in media_sources if s.get("Path")), None)
         # strm 项目：Path 是本地 .strm 文件，MediaSources Path 才是 strm 内容（CD2 挂载路径/URL），映射应对齐后者
         if ms_path and str(path or "").lower().endswith(".strm"):
@@ -1420,11 +1435,12 @@ class PlayProxyManager:
 
     # ---------- 解析主流程 ----------
     def resolve_play_url(self, server_conf: dict, item_id: str, user_agent: str = "",
-                         meta: dict = None):
+                         meta: dict = None, media_source_id: str = ""):
         """根据 Emby item id 解析出最终播放 URL；失败返回 None（调用方应回退反代）。
 
         user_agent: 播放器 UA，115 CDN 直链签名与 UA 绑定，必须用播放器自己的 UA 生成。
         meta: 可选字典，命中时回填 {"account": 实际出链账号名/来源描述}，用于访问记录展示。
+        media_source_id: Emby 播放请求里的 MediaSourceId（多版本选择），空则取默认源。
         """
         server_name = server_conf.get("name") or "?"
         host = str(server_conf.get("host") or "").rstrip("/")
@@ -1433,10 +1449,10 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 入口「%s」缺 host/api_key，放弃拦截 item=%s", server_name, item_id)
             return None
 
-        cache_key = f"item:{host}:{item_id}"
+        cache_key = f"item:{host}:{item_id}:{media_source_id}"
         media_path = self._item_path_cache.get(cache_key)
         if media_path is None:
-            media_path = EmbyClient(host, api_key).item_path(item_id)
+            media_path = EmbyClient(host, api_key).item_path(item_id, media_source_id)
             if media_path:
                 self._item_path_cache.set(cache_key, media_path, 600)
         if not media_path:
@@ -1486,16 +1502,16 @@ class PlayProxyManager:
         logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射，透传: %s", server_name, media_path)
         return None
 
-    def resolve_play_local_file(self, server_conf: dict, item_id: str):
+    def resolve_play_local_file(self, server_conf: dict, item_id: str, media_source_id: str = ""):
         """本地回源兜底：映射命中且文件在挂载路径真实存在时返回本地路径（流式播放）。"""
         host = str(server_conf.get("host") or "").rstrip("/")
         api_key = str(server_conf.get("api_key") or "")
         if not host or not api_key:
             return None
-        cache_key = f"item:{host}:{item_id}"
+        cache_key = f"item:{host}:{item_id}:{media_source_id}"
         media_path = self._item_path_cache.get(cache_key)
         if media_path is None:
-            media_path = EmbyClient(host, api_key).item_path(item_id)
+            media_path = EmbyClient(host, api_key).item_path(item_id, media_source_id)
             if media_path:
                 self._item_path_cache.set(cache_key, media_path, 600)
         media_path = str(media_path or "").replace("\\", "/")
@@ -1506,16 +1522,16 @@ class PlayProxyManager:
                 return media_path
         return None
 
-    def resolve_play_relay(self, server_conf: dict, item_id: str):
+    def resolve_play_relay(self, server_conf: dict, item_id: str, media_source_id: str = ""):
         """relay 规则：返回服务端代拉的上游 URL（内网 AList 等），无命中返回 None。"""
         host = str(server_conf.get("host") or "").rstrip("/")
         api_key = str(server_conf.get("api_key") or "")
         if not host or not api_key:
             return None
-        cache_key = f"item:{host}:{item_id}"
+        cache_key = f"item:{host}:{item_id}:{media_source_id}"
         media_path = self._item_path_cache.get(cache_key)
         if media_path is None:
-            media_path = EmbyClient(host, api_key).item_path(item_id)
+            media_path = EmbyClient(host, api_key).item_path(item_id, media_source_id)
             if media_path:
                 self._item_path_cache.set(cache_key, media_path, 600)
         media_path = str(media_path or "").replace("\\", "/")
@@ -2194,8 +2210,19 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
                 ua = headers.get("User-Agent") or headers.get("user-agent") or ""
             except AttributeError:
                 ua = dict(headers).get("User-Agent", "")
+            # 多版本选择：Emby 播放请求带 MediaSourceId 指定版本，必须透传解析，
+            # 否则 item 下多个版本（如 115/光鸭）永远命中第一个源
+            media_source_id = ""
+            try:
+                q = parse_qs(urlsplit(full_path).query)
+                for k, v in q.items():
+                    if k.lower() == "mediasourceid" and v:
+                        media_source_id = v[0]
+                        break
+            except Exception:
+                media_source_id = ""
             url = manager.resolve_play_url(server_conf, match.group("item"), user_agent=ua,
-                                           meta=_resolve_meta)
+                                           meta=_resolve_meta, media_source_id=media_source_id)
         except Exception as exc:
             logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
             url = None
@@ -2209,7 +2236,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             return {"type": "redirect", "url": url}
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:
-            relay_url = manager.resolve_play_relay(server_conf, match.group("item"))
+            relay_url = manager.resolve_play_relay(server_conf, match.group("item"), media_source_id)
         except Exception as exc:
             logger.warning("[PlayProxy] relay 检查异常: %s", exc)
             relay_url = None
@@ -2230,7 +2257,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             return {"type": "proxy", "status": r.status_code, "headers": out, "response": r}
         # 本地回源兜底：123/光鸭等无法 API 出链的云盘，文件在挂载路径时直接流式播放
         try:
-            local = manager.resolve_play_local_file(server_conf, match.group("item"))
+            local = manager.resolve_play_local_file(server_conf, match.group("item"), media_source_id)
         except Exception as exc:
             logger.warning("[PlayProxy] 本地回源检查异常: %s", exc)
             local = None
