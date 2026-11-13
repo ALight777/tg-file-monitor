@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.86",
+    "date": "2026-11-13",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.86",
+    "changes": [
+      "修复播放代理多版本选版本失效：Emby 客户端选版本播放时请求带 MediaSourceId，此前 item_path 一律取 MediaSources 第一个源的路径，导致同一影片存在 115/光鸭 等多个版本时无论选哪个版本都 302 到第一个源",
+      "修复方式：拦截入口从播放请求 query 解析 MediaSourceId（键名大小写不敏感），EmbyClient.item_path 按 MediaSource Id 精确匹配对应源的路径（匹配不到回退默认源并记日志），resolve_play_url / 本地回源 / relay 代拉三条链路全部透传，item 路径缓存键纳入 MediaSourceId 避免多版本互相串缓存"
+    ]
+  },
+  {
     "version": "0.12.85",
     "date": "2026-11-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.85",
