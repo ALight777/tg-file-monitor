@@ -1100,6 +1100,18 @@ class EmbyClient:
                         return ms_path
                     break
             else:
+                # 分组版本：多文件夹/跨库的多版本在 Emby 里是独立 item 按 PUK 分组，
+                # 客户端把所选版本的 msid（形如 mediasource_<版本itemId>）挂在主版本 item 的
+                # 播放 URL 上，本 item 的 MediaSources 里匹配不到；从 msid 尾部提取数字
+                # 作为候选版本 item id，取回那个 item 的路径
+                m = re.search(r"(\d+)$", str(media_source_id))
+                alt_id = m.group(1) if m else ""
+                if alt_id and alt_id != str(item_id):
+                    alt_path = self.item_path(alt_id)
+                    if alt_path:
+                        logger.info("[PlayProxy] item %s 按 MediaSourceId=%s 落到分组版本 item %s: %s",
+                                    item_id, media_source_id, alt_id, alt_path)
+                        return alt_path
                 logger.info("[PlayProxy] item %s 未匹配到 MediaSourceId=%s，回退默认源",
                             item_id, media_source_id)
         ms_path = next((s.get("Path") for s in media_sources if s.get("Path")), None)
@@ -2166,7 +2178,8 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         {"type": "error", "status": int, "message": str}
     """
     if server_conf.get("token"):
-        from urllib.parse import parse_qs
+        # 注意：函数内局部 import 会把 parse_qs 变成函数级局部变量，导致后文解析
+        # MediaSourceId 时抛 UnboundLocalError（已被此坑过一次），必须复用模块级导入
         query = parse_qs(urlsplit(full_path).query)
         if (query.get("token") or [""])[0] != str(server_conf["token"]):
             return {"type": "error", "status": 403, "message": "invalid token"}
@@ -2221,6 +2234,9 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
                         break
             except Exception:
                 media_source_id = ""
+            logger.info("[PlayProxy] 播放拦截: item=%s msid=%s query=%s",
+                        match.group("item"), media_source_id or "-",
+                        urlsplit(full_path).query[:300])
             url = manager.resolve_play_url(server_conf, match.group("item"), user_agent=ua,
                                            meta=_resolve_meta, media_source_id=media_source_id)
         except Exception as exc:

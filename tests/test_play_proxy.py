@@ -445,6 +445,36 @@ class TestEmbyClientStrm:
             path = EmbyClient("http://emby:8096", "k").item_path("abc123", "bb22")
         assert path == "/b/x.mkv"
 
+    def test_grouped_version_msid_points_to_other_item(self):
+        """分组版本：msid 形如 mediasource_<版本itemId>，本 item 匹配不到时落到该版本 item。"""
+        from app.play_proxy import EmbyClient
+
+        def fake_get(url, params=None, timeout=None):
+            iid = (params or {}).get("Ids")
+            payloads = {
+                "675489": {  # 主版本（光鸭）
+                    "Path": "/media/光鸭/电影/x/x.strm",
+                    "MediaSources": [{"Id": "mediasource_675489",
+                                      "Path": "/CloudNAS/光鸭云盘/电影/x.mkv"}],
+                },
+                "71005": {  # 115 版本
+                    "Path": "/media/电影/x/x.strm",
+                    "MediaSources": [{"Id": "mediasource_71005",
+                                      "Path": "/CloudNAS/115open/电影/x.mp4"}],
+                },
+            }
+            resp = mock.Mock()
+            resp.json.return_value = {"Items": [payloads[iid]]}
+            resp.raise_for_status = lambda: None
+            return resp
+
+        with mock.patch("app.play_proxy.requests.get", side_effect=fake_get):
+            client = EmbyClient("http://emby:8096", "k")
+            # 选 115 版本：msid 指向 71005
+            assert client.item_path("675489", "mediasource_71005") == "/CloudNAS/115open/电影/x.mp4"
+            # 选光鸭版本：本 item 直接命中
+            assert client.item_path("675489", "mediasource_675489") == "/CloudNAS/光鸭云盘/电影/x.mkv"
+
 
 class TestUrlTypeStrm:
     def test_url_strm_passthrough(self):
@@ -481,6 +511,29 @@ class TestHandleEmbyRequest:
         result = play_proxy.handle_emby_request(
             self._mgr(), srv, "GET", "/emby/videos/abc123/stream.mkv?token=abc", {})
         assert result["type"] == "redirect"
+
+    def test_media_source_id_passed_through(self):
+        """回归：无 token 时 MediaSourceId 必须解析生效。
+
+        曾有函数内局部 import parse_qs 使其成为函数级局部变量，无 token 时
+        解析处抛 UnboundLocalError 被静默吞掉，msid 永远为空。"""
+        mgr = _make_manager()
+        mgr._accounts = {"主号": _FakeAccount("主号", meta=_META)}
+        mgr._item_path_cache.set(
+            "item:http://emby:8096:abc123:", "/CloudNAS/115open/movies/Movie.mkv", 600)
+        mgr._item_path_cache.set(
+            "item:http://emby:8096:abc123:ms_gy", "http://192.168.5.7:5244/d/gy/x.mkv", 600)
+        # 带 MediaSourceId=ms_gy → URL 型路径直接 302 到光鸭地址
+        result = play_proxy.handle_emby_request(
+            mgr, self._SRV, "GET",
+            "/emby/videos/abc123/stream.mkv?static=true&MediaSourceId=ms_gy", {})
+        assert result["type"] == "redirect"
+        assert result["url"] == "http://192.168.5.7:5244/d/gy/x.mkv"
+        # 不带 → 走默认源（115 映射）
+        result2 = play_proxy.handle_emby_request(
+            mgr, self._SRV, "GET", "/emby/videos/abc123/stream.mkv?static=true", {})
+        assert result2["type"] == "redirect"
+        assert result2["url"].startswith("http://dl.115.com/x")
 
 
 class TestCleanCopies:
