@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.88",
+    "date": "2026-11-13",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.88",
+    "changes": [
+      "修复 0.12.86 选版本修复实际未生效：handle_emby_request 的 token 校验块内函数级 import parse_qs 使其成为函数级局部变量，无 token 的入口解析 MediaSourceId 时抛 UnboundLocalError 被静默吞掉，msid 永远为空；已改为复用模块级导入并加回归测试",
+      "新增分组版本兜底：多文件夹/跨库的多版本在 Emby 里是独立 item 按 PresentationUniqueKey 分组，客户端把所选版本的 msid（形如 mediasource_<版本itemId>）挂在主版本 item 的播放 URL 上；本 item 匹配不到时自动从 msid 提取版本 item id 取回其路径，115/光鸭 分组版本可按需选择播放",
+      "拦截入口新增播放拦截日志（item/msid/query），选版本命中与回退均有日志可查"
+    ]
+  },
+  {
     "version": "0.12.86",
     "date": "2026-11-13",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.86",
