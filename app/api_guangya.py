@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -11,6 +12,34 @@ from typing import Dict, List, Optional, Tuple
 import requests
 
 logger = logging.getLogger(__name__)
+
+
+def calculate_gcid(file_path) -> str:
+    """Compute the Guangya GCID (block-SHA1 digest) of a local file.
+
+    Same algorithm as the official web/client (and PikPak/Thunder style
+    GCID): the file is read in fixed-size chunks — 256KB up to 128MB,
+    512KB up to 256MB, 1MB up to 512MB, 2MB beyond — each chunk is
+    SHA1-hashed, and the final GCID is the uppercase SHA1 hex of the
+    concatenated chunk digests.
+    """
+    file_size = os.path.getsize(file_path)
+    if file_size <= 0x8000000:
+        chunk_size = 262144
+    elif file_size <= 0x10000000:
+        chunk_size = 524288
+    elif file_size <= 0x20000000:
+        chunk_size = 1048576
+    else:
+        chunk_size = 2097152
+    digests = []
+    with open(file_path, "rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digests.append(hashlib.sha1(chunk).digest())
+    return hashlib.sha1(b"".join(digests)).hexdigest().upper()
 
 
 _GUANGYA_SHARE_URL_RE = re.compile(

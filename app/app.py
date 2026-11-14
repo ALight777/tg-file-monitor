@@ -40478,6 +40478,12 @@ def manage_config():
             config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
             config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
             config['guangya_use_message_title'] = request.form.get('guangya_use_message_title') == 'on'
+            config['guangya_flash_sync_enabled'] = request.form.get('guangya_flash_sync_enabled') == 'on'
+            config['cloudfs_guangya_mount_roots'] = [
+                part.strip()
+                for part in (request.form.get('cloudfs_guangya_mount_roots') or '').replace(',', '\n').splitlines()
+                if part.strip()
+            ]
             save_config(config)
             if get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()
@@ -40943,6 +40949,12 @@ def extension_config():
             config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
             config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
             config['guangya_use_message_title'] = request.form.get('guangya_use_message_title') == 'on'
+            config['guangya_flash_sync_enabled'] = request.form.get('guangya_flash_sync_enabled') == 'on'
+            config['cloudfs_guangya_mount_roots'] = [
+                part.strip()
+                for part in (request.form.get('cloudfs_guangya_mount_roots') or '').replace(',', '\n').splitlines()
+                if part.strip()
+            ]
             save_config(config)
             if get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()
@@ -44334,6 +44346,12 @@ def manage_file_config():
             config['guangya_target_cid'] = (request.form.get('guangya_target_cid') or '').strip()
             config['guangya_target_path'] = (request.form.get('guangya_target_path') or '').strip()
             config['guangya_use_message_title'] = request.form.get('guangya_use_message_title') == 'on'
+            config['guangya_flash_sync_enabled'] = request.form.get('guangya_flash_sync_enabled') == 'on'
+            config['cloudfs_guangya_mount_roots'] = [
+                part.strip()
+                for part in (request.form.get('cloudfs_guangya_mount_roots') or '').replace(',', '\n').splitlines()
+                if part.strip()
+            ]
             save_config(config)
             flash("光鸭云盘配置已更新！", "success")
 

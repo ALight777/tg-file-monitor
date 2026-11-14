@@ -38,6 +38,17 @@ except Exception:
     Client115 = None
 
 try:
+    from app.api_guangya import ClientGuangya, GuangyaAuthError, calculate_gcid
+except Exception:
+    ClientGuangya = None
+
+    class GuangyaAuthError(Exception):
+        pass
+
+    def calculate_gcid(_path):
+        return ""
+
+try:
     from opencc import OpenCC
 except Exception:
     OpenCC = None
@@ -83,6 +94,8 @@ _DEFAULT_CONFIG = {
     "115_jav_rename_cid": "",
     "115_jav_rename_interval_minutes": 5,
     "115_jav_rename_min_age_seconds": 120,
+    "guangya_flash_sync_enabled": False,
+    "cloudfs_guangya_mount_roots": [],
 }
 
 _CONFIG_CACHE = None
@@ -1169,6 +1182,168 @@ def _cloudfs_mount_is_115(mount_root):
         if candidate == root or candidate.startswith(root + os.sep):
             return True
     return False
+
+
+# --- 光鸭云盘 GCID 秒传（文件同步目标为光鸭挂载时优先走 API 秒传） ---
+_GUANGYA_FLASH_CLIENT = None
+_GUANGYA_FLASH_CLIENT_KEY = None
+_GUANGYA_FLASH_AUTH_DISABLED = False
+_GUANGYA_FLASH_LOCK = threading.Lock()
+_GUANGYA_FLASH_FOLDER_CACHE = {}
+
+
+def _guangya_flash_mount_roots_from_config(config):
+    """Configured local mount roots that are backed by 光鸭云盘."""
+    raw = (config or {}).get("cloudfs_guangya_mount_roots")
+    items = []
+    if isinstance(raw, (list, tuple, set)):
+        items.extend(str(item) for item in raw)
+    elif isinstance(raw, str):
+        items.append(raw)
+    roots = []
+    for item in items:
+        for part in str(item).replace(",", "\n").splitlines():
+            part = part.strip()
+            if part:
+                roots.append(_normalize_cloudfs_mount_root(part))
+    return roots
+
+
+def _guangya_flash_mount_root_for(path, roots):
+    """Longest matching configured 光鸭 mount root for a local path, or ''."""
+    candidate = _normalize_cloudfs_mount_root(path)
+    best = ""
+    for root in roots or ():
+        if candidate == root or candidate.startswith(root.rstrip(os.sep) + os.sep):
+            if len(root) > len(best):
+                best = root
+    return best
+
+
+def _guangya_flash_client_from_config(config):
+    """Build/cache the 光鸭 client from config tokens.
+
+    Returns (client, err). A rebuilt client (token changed) re-enables the
+    feature after an earlier auth failure.
+    """
+    global _GUANGYA_FLASH_CLIENT, _GUANGYA_FLASH_CLIENT_KEY, _GUANGYA_FLASH_AUTH_DISABLED
+    if ClientGuangya is None:
+        return None, "光鸭组件未安装（api_guangya 不可用）"
+    token = str((config or {}).get("guangya_access_token") or (config or {}).get("guangya_token") or "").strip()
+    refresh = str((config or {}).get("guangya_refresh_token") or "").strip()
+    if not token and not refresh:
+        return None, "未配置光鸭 Access Token"
+    key = (token, refresh)
+    with _GUANGYA_FLASH_LOCK:
+        if _GUANGYA_FLASH_CLIENT is not None and _GUANGYA_FLASH_CLIENT_KEY == key:
+            return _GUANGYA_FLASH_CLIENT, ""
+        try:
+            _GUANGYA_FLASH_CLIENT = ClientGuangya(access_token=token, refresh_token=refresh)
+            _GUANGYA_FLASH_CLIENT_KEY = key
+            _GUANGYA_FLASH_AUTH_DISABLED = False
+            _GUANGYA_FLASH_FOLDER_CACHE.clear()
+        except Exception as exc:
+            return None, f"初始化光鸭客户端失败: {exc}"
+        return _GUANGYA_FLASH_CLIENT, ""
+
+
+def _guangya_flash_ensure_folder(client, mount_root, rel_dir):
+    """Resolve the cloud folder id for a mount-relative directory (cached)."""
+    key = (mount_root, rel_dir)
+    with _GUANGYA_FLASH_LOCK:
+        cached = _GUANGYA_FLASH_FOLDER_CACHE.get(key)
+    if cached is not None:
+        return cached, ""
+    if not rel_dir or rel_dir == ".":
+        parent_id, err = "", ""
+    else:
+        cloud_path = rel_dir.replace(os.sep, "/")
+        parent_id, err = client.ensure_folder_path(cloud_path)
+    if err:
+        return "", err
+    with _GUANGYA_FLASH_LOCK:
+        _GUANGYA_FLASH_FOLDER_CACHE[key] = parent_id
+    return parent_id, ""
+
+
+def _try_guangya_flash_sync(filepath, target_path, action_type, delete_source_after_transfer=False):
+    """Flash-upload a local file into 光鸭 when the destination is a 光鸭 mount.
+
+    Returns True only when the file was fully handled (uploaded to the cloud
+    and the source handled per action semantics); False means the caller
+    should fall back to the normal local copy/move.
+    """
+    global _GUANGYA_FLASH_AUTH_DISABLED
+    try:
+        if ClientGuangya is None or not os.path.isfile(filepath):
+            return False
+        config = load_config()
+        if not config.get("guangya_flash_sync_enabled"):
+            return False
+        if _GUANGYA_FLASH_AUTH_DISABLED:
+            return False
+        roots = _guangya_flash_mount_roots_from_config(config)
+        if not roots:
+            return False
+        destination_dir = os.path.dirname(target_path)
+        mount_root = _guangya_flash_mount_root_for(destination_dir, roots)
+        if not mount_root:
+            return False
+        client, err = _guangya_flash_client_from_config(config)
+        if not client:
+            debug_log(f"光鸭秒传不可用: {err}")
+            return False
+        rel_dir = os.path.relpath(destination_dir, mount_root)
+        parent_id, err = _guangya_flash_ensure_folder(client, mount_root, rel_dir)
+        if err:
+            log_message(f"⚠️ 光鸭秒传定位目标目录失败（{err}），回退本地同步: {os.path.basename(target_path)}", level="ERROR")
+            return False
+        file_name = os.path.basename(target_path)
+        file_size = os.path.getsize(filepath)
+        if file_size <= 0:
+            return False
+        debug_log(f"🔍 计算光鸭 GCID: {file_name}")
+        gcid = calculate_gcid(filepath)
+        if not gcid:
+            return False
+        result = client.flash_import_file(
+            parent_id=parent_id,
+            file_name=file_name,
+            size=file_size,
+            gcid=gcid,
+        )
+        if result.get("success"):
+            should_delete = (
+                action_type == "move"
+                or action_type == "copy_and_delete"
+                or (action_type == "copy" and delete_source_after_transfer)
+            )
+            if should_delete:
+                try:
+                    os.remove(filepath)
+                except OSError as exc:
+                    log_message(
+                        f"⚠️ 光鸭秒传完成但删除源文件失败: {file_name}: {exc}",
+                        level="ERROR",
+                    )
+                    return True
+            log_message(f"⚡ 光鸭秒传成功，已直接写入云端目标目录: {file_name} ({action_type})")
+            return True
+        if result.get("not_found"):
+            debug_log(f"光鸭未命中 GCID，回退本地同步: {file_name}")
+            return False
+        log_message(
+            f"⚠️ 光鸭秒传失败（{result.get('message') or '未知原因'}），回退本地同步: {file_name}",
+            level="ERROR",
+        )
+        return False
+    except GuangyaAuthError as exc:
+        _GUANGYA_FLASH_AUTH_DISABLED = True
+        log_message(f"⚠️ 光鸭秒传凭证失效，本会话内停用光鸭秒传: {exc}", level="ERROR")
+        return False
+    except Exception as exc:
+        log_message(f"⚠️ 光鸭秒传异常，回退本地同步: {exc}", level="ERROR")
+        return False
 
 
 def _confirm_cloudfs_mount_staging_persistence(staging_path, expected_files):
@@ -3470,7 +3645,20 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
             if os.path.exists(target_path) and handle_duplicate == "skip":
                 log_message(f"⏭️  目标已存在，按重复策略跳过: {filename} -> {target_path}")
                 return True
-            
+
+            # 目标是光鸭云盘挂载时，优先尝试 GCID 秒传（云端已有相同文件则免上传）。
+            # overwrite 且目标已存在时无法经 API 替换云端文件，保持本地覆盖语义。
+            if not os.path.isdir(filepath) and not (
+                handle_duplicate == "overwrite" and os.path.exists(target_path)
+            ):
+                if _try_guangya_flash_sync(
+                    filepath,
+                    target_path,
+                    action_type,
+                    delete_source_after_transfer=delete_source_after_transfer,
+                ):
+                    return True
+
             if action_type == "move":
                 if os.path.isdir(filepath):
                     if os.path.exists(target_path) and handle_duplicate == "overwrite":

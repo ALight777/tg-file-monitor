@@ -1120,6 +1120,20 @@
                                 <label class="form-check-label" for="guangya_use_message_title">光鸭转存默认按消息标题创建文件夹</label>
                             </div>
                             <div class="form-text">作为未单独配置监控频道的默认值。每个 TG 监控频道可在“编辑频道 → 高级规则与动作”中单独关闭标题命名，关闭后保留分享原目录和文件名。</div>
+                            <hr class="my-3">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                    id="guangya_flash_sync_enabled" name="guangya_flash_sync_enabled"
+                                    {% if config.get('guangya_flash_sync_enabled', false) %}checked{% endif %}>
+                                <label class="form-check-label" for="guangya_flash_sync_enabled">文件同步到光鸭挂载时优先 GCID 秒传</label>
+                            </div>
+                            <div class="mb-2 mt-2">
+                                <label for="cloudfs_guangya_mount_roots" class="form-label small">光鸭挂载根目录（每行一个）</label>
+                                <textarea class="form-control form-control-sm font-monospace" id="cloudfs_guangya_mount_roots"
+                                    name="cloudfs_guangya_mount_roots" rows="2"
+                                    placeholder="例如：/CloudNAS/guangya">{{ (config.get('cloudfs_guangya_mount_roots') or []) | join('\n') if config.get('cloudfs_guangya_mount_roots') is iterable and config.get('cloudfs_guangya_mount_roots') is not string else config.get('cloudfs_guangya_mount_roots', '') }}</textarea>
+                                <div class="form-text">文件同步目标目录位于这些挂载下时，先计算 GCID 尝试光鸭秒传；云端未命中时自动回退本地复制/移动，不会中断任务。</div>
+                            </div>
                             <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
                             <div class="form-text mt-2">开启标题命名后，将带标题的资源消息完整转发给 Bot，会自动按“片名 (年份)”创建或复用文件夹。例如“律界战争（2026）4K…”保存到“律界战争 (2026)”；分享的单层主文件夹会替换为标题目录，分季目录和文件名保留。只有链接时保留原目录名。</div>
                         </form>
