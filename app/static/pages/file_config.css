@@ -804,3 +804,34 @@
     .file-config-page .badge.bg-white.text-primary {
         background: rgba(248, 252, 255, 0.9) !important;
     }
+
+    /* ---- 任务编辑弹窗：可折叠子卡（details）---- */
+    .file-subcard-details {
+        padding: 0.5rem 0.8rem;
+    }
+
+    .file-subcard-details > summary {
+        list-style: none;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        user-select: none;
+        min-height: 1.4rem;
+    }
+
+    .file-subcard-details > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .file-subcard-details > summary .bi-chevron-down {
+        transition: transform 0.18s ease;
+        margin-left: auto;
+    }
+
+    .file-subcard-details[open] > summary .bi-chevron-down {
+        transform: rotate(180deg);
+    }
+
+    .file-subcard-details > summary:hover {
+        color: var(--fc-accent, #8b5cf6);
+    }

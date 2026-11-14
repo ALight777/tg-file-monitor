@@ -252,7 +252,7 @@
                                         <input type="hidden" id="old_source_dir" name="old_source_dir">
 
                                         <div class="row g-2">
-                                            <div class="col-12 mb-2">
+                                            <div class="col-md-6">
                                                 <label for="source_dir" class="form-label small">源目录</label>
                                                 <div class="input-group input-group-sm">
                                                     <input type="text" id="source_dir" name="source_dir" class="form-control"
@@ -262,7 +262,7 @@
                                                 </div>
                                             </div>
 
-                                            <div class="col-12 mb-2">
+                                            <div class="col-md-6">
                                                 <label for="destination_dir" class="form-label small">目标目录</label>
                                                 <div class="input-group input-group-sm">
                                                     <input type="text" id="destination_dir" name="destination_dir" class="form-control"
@@ -272,7 +272,7 @@
                                                 </div>
                                             </div>
 
-                                            <div class="col-md-6 mb-2">
+                                            <div class="col-md-6">
                                                 <label for="action_type" class="form-label small">操作</label>
                                                 <select id="action_type" name="action_type" class="form-select form-select-sm">
                                                     <option value="copy">复制</option>
@@ -281,99 +281,78 @@
                                                 </select>
                                             </div>
 
-	                                            <div class="col-md-6 mb-2">
-	                                                <label for="handle_duplicate" class="form-label small">重复文件处理</label>
-	                                                <select id="handle_duplicate" name="handle_duplicate" class="form-select form-select-sm">
-	                                                    <option value="rename" selected>重命名 (filename (1).ext)</option>
-	                                                    <option value="overwrite">覆盖</option>
-	                                                    <option value="skip">跳过</option>
-	                                                </select>
-	                                            </div>
-
-                                            <div class="col-12 mb-2">
-                                                <label for="extension_filter_mode" class="form-label small">文件过滤类型</label>
-                                                <select id="extension_filter_mode" name="extension_filter_mode" class="form-select form-select-sm mb-2"><option value="whitelist">仅同步指定后缀</option><option value="blacklist">排除指定后缀</option></select>
-                                                <label for="extension_whitelist" class="form-label small">过滤后缀</label>
-	                                                <input type="text" id="extension_whitelist" name="extension_whitelist"
-	                                                    class="form-control form-control-sm" placeholder="mkv, mp4, srt">
-	                                                <div class="form-text small">留空表示同步全部；支持逗号、空格或中文顿号分隔。</div>
-	                                            </div>
-
-		                                            <div class="col-12 mb-2">
-		                                                <div class="form-check form-switch">
-		                                                    <input class="form-check-input" type="checkbox" id="group_recordings_by_prefix"
-		                                                        name="group_recordings_by_prefix">
-	                                                    <label class="form-check-label small" for="group_recordings_by_prefix">
-	                                                        <i class="bi bi-collection-play me-1"></i>录播按前缀自动归档
-	                                                    </label>
-	                                                </div>
-		                                                <div class="form-text small">如 `七月演绎2026-05-25T16_05_03.mp4` 会同步到 `七月演绎/`。</div>
-		                                            </div>
-
-		                                            <div class="col-12 mb-2">
-		                                                <div class="form-check form-switch">
-		                                                    <input class="form-check-input" type="checkbox" id="recursive_file_sync"
-		                                                        name="recursive_file_sync">
-		                                                    <label class="form-check-label small" for="recursive_file_sync">
-		                                                        <i class="bi bi-folder-symlink me-1"></i>递归增量同步
-		                                                    </label>
-		                                                </div>
-		                                                <div class="form-text small">适合 `抖音直播/主播名/录播文件`，目标同名主播目录会被复用，只同步稳定后的文件。</div>
-		                                            </div>
-
-		                                            <div class="col-md-6 mb-2">
-		                                                <label for="stable_time" class="form-label small">文件稳定时间(秒)</label>
-	                                                <input type="number" id="stable_time" name="stable_time"
-	                                                    class="form-control form-control-sm" value="10" min="1">
+                                            <div class="col-md-6">
+                                                <label for="handle_duplicate" class="form-label small">重复文件处理</label>
+                                                <select id="handle_duplicate" name="handle_duplicate" class="form-select form-select-sm">
+                                                    <option value="rename" selected>重命名 (filename (1).ext)</option>
+                                                    <option value="overwrite">覆盖</option>
+                                                    <option value="skip">跳过</option>
+                                                </select>
                                             </div>
 
-                                            <div class="col-12 mb-2">
-                                                <div class="file-subcard">
-                                                    <div class="small fw-bold mb-2 text-dark"><i class="bi bi-magic me-1"></i>同步前文件整理</div>
-                                                    <div class="row g-2">
-                                                        <div class="col-12"><label for="sync_rename_rules" class="form-label small">文件重命名规则</label><textarea id="sync_rename_rules" name="sync_rename_rules" rows="3" class="form-control form-control-sm" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：^(.+?)\.mp4$ => \1-整理.mp4&#10;例如：^♦️黑丝御姐.*\.mp4$ => {n}.mp4"></textarea><div class="form-text small">按顺序执行，匹配对象是文件名（含扩展名）；支持正则分组、反向引用和目录内顺序编号占位符 <code>{n}</code>（从 1 开始）。</div><div class="form-text small">同步时自动缩短过长名称：名称主体最多 220 个 UTF-8 字节，保留常用扩展名，附加固定摘要以区分相同开头的名称；继承目录名后同样生效。无需额外填写规则，已同步文件不会自动改名。</div></div>
-                                                        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="sync_inherit_parent_name_for_alnum_single_file" name="sync_inherit_parent_name_for_alnum_single_file"><label class="form-check-label small" for="sync_inherit_parent_name_for_alnum_single_file"><i class="bi bi-folder2-open me-1"></i>单文件目录中纯字母数字文件名继承目录名</label></div><div class="form-text small">例如目录 <code>影片标题</code> 中只有 <code>G2403.mp4</code> 时，目标文件名改为 <code>影片标题.mp4</code>；含中文、符号或多个媒体文件时不改。</div></div>
-                                                        <div class="col-12"><label for="sync_keyword_routes" class="form-label small">关键词目录路由</label><textarea id="sync_keyword_routes" name="sync_keyword_routes" rows="3" class="form-control form-control-sm" placeholder="每行一条：关键词 => 目标文件夹&#10;例如：台北娜娜|4K => /影片/台北娜娜&#10;例如：4K => 4K"></textarea><div class="form-text small">不区分大小写；用 | 分隔多个关键词，第一条命中生效；相对路径以任务目标目录为基准。</div></div>
-                                                        <div class="col-md-6"><label for="sync_min_file_size_mb" class="form-label small">文件大小下限(MB)</label><input type="number" min="0" id="sync_min_file_size_mb" name="sync_min_file_size_mb" class="form-control form-control-sm" value="0"><div class="form-text small">0 表示不限制。</div></div>
-                                                    </div>
-                                                    <div class="form-check mt-2"><input class="form-check-input" type="checkbox" id="sync_delete_small_files" name="sync_delete_small_files"><label class="form-check-label small" for="sync_delete_small_files">低于下限的文件直接删除</label></div>
-                                                    <div class="form-check mt-2"><input class="form-check-input" type="checkbox" id="sync_remove_empty_subdirs" name="sync_remove_empty_subdirs"><label class="form-check-label small" for="sync_remove_empty_subdirs">目录同步成功后删除源子文件夹</label></div>
-                                                    <div class="form-check mt-2"><input class="form-check-input" type="checkbox" id="sync_extract_rar" name="sync_extract_rar"><label class="form-check-label small" for="sync_extract_rar">RAR 下载完成后解压到当前目录</label></div>
-                                                    <div class="form-text small">重命名只影响目标文件名，不改动源文件名；删除选项请确认已有备份。</div>
+                                            <div class="col-md-6">
+                                                <label for="extension_filter_mode" class="form-label small">文件过滤类型</label>
+                                                <select id="extension_filter_mode" name="extension_filter_mode" class="form-select form-select-sm"><option value="whitelist">仅同步指定后缀</option><option value="blacklist">排除指定后缀</option></select>
+                                            </div>
+
+                                            <div class="col-md-6">
+                                                <label for="extension_whitelist" class="form-label small" title="留空表示同步全部；支持逗号、空格或中文顿号分隔。">过滤后缀 <i class="bi bi-question-circle text-muted small"></i></label>
+                                                <input type="text" id="extension_whitelist" name="extension_whitelist"
+                                                    class="form-control form-control-sm" placeholder="mkv, mp4, srt">
+                                            </div>
+
+                                            <div class="col-md-6">
+                                                <div class="form-check form-switch">
+                                                    <input class="form-check-input" type="checkbox" id="group_recordings_by_prefix"
+                                                        name="group_recordings_by_prefix">
+                                                    <label class="form-check-label small" for="group_recordings_by_prefix" title="如 七月演绎2026-05-25T16_05_03.mp4 会同步到 七月演绎/ 目录。">
+                                                        <i class="bi bi-collection-play me-1"></i>录播按前缀自动归档
+                                                    </label>
+                                                </div>
+                                                <div class="form-check form-switch mt-1">
+                                                    <input class="form-check-input" type="checkbox" id="recursive_file_sync"
+                                                        name="recursive_file_sync">
+                                                    <label class="form-check-label small" for="recursive_file_sync" title="适合 抖音直播/主播名/录播文件：目标同名主播目录会被复用，只同步稳定后的文件。">
+                                                        <i class="bi bi-folder-symlink me-1"></i>递归增量同步
+                                                    </label>
                                                 </div>
                                             </div>
 
-                                            <div class="col-md-6 mb-2">
-                                                <label for="dir_stable_time" class="form-label small">目录稳定时间(秒)</label>
+                                            <div class="col-md-3">
+                                                <label for="stable_time" class="form-label small" title="文件写入后需保持大小/修改时间不变的秒数，才触发同步。">文件稳定时间(秒) <i class="bi bi-question-circle text-muted small"></i></label>
+                                                <input type="number" id="stable_time" name="stable_time"
+                                                    class="form-control form-control-sm" value="10" min="1">
+                                            </div>
+
+                                            <div class="col-md-3">
+                                                <label for="dir_stable_time" class="form-label small" title="目录内文件数量/总大小需保持不变的秒数，才触发目录同步。">目录稳定时间(秒) <i class="bi bi-question-circle text-muted small"></i></label>
                                                 <input type="number" id="dir_stable_time" name="dir_stable_time"
                                                     class="form-control form-control-sm" value="30" min="1">
                                             </div>
 
-                                            <div class="col-12 mb-2">
-                                                <label for="source_cid" class="form-label small">115 源目录 CID</label>
+                                            <div class="col-md-6">
+                                                <label for="source_cid" class="form-label small" title="对应源账号中源挂载目录的 CID，用于直接读取 SHA1，避免 CD2 下载文件。">115 源目录 CID <i class="bi bi-question-circle text-muted small"></i></label>
                                                 <div class="input-group input-group-sm">
                                                     <input type="text" id="source_cid" name="source_cid"
                                                         class="form-control" placeholder="跨账号免下载秒传时必填">
                                                     <button class="btn btn-outline-secondary" type="button" onclick="open115Browser('source_cid', 'source_115_account')" title="浏览源账号目录"><i class="bi bi-folder2-open"></i></button>
                                                 </div>
-                                                <div class="form-text small">对应源账号中源挂载目录的 CID，用于直接读取 SHA1，避免 CD2 下载文件。</div>
                                             </div>
-                                            <div class="col-12 mb-2">
-                                                <label for="target_cid" class="form-label small">115 目标目录 CID</label>
+                                            <div class="col-md-6">
+                                                <label for="target_cid" class="form-label small" title="留空表示使用默认目录。">115 目标目录 CID</label>
                                                 <div class="input-group input-group-sm">
                                                     <input type="text" id="target_cid" name="target_cid"
                                                         class="form-control" placeholder="例如 0 或 123456789">
                                                     <button class="btn btn-outline-secondary" type="button" onclick="open115Browser('target_cid', 'target_115_account')" title="浏览目标账号目录"><i class="bi bi-folder2-open"></i></button>
                                                 </div>
-                                                <div class="form-text small">留空表示使用默认目录。</div>
                                             </div>
-                                            <div class="col-md-6 mb-2">
+                                            <div class="col-md-6">
                                                 <label for="source_115_account" class="form-label small">115 源账号</label>
                                                 <select id="source_115_account" name="source_115_account" class="form-select form-select-sm">
                                                     <option value="primary">主账号</option><option value="secondary">副账号</option>
                                                 </select>
                                             </div>
-                                            <div class="col-md-6 mb-2">
+                                            <div class="col-md-6">
                                                 <label for="target_115_account" class="form-label small">115 目标账号</label>
                                                 <select id="target_115_account" name="target_115_account" class="form-select form-select-sm">
                                                     <option value="primary">主账号</option><option value="secondary">副账号</option>
@@ -381,50 +360,47 @@
                                             </div>
 
                                             <div class="col-12">
-                                                <div class="file-subcard">
-                                                    <div class="small fw-bold mb-2 text-dark">秒传与复制策略</div>
-
-                                                    <div class="form-check">
-                                                        <input class="form-check-input" type="checkbox" id="enable_second_transfer"
-                                                            name="enable_second_transfer" checked>
-                                                        <label class="form-check-label small" for="enable_second_transfer">启用秒传</label>
-                                                    </div>
-
-                                                    <div class="form-check mt-2">
-                                                        <input class="form-check-input" type="checkbox" id="enable_mid_copy_check"
-                                                            name="enable_mid_copy_check" checked>
-                                                        <label class="form-check-label small" for="enable_mid_copy_check">复制过程中再检查秒传</label>
-                                                    </div>
-
-                                                    <div class="form-check mt-2">
-                                                        <input class="form-check-input" type="checkbox" id="delete_source_after_transfer"
-                                                            name="delete_source_after_transfer">
-                                                        <label class="form-check-label small" for="delete_source_after_transfer">
-                                                            <i class="bi bi-trash me-1"></i>秒传成功后删除源文件
-                                                        </label>
-                                                    </div>
-                                                    <div class="file-warning-note">
-                                                        <i class="bi bi-exclamation-triangle me-1"></i>高风险操作，请确认源文件已有备份再开启。
-                                                    </div>
-
-                                                    <div class="row g-2 mt-2">
+                                                <details class="file-subcard file-subcard-details">
+                                                    <summary class="small fw-bold text-dark"><i class="bi bi-magic me-1"></i>同步前文件整理<i class="bi bi-chevron-down ms-1 small text-muted"></i></summary>
+                                                    <div class="row g-2 mt-1">
+                                                        <div class="col-12"><label for="sync_rename_rules" class="form-label small" title="按顺序执行，匹配对象是文件名（含扩展名）；支持正则分组、反向引用和目录内顺序编号占位符 {n}（从 1 开始）。同步时自动缩短过长名称；已同步文件不会自动改名。">文件重命名规则 <i class="bi bi-question-circle text-muted small"></i></label><textarea id="sync_rename_rules" name="sync_rename_rules" rows="2" class="form-control form-control-sm" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：^(.+?)\.mp4$ => \1-整理.mp4"></textarea></div>
+                                                        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="sync_inherit_parent_name_for_alnum_single_file" name="sync_inherit_parent_name_for_alnum_single_file"><label class="form-check-label small" for="sync_inherit_parent_name_for_alnum_single_file" title="例如目录 影片标题 中只有 G2403.mp4 时，目标文件名改为 影片标题.mp4；含中文、符号或多个媒体文件时不改。"><i class="bi bi-folder2-open me-1"></i>单文件目录中纯字母数字文件名继承目录名</label></div></div>
+                                                        <div class="col-12"><label for="sync_keyword_routes" class="form-label small" title="不区分大小写；用 | 分隔多个关键词，第一条命中生效；相对路径以任务目标目录为基准。">关键词目录路由 <i class="bi bi-question-circle text-muted small"></i></label><textarea id="sync_keyword_routes" name="sync_keyword_routes" rows="2" class="form-control form-control-sm" placeholder="每行一条：关键词 => 目标文件夹&#10;例如：台北娜娜|4K => /影片/台北娜娜"></textarea></div>
+                                                        <div class="col-md-6"><label for="sync_min_file_size_mb" class="form-label small">文件大小下限(MB)</label><input type="number" min="0" id="sync_min_file_size_mb" name="sync_min_file_size_mb" class="form-control form-control-sm" value="0"></div>
                                                         <div class="col-md-6">
-                                                            <label for="mid_copy_check_interval" class="form-label small">复制中检测间隔(秒)</label>
-                                                            <input type="number" id="mid_copy_check_interval" name="mid_copy_check_interval"
-                                                                class="form-control form-control-sm" value="30" min="1">
-                                                            <div class="form-text small">复制过程中每隔多少秒检查一次秒传。</div>
-                                                        </div>
-                                                        <div class="col-md-6">
-                                                            <label for="mid_copy_chunk_size_mb" class="form-label small">复制块大小(MB)</label>
-                                                            <input type="number" id="mid_copy_chunk_size_mb" name="mid_copy_chunk_size_mb"
-                                                                class="form-control form-control-sm" value="8" min="1">
-                                                            <div class="form-text small">影响复制速度与内存占用。</div>
+                                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="sync_delete_small_files" name="sync_delete_small_files"><label class="form-check-label small" for="sync_delete_small_files">低于下限的文件直接删除</label></div>
+                                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="sync_remove_empty_subdirs" name="sync_remove_empty_subdirs"><label class="form-check-label small" for="sync_remove_empty_subdirs">目录同步成功后删除源子文件夹</label></div>
+                                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="sync_extract_rar" name="sync_extract_rar"><label class="form-check-label small" for="sync_extract_rar">RAR 下载完成后解压到当前目录</label></div>
                                                         </div>
                                                     </div>
-                                                </div>
+                                                </details>
                                             </div>
 
-                                            <div class="col-12 mt-2">
+                                            <div class="col-12">
+                                                <details class="file-subcard file-subcard-details">
+                                                    <summary class="small fw-bold text-dark"><i class="bi bi-lightning-charge me-1"></i>秒传与复制策略<i class="bi bi-chevron-down ms-1 small text-muted"></i></summary>
+                                                    <div class="row g-2 mt-1">
+                                                        <div class="col-md-4">
+                                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="enable_second_transfer" name="enable_second_transfer" checked><label class="form-check-label small" for="enable_second_transfer">启用秒传</label></div>
+                                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="enable_mid_copy_check" name="enable_mid_copy_check" checked><label class="form-check-label small" for="enable_mid_copy_check">复制过程中再检查秒传</label></div>
+                                                            <div class="form-check"><input class="form-check-input" type="checkbox" id="delete_source_after_transfer" name="delete_source_after_transfer"><label class="form-check-label small" for="delete_source_after_transfer"><i class="bi bi-trash me-1"></i>秒传成功后删除源文件</label></div>
+                                                            <div class="file-warning-note"><i class="bi bi-exclamation-triangle me-1"></i>删除源文件属高风险操作，请确认已有备份。</div>
+                                                        </div>
+                                                        <div class="col-md-4">
+                                                            <label for="mid_copy_check_interval" class="form-label small" title="复制过程中每隔多少秒检查一次秒传。">复制中检测间隔(秒) <i class="bi bi-question-circle text-muted small"></i></label>
+                                                            <input type="number" id="mid_copy_check_interval" name="mid_copy_check_interval"
+                                                                class="form-control form-control-sm" value="30" min="1">
+                                                        </div>
+                                                        <div class="col-md-4">
+                                                            <label for="mid_copy_chunk_size_mb" class="form-label small" title="影响复制速度与内存占用。">复制块大小(MB) <i class="bi bi-question-circle text-muted small"></i></label>
+                                                            <input type="number" id="mid_copy_chunk_size_mb" name="mid_copy_chunk_size_mb"
+                                                                class="form-control form-control-sm" value="8" min="1">
+                                                        </div>
+                                                    </div>
+                                                </details>
+                                            </div>
+
+                                            <div class="col-12">
                                                 <div class="d-flex gap-2">
                                                     <button type="submit" id="add_file_task_btn" class="btn btn-success btn-sm flex-grow-1">保存任务</button>
                                                     <button type="button" id="cancel_file_task_btn" class="btn btn-outline-secondary btn-sm" style="display:none;" onclick="cancelFileTaskEdit()">取消编辑</button>
