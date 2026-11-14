@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.90",
+    "date": "2026-11-14",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.90",
+    "changes": [
+      "光鸭云盘秒传配置入口修正：秒传开关与挂载根目录从主配置页 Bot 折叠区迁移到扩展配置页「光鸭云盘转存」卡片，与光鸭 Access Token / 目标目录同处一个表单，保存即热生效（file_monitor 每轮扫描自动重载配置）",
+      "文件同步目标落在 cloudfs_guangya_mount_roots 配置的挂载下时，先本地计算 GCID（分块 SHA1）调用 check_can_flash_upload 尝试秒传，命中免上传直接落云端，未命中/失败自动回退本地复制/移动；Access Token 失效会话内自动停用并回退"
+    ]
+  },
+  {
     "version": "0.12.89",
     "date": "2026-11-14",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.89",
