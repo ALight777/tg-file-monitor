@@ -4450,6 +4450,17 @@ def _initial_monitor_time(current_state, now_mono, stable_seconds):
         age = 0.0
     return float(now_mono) - min(age, threshold)
 
+def _pop_file_states_for_path(states, filepath):
+    """Drop every per-task state entry recorded for a source path.
+
+    monitored_file_states keys are (task_scope, filepath) so tasks sharing a
+    source directory keep independent stability/completion state; cleanup must
+    therefore remove all matching keys, not just one.
+    """
+    for key in [k for k in states if k[1] == filepath]:
+        states.pop(key, None)
+
+
 def monitor_files():
     global _RAR_EXTRACT_SEMAPHORE
     log_message("文件监控程序已启动。")
@@ -4518,9 +4529,10 @@ def monitor_files():
                 log_message(f"❌ 文件同步任务异常: {info.get('filename') or filepath}\n原因: {e}", level="ERROR")
                 result = {"success": False}
 
-            state = monitored_file_states.get(filepath)
+            state_key = info.get("state_key")
+            state = monitored_file_states.get(state_key)
             if result.get("success"):
-                monitored_file_states[filepath] = {
+                monitored_file_states[state_key] = {
                     "completed": True,
                     "state": dict(info.get("current_state") or {}),
                     "time": time.monotonic(),
@@ -4642,7 +4654,7 @@ def monitor_files():
                         for stale_path in previous_paths - current_paths:
                             recursive_monitored_paths.discard(stale_path)
                             if stale_path not in active_transfer_paths:
-                                monitored_file_states.pop(stale_path, None)
+                                _pop_file_states_for_path(monitored_file_states, stale_path)
                         state["known_paths"] = set(current_paths)
                         state["generation_paths"] = set()
                         iterator, state_loader = _recursive_scan_components(
@@ -4679,7 +4691,7 @@ def monitor_files():
             for stale_path in state.get("known_paths", set()):
                 recursive_monitored_paths.discard(stale_path)
                 if stale_path not in active_transfer_paths:
-                    monitored_file_states.pop(stale_path, None)
+                    _pop_file_states_for_path(monitored_file_states, stale_path)
         scan_seen = set()
         global_dir_state_interval = _DEFAULT_CONFIG.get("file_monitor_dir_state_check_interval", 0)
         try:
@@ -4892,6 +4904,10 @@ def monitor_files():
                 scan_state = recursive_scan_states.get(task_key)
                 if not scan_state:
                     continue
+                # Per-task state scope: tasks sharing the same source directory
+                # must not share stability/completion state, or the first task
+                # to finish an item hides it from the others forever.
+                task_scope = (str(source_dir or ""), str(destination_dir or ""), str(action_type or ""))
                 try:
                     # Batches are produced by a scanner worker.  Never walk
                     # the CloudFS mount from this scheduling thread.
@@ -4899,7 +4915,8 @@ def monitor_files():
                     scan_state["items"] = []
                     for filepath, filename, current_state in batch:
                         now_mono = time.monotonic()
-                        prev = monitored_file_states.get(filepath)
+                        state_key = (task_scope, filepath)
+                        prev = monitored_file_states.get(state_key)
                         item_is_dir = bool(current_state.get("is_dir"))
                         item_label = "剧目录" if item_is_dir else "文件"
                         scan_seen.add(filepath)
@@ -4912,7 +4929,7 @@ def monitor_files():
                                 if item_is_dir
                                 else file_stable_time
                             )
-                            monitored_file_states[filepath] = {
+                            monitored_file_states[state_key] = {
                                 "state": current_state,
                                 "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
                                 "is_dir": item_is_dir,
@@ -4921,13 +4938,13 @@ def monitor_files():
                                 "dir_state_last_check": 0.0,
                             }
                             debug_log(f"新递归{item_label}进入监控: {filename} (state: {current_state})")
-                            prev = monitored_file_states[filepath]
+                            prev = monitored_file_states[state_key]
 
                         state_unchanged = current_state == prev.get("state")
                         if prev.get("completed"):
                             if state_unchanged:
                                 continue
-                            monitored_file_states[filepath] = {
+                            monitored_file_states[state_key] = {
                                 "state": current_state,
                                 "time": now_mono,
                                 "is_dir": item_is_dir,
@@ -4953,7 +4970,7 @@ def monitor_files():
                                 f" / 阈值={effective_stable_time}s"
                             )
 
-                            state = monitored_file_states.get(filepath, {})
+                            state = monitored_file_states.get(state_key, {})
                             if float(state.get("retry_after") or 0) > now_mono:
                                 continue
                             if state.get("in_progress"):
@@ -5012,6 +5029,7 @@ def monitor_files():
                             )
                             pending_transfers[future] = {
                                 "filepath": filepath,
+                                "state_key": state_key,
                                 "filename": filename,
                                 "current_state": dict(current_state),
                                 "is_dir": item_is_dir,
@@ -5022,7 +5040,7 @@ def monitor_files():
                             task_submitted_this_scan += 1
                             debug_log(f"已提交递归{item_label}同步任务: {filename}")
                         else:
-                            monitored_file_states[filepath] = {
+                            monitored_file_states[state_key] = {
                                 "state": current_state,
                                 "time": prev['time'] if state_unchanged else now_mono,
                                 "is_dir": item_is_dir,
@@ -5035,6 +5053,9 @@ def monitor_files():
                     continue
                 continue
 
+            # Per-task state scope: see the recursive branch above. Tasks
+            # sharing a source directory keep independent monitor state.
+            task_scope = (str(source_dir or ""), str(destination_dir or ""), str(action_type or ""))
             try:
                 with os.scandir(source_dir) as entries:
                     for entry in entries:
@@ -5053,8 +5074,9 @@ def monitor_files():
                             continue  # 跳过管道等特殊文件
 
                         is_enabled_rar = bool(task.get("sync_extract_rar", False) and filename.lower().endswith(".rar"))
+                        state_key = (task_scope, filepath)
                         if is_file and extension_whitelist and not is_enabled_rar and not _filename_matches_extension_whitelist(filename, extension_whitelist):
-                            monitored_file_states.pop(filepath, None)
+                            monitored_file_states.pop(state_key, None)
                             debug_log(
                                 f"跳过非白名单后缀文件: {filename} "
                                 f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
@@ -5062,7 +5084,7 @@ def monitor_files():
                             continue
 
                         now_mono = time.monotonic()
-                        prev = monitored_file_states.get(filepath)
+                        prev = monitored_file_states.get(state_key)
 
                         # Avoid recursively walking CloudFS directories when no
                         # matching worker slot is available. The old ordering
@@ -5099,7 +5121,7 @@ def monitor_files():
                                 and not has_enabled_rar
                                 and not task.get("sync_remove_empty_subdirs", False)
                             ):
-                                monitored_file_states.pop(filepath, None)
+                                monitored_file_states.pop(state_key, None)
                                 debug_log(
                                     f"跳过未包含白名单后缀文件的目录: {filename} "
                                     f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
@@ -5115,7 +5137,7 @@ def monitor_files():
                             file_stable_time = task.get('stable_time', 10)
                             dir_stable_time = task.get('dir_stable_time', max(file_stable_time, 30))
                             effective_stable_time = dir_stable_time if is_dir else file_stable_time
-                            monitored_file_states[filepath] = {
+                            monitored_file_states[state_key] = {
                                 "state": current_state,
                                 "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
                                 "is_dir": is_dir,
@@ -5124,13 +5146,13 @@ def monitor_files():
                                 "dir_state_last_check": now_mono if is_dir else 0.0,
                             }
                             debug_log(f"新{'目录' if is_dir else '文件'}进入监控: {filename} (state: {current_state})")
-                            prev = monitored_file_states[filepath]
+                            prev = monitored_file_states[state_key]
                         state_unchanged = current_state == prev['state']
                         # 已完成的对象如果又发生变化，重新进入稳定检测。
-                        if monitored_file_states[filepath].get("completed"):
+                        if monitored_file_states[state_key].get("completed"):
                             if state_unchanged:
                                 continue
-                            monitored_file_states[filepath] = {
+                            monitored_file_states[state_key] = {
                                 "state": current_state,
                                 "time": now_mono,
                                 "is_dir": is_dir,
@@ -5153,7 +5175,7 @@ def monitor_files():
                                 f" / 阈值={effective_stable_time}s"
                             )
 
-                            state = monitored_file_states.get(filepath, {})
+                            state = monitored_file_states.get(state_key, {})
                             if float(state.get("retry_after") or 0) > now_mono:
                                 continue
                             if state.get("in_progress"):
@@ -5206,6 +5228,7 @@ def monitor_files():
                             )
                             pending_transfers[future] = {
                                 "filepath": filepath,
+                                "state_key": state_key,
                                 "filename": filename,
                                 "current_state": dict(current_state),
                                 "is_dir": is_dir,
@@ -5217,7 +5240,7 @@ def monitor_files():
                             debug_log(f"已提交文件同步任务: {filename}")
                         else:
                             # 更新状态，如果状态没变则保持 initial time
-                            monitored_file_states[filepath] = {
+                            monitored_file_states[state_key] = {
                                 "state": current_state, 
                                 "time": prev['time'] if state_unchanged else now_mono,
                                 "is_dir": is_dir,
@@ -5230,17 +5253,18 @@ def monitor_files():
                 continue
         
         if monitored_file_states:
-            for path in list(monitored_file_states.keys()):
-                if path in scan_seen:
+            for state_key in list(monitored_file_states.keys()):
+                source_path = state_key[1]
+                if source_path in scan_seen:
                     continue
                 # Recursive paths are observed incrementally by scanner
                 # workers.  They are removed only when a worker completes a
                 # full generation; probing every missing CloudFS path here
                 # would reintroduce a blocking FUSE call on the main thread.
-                if path in recursive_monitored_paths:
+                if source_path in recursive_monitored_paths:
                     continue
-                if not os.path.exists(path):
-                    monitored_file_states.pop(path, None)
+                if not os.path.exists(source_path):
+                    monitored_file_states.pop(state_key, None)
 
         time.sleep(scan_interval)
 

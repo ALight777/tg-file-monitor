@@ -44153,9 +44153,12 @@ def manage_file_config():
 
                 if old_source_dir:
                     if source_dir != old_source_dir and any(
-                        task['source_dir'] == source_dir for task in config['file_monitoring_tasks']
+                        task['source_dir'] == source_dir
+                        and task.get('destination_dir') == destination_dir
+                        and task.get('action') == action_type
+                        for task in config['file_monitoring_tasks']
                     ):
-                        flash(f"源目录 '{source_dir}' 已存在于监控任务中。", "warning")
+                        flash(f"源目录 '{source_dir}' + 目标目录 + 动作完全相同的任务已存在。", "warning")
                     else:
                         updated = False
                         for task in config['file_monitoring_tasks']:
@@ -44230,9 +44233,17 @@ def manage_file_config():
                             save_config(config)
                             flash("文件监控任务添加成功！", "success")
                 else:
-                    # Check if source_dir already exists in tasks
-                    if any(task['source_dir'] == source_dir for task in config['file_monitoring_tasks']):
-                        flash(f"源目录 '{source_dir}' 已存在于监控任务中。", "warning")
+                    # Check if an identical task (same source + destination +
+                    # action) already exists. Same source with a different
+                    # destination/action is allowed: monitor state is scoped
+                    # per task, so both sync independently.
+                    if any(
+                        task['source_dir'] == source_dir
+                        and task.get('destination_dir') == destination_dir
+                        and task.get('action') == action_type
+                        for task in config['file_monitoring_tasks']
+                    ):
+                        flash(f"源目录 '{source_dir}' + 目标目录 + 动作完全相同的任务已存在。", "warning")
                     else:
                         config['file_monitoring_tasks'].append({
                             "source_dir": source_dir,
