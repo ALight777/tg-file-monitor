@@ -165,7 +165,7 @@
                 <input type="hidden" name="action" value="rename_local_files">
                 <div class="mb-2"><label class="form-label" for="rename_directory">本地目录</label><div class="input-group input-group-sm"><input class="form-control" id="rename_directory" name="rename_directory" required placeholder="选择本地目录" value="{{ request.form.get('rename_directory', '') }}"><button class="btn btn-outline-primary" type="button" id="renameDirectoryBrowse"><i class="bi bi-folder2-open me-1"></i>选择目录</button></div></div>
                 <div class="mb-2"><label class="form-label" for="rename_mode">匹配方式</label><select class="form-select form-select-sm" id="rename_mode" name="rename_mode"><option value="regex" {% if request.form.get('rename_mode', 'regex') != 'literal' %}selected{% endif %}>正则替换</option><option value="literal" {% if request.form.get('rename_mode') == 'literal' %}selected{% endif %}>直接字符替换</option></select></div>
-                <div class="mb-2"><label class="form-label" id="renamePatternLabel" for="rename_pattern">查找正则（可选）</label><input class="form-control form-control-sm" id="rename_pattern" name="rename_pattern" placeholder="留空则扫描目录下全部文件，例如：^♦️黑丝御姐.*\\.mp4$" value="{{ request.form.get('rename_pattern', '') }}"></div>
+                <div class="mb-2"><label class="form-label" id="renamePatternLabel" for="rename_pattern">查找正则（可选）</label><input class="form-control form-control-sm" id="rename_pattern" name="rename_pattern" placeholder="留空则扫描目录下全部文件，例如：^第\s*(\d+)\s*集\\.mp4$" value="{{ request.form.get('rename_pattern', '') }}"></div>
                 <div class="mb-2"><label class="form-label" for="rename_replacement">替换文本</label><input class="form-control form-control-sm" id="rename_replacement" name="rename_replacement" placeholder="{n}.mp4" value="{{ request.form.get('rename_replacement', '') }}"></div>
                 <div class="form-text mb-3" id="renameHelpText">只处理所选目录的文件，不递归子目录；查找条件可留空以扫描全部文件；支持 Python 正则、分组反向引用和 <code>{n}</code>（按文件名排序，从 1 开始）。</div>
                 <div class="d-flex gap-2">
@@ -1523,7 +1523,7 @@
         const syncRenameModeUi = () => {
             const literal = renameMode?.value === 'literal';
             if (renamePatternLabel) renamePatternLabel.textContent = literal ? '查找字符（可选）' : '查找正则（可选）';
-            if (renamePatternInput) renamePatternInput.placeholder = literal ? '例如：2048.cc-2048' : '^♦️黑丝御姐.*\\.mp4$';
+            if (renamePatternInput) renamePatternInput.placeholder = literal ? '例如：2048.cc-2048' : '^第\\s*(\\d+)\\s*集\\.mp4$';
             if (renameHelpText) renameHelpText.innerHTML = literal
                 ? '按普通文本逐字替换所有匹配内容；查找字符可留空以扫描全部文件；替换文本可留空以删除字符，支持 <code>{n}</code> 序号。'
                 : '只处理所选目录的文件，不递归子目录；查找正则可留空以扫描全部文件；支持 Python 正则、分组反向引用和 <code>{n}</code>（按文件名排序，从 1 开始）。';
