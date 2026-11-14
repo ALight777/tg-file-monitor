@@ -1136,6 +1136,20 @@
                         <label class="form-check-label" for="guangya_use_message_title">光鸭转存默认按消息标题创建文件夹</label>
                     </div>
                     <div class="form-text">作为未单独配置监控频道的默认值。每个 TG 监控频道可单独关闭标题命名，关闭后保留分享原目录和文件名。</div>
+                    <hr class="my-3">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" role="switch"
+                            id="guangya_flash_sync_enabled" name="guangya_flash_sync_enabled"
+                            {% if config.get('guangya_flash_sync_enabled', false) %}checked{% endif %}>
+                        <label class="form-check-label" for="guangya_flash_sync_enabled">文件同步到光鸭挂载时优先 GCID 秒传</label>
+                    </div>
+                    <div class="mb-2 mt-2">
+                        <label for="cloudfs_guangya_mount_roots" class="form-label small">光鸭挂载根目录（每行一个）</label>
+                        <textarea class="form-control form-control-sm font-monospace" id="cloudfs_guangya_mount_roots"
+                            name="cloudfs_guangya_mount_roots" rows="2"
+                            placeholder="例如：/CloudNAS/guangya">{{ (config.get('cloudfs_guangya_mount_roots') or []) | join('\n') if config.get('cloudfs_guangya_mount_roots') is not string else config.get('cloudfs_guangya_mount_roots', '') }}</textarea>
+                        <div class="form-text">文件同步目标目录位于这些挂载下时，先计算 GCID 尝试秒传；云端未命中自动回退本地复制/移动。挂载根即 CloudDrive 中光鸭账号的挂载路径。</div>
+                    </div>
                     <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
                 </form>
             </div>
