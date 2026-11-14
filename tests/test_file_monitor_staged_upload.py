@@ -21,6 +21,11 @@ def staging(tmp_path, monkeypatch):
     monkeypatch.setattr(fm, 'log_message', lambda *args, **kwargs: None)
     client = Mock()
     client.confirm_remote_persistence.return_value = (False, 'still uploading')
+    # A plain Mock answers any attribute with a truthy Mock, which the
+    # fs_files_cooling_down guard reads as "rate-limited right now" and would
+    # silently bypass confirm_remote_persistence. Declare "not cooling" so the
+    # mock matches the real Client115 contract.
+    client.fs_files_cooling_down.return_value = False
     return source, account, inbox, client
 
 
