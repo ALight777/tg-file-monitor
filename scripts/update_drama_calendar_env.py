@@ -4475,11 +4475,19 @@ def _prune_library_stock_by_tmdb(
 
     today = datetime.date.today()
     cache_dirty = False
+
+    def _is_manual_item(it: Dict[str, Any]) -> bool:
+        # manual 来源是主人在 Web UI 显式手动添加的条目（如卫视重播的完结老剧），
+        # 与清单条目同属主人手工维护，自动完结/超期清理不得动它。
+        return "manual" in [str(s or "").strip() for s in (it.get("sources") or [])]
+
     tv_items = [it for it in items
                 if _normalize_title_for_match(it.get("title")) not in skip_norms
+                and not _is_manual_item(it)
                 and (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) != "movie"]
     movie_items = [it for it in items
                    if _normalize_title_for_match(it.get("title")) not in skip_norms
+                   and not _is_manual_item(it)
                    and (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) == "movie"]
 
     expired_tv_norms: Set[str] = set()
