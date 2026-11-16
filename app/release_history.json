@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.91",
+    "date": "2026-11-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.91",
+    "changes": [
+      "追剧名单手动添加的条目（sources=manual）不再被自动完结/超期存量清理删除：卫视重播的完结老剧（如《我和妈妈的长征》，TMDB 2016 年完结）手动添加后可长期保留，此前会在下一轮调度被 remove_finished_after_days 阈值清掉导致手动添加无效",
+      "存量完结清理豁免逻辑与清单（from_list）条目对齐：manual 与清单同属主人显式维护的名单，剧集完结复检与电影首映超期复检均跳过；并补充回归测试覆盖「manual 完结老剧存活、calendar 完结剧仍按阈值清理」"
+    ]
+  },
+  {
     "version": "0.12.90",
     "date": "2026-11-14",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.90",
