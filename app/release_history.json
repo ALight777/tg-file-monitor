@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.12.93",
+    "date": "2026-11-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.93",
+    "changes": [
+      "光鸭「一键粘贴解析 Token」入口修正：0.12.92 误加到主配置页光鸭卡片，现移到扩展配置页「光鸭云盘转存」卡片（Access Token 输入框上方），与实际使用的配置入口一致",
+      "粘贴解析支持两种格式：书签工具弹出的「Access Token: … / Refresh Token: …」文本，或光鸭 localStorage 的 credentials JSON，自动识别并填入对应输入框"
+    ]
+  },
+  {
     "version": "0.12.92",
     "date": "2026-11-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.92",
