@@ -108,12 +108,14 @@ try:
 except Exception:
     Client115 = None
 try:
-    from .api_guangya import ClientGuangya
+    from .api_guangya import ClientGuangya, guangya_send_sms_code, guangya_login_sms
 except Exception:
     try:
-        from api_guangya import ClientGuangya
+        from api_guangya import ClientGuangya, guangya_send_sms_code, guangya_login_sms
     except Exception:
         ClientGuangya = None
+        guangya_send_sms_code = None
+        guangya_login_sms = None
 try:
     from .avdb_module import (
         AvdbClient,
@@ -40798,6 +40800,59 @@ def _start_guangya_flash_import_background_task(
         daemon=True,
     ).start()
     return True, state
+
+
+@app.route('/api/guangya/send_code', methods=['POST'])
+@login_required
+def api_guangya_send_code():
+    payload = request.get_json(silent=True) or {}
+    phone = str(payload.get('phone') or '').strip()
+    if guangya_send_sms_code is None:
+        return jsonify({'success': False, 'message': '光鸭组件不可用'}), 400
+    device_id, verification_id, err = guangya_send_sms_code(phone)
+    if err:
+        return jsonify({'success': False, 'message': err}), 400
+    session['guangya_device_id'] = device_id
+    session['guangya_verification_id'] = verification_id
+    session['guangya_phone'] = phone
+    return jsonify({'success': True, 'message': '验证码已发送，请查收短信'})
+
+
+@app.route('/api/guangya/login_code', methods=['POST'])
+@login_required
+def api_guangya_login_code():
+    payload = request.get_json(silent=True) or {}
+    phone = str(payload.get('phone') or session.get('guangya_phone') or '').strip()
+    code = str(payload.get('code') or '').strip()
+    device_id = str(session.get('guangya_device_id') or '')
+    verification_id = str(session.get('guangya_verification_id') or '')
+    if guangya_login_sms is None:
+        return jsonify({'success': False, 'message': '光鸭组件不可用'}), 400
+    access_token, refresh_token, err = guangya_login_sms(phone, code, device_id, verification_id)
+    if err:
+        return jsonify({'success': False, 'message': err}), 400
+    config = load_config()
+    config['guangya_access_token'] = access_token
+    config['guangya_refresh_token'] = refresh_token
+    pp = config.get('playback_proxy')
+    if not isinstance(pp, dict):
+        pp = {}
+        config['playback_proxy'] = pp
+    accounts = pp.get('accounts_guangya')
+    if not isinstance(accounts, list):
+        accounts = []
+    updated = False
+    for acc in accounts:
+        if isinstance(acc, dict) and str(acc.get('name') or '').strip() in ('光鸭', ''):
+            acc['access_token'] = access_token
+            acc['refresh_token'] = refresh_token
+            updated = True
+    if not updated:
+        accounts.append({'name': '光鸭', 'access_token': access_token, 'refresh_token': refresh_token})
+    pp['accounts_guangya'] = accounts
+    save_config(config)
+    session.pop('guangya_verification_id', None)
+    return jsonify({'success': True, 'message': '登录成功，Token 已保存并应用到转存与播放代理'})
 
 
 @app.route('/api/guangya/flash_import/status')

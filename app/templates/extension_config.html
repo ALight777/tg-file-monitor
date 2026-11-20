@@ -1103,6 +1103,25 @@
             <div class="extension-form-card">
                 <form action="{{ url_for('extension_config') }}" method="post">
                     <input type="hidden" name="action" value="update_guangya">
+                    <div class="mb-3">
+                        <button type="button" class="btn btn-primary btn-sm w-100"
+                            id="guangya_sms_toggle">
+                            <i class="bi bi-phone me-1"></i>手机号登录获取 Token（推荐）
+                        </button>
+                        <div id="guangya_sms_panel" class="d-none mt-2">
+                            <div class="input-group input-group-sm mb-2">
+                                <input type="text" class="form-control" id="guangya_phone"
+                                    placeholder="手机号，如 +86 13800000000" autocomplete="off">
+                                <button type="button" class="btn btn-outline-primary" id="guangya_send_code">发送验证码</button>
+                            </div>
+                            <div class="input-group input-group-sm mb-1">
+                                <input type="text" class="form-control" id="guangya_sms_code"
+                                    placeholder="短信验证码" autocomplete="off">
+                                <button type="button" class="btn btn-primary" id="guangya_login_code">登录并保存</button>
+                            </div>
+                            <div class="form-text" id="guangya_sms_status">登录成功后 Access Token / Refresh Token 会自动填入并保存，无需打开光鸭网页、无需书签。</div>
+                        </div>
+                    </div>
                     <div class="mb-2">
                         <button type="button" class="btn btn-outline-secondary btn-sm w-100"
                             id="guangya_paste_toggle">
@@ -1202,6 +1221,54 @@
                             input.value = '';
                             panel.classList.add('d-none');
                             alert('已填入，确认无误后点「保存光鸭配置」');
+                        });
+                    })();
+                </script>
+                <script>
+                    (function () {
+                        var toggle = document.getElementById('guangya_sms_toggle');
+                        var panel = document.getElementById('guangya_sms_panel');
+                        var phone = document.getElementById('guangya_phone');
+                        var sendBtn = document.getElementById('guangya_send_code');
+                        var code = document.getElementById('guangya_sms_code');
+                        var loginBtn = document.getElementById('guangya_login_code');
+                        var status = document.getElementById('guangya_sms_status');
+                        if (!toggle || !panel || !phone || !sendBtn || !code || !loginBtn || !status) return;
+                        toggle.addEventListener('click', function () { panel.classList.toggle('d-none'); });
+                        function post(url, body) {
+                            return fetch(url, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(body)
+                            }).then(function (r) { return r.json(); });
+                        }
+                        sendBtn.addEventListener('click', function () {
+                            var p = phone.value.trim();
+                            if (!p) { alert('先填手机号'); return; }
+                            sendBtn.disabled = true;
+                            status.textContent = '正在发送验证码…';
+                            post('/api/guangya/send_code', { phone: p }).then(function (d) {
+                                sendBtn.disabled = false;
+                                if (d.success) { status.textContent = d.message + '，请查收短信并填写验证码。'; }
+                                else { status.textContent = '发送失败：' + d.message; alert(d.message); }
+                            }).catch(function () { sendBtn.disabled = false; status.textContent = '请求失败，请重试'; });
+                        });
+                        loginBtn.addEventListener('click', function () {
+                            var c = code.value.trim();
+                            if (!c) { alert('先填验证码'); return; }
+                            loginBtn.disabled = true;
+                            status.textContent = '正在登录…';
+                            post('/api/guangya/login_code', { phone: phone.value.trim(), code: c }).then(function (d) {
+                                loginBtn.disabled = false;
+                                if (d.success) {
+                                    status.textContent = d.message;
+                                    alert(d.message);
+                                    location.reload();
+                                } else {
+                                    status.textContent = '登录失败：' + d.message;
+                                    alert(d.message);
+                                }
+                            }).catch(function () { loginBtn.disabled = false; status.textContent = '请求失败，请重试'; });
                         });
                     })();
                 </script>

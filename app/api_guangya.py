@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from typing import Dict, List, Optional, Tuple
 
 import requests
@@ -1003,3 +1004,158 @@ class ClientGuangya:
                 result["rename"] = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 1,
                                     "items": [], "error": str(exc)}
         return result
+
+
+# ---------------------------------------------------------------------------
+# 手机号 + 短信验证码登录（与 AList 光鸭驱动同款两段式流程）。
+# 关键：发码前先调 /v1/shield/captcha/init 拿 captcha_token（Authing「盾」验证码，
+# 无感、无需图形验证码交互），再带 X-Captcha-Token 头发送短信验证码。
+# ---------------------------------------------------------------------------
+
+_ACCOUNT_API = "https://account.guangyapan.com"
+_CLIENT_ID = "aMe-8VSlkrbQXpUR"
+
+
+def _normalize_guangya_phone(phone: str) -> str:
+    p = str(phone or "").strip().replace(" ", "")
+    if not p:
+        return ""
+    if p.startswith("+86") and len(p) > 3:
+        return "+86 " + p[3:]
+    if p.startswith("+"):
+        return p
+    if p.isdigit() and len(p) == 11:
+        return "+86 " + p
+    return p
+
+
+def _guangya_device_headers(device_id: str, captcha_token: str = "") -> dict:
+    headers = {
+        "accept": "application/json, text/plain, */*",
+        "content-type": "application/json",
+        "origin": "https://www.guangyapan.com",
+        "referer": "https://www.guangyapan.com/",
+        "user-agent": "Mozilla/5.0 (compatible; tg-file-monitor/Guangya-login)",
+        "X-Device-Model": "chrome%2F147.0.0.0",
+        "X-Device-Name": "PC-Chrome",
+        "X-Device-Sign": "wdi10." + device_id + "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "X-Device-Id": device_id,
+    }
+    if captcha_token:
+        headers["X-Captcha-Token"] = captcha_token
+    return headers
+
+
+def _guangya_account_error(data: dict, default: str = "请求失败") -> str:
+    if isinstance(data, dict):
+        msg = data.get("error_description") or data.get("error") or data.get("message")
+        if msg:
+            return str(msg)
+    return default
+
+
+def _guangya_json(resp) -> dict:
+    try:
+        if resp.headers.get("content-type", "").startswith("application/json"):
+            data = resp.json()
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def guangya_send_sms_code(phone: str, timeout: int = 30):
+    """发送短信验证码。返回 (device_id, verification_id, error)。"""
+    phone = _normalize_guangya_phone(phone)
+    if not phone:
+        return "", "", "手机号为空"
+    device_id = uuid.uuid4().hex
+
+    try:
+        resp = requests.post(
+            f"{_ACCOUNT_API}/v1/shield/captcha/init",
+            json={
+                "client_id": _CLIENT_ID,
+                "action": "POST:/v1/auth/verification",
+                "device_id": device_id,
+                "meta": {
+                    "username": phone,
+                    "phone_number": phone,
+                    "VERIFICATION_PHONE": phone,
+                },
+            },
+            headers=_guangya_device_headers(device_id),
+            timeout=timeout,
+        )
+        captcha_data = _guangya_json(resp)
+    except Exception as exc:
+        return device_id, "", f"安全验证码初始化失败：{exc}"
+
+    captcha_token = str(captcha_data.get("captcha_token") or "").strip()
+    if not captcha_token:
+        return device_id, "", _guangya_account_error(captcha_data, "安全验证码获取失败（操作太频繁，请稍后再试）")
+
+    try:
+        resp2 = requests.post(
+            f"{_ACCOUNT_API}/v1/auth/verification",
+            json={"phone_number": phone, "target": "ANY", "client_id": _CLIENT_ID},
+            headers=_guangya_device_headers(device_id, captcha_token),
+            timeout=timeout,
+        )
+        data2 = _guangya_json(resp2)
+    except Exception as exc:
+        return device_id, "", f"发送验证码失败：{exc}"
+
+    verification_id = str(data2.get("verification_id") or "").strip()
+    if not verification_id:
+        return device_id, "", _guangya_account_error(data2, "发送验证码失败")
+    return device_id, verification_id, ""
+
+
+def guangya_login_sms(phone: str, code: str, device_id: str, verification_id: str, timeout: int = 30):
+    """用短信验证码登录。返回 (access_token, refresh_token, error)。"""
+    phone = _normalize_guangya_phone(phone)
+    code = str(code or "").strip()
+    if not phone or not code or not device_id or not verification_id:
+        return "", "", "缺少手机号、验证码或登录会话"
+
+    try:
+        resp = requests.post(
+            f"{_ACCOUNT_API}/v1/auth/verification/verify",
+            json={
+                "verification_id": verification_id,
+                "verification_code": code,
+                "client_id": _CLIENT_ID,
+            },
+            headers=_guangya_device_headers(device_id),
+            timeout=timeout,
+        )
+        data = _guangya_json(resp)
+    except Exception as exc:
+        return "", "", f"校验验证码失败：{exc}"
+
+    verification_token = str(data.get("verification_token") or "").strip()
+    if not verification_token:
+        return "", "", _guangya_account_error(data, "验证码校验失败")
+
+    try:
+        resp2 = requests.post(
+            f"{_ACCOUNT_API}/v1/auth/signin",
+            json={
+                "verification_code": code,
+                "verification_token": verification_token,
+                "username": phone,
+                "client_id": _CLIENT_ID,
+            },
+            headers=_guangya_device_headers(device_id),
+            timeout=timeout,
+        )
+        data2 = _guangya_json(resp2)
+    except Exception as exc:
+        return "", "", f"登录失败：{exc}"
+
+    access_token = str(data2.get("access_token") or "").strip()
+    refresh_token = str(data2.get("refresh_token") or "").strip()
+    if not access_token:
+        return "", "", _guangya_account_error(data2, "登录失败")
+    return access_token, refresh_token, ""
