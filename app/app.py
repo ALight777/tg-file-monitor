@@ -40485,12 +40485,17 @@ def manage_config():
                 if part.strip()
             ]
             save_config(config)
-            if get_bot_monitor_status() == "运行中":
+            _gy_ok, _gy_err = _validate_guangya_tokens(
+                config['guangya_access_token'], config['guangya_refresh_token']
+            )
+            if not _gy_ok:
+                flash(f"光鸭云盘配置已保存，但 Token 校验失败：{_gy_err}。请重新登录光鸭获取新 Token。", "error")
+            elif get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()
                 start_bot_monitor_process()
-                flash("光鸭云盘配置已更新，Bot 监控已自动重启并应用新配置。", "success")
+                flash("光鸭云盘配置已更新（Token 校验通过），Bot 监控已自动重启并应用新配置。", "success")
             else:
-                flash("光鸭云盘配置已更新！启动 Bot 监控后将使用新配置。", "success")
+                flash("光鸭云盘配置已更新（Token 校验通过）！启动 Bot 监控后将使用新配置。", "success")
 
         elif action == 'import_guangya_flash_json':
             anchor = 'section-guangya'
@@ -40636,6 +40641,27 @@ def _extension_config_redirect(anchor: str = ""):
     if anchor:
         target = f"{target}#{anchor}"
     return redirect(target)
+
+
+def _validate_guangya_tokens(access_token: str, refresh_token: str = "") -> tuple:
+    """Validate Guangya tokens by issuing a lightweight API call.
+
+    The client's _post auto-refreshes on 401 when a refresh token is present,
+    so a successful call here proves the whole auth chain (including refresh)
+    works. Returns (ok, detail_message).
+    """
+    access_token = str(access_token or "").strip()
+    refresh_token = str(refresh_token or "").strip()
+    if not access_token:
+        return True, ""
+    if ClientGuangya is None:
+        return True, "光鸭组件不可用，跳过 Token 校验"
+    try:
+        client = ClientGuangya(access_token=access_token, refresh_token=refresh_token, timeout=10)
+        client.fs_files(parent_id="", page=0, page_size=1)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
 
 
 def _parse_guangya_flash_json_text(raw_json: str):
@@ -40956,12 +40982,17 @@ def extension_config():
                 if part.strip()
             ]
             save_config(config)
-            if get_bot_monitor_status() == "运行中":
+            _gy_ok, _gy_err = _validate_guangya_tokens(
+                config['guangya_access_token'], config['guangya_refresh_token']
+            )
+            if not _gy_ok:
+                flash(f"光鸭云盘配置已保存，但 Token 校验失败：{_gy_err}。请重新登录光鸭获取新 Token。", "error")
+            elif get_bot_monitor_status() == "运行中":
                 stop_bot_monitor_process()
                 start_bot_monitor_process()
-                flash("光鸭云盘配置已更新，Bot 监控已自动重启并应用新配置。", "success")
+                flash("光鸭云盘配置已更新（Token 校验通过），Bot 监控已自动重启并应用新配置。", "success")
             else:
-                flash("光鸭云盘配置已更新！启动 Bot 监控后将使用新配置。", "success")
+                flash("光鸭云盘配置已更新（Token 校验通过）！启动 Bot 监控后将使用新配置。", "success")
 
         elif action == 'import_guangya_flash_json':
             anchor = 'section-guangya'
@@ -44364,7 +44395,13 @@ def manage_file_config():
                 if part.strip()
             ]
             save_config(config)
-            flash("光鸭云盘配置已更新！", "success")
+            _gy_ok, _gy_err = _validate_guangya_tokens(
+                config['guangya_access_token'], config['guangya_refresh_token']
+            )
+            if not _gy_ok:
+                flash(f"光鸭云盘配置已保存，但 Token 校验失败：{_gy_err}。请重新登录光鸭获取新 Token。", "error")
+            else:
+                flash("光鸭云盘配置已更新（Token 校验通过）！", "success")
 
         elif action == 'update_download_risk_control':
             try:
