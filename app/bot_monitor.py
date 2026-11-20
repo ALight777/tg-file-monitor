@@ -2981,6 +2981,46 @@ def _sync_guangya_tokens_to_config(config: dict, client_guangya) -> None:
             logger.exception("Failed to persist refreshed Guangya token")
 
 
+def _guangya_proactive_refresh(config: dict) -> None:
+    """Periodically renew the Guangya access token before it expires.
+
+    The access token lives ~2 hours; the refresh token is stable and reusable
+    across processes/machines (probe-verified), so this is safe to run
+    independently on every host sharing the same account.
+    """
+    try:
+        client, err = get_guangya_client(config)
+        if client is None:
+            return
+        if not str(getattr(client, "refresh_token_value", "") or "").strip():
+            return
+        ok, err = client.refresh_access_token()
+        if ok:
+            _sync_guangya_tokens_to_config(config, client)
+            downloader.log("光鸭 Access Token 已主动续期", "info")
+        else:
+            downloader.log(f"光鸭 Token 主动续期失败：{err}", "warning")
+    except Exception as exc:
+        logger.warning("光鸭主动续期异常: %s", exc)
+
+
+async def _guangya_token_refresh_loop():
+    """Background task: renew the Guangya access token on a fixed interval."""
+    while True:
+        try:
+            hours = float((load_config().get("guangya_token_refresh_interval_hours") or 1))
+            interval = int(max(0.5, hours) * 3600)
+        except Exception:
+            interval = 3600
+        await asyncio.sleep(interval)
+        try:
+            cfg = load_config()
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, _guangya_proactive_refresh, cfg)
+        except Exception as exc:
+            logger.warning("光鸭周期续期任务异常: %s", exc)
+
+
 def _get_115_transfer_timeout(config: dict) -> int:
     for key in ("115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
         try:
@@ -6049,6 +6089,7 @@ async def main():
     except Exception as e:
         downloader.log(f"副 Bot 启动异常（不影响主 Bot）: {e}", "error")
     asyncio.create_task(message_queue_loop(client))
+    asyncio.create_task(_guangya_token_refresh_loop())
     if secondary_client is not None:
         await asyncio.gather(
             client.run_until_disconnected(),

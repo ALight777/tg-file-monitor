@@ -1409,6 +1409,7 @@ def _load_config_uncached():
         "guangya_target_cid": "",
         "guangya_target_path": "",
         "guangya_use_message_title": True,
+        "guangya_token_refresh_interval_hours": 1,
         "avdb": normalize_avdb_config({}),
         "huangguo_short_drama": _default_huangguo_short_drama_config(),
         "huangguo_ai_huanlian": _default_huangguo_ai_huanlian_config(),

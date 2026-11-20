@@ -1087,6 +1087,19 @@
                             <input type="hidden" name="action" value="update_guangya">
                             <div class="row g-2">
                                 <div class="col-md-12">
+                                    <button type="button" class="btn btn-outline-secondary btn-sm w-100"
+                                        id="guangya_paste_toggle">
+                                        <i class="bi bi-clipboard-check me-1"></i>一键粘贴解析 Token
+                                    </button>
+                                    <div id="guangya_paste_panel" class="d-none mt-2">
+                                        <textarea class="form-control form-control-sm font-monospace" id="guangya_paste_input"
+                                            rows="3"
+                                            placeholder="粘贴书签弹窗内容（Access Token / Refresh Token），或整段 credentials JSON"></textarea>
+                                        <button type="button" class="btn btn-primary btn-sm mt-1" id="guangya_paste_apply">解析并填入</button>
+                                        <div class="form-text">支持两种格式：书签弹出的「Access Token: … / Refresh Token: …」文本，或光鸭 localStorage 的 credentials JSON。</div>
+                                    </div>
+                                </div>
+                                <div class="col-md-12">
                                     <label for="guangya_access_token" class="form-label small">Access Token</label>
                                     <input type="password" class="form-control form-control-sm" id="guangya_access_token"
                                         name="guangya_access_token" value="{{ config.get('guangya_access_token', '') }}"
@@ -1140,6 +1153,46 @@
                     </div>
                 </div>
                 </details>
+                <script>
+                    (function () {
+                        var toggle = document.getElementById('guangya_paste_toggle');
+                        var panel = document.getElementById('guangya_paste_panel');
+                        var input = document.getElementById('guangya_paste_input');
+                        var apply = document.getElementById('guangya_paste_apply');
+                        var at = document.getElementById('guangya_access_token');
+                        var rt = document.getElementById('guangya_refresh_token');
+                        if (!toggle || !panel || !input || !apply || !at || !rt) return;
+                        toggle.addEventListener('click', function () { panel.classList.toggle('d-none'); });
+                        function pick(obj, res) {
+                            if (!obj || typeof obj !== 'object') return;
+                            if (!res.at) res.at = obj.access_token || obj.accessToken || obj.token || '';
+                            if (!res.rt) res.rt = obj.refresh_token || obj.refreshToken || '';
+                            for (var k in obj) { if (!res.at || !res.rt) pick(obj[k], res); }
+                        }
+                        apply.addEventListener('click', function () {
+                            var raw = (input.value || '').trim();
+                            if (!raw) { alert('先粘贴内容再解析'); return; }
+                            var res = { at: '', rt: '' };
+                            try { pick(JSON.parse(raw), res); } catch (e) {}
+                            if (!res.at || !res.rt) {
+                                var lines = raw.split(/\r?\n/);
+                                for (var i = 0; i < lines.length; i++) {
+                                    var m;
+                                    m = lines[i].match(/^[^:：]*[Aa]ccess\s*[Tt]oken[^:：]*\s*[:：]\s*(.+)$/);
+                                    if (m && !res.at) res.at = m[1].trim();
+                                    m = lines[i].match(/^[^:：]*[Rr]efresh\s*[Tt]oken[^:：]*\s*[:：]\s*(.+)$/);
+                                    if (m && !res.rt) res.rt = m[1].trim();
+                                }
+                            }
+                            if (!res.at && !res.rt) { alert('没解析出 Token，请确认粘贴的是书签弹窗内容或 credentials JSON'); return; }
+                            if (res.at) at.value = res.at;
+                            if (res.rt) rt.value = res.rt;
+                            input.value = '';
+                            panel.classList.add('d-none');
+                            alert('已填入，确认无误后点「保存光鸭配置」');
+                        });
+                    })();
+                </script>
 
             </div>
         </div>

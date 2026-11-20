@@ -210,6 +210,16 @@ class ClientGuangya:
             self.refresh_token_value = refresh_token
         return True, ""
 
+    def refresh_access_token(self) -> Tuple[bool, str]:
+        """Proactively refresh the access token using the stored refresh token.
+
+        Public wrapper for periodic renewal: the server does not rotate the
+        refresh token (verified by probe), so this is safe to call from
+        multiple processes on multiple machines sharing the same account.
+        Returns (ok, err); on success self.access_token is updated.
+        """
+        return self._refresh_access_token()
+
     def _auth_error_message(self, detail: str = "") -> str:
         if self.refresh_token_value:
             suffix = f"：{detail}" if detail else ""

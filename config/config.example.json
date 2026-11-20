@@ -96,6 +96,7 @@
   "guangya_target_cid": "",
   "guangya_target_path": "",
   "guangya_use_message_title": true,
+  "guangya_token_refresh_interval_hours": 1,
   "avdb": {
     "enabled": false,
     "base_url": "https://avdb.922928.de",
