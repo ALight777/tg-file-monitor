@@ -865,6 +865,8 @@ def _default_playback_proxy_config() -> dict:
         "accounts_123": [],
         "accounts_guangya": [],
         "emby_servers": [],
+        # 光鸭限速应急：非空时光鸭路径先用该 115 账号模糊匹配出链
+        "guangya_fallback_115_account": "",
     }
 
 
@@ -47587,6 +47589,7 @@ async def api_playback_proxy_save_config():
         new_block['url_cache_expire'] = max(60, int(block.get('url_cache_expire') or 1800))
     except (TypeError, ValueError):
         new_block['url_cache_expire'] = 1800
+    new_block['guangya_fallback_115_account'] = str(block.get('guangya_fallback_115_account') or '').strip()
 
     config = load_config()
     old_accounts = {

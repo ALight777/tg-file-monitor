@@ -1151,3 +1151,143 @@ class TestUnknownAccountName:
         with caplog.at_level("WARNING", logger="play_proxy"):
             assert mgr._resolve_account_url(["写错了", "主号"], [], "a.mkv") == "X"
         assert any("未配置的账号" in r.getMessage() for r in caplog.records)
+
+
+class TestNormalizeVideoStem:
+    def test_strip_quality_tail(self):
+        assert play_proxy._normalize_video_stem("一瓯春.2026.S01E01.第1集.DV") == \
+            play_proxy._normalize_video_stem("一瓯春.2026.S01E01.第1集")
+
+    def test_movie_quality_tokens(self):
+        assert play_proxy._normalize_video_stem("749局.2024.1080p.WEB-DL.H264.AAC") == "749局2024"
+
+    def test_episode_token_preserved(self):
+        assert "s01e01" in play_proxy._normalize_video_stem("一瓯春.2026.S01E01.第1集.DV")
+
+
+def _make_fuzzy_account(dir_items):
+    """构造 PlayAccount115：mock 掉网盘调用，dir_cid 恒真，列目录返回给定文件。"""
+    from app.play_proxy import PlayAccount115
+    acc = PlayAccount115("主号", {"cookie": "x"})
+    acc.resolve_dir_cid = lambda *a, **k: "123"
+    client = mock.Mock()
+    client.list_folder_items.return_value = {
+        "success": True,
+        "items": [
+            {"is_dir": False, "name": n, "id": f"id-{n}", "pickcode": f"pc-{n}", "size": 100, "sha1": "ab"}
+            for n in dir_items
+        ],
+    }
+    acc.client = client
+    return acc
+
+
+class TestLocateFileFuzzy:
+    def test_episode_match_with_quality_tail(self):
+        acc = _make_fuzzy_account(["一瓯春.2026.S01E01.第1集.mkv", "一瓯春.2026.S01E02.第2集.mkv"])
+        meta = acc.locate_file_fuzzy("电视剧/国产剧/一瓯春 (2026)/Season 1/一瓯春.2026.S01E01.第1集.DV.mkv")
+        assert meta and meta["name"] == "一瓯春.2026.S01E01.第1集.mkv"
+
+    def test_episode_match_4digit(self):
+        acc = _make_fuzzy_account(["名侦探柯南.S01E1155.mkv", "名侦探柯南.S01E1156.mkv"])
+        meta = acc.locate_file_fuzzy("动漫/日漫/名侦探柯南/Season 1/名侦探柯南.S01E1155.DV.mkv")
+        assert meta and meta["name"] == "名侦探柯南.S01E1155.mkv"
+
+    def test_movie_norm_match(self):
+        acc = _make_fuzzy_account(["749局.2024.mkv"])
+        meta = acc.locate_file_fuzzy("电影/国产电影/749局 (2024)/749局.2024.1080p.WEB-DL.H264.AAC.mkv")
+        assert meta and meta["name"] == "749局.2024.mkv"
+
+    def test_single_candidate_fallback(self):
+        acc = _make_fuzzy_account(["某电影.2024.mkv"])
+        meta = acc.locate_file_fuzzy("电影/未分类/某电影 (2024)/完全不同名.mkv")
+        assert meta and meta["name"] == "某电影.2024.mkv"
+
+    def test_no_match_returns_none(self):
+        acc = _make_fuzzy_account(["甲.S01E01.mkv", "乙.S01E02.mkv"])
+        assert acc.locate_file_fuzzy("电视剧/x/丙 (2025)/Season 1/丙.S01E01.mkv") is None
+
+    def test_strm_target_matches_video(self):
+        acc = _make_fuzzy_account(["一瓯春.2026.S01E01.第1集.mkv"])
+        meta = acc.locate_file_fuzzy("电视剧/国产剧/一瓯春 (2026)/Season 1/一瓯春.2026.S01E01.第1集.DV.strm")
+        assert meta and meta["name"] == "一瓯春.2026.S01E01.第1集.mkv"
+
+    def test_non_video_target_skipped(self):
+        acc = _make_fuzzy_account(["show.mkv"])
+        assert acc.locate_file_fuzzy("电视剧/x/show (2025)/Season 1/poster.jpg") is None
+
+    def test_negative_cache(self):
+        acc = _make_fuzzy_account(["a.S01E01.mkv", "b.S01E02.mkv"])
+        assert acc.locate_file_fuzzy("x/丙.S01E01.mkv") is None
+        acc.client.list_folder_items.reset_mock()
+        assert acc.locate_file_fuzzy("x/丙.S01E01.mkv") is None
+        acc.client.list_folder_items.assert_not_called()
+
+
+class TestGuangyaFallback115:
+    def _mgr(self, monkeypatch, fallback_name="主号"):
+        mgr = PlayProxyManager.__new__(PlayProxyManager)
+        mgr._accounts = {}
+        mgr._url_cache = _TTLCache()
+        mgr.config = {"guangya_fallback_115_account": fallback_name, "url_cache_expire": 1800}
+        return mgr
+
+    def test_fallback_disabled_by_default(self):
+        mgr = self._mgr(None, fallback_name="")
+        gy = mock.Mock(); gy.cloud = "guangya"; gy.name = "光鸭"
+        assert mgr._try_guangya_fallback_115(gy, "电视剧/x/a.mkv", "UA") is None
+
+    def test_fallback_hit(self):
+        mgr = self._mgr(None)
+        acc115 = mock.Mock()
+        acc115.cloud = "115"
+        acc115.available = True
+        acc115.name = "主号"
+        acc115.locate_file_fuzzy.return_value = {"pickcode": "pc1", "name": "a.mkv"}
+        acc115.get_download_url.return_value = "http://115cdn/x"
+        mgr._accounts["主号"] = acc115
+        gy = mock.Mock(); gy.cloud = "guangya"; gy.name = "光鸭"
+        meta = {}
+        url = mgr._try_guangya_fallback_115(gy, "电视剧/x/a.DV.mkv", "UA", meta)
+        assert url == "http://115cdn/x"
+        assert meta["account"] == "主号(115劫持)"
+
+    def test_fallback_miss_returns_none(self):
+        mgr = self._mgr(None)
+        acc115 = mock.Mock()
+        acc115.cloud = "115"
+        acc115.available = True
+        acc115.locate_file_fuzzy.return_value = None
+        mgr._accounts["主号"] = acc115
+        gy = mock.Mock(); gy.cloud = "guangya"; gy.name = "光鸭"
+        assert mgr._try_guangya_fallback_115(gy, "电视剧/x/a.mkv", "UA") is None
+
+    def test_fallback_account_not_configured(self):
+        mgr = self._mgr(None, fallback_name="不存在")
+        gy = mock.Mock(); gy.cloud = "guangya"; gy.name = "光鸭"
+        assert mgr._try_guangya_fallback_115(gy, "a.mkv", "UA") is None
+
+    def test_dispatch_order_fallback_before_guangya(self, monkeypatch):
+        """_resolve_account_url 光鸭分支：劫持成功则不再走光鸭出链。"""
+        mgr = self._mgr(None)
+        gy = mock.Mock(); gy.cloud = "guangya"; gy.name = "光鸭"; gy.available = True
+        mgr._accounts["光鸭"] = gy
+        calls = []
+        monkeypatch.setattr(mgr, "_try_guangya_fallback_115",
+                            lambda *a, **k: calls.append("fb") or "http://115/x")
+        monkeypatch.setattr(mgr, "_resolve_guangya_url",
+                            lambda *a, **k: calls.append("gy") or "http://gy/x")
+        assert mgr._resolve_account_url(["光鸭"], [], "a.mkv") == "http://115/x"
+        assert calls == ["fb"]
+
+    def test_dispatch_falls_back_to_guangya_on_miss(self, monkeypatch):
+        mgr = self._mgr(None)
+        gy = mock.Mock(); gy.cloud = "guangya"; gy.name = "光鸭"; gy.available = True
+        mgr._accounts["光鸭"] = gy
+        calls = []
+        monkeypatch.setattr(mgr, "_try_guangya_fallback_115",
+                            lambda *a, **k: calls.append("fb") or None)
+        monkeypatch.setattr(mgr, "_resolve_guangya_url",
+                            lambda *a, **k: calls.append("gy") or "http://gy/x")
+        assert mgr._resolve_account_url(["光鸭"], [], "a.mkv") == "http://gy/x"
+        assert calls == ["fb", "gy"]

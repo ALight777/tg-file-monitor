@@ -113,6 +113,25 @@ def resolve_ip_geo(ips) -> dict:
 # strm 指向云端真实视频时的候选扩展名
 _VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".m2ts", ".rmvb", ".webm", ".mpg", ".vob")
 
+# 剧集集号（跨盘模糊匹配用）：S01E02 / s1e12 / S01E1155（长篇动漫4位集号）
+_EP_RE = re.compile(r"[Ss](\d{1,2})[Ee](\d{1,4})")
+
+# 质量/版本标签（跨盘文件名差异主要来自这些尾巴，如 光鸭 xxx.DV.mkv vs 115 xxx.mkv）
+_QUALITY_TOKEN_RE = re.compile(
+    r"(?i)(?<![a-z0-9])(?:1080p|2160p|720p|480p|576p|4k|8k|hdr10\+?|hdr|dolby|vision|"
+    r"dv|web[-. ]?dl|webrip|bluray|bdrip|hdtv|remux|x264|x265|h264|h265|hevc|avc|av1|"
+    r"aac|ac3|eac3|dts|flac|truehd|atmos|10bit|8bit|60fps)(?![a-z0-9])"
+)
+
+
+def _normalize_video_stem(stem: str) -> str:
+    """归一化视频文件名主干：去质量标签/「第N集」/分隔符，用于跨盘模糊匹配。"""
+    s = str(stem or "").lower()
+    s = _QUALITY_TOKEN_RE.sub("", s)
+    s = re.sub(r"第\s*\d+\s*集", "", s)
+    s = re.sub(r"[\s._\-\[\]【】()（）{}]+", "", s)
+    return s
+
 # 服务端代拉 302 时请求上游使用的兜底 UA（与 Redia 一致；光鸭/AList 直链不绑定 UA）
 _DEFAULT_UA = "Emby/2.1.09g (Linux;Android 11) ExoPlayerLib/2.18.7"
 
@@ -162,6 +181,9 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "accounts_115": [],
     "accounts_guangya": [],
     "emby_servers": [],
+    # 光鸭限速应急开关：命中光鸭账号出链前，先用该 115 账号按同相对路径
+    # （集号/归一化文件名模糊匹配）劫持到 115 直链；空字符串 = 关闭。
+    "guangya_fallback_115_account": "",
     # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
     "log_level": "INFO",
 }
@@ -431,6 +453,109 @@ class PlayAccount115:
             "pickcode": str(item.get("pickcode") or ""),
         }
         self._file_meta_cache.set(cache_key, meta, ttl)
+        return meta
+
+    # ---------- 跨盘模糊定位（光鸭劫持115用） ----------
+    def locate_file_fuzzy(self, rel_path: str, ttl: int = 300):
+        """模糊定位：同目录下按集号/归一化文件名匹配。失败返回 None。
+
+        场景：光鸭路径劫持到 115 出链——两盘目录结构一致，但文件名可能带不同
+        质量标签尾巴（如 光鸭「xxx.S01E01.第1集.DV.mkv」 vs 115「xxx.S01E01.
+        第1集.mkv」）。匹配优先级：SxxExx 集号 → 归一化主干相等/互为前缀 →
+        目录内唯一视频文件。
+        """
+        rel_path = (rel_path or "").strip("/")
+        if not rel_path:
+            return None
+        cache_key = "fz:" + rel_path.lower()
+        cached = self._file_meta_cache.get(cache_key)
+        if cached is not None:
+            return cached or None
+        meta = self._locate_file_fuzzy_uncached(rel_path)
+        self._file_meta_cache.set(cache_key, meta or False, ttl if meta else 60)
+        return meta
+
+    def _locate_file_fuzzy_uncached(self, rel_path: str):
+        parts = rel_path.split("/")
+        target = parts[-1]
+        stem, ext = os.path.splitext(target)
+        # .strm 对应同主干真实视频；非视频后缀（nfo/jpg 等）不参与模糊定位
+        if ext.lower() not in _VIDEO_EXTS and ext.lower() != ".strm":
+            return None
+        dir_cid = self.resolve_dir_cid("/".join(parts[:-1]))
+        if dir_cid is None:
+            return None
+        candidates = []
+        offset = 0
+        while True:
+            resp = self.client.list_folder_items(dir_cid, offset=offset, limit=200)
+            if not resp.get("success"):
+                return None
+            items = [i for i in (resp.get("items") or []) if not i.get("is_dir")]
+            for it in items:
+                nm = str(it.get("name") or "")
+                cstem, cext = os.path.splitext(nm)
+                if cext.lower() in _VIDEO_EXTS:
+                    candidates.append((cstem, it))
+            if len(items) < 200:
+                break
+            offset += 200
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0].lower())
+        # 1) SxxExx 集号匹配（须叠加剧名主干校验，防止同目录混剧错配）
+        stem_l = stem.lower()
+        m_ep = _EP_RE.search(stem_l)
+        if m_ep:
+            se = (int(m_ep.group(1)), int(m_ep.group(2)))
+            norm_t_noep = _EP_RE.sub("", _normalize_video_stem(stem))
+            ep_hits = []
+            for cstem, it in candidates:
+                cm = _EP_RE.search(cstem.lower())
+                if not cm or (int(cm.group(1)), int(cm.group(2))) != se:
+                    continue
+                if norm_t_noep:
+                    norm_c_noep = _EP_RE.sub("", _normalize_video_stem(cstem))
+                    if not (norm_c_noep and (norm_c_noep == norm_t_noep
+                            or norm_t_noep.startswith(norm_c_noep)
+                            or norm_c_noep.startswith(norm_t_noep))):
+                        continue
+                ep_hits.append((cstem, it))
+            if ep_hits:
+                return self._fuzzy_meta(self._pick_fuzzy(ep_hits, stem_l), rel_path, "ep")
+        # 2) 归一化主干匹配（相等或互为前缀，覆盖质量尾巴差异）
+        norm_t = _normalize_video_stem(stem)
+        if norm_t:
+            norm_hits = []
+            for cstem, it in candidates:
+                norm_c = _normalize_video_stem(cstem)
+                if norm_c and (norm_c == norm_t or norm_t.startswith(norm_c) or norm_c.startswith(norm_t)):
+                    norm_hits.append((cstem, it))
+            if norm_hits:
+                return self._fuzzy_meta(self._pick_fuzzy(norm_hits, stem_l), rel_path, "norm")
+        # 3) 目录内唯一视频文件
+        if len(candidates) == 1:
+            return self._fuzzy_meta(candidates[0], rel_path, "single")
+        return None
+
+    @staticmethod
+    def _pick_fuzzy(hits, target_stem_l: str):
+        """多候选时选与目标共同前缀最长的（同集多质量版取命名最相近的）。"""
+        if len(hits) == 1:
+            return hits[0]
+        from os.path import commonprefix
+        return max(hits, key=lambda h: len(commonprefix([h[0].lower(), target_stem_l])))
+
+    def _fuzzy_meta(self, chosen, rel_path: str, via: str):
+        cstem, item = chosen
+        meta = {
+            "id": str(item.get("id") or ""),
+            "name": str(item.get("name") or cstem),
+            "sha1": str(item.get("sha1") or "").upper(),
+            "size": int(item.get("size") or 0),
+            "pickcode": str(item.get("pickcode") or ""),
+        }
+        logger.info("[PlayProxy] %s 模糊定位命中(%s): %s -> %s", self.name, via, rel_path, meta["name"])
         return meta
 
     def get_download_url(self, pickcode: str, user_agent: str = ""):
@@ -1621,6 +1746,9 @@ class PlayProxyManager:
             if getattr(acct, "cloud", "115") == "guangya":
                 if play_list:
                     logger.warning("[PlayProxy] 光鸭账号不支持跨号秒传，忽略播放账号 %s", ",".join(play_list))
+                url = self._try_guangya_fallback_115(acct, rel_path, user_agent, meta)
+                if url:
+                    return url
                 url = self._resolve_guangya_url(acct, rel_path, user_agent)
                 if url:
                     if meta is not None:
@@ -1651,6 +1779,44 @@ class PlayProxyManager:
             ttl = int(self.config.get("url_cache_expire") or 1800)
             self._url_cache.set(cache_key, url, ttl)
             logger.info("[PlayProxy] 出链成功: 账号=%s(123) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
+        return url
+
+    def _try_guangya_fallback_115(self, gy_account, rel_path: str, user_agent: str, meta: dict = None):
+        """光鸭限速应急劫持：先用配置的 115 账号按同相对路径模糊定位出 115 直链。
+
+        配置 playback_proxy.guangya_fallback_115_account（115 账号名）非空时启用。
+        115 未命中/不可用返回 None，调用方继续走光鸭原链路兜底（限速但可播）。
+        """
+        fb_name = str(self.config.get("guangya_fallback_115_account") or "").strip()
+        if not fb_name:
+            return None
+        acct = self._accounts.get(fb_name)
+        if acct is None or getattr(acct, "cloud", "115") != "115":
+            logger.warning("[PlayProxy] 光鸭劫持配置的回退账号不存在或非 115: %s", fb_name)
+            return None
+        if not acct.available:
+            logger.warning("[PlayProxy] 光鸭劫持 115 账号不可用: %s", fb_name)
+            return None
+        fmeta = acct.locate_file_fuzzy(rel_path)
+        if not fmeta:
+            logger.info("[PlayProxy] 光鸭劫持115未命中，回退光鸭原链路: %s", rel_path)
+            return None
+        pickcode = fmeta.get("pickcode")
+        if not pickcode:
+            logger.warning("[PlayProxy] 光鸭劫持命中但缺 pickcode: %s", fmeta.get("name"))
+            return None
+        cache_key = f"url:{acct.name}:{pickcode}:{user_agent}"
+        url = self._url_cache.get(cache_key)
+        if not url:
+            url = acct.get_download_url(pickcode, user_agent=user_agent)
+            if url:
+                ttl = int(self.config.get("url_cache_expire") or 1800)
+                self._url_cache.set(cache_key, url, ttl)
+        if url:
+            logger.info("[PlayProxy] 光鸭劫持115出链: 账号=%s 文件=%s（%s 限速绕行）",
+                        acct.name, fmeta["name"], gy_account.name)
+            if meta is not None:
+                meta["account"] = f"{acct.name}(115劫持)"
         return url
 
     def _resolve_guangya_url(self, account: "PlayAccountGuangya", rel_path: str, user_agent: str = ""):
