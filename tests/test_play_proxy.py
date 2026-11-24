@@ -1291,3 +1291,22 @@ class TestGuangyaFallback115:
                             lambda *a, **k: calls.append("gy") or "http://gy/x")
         assert mgr._resolve_account_url(["光鸭"], [], "a.mkv") == "http://gy/x"
         assert calls == ["fb", "gy"]
+
+
+class TestFuzzyEmojiMarks:
+    def test_duck_vs_cloud_emoji(self):
+        """光鸭版 xxx.🦆.mp4 vs 115版 xxx.☁️.mkv：emoji 标记差异必须命中。"""
+        acc = _make_fuzzy_account(["两京十五日.2026.S01E01.第1集.☁️.mkv",
+                                   "两京十五日.2026.S01E02.第2集.☁️.mkv"])
+        meta = acc.locate_file_fuzzy(
+            "电视剧/国产剧/两京十五日 (2026) {tmdb-203483}/Season 1/两京十五日.2026.S01E01.第1集.🦆.mp4")
+        assert meta and meta["name"] == "两京十五日.2026.S01E01.第1集.☁️.mkv"
+
+    def test_emoji_norm_stripped(self):
+        assert play_proxy._normalize_video_stem("两京十五日.2026.S01E01.第1集.🦆") == \
+            play_proxy._normalize_video_stem("两京十五日.2026.S01E01.第1集.☁️")
+
+    def test_japanese_title_preserved(self):
+        """日漫假名不能被剥掉。"""
+        n = play_proxy._normalize_video_stem("からかい上手の高木さん.S01E01")
+        assert "からかい" in n and "さん" in n

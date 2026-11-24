@@ -125,11 +125,15 @@ _QUALITY_TOKEN_RE = re.compile(
 
 
 def _normalize_video_stem(stem: str) -> str:
-    """归一化视频文件名主干：去质量标签/「第N集」/分隔符，用于跨盘模糊匹配。"""
+    """归一化视频文件名主干：去质量标签/「第N集」/分隔符/emoji标记，用于跨盘模糊匹配。
+
+    两盘文件常带各自盘的 emoji 标记（光鸭 xxx.🦆.mp4 vs 115 xxx.☁️.mkv），
+    非文字符号一律剥除，只留中日韩文字与字母数字。"""
     s = str(stem or "").lower()
     s = _QUALITY_TOKEN_RE.sub("", s)
     s = re.sub(r"第\s*\d+\s*集", "", s)
-    s = re.sub(r"[\s._\-\[\]【】()（）{}]+", "", s)
+    # 剥 emoji/符号：保留 CJK 统一表意、日文假名、韩文音节、\w（字母数字下划线）
+    s = re.sub(r"[^\w\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", "", s)
     return s
 
 # 服务端代拉 302 时请求上游使用的兜底 UA（与 Redia 一致；光鸭/AList 直链不绑定 UA）
