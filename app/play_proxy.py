@@ -2070,7 +2070,8 @@ class PlayProxyManager:
             now = time.localtime()
             today = time.strftime("%Y-%m-%d", now)
             for name, account in list(self._accounts.items()):
-                if not account.auto_delete or not account.available:
+                # 仅 115 账号具备 auto_delete 等清理属性；123/光鸭等账号跳过
+                if not getattr(account, "auto_delete", False) or not account.available:
                     continue
                 if (now.tm_hour, now.tm_min) < (account.auto_delete_hour, account.auto_delete_minute):
                     continue
