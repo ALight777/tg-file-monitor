@@ -882,7 +882,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(submitted_seasons, ["S01", "S02"])
         first_payload = run_request.call_args_list[0].args[0]
         self.assertEqual(first_payload.get("query"), "示例剧 2026 电视剧")
-        self.assertEqual(first_payload.get("pansou_query"), "示例剧 2026")
+        self.assertNotIn("pansou_query", first_payload)
         self.assertNotIn("S01", first_payload.get("query", ""))
         self.assertEqual(first_payload.get("missing_episode_numbers"), [2, 3])
         self.assertEqual(first_payload.get("missing_episode_label"), "E02-E03")
@@ -1946,7 +1946,7 @@ class EmbyGapFillTestCase(unittest.TestCase):
         run_request.assert_called_once()
         payload = run_request.call_args.args[0]
         self.assertEqual(payload.get("query"), "示例剧 2026 电视剧")
-        self.assertEqual(payload.get("pansou_query"), "示例剧 2026")
+        self.assertNotIn("pansou_query", payload)
         self.assertEqual(payload.get("season"), "S01")
         self.assertEqual(payload.get("missing_episode_numbers"), [2, 4])
         self.assertEqual(payload.get("missing_episode_label"), "E02、E04")

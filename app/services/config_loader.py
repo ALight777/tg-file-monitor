@@ -46,13 +46,6 @@ def _build_default_config(app_mod) -> dict:
         "self_service_open_api_no_site_fallback": True,
         "self_service_storage_mode": "any",
         "share_folder_clean": {"enabled": True, "append_year": True},
-        "pansou_enabled": False,
-        "pansou_base_url": "http://127.0.0.1:8888",
-        "pansou_auth_token": "",
-        "pansou_cloud_types": "115",
-        "pansou_source_type": "all",
-        "pansou_plugins": "",
-        "pansou_channels": app_mod.DEFAULT_PANSOU_CHANNELS,
         "self_service_public_enabled": False,
         "self_service_public_access_key": "",
         "self_service_public_rate_limit": {
@@ -272,7 +265,7 @@ def _normalize_scalar_defaults(config: dict, default_config: dict) -> None:
             config[key] = default_config[key]
 
 
-def _normalize_self_service_and_pansou(config: dict, default_config: dict, app_mod) -> None:
+def _normalize_self_service_config(config: dict, default_config: dict, app_mod) -> None:
     for key in (
         "self_service_enabled",
         "self_service_target_user_ids",
@@ -333,25 +326,6 @@ def _normalize_self_service_and_pansou(config: dict, default_config: dict, app_m
         mode = app_mod._normalize_self_service_storage_mode(config.get("self_service_storage_mode"))
         if mode != str(config.get("self_service_storage_mode") or "").strip().lower():
             config["self_service_storage_mode"] = default_config["self_service_storage_mode"]
-
-    for key in (
-        "pansou_enabled",
-        "pansou_base_url",
-        "pansou_auth_token",
-        "pansou_cloud_types",
-        "pansou_source_type",
-        "pansou_plugins",
-        "pansou_channels",
-    ):
-        if key not in config:
-            config[key] = default_config[key]
-    config["pansou_enabled"] = app_mod._parse_config_bool(config.get("pansou_enabled"), default=False)
-    config["pansou_base_url"] = (
-        str(config.get("pansou_base_url") or default_config["pansou_base_url"]).strip().rstrip("/")
-    )
-    config["pansou_source_type"] = str(config.get("pansou_source_type") or "all").strip().lower()
-    if config["pansou_source_type"] not in ("all", "tg", "plugin"):
-        config["pansou_source_type"] = "all"
 
     if "self_service_public_enabled" not in config:
         config["self_service_public_enabled"] = default_config["self_service_public_enabled"]
@@ -651,12 +625,7 @@ def _apply_env_overrides(config: dict, app_mod) -> None:
         if os.environ.get(env_key):
             config[cfg_key] = os.environ.get(env_key, "").strip()
 
-    env_pansou_base_url = (os.environ.get("PANSOU_BASE_URL") or "").strip().rstrip("/")
-    if env_pansou_base_url:
-        config["pansou_base_url"] = env_pansou_base_url
-
     bool_env_map = (
-        ("PANSOU_ENABLED", "pansou_enabled"),
         ("HDHIVE_OPEN_API_RELAY_SERVER_ENABLED", "hdhive_open_api_relay_server_enabled"),
         ("HDHIVE_OPEN_API_RELAY_ENABLED", "hdhive_open_api_relay_enabled"),
         ("HDHIVE_SYMEDIA_BRIDGE_ENABLED", "hdhive_symedia_bridge_enabled"),
@@ -671,7 +640,6 @@ def _apply_env_overrides(config: dict, app_mod) -> None:
             config[cfg_key] = False
 
     str_env_map = (
-        ("PANSOU_AUTH_TOKEN", "pansou_auth_token"),
         ("HDHIVE_OPEN_API_KEY", "hdhive_open_api_key"),
         ("HDHIVE_OPEN_API_CLIENT_ID", "hdhive_open_api_client_id"),
         ("HDHIVE_OPEN_API_ACCESS_TOKEN", "hdhive_open_api_access_token"),
@@ -719,7 +687,7 @@ def load_config_uncached(app_mod) -> dict:
                 config = json.load(handle)
             _normalize_group_order(config)
             _normalize_scalar_defaults(config, default_config)
-            _normalize_self_service_and_pansou(config, default_config, app_mod)
+            _normalize_self_service_config(config, default_config, app_mod)
             if "wxpusher" not in config or not isinstance(config.get("wxpusher"), dict):
                 config["wxpusher"] = default_config["wxpusher"].copy()
             else:

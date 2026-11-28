@@ -7,10 +7,10 @@
 {% endblock %}
 
 {% block content %}
-{% set provider_label = 'PanSou' if resource_provider == 'pansou' else ('影巢 + PanSou' if resource_provider == 'all' else '影巢') %}
-{% set service_mode_label = provider_label if resource_provider == 'pansou' else (provider_label ~ ' / OpenAPI / 桥接') %}
+{% set provider_label = '影巢' %}
+{% set service_mode_label = provider_label ~ ' / OpenAPI / 桥接' %}
 {% set hdhive_ready = has_open_api_key %}
-{% set service_ready = (pansou_ready if resource_provider == 'pansou' else (hdhive_ready and (pansou_ready if resource_provider == 'all' else true))) %}
+{% set service_ready = hdhive_ready %}
 <div class="ss-page">
     <div class="card shadow-sm ss-hero">
         <div class="card-body p-3 p-lg-4">
@@ -46,16 +46,9 @@
                         <i class="bi bi-exclamation-triangle me-2"></i>当前未启用自助观影申请功能，请在配置页开启。
                     </div>
                     {% endif %}
-                    {% if resource_provider in ['hdhive', 'all'] %}
-                        {% if not has_open_api_key %}
-                        <div class="alert alert-danger">
-                            <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive OpenAPI、中转站或 Symedia 桥接，无法使用影巢搜索。
-                        </div>
-                        {% endif %}
-                    {% endif %}
-                    {% if resource_provider in ['pansou', 'all'] and not pansou_ready %}
+                    {% if not has_open_api_key %}
                     <div class="alert alert-danger">
-                        <i class="bi bi-shield-exclamation me-2"></i>未启用或未配置 PanSou API 地址，无法调用 PanSou 资源库。
+                        <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive OpenAPI、中转站或 Symedia 桥接，无法使用影巢搜索。
                     </div>
                     {% endif %}
 
@@ -72,7 +65,7 @@
                             <div class="row g-2">
                                 <div class="col-md-4">
                                     <label class="form-label">类型</label>
-                                    <select class="form-select" name="type" {% if resource_provider in ['hdhive', 'all'] and use_open_api %}required{% endif %}>
+                                    <select class="form-select" name="type" {% if use_open_api %}required{% endif %}>
                                         {% if resource_provider in ['hdhive', 'all'] and use_open_api %}
                                         <option value="" selected disabled>请选择</option>
                                         <option value="电影">电影</option>
@@ -127,7 +120,7 @@
                             <div class="form-check form-switch mt-3">
                                 <input class="form-check-input" type="checkbox" id="advanced_mode" name="advanced_mode" checked>
                                 <label class="form-check-label fw-semibold" for="advanced_mode">高级交互模式</label>
-                                <div class="form-text">不自动挑选、不自动转存，直接列出候选资源供你手动转存。支持 HDHive Open API 和 PanSou 候选。</div>
+                                <div class="form-text">不自动挑选、不自动转存，直接列出候选资源供你手动转存。支持 HDHive Open API 候选。</div>
                             </div>
                         </div>
 

@@ -500,8 +500,6 @@
                             {% set resource_provider = config.get('self_service_resource_provider', 'hdhive') %}
                             <select class="form-select form-select-sm" id="self_service_resource_provider" name="self_service_resource_provider">
                                 <option value="hdhive" {% if resource_provider == 'hdhive' %}selected{% endif %}>影巢</option>
-                                <option value="pansou" {% if resource_provider == 'pansou' %}selected{% endif %}>PanSou</option>
-                                <option value="all" {% if resource_provider == 'all' %}selected{% endif %}>影巢 + PanSou</option>
                             </select>
                         </div>
                         <div class="col-md-3">
@@ -516,23 +514,6 @@
                                 <option value="off" {% if not config.get('self_service_use_open_api', False) %}selected{% endif %}>关闭</option>
                                 <option value="on" {% if config.get('self_service_use_open_api', False) %}selected{% endif %}>开启</option>
                             </select>
-                        </div>
-                    </div>
-
-                    <div class="row g-2 mb-2">
-                        <div class="col-md-3">
-                            <div class="form-check form-switch mt-4">
-                                <input class="form-check-input" type="checkbox" id="pansou_enabled"
-                                    name="pansou_enabled" {% if config.get('pansou_enabled', False) %}checked{% endif %}>
-                                <label class="form-check-label small" for="pansou_enabled">启用 PanSou</label>
-                            </div>
-                        </div>
-                        <div class="col-md-9">
-                            <label for="pansou_base_url" class="form-label">PanSou API 地址</label>
-                            <input type="text" class="form-control form-control-sm" id="pansou_base_url"
-                                name="pansou_base_url"
-                                value="{{ config.get('pansou_base_url', 'http://127.0.0.1:8888') }}"
-                                placeholder="http://127.0.0.1:8888">
                         </div>
                     </div>
 
@@ -564,46 +545,6 @@
                             <input type="number" class="form-control form-control-sm" id="self_service_public_rate_limit_max_requests"
                                 name="self_service_public_rate_limit_max_requests" min="1" step="1"
                                 value="{{ config.get('self_service_public_rate_limit', {}).get('max_requests', 3) }}">
-                        </div>
-                    </div>
-
-                    <div class="row g-2 mb-2">
-                        <div class="col-md-3">
-                            <label for="pansou_cloud_types" class="form-label">PanSou 网盘类型</label>
-                            <input type="text" class="form-control form-control-sm" id="pansou_cloud_types"
-                                name="pansou_cloud_types"
-                                value="{{ config.get('pansou_cloud_types', '115') }}"
-                                placeholder="115,123,quark">
-                        </div>
-                        <div class="col-md-3">
-                            <label for="pansou_source_type" class="form-label">PanSou 来源</label>
-                            {% set pansou_source_type = config.get('pansou_source_type', 'all') %}
-                            <select class="form-select form-select-sm" id="pansou_source_type" name="pansou_source_type">
-                                <option value="all" {% if pansou_source_type == 'all' %}selected{% endif %}>全部</option>
-                                <option value="tg" {% if pansou_source_type == 'tg' %}selected{% endif %}>仅 TG</option>
-                                <option value="plugin" {% if pansou_source_type == 'plugin' %}selected{% endif %}>仅插件</option>
-                            </select>
-                        </div>
-                        <div class="col-md-3">
-                            <label for="pansou_plugins" class="form-label">PanSou 插件</label>
-                            <input type="text" class="form-control form-control-sm" id="pansou_plugins"
-                                name="pansou_plugins"
-                                value="{{ config.get('pansou_plugins', '') }}"
-                                placeholder="jikepan,labi">
-                        </div>
-                        <div class="col-md-3">
-                            <label for="pansou_channels" class="form-label">PanSou 频道</label>
-                            <input type="text" class="form-control form-control-sm" id="pansou_channels"
-                                name="pansou_channels"
-                                value="{{ config.get('pansou_channels') or 'Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie' }}"
-                                placeholder="Lsp115,oneonefivewpfx">
-                        </div>
-                        <div class="col-md-12">
-                            <label for="pansou_auth_token" class="form-label">PanSou Token</label>
-                            <input type="password" class="form-control form-control-sm" id="pansou_auth_token"
-                                name="pansou_auth_token"
-                                value="{{ config.get('pansou_auth_token', '') }}"
-                                placeholder="PanSou 开启 AUTH_ENABLED 时填写 JWT Token" autocomplete="new-password">
                         </div>
                     </div>
 

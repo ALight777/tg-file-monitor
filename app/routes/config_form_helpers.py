@@ -104,17 +104,6 @@ def apply_self_service_form(app_mod, config: dict) -> None:
     )
     open_api_rate_limit_raw = (request.form.get("self_service_open_api_rate_limit_per_minute") or "").strip()
     open_api_no_site_fallback_raw = request.form.get("self_service_open_api_no_site_fallback")
-    pansou_enabled = request.form.get("pansou_enabled") == "on"
-    pansou_base_url = (request.form.get("pansou_base_url") or "").strip().rstrip("/")
-    pansou_auth_token = (request.form.get("pansou_auth_token") or "").strip()
-    pansou_cloud_types = ",".join(app_mod._parse_csv_tokens(request.form.get("pansou_cloud_types") or "115"))
-    pansou_source_type = (request.form.get("pansou_source_type") or "all").strip().lower()
-    pansou_plugins = ",".join(app_mod._parse_csv_tokens(request.form.get("pansou_plugins") or ""))
-    pansou_channels = ",".join(
-        app_mod._parse_csv_tokens(request.form.get("pansou_channels") or app_mod.DEFAULT_PANSOU_CHANNELS)
-    )
-    if pansou_source_type not in ("all", "tg", "plugin"):
-        pansou_source_type = "all"
     if open_api_no_site_fallback_raw is None:
         open_api_no_site_fallback = bool(config.get("self_service_open_api_no_site_fallback", True))
     else:
@@ -167,15 +156,6 @@ def apply_self_service_form(app_mod, config: dict) -> None:
     config["self_service_resource_provider"] = resource_provider
     config["self_service_open_api_rate_limit_per_minute"] = open_api_rate_limit
     config["self_service_open_api_no_site_fallback"] = open_api_no_site_fallback
-    config["pansou_enabled"] = pansou_enabled
-    if pansou_base_url:
-        config["pansou_base_url"] = pansou_base_url
-    if pansou_auth_token:
-        config["pansou_auth_token"] = pansou_auth_token
-    config["pansou_cloud_types"] = pansou_cloud_types or "115"
-    config["pansou_source_type"] = pansou_source_type
-    config["pansou_plugins"] = pansou_plugins
-    config["pansou_channels"] = pansou_channels or app_mod.DEFAULT_PANSOU_CHANNELS
     app_mod.save_config(config)
     flash("自助观影申请配置已更新！", "success")
 

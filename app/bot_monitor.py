@@ -1396,9 +1396,9 @@ def _load_hdhive_app_helpers():
         sys.modules.pop("app", None)
     web_app = importlib.import_module("app.app")
     required = (
-        "_resolve_pansou_nested_115_urls",
+        "_resolve_nested_115_urls",
         "_requests_get",
-        "_pansou_detail_page_candidates",
+        "_extract_detail_page_candidates",
     )
     missing = [name for name in required if not hasattr(web_app, name)]
     if missing:
@@ -1700,7 +1700,7 @@ def _resolve_lsp115_direct_resource_links_sync(detail_url: str, web_app=None, ti
 
     detail_candidates = []
     try:
-        detail_candidates = web_app._pansou_detail_page_candidates(getattr(resp, 'url', target) or target, text)
+        detail_candidates = web_app._extract_detail_page_candidates(getattr(resp, 'url', target) or target, text)
     except Exception:
         detail_candidates = []
 
@@ -1838,7 +1838,7 @@ async def _resolve_lsp115_resource_links_from_message(msg) -> List[Tuple[str, st
             to_thread = getattr(asyncio, 'to_thread', None)
             if to_thread:
                 nested_urls = await to_thread(
-                    web_app._resolve_pansou_nested_115_urls,
+                    web_app._resolve_nested_115_urls,
                     detail_url,
                     expected_title='',
                 )
@@ -1846,7 +1846,7 @@ async def _resolve_lsp115_resource_links_from_message(msg) -> List[Tuple[str, st
                 loop = asyncio.get_running_loop()
                 nested_urls = await loop.run_in_executor(
                     None,
-                    lambda: web_app._resolve_pansou_nested_115_urls(detail_url, expected_title=''),
+                    lambda: web_app._resolve_nested_115_urls(detail_url, expected_title=''),
                 )
         except Exception as e:
             downloader.log(f"Lsp115 详情页解析失败: {detail_url}, err={e}", "warning")

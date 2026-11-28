@@ -38,13 +38,6 @@
   "self_service_open_api_rate_limit_per_minute": 3,
   "self_service_open_api_no_site_fallback": true,
   "self_service_storage_mode": "any",
-  "pansou_enabled": false,
-  "pansou_base_url": "http://127.0.0.1:8888",
-  "pansou_auth_token": "",
-  "pansou_cloud_types": "115",
-  "pansou_source_type": "all",
-  "pansou_plugins": "",
-  "pansou_channels": "Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie",
   "self_service_public_enabled": false,
   "self_service_public_access_key": "",
   "self_service_public_rate_limit": {

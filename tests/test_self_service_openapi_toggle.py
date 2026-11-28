@@ -59,7 +59,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                 self_service_open_api_no_site_fallback="off",
                 self_service_resource_provider="pansou",
                 hdhive_open_api_direct_unlock="false",
-                pansou_enabled="false",
             )
 
             with patch.object(app_module, "CONFIG_FILE", str(config_path)):
@@ -69,11 +68,11 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             self.assertIs(loaded.get("self_service_use_open_api"), False)
             self.assertIs(loaded.get("self_service_open_api_no_site_fallback"), False)
             self.assertIs(loaded.get("hdhive_open_api_direct_unlock"), False)
-            self.assertIs(loaded.get("pansou_enabled"), False)
-            self.assertIs(runtime.get("use_open_api"), False)
+            self.assertEqual(loaded.get("self_service_resource_provider"), "hdhive")
+            self.assertIs(runtime.get("use_open_api"), True)
             self.assertIs(runtime.get("open_api_no_site_fallback"), False)
             self.assertIs(runtime.get("allow_open_api_direct"), False)
-            self.assertIs(runtime.get("pansou_enabled"), False)
+            self.assertEqual(runtime.get("resource_provider"), "hdhive")
 
     def test_manage_config_can_save_self_service_open_api_off(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -320,23 +319,22 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
 
             self.assertEqual(response.status_code, 404)
 
-    def test_runtime_falls_back_to_hdhive_when_pansou_is_selected_but_disabled(self):
-        cfg = {
-            "self_service_enabled": True,
-            "self_service_resource_provider": "pansou",
-            "self_service_use_open_api": False,
-            "hdhive_open_api_key": "",
-            "hdhive_open_api_relay_enabled": True,
-            "hdhive_open_api_relay_base_url": "https://relay.example",
-            "hdhive_open_api_relay_token": "relay-token",
-            "pansou_enabled": False,
-            "pansou_base_url": "http://pansou:8888",
-        }
+    def test_runtime_falls_back_to_hdhive_when_legacy_provider_is_configured(self):
+        for legacy_provider in ("pansou", "all"):
+            cfg = {
+                "self_service_enabled": True,
+                "self_service_resource_provider": legacy_provider,
+                "self_service_use_open_api": False,
+                "hdhive_open_api_key": "",
+                "hdhive_open_api_relay_enabled": True,
+                "hdhive_open_api_relay_base_url": "https://relay.example",
+                "hdhive_open_api_relay_token": "relay-token",
+            }
 
-        runtime = app_module._get_self_service_runtime(cfg)
+            runtime = app_module._get_self_service_runtime(cfg)
 
-        self.assertEqual(runtime.get("resource_provider"), "hdhive")
-        self.assertIs(runtime.get("use_open_api"), True)
+            self.assertEqual(runtime.get("resource_provider"), "hdhive")
+            self.assertIs(runtime.get("use_open_api"), True)
 
     def test_runtime_allows_open_api_relay_without_direct_key(self):
         cfg = {
@@ -2205,178 +2203,6 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         resources = extras.get("resources") or []
         self.assertEqual(resources[0].get("slug"), "ABCDEFGHIJKLMNOP")
         self.assertEqual(resources[0].get("source_label"), "影巢")
-
-    def test_all_provider_shows_hdhive_and_pansou_site_candidates_when_open_api_is_off(self):
-        payload = {
-            "request_id": "rid-all-hdhive-first",
-            "query": "测试影片 2026 电影",
-            "title": "测试影片",
-            "targets": [12345],
-            "notify_targets": [12345],
-            "max_results": 5,
-            "base_url": "https://hdhive.com",
-            "type": "电影",
-            "year": "2026",
-            "use_open_api": False,
-            "resource_provider": "all",
-            "storage_mode": "115",
-            "advanced_mode": True,
-            "pansou_enabled": True,
-            "pansou_base_url": "http://pansou:8888",
-            "pansou_cloud_types": ["115"],
-            "115_cookie": "UID=test;",
-            "115_target_cid": "cid-1",
-        }
-        pansou_item = {
-            "title": "PanSou 候选",
-            "url": "https://115.com/s/pansou-demo?password=abcd",
-            "provider": "pansou",
-            "_source": "pansou",
-            "storage_type": "115",
-        }
-
-        with patch.object(app_module, "_pansou_search_resources", return_value=([pansou_item], "")) as pansou_search, \
-             patch.object(app_module, "_search_hdhive_resource_urls", return_value=(
-                 ["https://hdhive.com/resource/ABCDEFGHIJKLMNOP"],
-                 ["debug"],
-                 [],
-                 [],
-             )) as hdhive_search, \
-             patch.object(app_module, "_set_self_service_result") as set_result, \
-             patch.object(app_module, "_self_service_notify_interactive_ready") as notify_ready, \
-             patch.object(app_module, "_hdhive_open_api_resources") as open_api_resources, \
-             patch.object(app_module, "_hdhive_open_api_unlock") as open_api_unlock, \
-             patch.object(app_module, "Client115", object()):
-            app_module._run_self_service_request(payload)
-
-        pansou_search.assert_called_once()
-        hdhive_search.assert_called()
-        open_api_resources.assert_not_called()
-        open_api_unlock.assert_not_called()
-        notify_ready.assert_called_once()
-        self.assertEqual(set_result.call_args[0][1], "interactive")
-        detail = set_result.call_args[0][3]
-        self.assertIn("来源: 影巢站点搜索", detail)
-        extras = set_result.call_args.kwargs.get("extras") or set_result.call_args[1].get("extras")
-        resources = extras.get("resources") or []
-        self.assertEqual(resources[0].get("slug"), "ABCDEFGHIJKLMNOP")
-        self.assertEqual([item.get("source_label") for item in resources], ["影巢", "PanSou"])
-        self.assertEqual(resources[1].get("full_url"), "https://115.com/s/pansou-demo?password=abcd")
-
-    def test_all_provider_shows_symedia_and_pansou_candidates_in_advanced_open_api_mode(self):
-        payload = {
-            "request_id": "rid-all-symedia-pansou",
-            "query": "测试影片 2026 电影",
-            "title": "测试影片",
-            "targets": [12345],
-            "notify_targets": [12345],
-            "max_results": 5,
-            "base_url": "https://hdhive.com",
-            "type": "电影",
-            "year": "2026",
-            "tmdb_id": "movie:550",
-            "use_open_api": True,
-            "resource_provider": "all",
-            "open_api_no_site_fallback": True,
-            "storage_mode": "115",
-            "advanced_mode": True,
-            "pansou_enabled": True,
-            "pansou_base_url": "http://pansou:8888",
-            "pansou_cloud_types": ["115"],
-            "hdhive_symedia_bridge_enabled": True,
-            "hdhive_symedia_bridge_base_url": "http://symedia:8095",
-            "hdhive_symedia_bridge_username": "admin",
-            "hdhive_symedia_bridge_password": "secret",
-            "hdhive_symedia_bridge_cloud_type": "channel_115",
-            "hdhive_symedia_bridge_115_parent_id": "cid-1",
-            "115_cookie": "UID=test;",
-            "115_target_cid": "cid-1",
-        }
-        symedia_item = app_module._symedia_bridge_normalize_resource_item({
-            "title": "测试影片 影巢候选",
-            "slug": "ABCDEFGHIJKLMNOP",
-            "pan_type": "115",
-            "resource_url": "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
-            "is_unlocked": True,
-            "unlock_points": 0,
-        })
-        pansou_item = {
-            "title": "PanSou 候选",
-            "url": "https://115.com/s/pansou-demo?password=abcd",
-            "provider": "pansou",
-            "_source": "pansou",
-            "storage_type": "115",
-        }
-
-        with patch.object(app_module, "_pansou_search_resources", return_value=([pansou_item], "")) as pansou_search, \
-             patch.object(app_module, "_symedia_bridge_search_resources", return_value={"success": True, "data": [symedia_item]}) as symedia_search, \
-             patch.object(app_module, "_hdhive_open_api_resources") as official_resources, \
-             patch.object(app_module, "_set_self_service_result") as set_result, \
-             patch.object(app_module, "_self_service_notify_interactive_ready") as notify_ready, \
-             patch.object(app_module, "Client115", object()):
-            app_module._run_self_service_request(payload)
-
-        pansou_search.assert_called_once()
-        symedia_search.assert_called_once()
-        official_resources.assert_not_called()
-        notify_ready.assert_called_once()
-        self.assertEqual(set_result.call_args[0][1], "interactive")
-        detail = set_result.call_args[0][3]
-        self.assertIn("来源: Symedia 桥接搜索 + PanSou 搜索", detail)
-        extras = set_result.call_args.kwargs.get("extras") or set_result.call_args[1].get("extras")
-        resources = extras.get("resources") or []
-        self.assertEqual([item.get("source_label") for item in resources], ["影巢", "PanSou"])
-        self.assertEqual(resources[1].get("full_url"), "https://115.com/s/pansou-demo?password=abcd")
-
-    def test_all_provider_falls_back_to_pansou_when_site_search_is_empty(self):
-        payload = {
-            "request_id": "rid-all-pansou-fallback",
-            "query": "测试影片 2026 电影",
-            "title": "测试影片",
-            "targets": [12345],
-            "notify_targets": [12345],
-            "max_results": 5,
-            "base_url": "https://hdhive.com",
-            "type": "电影",
-            "year": "2026",
-            "use_open_api": False,
-            "resource_provider": "all",
-            "storage_mode": "115",
-            "advanced_mode": True,
-            "pansou_enabled": True,
-            "pansou_base_url": "http://pansou:8888",
-            "pansou_cloud_types": ["115"],
-            "115_cookie": "UID=test;",
-            "115_target_cid": "cid-1",
-        }
-        pansou_item = {
-            "title": "PanSou 候选",
-            "url": "https://115.com/s/pansou-demo?password=abcd",
-            "provider": "pansou",
-            "_source": "pansou",
-            "storage_type": "115",
-        }
-
-        with patch.object(app_module, "_pansou_search_resources", return_value=([pansou_item], "")) as pansou_search, \
-             patch.object(app_module, "_search_hdhive_resource_urls", return_value=([], ["debug"], [], [])) as hdhive_search, \
-             patch.object(app_module, "_set_self_service_result") as set_result, \
-             patch.object(app_module, "_self_service_notify_interactive_ready") as notify_ready, \
-             patch.object(app_module, "_hdhive_open_api_resources") as open_api_resources, \
-             patch.object(app_module, "_hdhive_open_api_unlock") as open_api_unlock, \
-             patch.object(app_module, "Client115", object()):
-            app_module._run_self_service_request(payload)
-
-        pansou_search.assert_called_once()
-        hdhive_search.assert_called()
-        open_api_resources.assert_not_called()
-        open_api_unlock.assert_not_called()
-        notify_ready.assert_called_once()
-        self.assertEqual(set_result.call_args[0][1], "interactive")
-        detail = set_result.call_args[0][3]
-        self.assertIn("来源: PanSou 搜索", detail)
-        extras = set_result.call_args.kwargs.get("extras") or set_result.call_args[1].get("extras")
-        resources = extras.get("resources") or []
-        self.assertEqual(resources[0].get("source_label"), "PanSou")
 
     def test_manual_transfer_does_not_call_open_api_when_self_service_open_api_is_off(self):
         with tempfile.TemporaryDirectory() as tmpdir:

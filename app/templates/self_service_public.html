@@ -7,10 +7,10 @@
 {% endblock %}
 
 {% block content %}
-{% set provider_label = 'PanSou' if resource_provider == 'pansou' else ('影巢 + PanSou' if resource_provider == 'all' else '影巢') %}
-{% set service_mode_label = provider_label if resource_provider == 'pansou' else (provider_label ~ ' / OpenAPI / 桥接') %}
+{% set provider_label = '影巢' %}
+{% set service_mode_label = provider_label ~ ' / OpenAPI / 桥接' %}
 {% set hdhive_ready = has_open_api_key %}
-{% set service_ready = (pansou_ready if resource_provider == 'pansou' else (hdhive_ready and (pansou_ready if resource_provider == 'all' else true))) %}
+{% set service_ready = hdhive_ready %}
 <div class="ssp-page">
     <div class="card shadow-sm ssp-hero">
         <div class="card-body ssp-hero-body">
@@ -63,16 +63,9 @@
                         <i class="bi bi-exclamation-triangle me-2"></i>当前未启用自助观影申请功能，请联系管理员。
                     </div>
                     {% endif %}
-                    {% if resource_provider in ['hdhive', 'all'] %}
-                        {% if not has_open_api_key %}
-                        <div class="alert alert-danger">
-                            <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive OpenAPI、中转站或 Symedia 桥接，无法使用影巢搜索。
-                        </div>
-                        {% endif %}
-                    {% endif %}
-                    {% if resource_provider in ['pansou', 'all'] and not pansou_ready %}
+                    {% if not has_open_api_key %}
                     <div class="alert alert-danger">
-                        <i class="bi bi-shield-exclamation me-2"></i>未启用或未配置 PanSou API 地址，无法调用 PanSou 资源库。
+                        <i class="bi bi-shield-exclamation me-2"></i>未配置 HDHive OpenAPI、中转站或 Symedia 桥接，无法使用影巢搜索。
                     </div>
                     {% endif %}
 
@@ -190,7 +183,7 @@
                             <div class="form-check form-switch mt-2">
                                 <input class="form-check-input" type="checkbox" id="advanced_mode" name="advanced_mode" checked>
                                 <label class="form-check-label fw-semibold" for="advanced_mode">高级交互模式</label>
-                                <div class="form-text ssp-note-emphasis is-warn">不自动挑选、不自动转存，直接列出候选资源供手动转存。支持 HDHive Open API 和 PanSou 候选。</div>
+                                <div class="form-text ssp-note-emphasis is-warn">不自动挑选、不自动转存，直接列出候选资源供手动转存。支持 HDHive Open API 候选。</div>
                             </div>
                         </div>
 

@@ -49,7 +49,7 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
         })
         base = {
             "enabled": True,
-            "resource_provider": "pansou",
+            "resource_provider": "hdhive",
             "ignore_list": "Skip Me",
             "notify_user_ids": "42",
             "only_aired": False,
@@ -65,10 +65,15 @@ class EmbyDuplicateScanConfigTestCase(unittest.TestCase):
 
         self.assertEqual(cfg.get("base_url"), "http://emby")
         self.assertTrue(cfg.get("enabled"))
-        self.assertEqual(cfg.get("resource_provider"), "pansou")
+        self.assertEqual(cfg.get("resource_provider"), "hdhive")
         self.assertEqual(cfg.get("ignore_list"), "Skip Me")
         self.assertEqual(cfg.get("auto_sync_interval_minutes"), 120)
         self.assertEqual(cfg.get("max_missing_requests"), 7)
+
+    def test_emby_gap_config_falls_back_removed_providers_to_self_service(self):
+        for legacy_provider in ("pansou", "all"):
+            cfg = app_module._normalize_emby_gap_fill_config({"resource_provider": legacy_provider})
+            self.assertEqual(cfg.get("resource_provider"), "self_service")
 
     def test_gap_fill_form_preserves_emby_connection_options(self):
         form = MultiDict([

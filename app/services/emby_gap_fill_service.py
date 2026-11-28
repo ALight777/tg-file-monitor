@@ -849,7 +849,7 @@ def _submit_gap_fill_candidates(
         season_label = f"S{season:02d}"
         title = str(item.get("title") or "").strip()
         year = str(item.get("year") or "").strip()
-        query, pansou_query = app_mod._build_emby_gap_self_service_queries(title, year)
+        query = app_mod._build_emby_gap_self_service_queries(title, year)
         missing_episode_numbers = app_mod._normalize_episode_numbers(item.get("missing_episode_numbers") or [])
         missing_episode_label = app_mod._format_emby_missing_episode_detail(
             missing_episode_numbers,
@@ -918,7 +918,6 @@ def _submit_gap_fill_candidates(
         )
         payload = {
             "query": query,
-            "pansou_query": pansou_query,
             "title": title,
             "targets": runtime.get("targets") or [],
             "notify_targets": runtime.get("effective_targets") or [],
@@ -941,13 +940,6 @@ def _submit_gap_fill_candidates(
             "hdhive_open_api_relay_enabled": bool(runtime.get("hdhive_open_api_relay_enabled")),
             "hdhive_open_api_relay_base_url": runtime.get("hdhive_open_api_relay_base_url") or "",
             "hdhive_open_api_relay_token": runtime.get("hdhive_open_api_relay_token") or "",
-            "pansou_enabled": bool(runtime.get("pansou_enabled")),
-            "pansou_base_url": runtime.get("pansou_base_url") or "",
-            "pansou_auth_token": runtime.get("pansou_auth_token") or "",
-            "pansou_cloud_types": runtime.get("pansou_cloud_types") or [],
-            "pansou_source_type": runtime.get("pansou_source_type") or "all",
-            "pansou_plugins": runtime.get("pansou_plugins") or [],
-            "pansou_channels": runtime.get("pansou_channels") or [],
             "open_api_direct_unlock": bool(runtime.get("allow_open_api_direct")),
             "unlock_threshold": 0,
             "storage_mode": runtime.get("storage_mode") or "any",
@@ -1022,8 +1014,7 @@ def run_emby_gap_fill_once(
     )
     if effective_resource_provider != "moviepilot":
         effective_resource_provider = app_mod._normalize_self_service_resource_provider(effective_resource_provider)
-    wants_hdhive_provider = effective_resource_provider in ("hdhive", "all")
-    wants_pansou_provider = effective_resource_provider in ("pansou", "all")
+    wants_hdhive_provider = effective_resource_provider == "hdhive"
     wants_moviepilot_provider = effective_resource_provider == "moviepilot"
 
     result = {
@@ -1102,8 +1093,6 @@ def run_emby_gap_fill_once(
                     return _return_early("error", "Emby 补缺选择 MoviePilot，但未配置地址或 API Token")
             if wants_hdhive_provider and not app_mod._runtime_hdhive_open_api_ready(runtime):
                 return _return_early("error", "Emby 补缺选择影巢，但未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接")
-            if wants_pansou_provider and not (runtime.get("pansou_enabled") and runtime.get("pansou_base_url")):
-                return _return_early("error", "Emby 补缺选择 PanSou，但 PanSou 未启用或未配置 API 地址")
 
         base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
         api_key = str(emby_cfg.get("api_key") or "").strip()

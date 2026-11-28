@@ -1,4 +1,4 @@
-"""Self-service media request orchestration service (PanSou / Symedia / HDHive OpenAPI / Site)."""
+"""Self-service media request orchestration service (Symedia / HDHive OpenAPI / Site)."""
 
 from __future__ import annotations
 
@@ -30,8 +30,7 @@ class _SelfServiceContext:
         self.direct_url = (payload.get("hdhive_url", "") or "").strip()
         self.use_open_api = bool(payload.get("use_open_api"))
         self.resource_provider = app_mod._normalize_self_service_resource_provider(payload.get("resource_provider"))
-        self.wants_hdhive_provider = self.resource_provider in ("hdhive", "all")
-        self.wants_pansou_provider = self.resource_provider in ("pansou", "all")
+        self.wants_hdhive_provider = self.resource_provider == "hdhive"
         self.open_api_key = (payload.get("hdhive_open_api_key") or "").strip()
         self.open_api_access_token = str(payload.get("hdhive_open_api_access_token") or "").strip()
         self.open_api_refresh_token = str(payload.get("hdhive_open_api_refresh_token") or "").strip()
@@ -170,7 +169,7 @@ class _SelfServiceContext:
     def try_interactive_fallback(self, reason: str = "") -> bool:
         if self.advanced_mode or not bool(self.payload.get("allow_interactive_fallback")):
             return False
-        if not (self.use_open_api or self.wants_pansou_provider):
+        if not self.use_open_api:
             return False
         fallback_payload = dict(self.payload)
         fallback_payload["advanced_mode"] = True
@@ -309,30 +308,6 @@ class _SelfServiceContext:
         non_dolby_urls = [u for u in urls if detected.get(u) is False]
         return dolby_urls + unknown_urls + non_dolby_urls
 
-    def fetch_pansou_resources(self) -> tuple[list, str]:
-        if not self.wants_pansou_provider or self.direct_url:
-            return [], ""
-        if not bool(self.payload.get("pansou_enabled")):
-            return [], "PanSou 未启用"
-        app_mod = self.app_mod
-        pansou_base_url = str(self.payload.get("pansou_base_url") or "").strip().rstrip("/")
-        cloud_types = app_mod._pansou_cloud_types_for_storage(
-            self.payload.get("pansou_cloud_types") or [], self.storage_mode
-        )
-        pansou_keyword = str(self.payload.get("pansou_query") or "").strip() or self.title_for_search or self.title or self.query
-        return app_mod._pansou_search_resources(
-            base_url=pansou_base_url,
-            keyword=pansou_keyword,
-            max_results=max(self.search_fetch_limit, self.max_results),
-            auth_token=str(self.payload.get("pansou_auth_token") or "").strip(),
-            cloud_types=cloud_types,
-            source_type=str(self.payload.get("pansou_source_type") or "all").strip().lower(),
-            plugins=self.payload.get("pansou_plugins") or [],
-            channels=self.payload.get("pansou_channels") or [],
-            filter_include=[],
-            filter_exclude=["预告", "花絮"],
-        )
-
     def fetch_symedia_bridge_resources(self) -> tuple[list, str]:
         if not self.symedia_bridge_ready or self.direct_url:
             return [], ""
@@ -458,46 +433,6 @@ class _SelfServiceContext:
             matched = [item for item in resource_items if app_mod._resource_match_resolution(item, self.resolution_preference)]
             if matched:
                 resource_items = matched
-
-        if self.storage_mode in ("115", "115_123"):
-            expanded_items = []
-            expanded_seen = set()
-            expand_count = 0
-            for item in resource_items:
-                item_provider = str(item.get("provider") or "").strip().lower()
-                item_source = str(item.get("_source") or "").strip().lower()
-                if provider_key != "pansou" and item_provider != "pansou" and item_source != "pansou":
-                    continue
-                full_url = app_mod._build_hdhive_full_url(item)
-                if (
-                    full_url
-                    and full_url.startswith(("http://", "https://"))
-                    and not app_mod._is_115_url(full_url)
-                    and expand_count < 8
-                ):
-                    nested_urls = app_mod._resolve_pansou_nested_115_urls(
-                        full_url, expected_title=app_mod._resource_title(item) or self.title or self.query
-                    )
-                    expand_count += 1
-                    for nested_url in nested_urls:
-                        if not app_mod._is_115_url(nested_url) or nested_url in expanded_seen:
-                            continue
-                        expanded_seen.add(nested_url)
-                        copied = dict(item)
-                        copied["url"] = nested_url
-                        copied["full_url"] = nested_url
-                        copied["storage_type"] = "115"
-                        tags = copied.get("tags") if isinstance(copied.get("tags"), list) else []
-                        copied["tags"] = list(dict.fromkeys([*tags, "115", "二级跳转"]))
-                        desc = str(copied.get("description") or "").strip()
-                        detail_note = f"详情页: {full_url}"
-                        copied["description"] = "\n".join(part for part in (desc, detail_note) if part)
-                        expanded_items.append(copied)
-            if expanded_items:
-                resource_items = expanded_items + resource_items
-                app_mod._append_self_service_log([
-                    f"[{self.ts}] [INFO] pansou nested 115 expanded query={self.query} expanded={len(expanded_items)} probed={expand_count}"
-                ])
 
         if self.storage_mode != "any":
             filtered = []
@@ -678,50 +613,6 @@ def _filter_desc_label(ctx: _SelfServiceContext) -> str:
     if ctx.dolby_preference != "any":
         filter_notes.append(f"杜比={ctx.dolby_label}")
     return "、".join(filter_notes) if filter_notes else "当前筛选条件"
-
-
-def _run_pansou_only_branch(ctx: _SelfServiceContext, pansou_resources: list, pansou_error: str) -> bool:
-    app_mod = ctx.app_mod
-    if ctx.resource_provider == "pansou":
-        if ctx.handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
-            return True
-        if pansou_resources and ctx.try_interactive_fallback("pansou_candidates_not_auto_usable"):
-            return True
-        if pansou_resources and not pansou_error:
-            pansou_error = f"PanSou 返回 {len(pansou_resources)} 条候选，但被{_filter_desc_label(ctx)}过滤"
-        detail = app_mod._build_self_service_detail([
-            f"片名: {ctx.title}" if ctx.title else "",
-            f"网盘: {ctx.storage_label}" if ctx.storage_label != "不限" else "",
-            "来源: PanSou 搜索",
-            f"说明: {pansou_error}" if pansou_error else "说明: 未找到可用资源",
-            f"杜比: {ctx.dolby_label}" if ctx.dolby_preference != "any" else "",
-            f"分辨率: {ctx.resolution_label}" if ctx.resolution_preference else "",
-        ], max_lines=10)
-        ctx.record_result(False, detail=detail, resolved=False)
-        return True
-
-    if ctx.advanced_mode and not ctx.use_open_api and pansou_resources and not ctx.wants_hdhive_provider:
-        if ctx.handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
-            return True
-    if ctx.advanced_mode and not ctx.use_open_api and not ctx.wants_hdhive_provider:
-        if ctx.handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
-            return True
-        fallback_lines = [
-            f"片名: {ctx.title}" if ctx.title else "",
-            "模式: 高级交互",
-            f"网盘: {ctx.storage_label}" if ctx.storage_label != "不限" else "",
-            "来源: PanSou 搜索",
-            f"说明: {pansou_error}" if pansou_error else "说明: PanSou 未找到可展示候选",
-        ]
-        if ctx.wants_hdhive_provider:
-            fallback_lines.append("说明: 影巢候选需要启用 OpenAPI / Symedia 桥接")
-        detail = app_mod._build_self_service_detail(fallback_lines, max_lines=10)
-        ctx.record_result(False, detail=detail, resolved=False)
-        app_mod._append_self_service_log([
-            f"[{ctx.ts}] [WARN] interactive all site mode no pansou resources query={ctx.query} error={pansou_error[:160] if pansou_error else '-'}"
-        ])
-        return True
-    return False
 
 
 def _run_symedia_direct_branch(ctx: _SelfServiceContext) -> bool:
@@ -929,7 +820,7 @@ def _run_open_api_direct_branch(ctx: _SelfServiceContext) -> None:
     ])
 
 
-def _run_open_api_branch(ctx: _SelfServiceContext, pansou_resources: list) -> None:
+def _run_open_api_branch(ctx: _SelfServiceContext) -> None:
     app_mod = ctx.app_mod
     if not ctx.symedia_bridge_ready and not ctx.official_open_api_ready:
         detail = app_mod._build_self_service_detail([
@@ -952,18 +843,11 @@ def _run_open_api_branch(ctx: _SelfServiceContext, pansou_resources: list) -> No
         ])
         symedia_handle_resources = symedia_resources
         symedia_handle_source_label = ctx.symedia_bridge_source_label
-        if ctx.advanced_mode and symedia_resources and ctx.wants_pansou_provider and pansou_resources:
-            symedia_handle_resources = list(symedia_resources or []) + list(pansou_resources or [])
-            symedia_handle_source_label = f"{ctx.symedia_bridge_source_label} + PanSou 搜索"
         if ctx.handle_direct_resources(symedia_handle_resources, symedia_handle_source_label, "symedia"):
             return
         if symedia_resources and ctx.try_interactive_fallback("symedia_candidates_not_auto_usable"):
             return
         if not ctx.official_open_api_ready:
-            if pansou_resources and ctx.wants_pansou_provider and ctx.handle_direct_resources(
-                pansou_resources, "PanSou 搜索", "pansou"
-            ):
-                return
             if symedia_resources and not symedia_error:
                 symedia_error = f"Symedia 返回 {len(symedia_resources)} 条候选，但被{_filter_desc_label(ctx)}过滤"
             detail = app_mod._build_self_service_detail([
@@ -995,28 +879,17 @@ def _run_open_api_branch(ctx: _SelfServiceContext, pansou_resources: list) -> No
         if not isinstance(raw_item, dict):
             return
         item = dict(raw_item)
-        provider = str(meta.get("provider") or item.get("provider") or item.get("_provider") or "").strip().lower()
-        source_marker = str(meta.get("_source") or item.get("_source") or "").strip().lower()
-        is_pansou_item = provider == "pansou" or source_marker == "pansou"
         full_url = app_mod._build_hdhive_full_url(item)
-        slug = ""
-        if not is_pansou_item:
-            slug = app_mod._normalize_hdhive_test_slug(
-                item.get("slug") or item.get("resource_slug") or item.get("url") or item.get("full_url") or ""
-            )
-        elif item.get("slug"):
-            slug = str(item.get("slug") or "").strip()
-        if slug and not is_pansou_item:
+        slug = app_mod._normalize_hdhive_test_slug(
+            item.get("slug") or item.get("resource_slug") or item.get("url") or item.get("full_url") or ""
+        )
+        if slug:
             item["slug"] = slug
         key = (
-            f"pansou:{full_url or str(item.get('url') or '').strip() or app_mod._normalize_title_for_match(app_mod._resource_title(item))}"
-            if is_pansou_item
-            else (
-                slug
-                or full_url
-                or str(item.get("url") or "").strip()
-                or app_mod._normalize_title_for_match(app_mod._resource_title(item))
-            )
+            slug
+            or full_url
+            or str(item.get("url") or "").strip()
+            or app_mod._normalize_title_for_match(app_mod._resource_title(item))
         )
         if not key or key in seen_resource_keys:
             return
@@ -1258,14 +1131,6 @@ def _run_open_api_branch(ctx: _SelfServiceContext, pansou_resources: list) -> No
                 f"[{ctx.ts}] [INFO] open_api skip_search_miss_cache query={ctx.query} transient_errors={resource_query_transient_error_count}"
             ])
 
-    before_count = len(collected_resources)
-    for item in pansou_resources or []:
-        _append_open_api_resource(item, _source="pansou", provider="pansou")
-    appended_pansou_count = len(collected_resources) - before_count
-    if appended_pansou_count:
-        app_mod._append_self_service_log([
-            f"[{ctx.ts}] [INFO] merged pansou candidates query={ctx.query} added={appended_pansou_count} total={len(collected_resources)}"
-        ])
     app_mod._append_self_service_log([
         f"[{ctx.ts}] [INFO] open_api candidates query={ctx.query} keyword_slugs={keyword_slug_count} tmdb_ids={len(tmdb_ids)} tmdb_calls={tmdb_call_count} resources={len(collected_resources)}"
     ])
@@ -1562,15 +1427,14 @@ def _run_open_api_branch(ctx: _SelfServiceContext, pansou_resources: list) -> No
             unlock_points=app_mod._hdhive_open_api_extract_unlock_points(picked_resp or picked),
             resolve_note=str((picked_resp or {}).get("message") or "Open API 解锁成功") if isinstance(picked_resp, dict) else "",
         )
-    is_pansou = isinstance(picked, dict) and str(picked.get("provider") or "").lower() == "pansou"
-    picked_source_label = "PanSou 搜索" if is_pansou else ctx.open_api_search_source_label
+    picked_source_label = ctx.open_api_search_source_label
     transfer_ok, transfer_note = app_mod._try_115_share_transfer(
         picked_full_url,
         ctx.payload,
         log_context={
             "title": ctx.title or (app_mod._resource_title(picked) if isinstance(picked, dict) else ""),
             "content": app_mod._format_resource_line(picked) if picked else (ctx.title or picked_full_url),
-            "source": "pansou" if is_pansou else "open_api_search",
+            "source": "open_api_search",
             "source_label": picked_source_label,
             "source_detail": "自助观影搜索入库",
             "request_id": ctx.request_id,
@@ -1594,7 +1458,7 @@ def _run_open_api_branch(ctx: _SelfServiceContext, pansou_resources: list) -> No
     ])
 
 
-def _run_site_scrape_branch(ctx: _SelfServiceContext, pansou_resources: list) -> None:
+def _run_site_scrape_branch(ctx: _SelfServiceContext) -> None:
     app_mod = ctx.app_mod
     candidates: list[str] = []
     debug_lines: list[str] = []
@@ -1719,9 +1583,6 @@ def _run_site_scrape_branch(ctx: _SelfServiceContext, pansou_resources: list) ->
                     site_resources.append(item)
             handle_resources = site_resources
             handle_source_label = "影巢站点搜索"
-            if ctx.wants_pansou_provider and pansou_resources:
-                handle_resources = list(site_resources or []) + list(pansou_resources or [])
-                handle_source_label = "影巢站点搜索 + PanSou 搜索"
             if ctx.handle_direct_resources(handle_resources, handle_source_label, "hdhive"):
                 return
             detail = app_mod._build_self_service_detail([
@@ -1741,8 +1602,6 @@ def _run_site_scrape_branch(ctx: _SelfServiceContext, pansou_resources: list) ->
             return
 
     if not candidates:
-        if pansou_resources and ctx.handle_direct_resources(pansou_resources, "PanSou 搜索", "pansou"):
-            return
         if ctx.season_strict and ctx.requested_seasons:
             reason, hint = app_mod._build_season_miss_reason(ctx.requested_seasons)
             if hint:
@@ -1896,18 +1755,8 @@ def run_self_service_request(app_mod, payload: dict) -> None:
             app_mod._set_self_service_result(ctx.request_id, "error", "未配置通知用户。", detail)
         return
 
-    pansou_resources: list = []
-    pansou_error = ""
-    if ctx.wants_pansou_provider and not ctx.direct_url:
-        pansou_resources, pansou_error = ctx.fetch_pansou_resources()
-        app_mod._append_self_service_log([
-            f"[{ctx.ts}] [INFO] pansou candidates query={ctx.query} resources={len(pansou_resources)} error={pansou_error[:160] if pansou_error else '-'}"
-        ])
-        if _run_pansou_only_branch(ctx, pansou_resources, pansou_error):
-            return
-
     if ctx.use_open_api:
-        _run_open_api_branch(ctx, pansou_resources)
+        _run_open_api_branch(ctx)
         return
 
-    _run_site_scrape_branch(ctx, pansou_resources)
+    _run_site_scrape_branch(ctx)

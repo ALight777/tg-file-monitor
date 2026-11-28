@@ -1331,7 +1331,7 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
             reply_markup=None,
         )
         web_app = SimpleNamespace(
-            _resolve_pansou_nested_115_urls=lambda url, expected_title="": [
+            _resolve_nested_115_urls=lambda url, expected_title="": [
                 "https://115cdn.com/s/right?password=o190#"
             ]
         )
@@ -1352,9 +1352,9 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         )
         resp = SimpleNamespace(ok=True, url="https://telegra.ph/example-ed2k", text=f"<a href=\"{ed2k}\">查看链接</a>")
         web_app = SimpleNamespace(
-            _resolve_pansou_nested_115_urls=lambda url, expected_title="": [],
+            _resolve_nested_115_urls=lambda url, expected_title="": [],
             _requests_get=lambda *args, **kwargs: resp,
-            _pansou_detail_page_candidates=lambda base_url, html_text: [ed2k],
+            _extract_detail_page_candidates=lambda base_url, html_text: [ed2k],
         )
 
         with patch("app.bot_monitor._load_hdhive_app_helpers", return_value=web_app):
@@ -1380,9 +1380,9 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
         )
         resp = SimpleNamespace(ok=True, url=detail_url, text=f"{ed2k_1}\n{ed2k_2}")
         web_app = SimpleNamespace(
-            _resolve_pansou_nested_115_urls=lambda url, expected_title="": [],
+            _resolve_nested_115_urls=lambda url, expected_title="": [],
             _requests_get=lambda *args, **kwargs: resp,
-            _pansou_detail_page_candidates=lambda base_url, html_text: [],
+            _extract_detail_page_candidates=lambda base_url, html_text: [],
         )
 
         with patch("app.bot_monitor._load_hdhive_app_helpers", return_value=web_app):

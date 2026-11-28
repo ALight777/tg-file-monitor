@@ -595,13 +595,6 @@ def _normalize_self_service_resource_provider(raw) -> str:
         "影巢": "hdhive",
         "hdhive": "hdhive",
         "hive": "hdhive",
-        "pansou": "pansou",
-        "pan_sou": "pansou",
-        "盘搜": "pansou",
-        "all": "all",
-        "both": "all",
-        "全部": "all",
-        "所有": "all",
     }
     return aliases.get(value, "hdhive")
 
@@ -668,11 +661,6 @@ _DRAMA_SHORT_DRAMA_KEYWORDS = (
     "小程序剧",
     "竖屏剧",
     "微剧",
-)
-
-DEFAULT_PANSOU_CHANNELS = (
-    "Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,"
-    "yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie"
 )
 
 
@@ -10665,7 +10653,7 @@ def _sort_hdhive_resources(resources: list, *, resolution_preference: str = "") 
         official = bool(item.get("is_official", False))
         resolution_match = _resource_match_resolution(item, resolution_preference) if resolution_preference else None
         resolution_rank = 0 if resolution_match is True else (1 if resolution_match is None else 2)
-        pack_rank = _pansou_pack_sort_key(item)
+        pack_rank = _resource_pack_sort_key(item)
         return (
             0 if unlocked else 1,
             resolution_rank,
@@ -10966,10 +10954,6 @@ def _resource_source_label(item: dict) -> str:
         max_len=80,
     )
     source_norm = source.strip().lower()
-    if provider == "pansou" or source_marker == "pansou":
-        if source and source_norm not in {"pansou", "pan sou"}:
-            return f"PanSou / {source}"
-        return "PanSou"
     if provider == "symedia" or source_marker == "symedia_hdhive" or bool(item.get("_symedia_bridge")):
         return "影巢"
     if provider == "hdhive" or source_marker in {"hdhive", "hdhive_site", "tmdb", "keyword", "open_api"}:
@@ -11063,53 +11047,12 @@ def _build_hdhive_full_url(data: dict) -> str:
     return _hdhive_openapi.build_hdhive_full_url(data)
 
 
-def _normalize_pansou_cloud_type(raw) -> str:
-    value = str(raw or "").strip().lower()
-    aliases = {
-        "115网盘": "115",
-        "115云盘": "115",
-        "123网盘": "123",
-        "123云盘": "123",
-        "quark": "quark",
-        "夸克": "quark",
-        "uc网盘": "uc",
-        "阿里": "aliyun",
-        "阿里云盘": "aliyun",
-        "alipan": "aliyun",
-        "百度": "baidu",
-        "百度网盘": "baidu",
-        "天翼": "tianyi",
-        "天翼云盘": "tianyi",
-        "移动": "mobile",
-        "迅雷": "xunlei",
-        "光鸭": "guangya",
-        "磁力": "magnet",
-        "电驴": "ed2k",
-    }
-    return aliases.get(value, value)
+_DETAIL_NESTED_115_CACHE_LOCK = threading.Lock()
+_DETAIL_NESTED_115_CACHE = {}
+_DETAIL_NESTED_115_CACHE_TTL_SECONDS = 30 * 60
 
 
-def _pansou_cloud_types_for_storage(configured: list, storage_mode: str) -> list:
-    configured_types = [_normalize_pansou_cloud_type(item) for item in (configured or [])]
-    configured_types = [item for item in configured_types if item]
-    mode = _normalize_self_service_storage_mode(storage_mode)
-    if mode == "115":
-        return []
-    if mode == "123":
-        return []
-    if mode == "115_123":
-        return []
-    if mode == "any":
-        return []
-    return configured_types
-
-
-_PANSOU_NESTED_115_CACHE_LOCK = threading.Lock()
-_PANSOU_NESTED_115_CACHE = {}
-_PANSOU_NESTED_115_CACHE_TTL_SECONDS = 30 * 60
-
-
-def _extract_pansou_115_urls_from_text(text: str) -> list:
+def _extract_115_urls_from_text(text: str) -> list:
     raw = str(text or "")
     if not raw:
         return []
@@ -11143,7 +11086,7 @@ def _extract_pansou_115_urls_from_text(text: str) -> list:
     return urls
 
 
-def _pansou_detail_page_candidates(base_url: str, html_text: str) -> list:
+def _extract_detail_page_candidates(base_url: str, html_text: str) -> list:
     text = str(html_text or "")
     candidates = []
     seen = set()
@@ -11172,14 +11115,14 @@ def _pansou_detail_page_candidates(base_url: str, html_text: str) -> list:
         seen.add(absolute)
         candidates.append(absolute)
 
-    for url in _extract_pansou_115_urls_from_text(text):
+    for url in _extract_115_urls_from_text(text):
         if url not in seen:
             seen.add(url)
             candidates.append(url)
     return candidates[:8]
 
 
-def _pansou_plain_text_from_html(html_text: str) -> str:
+def _plain_text_from_html(html_text: str) -> str:
     text = str(html_text or "")
     if not text:
         return ""
@@ -11192,50 +11135,7 @@ def _pansou_plain_text_from_html(html_text: str) -> str:
     return text.strip()
 
 
-def _pansou_query_match_terms(keyword: str) -> list:
-    raw = str(keyword or "").strip()
-    terms = []
-
-    def _add(value: str) -> None:
-        value = str(value or "").strip()
-        value = re.sub(r"\s+", " ", value)
-        norm = _normalize_title_for_match(value)
-        if len(norm) < 2:
-            return
-        if norm not in {_normalize_title_for_match(item) for item in terms}:
-            terms.append(value)
-
-    _add(raw)
-    without_year = re.sub(r"[\(\[【]?\b(?:19|20)\d{2}\b[\)\]】]?", " ", raw)
-    _add(without_year)
-    without_media_type = re.sub(r"\b(?:movie|tv|film|drama)\b|电影|电视剧|剧集|综艺|动漫", " ", without_year, flags=re.IGNORECASE)
-    _add(without_media_type)
-    without_season = re.sub(r"\bS(?:eason)?\s*\d{1,2}\b|第\s*[一二三四五六七八九十百零两0-9]{1,3}\s*季", " ", without_media_type, flags=re.IGNORECASE)
-    _add(without_season)
-    return sorted(terms, key=lambda item: len(_normalize_title_for_match(item)), reverse=True)
-
-
-def _pansou_text_matches_keyword(text: str, keyword: str) -> bool:
-    body_norm = _normalize_title_for_match(_pansou_plain_text_from_html(text))
-    if not body_norm:
-        return False
-    for term in _pansou_query_match_terms(keyword):
-        norm = _normalize_title_for_match(term)
-        if norm and norm in body_norm:
-            return True
-    return False
-
-
-def _pansou_telegram_public_message_blocks(html_text: str) -> list:
-    text = str(html_text or "")
-    starts = [match.start() for match in re.finditer(r'<div\s+class="tgme_widget_message_wrap\b', text, re.IGNORECASE)]
-    if not starts:
-        return []
-    starts.append(len(text))
-    return [text[starts[idx]:starts[idx + 1]] for idx in range(len(starts) - 1)]
-
-
-def _pansou_clean_detail_title(text: str, fallback: str = "") -> str:
+def _clean_detail_title(text: str, fallback: str = "") -> str:
     raw = html.unescape(unquote(str(text or ""))).strip()
     raw = re.sub(r"\s+", " ", raw)
     raw = re.sub(r"\s*[-_]+\s*", " ", raw)
@@ -11245,16 +11145,16 @@ def _pansou_clean_detail_title(text: str, fallback: str = "") -> str:
     return raw[:220]
 
 
-def _pansou_detail_title_from_url(url: str, fallback: str = "") -> str:
+def _detail_title_from_url(url: str, fallback: str = "") -> str:
     text = str(url or "").strip()
     if not text:
         return str(fallback or "").strip()
     text = text.split("?", 1)[0].split("#", 1)[0].rstrip("/")
     slug = text.rsplit("/", 1)[-1] if "/" in text else text
-    return _pansou_clean_detail_title(slug, fallback=fallback)
+    return _clean_detail_title(slug, fallback=fallback)
 
 
-def _pansou_detail_title_from_html(html_text: str, fallback: str = "") -> str:
+def _detail_title_from_html(html_text: str, fallback: str = "") -> str:
     text = str(html_text or "")
     for pattern in (
         r"(?is)<h1\b[^>]*>(.*?)</h1>",
@@ -11264,34 +11164,34 @@ def _pansou_detail_title_from_html(html_text: str, fallback: str = "") -> str:
         match = re.search(pattern, text)
         if not match:
             continue
-        title = _pansou_clean_detail_title(re.sub(r"<[^>]+>", " ", match.group(1) or ""), fallback="")
+        title = _clean_detail_title(re.sub(r"<[^>]+>", " ", match.group(1) or ""), fallback="")
         if title:
             return title
-    return _pansou_detail_title_from_url(fallback, fallback=fallback) if fallback else ""
+    return _detail_title_from_url(fallback, fallback=fallback) if fallback else ""
 
 
-def _pansou_cached_detail_meta(url: str) -> dict:
+def _get_cached_detail_meta(url: str) -> dict:
     key = str(url or "").strip()
     if not key:
         return {}
-    with _PANSOU_NESTED_115_CACHE_LOCK:
-        cached = _PANSOU_NESTED_115_CACHE.get(key)
+    with _DETAIL_NESTED_115_CACHE_LOCK:
+        cached = _DETAIL_NESTED_115_CACHE.get(key)
         if not isinstance(cached, dict):
             return {}
-        if (time.time() - float(cached.get("ts") or 0)) >= _PANSOU_NESTED_115_CACHE_TTL_SECONDS:
+        if (time.time() - float(cached.get("ts") or 0)) >= _DETAIL_NESTED_115_CACHE_TTL_SECONDS:
             return {}
         return dict(cached)
 
 
-def _pansou_remember_detail_meta(url: str, *, title: str = "", size_text: str = "", urls=None) -> None:
+def _remember_detail_meta(url: str, *, title: str = "", size_text: str = "", urls=None) -> None:
     key = str(url or "").strip()
     if not key:
         return
     now = time.time()
     title = str(title or "").strip()
     size_text = _resource_display_text(size_text, max_len=80)
-    with _PANSOU_NESTED_115_CACHE_LOCK:
-        cached = _PANSOU_NESTED_115_CACHE.get(key)
+    with _DETAIL_NESTED_115_CACHE_LOCK:
+        cached = _DETAIL_NESTED_115_CACHE.get(key)
         if not isinstance(cached, dict):
             cached = {}
         merged = dict(cached)
@@ -11302,26 +11202,18 @@ def _pansou_remember_detail_meta(url: str, *, title: str = "", size_text: str = 
             merged["size_text"] = size_text
         if urls is not None:
             merged["urls"] = list(urls or [])
-        _PANSOU_NESTED_115_CACHE[key] = merged
-        if len(_PANSOU_NESTED_115_CACHE) > 256:
+        _DETAIL_NESTED_115_CACHE[key] = merged
+        if len(_DETAIL_NESTED_115_CACHE) > 256:
             oldest = sorted(
-                _PANSOU_NESTED_115_CACHE.items(),
+                _DETAIL_NESTED_115_CACHE.items(),
                 key=lambda kv: float((kv[1] or {}).get("ts") or 0),
             )[:64]
             for old_key, _ in oldest:
-                _PANSOU_NESTED_115_CACHE.pop(old_key, None)
+                _DETAIL_NESTED_115_CACHE.pop(old_key, None)
 
 
-def _pansou_cached_detail_title(url: str) -> str:
-    return str(_pansou_cached_detail_meta(url).get("title") or "").strip()
-
-
-def _pansou_cached_detail_size(url: str) -> str:
-    return str(_pansou_cached_detail_meta(url).get("size_text") or "").strip()
-
-
-def _pansou_pack_sort_key_from_text(text: str) -> tuple:
-    blob = _pansou_clean_detail_title(text)
+def _resource_pack_sort_key_from_text(text: str) -> tuple:
+    blob = _clean_detail_title(text)
     compact = re.sub(r"\s+", "", blob).lower()
     complete = bool(
         re.search(r"(?:全|全集|完结|已完结)\d{1,3}集", compact)
@@ -11371,7 +11263,7 @@ def _pansou_pack_sort_key_from_text(text: str) -> tuple:
     )
 
 
-def _pansou_pack_sort_key(item) -> tuple:
+def _resource_pack_sort_key(item) -> tuple:
     if isinstance(item, dict):
         text = " ".join(
             str(item.get(key) or "")
@@ -11379,421 +11271,20 @@ def _pansou_pack_sort_key(item) -> tuple:
         )
     else:
         text = str(item or "")
-    return _pansou_pack_sort_key_from_text(text)
+    return _resource_pack_sort_key_from_text(text)
 
 
-def _pansou_iter_strings(value, *, max_items: int = 200) -> list:
-    found = []
-
-    def _walk(node) -> None:
-        if len(found) >= max_items:
-            return
-        if isinstance(node, str):
-            if node.strip():
-                found.append(node)
-            return
-        if isinstance(node, dict):
-            for key, child in node.items():
-                if isinstance(key, str) and key.strip():
-                    found.append(key)
-                    if len(found) >= max_items:
-                        return
-                _walk(child)
-                if len(found) >= max_items:
-                    return
-            return
-        if isinstance(node, (list, tuple, set)):
-            for child in node:
-                _walk(child)
-                if len(found) >= max_items:
-                    return
-
-    _walk(value)
-    return found[:max_items]
-
-
-def _pansou_extract_urls_from_obj(value) -> list:
-    seen = set()
-    urls = []
-    pattern = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
-    for text in _pansou_iter_strings(value):
-        for match in pattern.finditer(str(text or "")):
-            url = html.unescape(unquote(match.group(0))).strip().rstrip(".,;，。；)")
-            url = re.split(r"\s+", url, maxsplit=1)[0].strip()
-            if url and url not in seen:
-                seen.add(url)
-                urls.append(url)
-    return urls
-
-
-_TELEGRAM_SHORT_HOST_PATTERN = r"(?:t\.me|telegram\.me|telegram\.dog)"
-
-
-def _pansou_telegram_refs_from_obj(value) -> list:
-    refs = []
-    seen = set()
-    strings = _pansou_iter_strings(value)
-    joined = "\n".join(strings)
-    for url in _pansou_extract_urls_from_obj(value):
-        m = re.search(rf"https?://{_TELEGRAM_SHORT_HOST_PATTERN}/c/(\d+)/(\d+)", url, re.IGNORECASE)
-        if m:
-            key = (f"-100{m.group(1)}", int(m.group(2)))
-            if key not in seen:
-                seen.add(key)
-                refs.append({"peer": int(f"-100{m.group(1)}"), "message_id": int(m.group(2)), "url": url})
-            continue
-        m = re.search(rf"https?://{_TELEGRAM_SHORT_HOST_PATTERN}/(?:s/)?([^/\s?#]+)/(\d+)", url, re.IGNORECASE)
-        if m:
-            key = (m.group(1), int(m.group(2)))
-            if key not in seen:
-                seen.add(key)
-                refs.append({"peer": m.group(1), "message_id": int(m.group(2)), "url": url})
-
-    usernames = []
-    for m in re.finditer(r"@([A-Za-z0-9_]{4,64})", joined):
-        username = m.group(1)
-        if username.lower() not in {item.lower() for item in usernames}:
-            usernames.append(username)
-
-    id_values = []
-    if isinstance(value, dict):
-        def _walk_ids(node):
-            if isinstance(node, dict):
-                for key, child in node.items():
-                    key_text = str(key or "").lower()
-                    if any(token in key_text for token in ("message_id", "msg_id", "messageid", "msgid")):
-                        try:
-                            mid = int(str(child).strip())
-                            if mid > 0 and mid not in id_values:
-                                id_values.append(mid)
-                        except Exception:
-                            pass
-                    _walk_ids(child)
-            elif isinstance(node, (list, tuple, set)):
-                for child in node:
-                    _walk_ids(child)
-        _walk_ids(value)
-
-    for username in usernames[:4]:
-        if username.lower() not in ("lsp115", "tpbox_bot", "sougou115") and "115" not in username:
-            continue
-        for mid in id_values[:4]:
-            key = (username, mid)
-            if key not in seen:
-                seen.add(key)
-                refs.append({"peer": username, "message_id": mid, "url": ""})
-    return refs[:8]
-
-
-def _fetch_telegram_message_button_urls(peer, message_id: int, *, timeout: int = 18) -> list:
-    cfg = load_config()
-    telegram_cfg = cfg.get("telegram") if isinstance(cfg.get("telegram"), dict) else {}
-    api_id = os.environ.get("TELEGRAM_API_ID") or telegram_cfg.get("api_id")
-    api_hash = os.environ.get("TELEGRAM_API_HASH") or telegram_cfg.get("api_hash")
-    if not api_id or not api_hash or not message_id:
-        return []
-    session_name = telegram_cfg.get("session_name") or TELEGRAM_SESSION_NAME
-    session_path = os.path.join(CONFIG_DIR, session_name)
-    client_args = {
-        "session": session_path,
-        "api_id": int(api_id),
-        "api_hash": api_hash,
-    }
-    proxy = _build_telethon_proxy_from_config(cfg)
-    if proxy:
-        client_args["proxy"] = proxy
-    urls = []
-    seen = set()
-    client = TelegramClient(**client_args)
-    try:
-        client.connect()
-        if not client.is_user_authorized():
-            return []
-        msg = client.get_messages(peer, ids=int(message_id))
-        reply_markup = getattr(msg, "reply_markup", None)
-        rows = getattr(reply_markup, "rows", None) if reply_markup else None
-        for row in rows or []:
-            for btn in getattr(row, "buttons", None) or []:
-                btn_url = str(getattr(btn, "url", None) or "").strip()
-                btn_text = str(getattr(btn, "text", None) or "").strip()
-                if not btn_url:
-                    continue
-                if (
-                    "查看资源" not in btn_text
-                    and "查看链接" not in btn_text
-                    and "点击跳转" not in btn_text
-                    and "跳转" not in btn_text
-                    and "115" not in btn_text
-                    and not _is_115_url(btn_url)
-                ):
-                    continue
-                if btn_url not in seen:
-                    seen.add(btn_url)
-                    urls.append(btn_url)
-    except Exception:
-        return []
-    finally:
-        try:
-            client.disconnect()
-        except Exception:
-            pass
-    return urls[:8]
-
-
-def _telegram_message_resource_button_urls(msg) -> list:
-    urls = []
-    seen = set()
-    reply_markup = getattr(msg, "reply_markup", None)
-    rows = getattr(reply_markup, "rows", None) if reply_markup else None
-    for row in rows or []:
-        for btn in getattr(row, "buttons", None) or []:
-            btn_url = str(getattr(btn, "url", None) or "").strip()
-            btn_text = str(getattr(btn, "text", None) or "").strip()
-            if not btn_url:
-                continue
-            if (
-                "查看资源" not in btn_text
-                and "查看链接" not in btn_text
-                and "点击跳转" not in btn_text
-                and "跳转" not in btn_text
-                and "115" not in btn_text
-                and not _is_115_url(btn_url)
-            ):
-                continue
-            if btn_url not in seen:
-                seen.add(btn_url)
-                urls.append(btn_url)
-    return urls[:8]
-
-
-def _pansou_expand_telegram_button_urls(link: dict) -> list:
-    urls = []
-    seen = set()
-    for ref in _pansou_telegram_refs_from_obj(link):
-        for url in _fetch_telegram_message_button_urls(ref.get("peer"), int(ref.get("message_id") or 0)):
-            if url not in seen:
-                seen.add(url)
-                urls.append(url)
-    return urls[:8]
-
-
-def _search_telegram_resource_button_urls(peer: str, keyword: str, *, limit: int = 8) -> list:
-    keyword = str(keyword or "").strip()
-    if not keyword:
-        return []
-    cfg = load_config()
-    telegram_cfg = cfg.get("telegram") if isinstance(cfg.get("telegram"), dict) else {}
-    api_id = os.environ.get("TELEGRAM_API_ID") or telegram_cfg.get("api_id")
-    api_hash = os.environ.get("TELEGRAM_API_HASH") or telegram_cfg.get("api_hash")
-    if not api_id or not api_hash:
-        return []
-    session_name = telegram_cfg.get("session_name") or TELEGRAM_SESSION_NAME
-    session_path = os.path.join(CONFIG_DIR, session_name)
-    client_args = {
-        "session": session_path,
-        "api_id": int(api_id),
-        "api_hash": api_hash,
-    }
-    proxy = _build_telethon_proxy_from_config(cfg)
-    if proxy:
-        client_args["proxy"] = proxy
-    urls = []
-    seen = set()
-    client = TelegramClient(**client_args)
-    try:
-        client.connect()
-        if not client.is_user_authorized():
-            return []
-        for msg in client.iter_messages(peer, search=keyword, limit=max(1, int(limit or 8))):
-            for url in _telegram_message_resource_button_urls(msg):
-                if url not in seen:
-                    seen.add(url)
-                    urls.append(url)
-            if urls:
-                break
-    except Exception:
-        return []
-    finally:
-        try:
-            client.disconnect()
-        except Exception:
-            pass
-    return urls[:8]
-
-
-def _search_telegram_public_resource_button_urls(peer: str, keyword: str, *, timeout: int = 12, max_results: int = 24) -> list:
-    peer = str(peer or "").strip().lstrip("@")
-    keyword = str(keyword or "").strip()
-    if not peer or not keyword:
-        return []
-    try:
-        max_results = int(max_results or 24)
-    except Exception:
-        max_results = 24
-    max_results = max(1, min(max_results, 40))
-    resp = None
-    for host in ("telegram.me", "t.me"):
-        url = f"https://{host}/s/{quote(peer, safe='')}?q={quote_plus(keyword)}"
-        try:
-            candidate = _requests_get(
-                url,
-                allow_redirects=True,
-                timeout=timeout,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/PanSou)",
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                },
-                proxy_scope="service",
-            )
-        except Exception:
-            continue
-        if getattr(candidate, "ok", False):
-            resp = candidate
-            break
-    if resp is None:
-        return []
-    text = getattr(resp, "text", "") or ""
-    # Telegram public search may include the channel header and unrelated buttons.
-    # Keep resource/detail links and let the next resolver verify whether they
-    # actually contain a 115 share.  Do not require strict title matching here:
-    # Lsp115 messages and detail pages often use aliases, punctuation variants,
-    # or only put the final title on the detail page.
-    result = []
-    seen = set()
-    blocks = _pansou_telegram_public_message_blocks(text)
-    search_blocks = [block for block in blocks if _pansou_text_matches_keyword(block, keyword)]
-    if not search_blocks:
-        search_blocks = [text]
-    for block in search_blocks:
-        block_plain = _pansou_plain_text_from_html(block)
-        block_size = _resource_find_size_token(block_plain)
-        for candidate in _pansou_detail_page_candidates(getattr(resp, "url", url) or url, block):
-            if candidate in seen:
-                continue
-            lower = candidate.lower()
-            if _is_115_url(candidate) or "telegra.ph" in lower or "graph.org" in lower:
-                _pansou_remember_detail_meta(
-                    candidate,
-                    title=_pansou_detail_title_from_url(candidate, fallback=keyword),
-                    size_text=block_size,
-                )
-                seen.add(candidate)
-                result.append(candidate)
-    result.sort(key=lambda item: _pansou_pack_sort_key_from_text(" ".join([
-        _pansou_cached_detail_title(item),
-        _pansou_cached_detail_size(item),
-        _pansou_detail_title_from_url(item, fallback=keyword),
-    ])))
-    return result[:max_results]
-
-
-def _pansou_build_resource_from_url(
-    *,
-    url: str,
-    source_url: str = "",
-    title: str = "",
-    source: str = "pansou",
-    password: str = "",
-) -> dict:
-    full_url = str(url or "").strip()
-    raw_url = full_url
-    if password and full_url.startswith(("http://", "https://")) and "password=" not in full_url and "pwd=" not in full_url:
-        sep = "&" if "?" in full_url else "?"
-        full_url = f"{full_url}{sep}password={quote_plus(password)}"
-    norm_cloud = "115" if _is_115_url(full_url) else ""
-    detail_title = ""
-    detail_size = ""
-    if source_url and not _is_115_url(source_url):
-        detail_meta = _pansou_cached_detail_meta(source_url)
-        detail_title = str(detail_meta.get("title") or "").strip() or _pansou_detail_title_from_url(source_url, fallback="")
-        detail_size = str(detail_meta.get("size_text") or "").strip()
-    title_text = str(title or "").strip() or detail_title or f"PanSou {norm_cloud or '资源'}"
-    size_text = (
-        detail_size
-        or _resource_size_text({"title": title_text, "resource_title": detail_title, "source_url": source_url})
-        or _resource_size_text({"url": raw_url})
-    )
-    return {
-        "title": title_text,
-        "resource_title": title_text,
-        "release_name": title_text,
-        "size_text": size_text,
-        "full_url": full_url,
-        "url": raw_url,
-        "access_code": password,
-        "source": source or "pansou",
-        "provider": "pansou",
-        "storage_type": norm_cloud,
-        "tags": [item for item in ("PanSou", norm_cloud, source) if item],
-        "description": "\n".join(part for part in (
-            f"来源: {source}" if source else "",
-            f"网盘: {norm_cloud}" if norm_cloud else "",
-            f"体积: {size_text}" if size_text else "",
-            f"详情页: {source_url}" if source_url and source_url != raw_url else "",
-        ) if part),
-        "already_owned": True,
-        "is_unlocked": True,
-        "unlock_points": 0,
-    }
-
-
-def _sort_pansou_resources(resources: list, keyword: str, cloud_types: list) -> list:
-    if not resources:
-        return []
-    query_terms = _pansou_query_match_terms(keyword) or [keyword]
-    preferred_clouds = [_normalize_pansou_cloud_type(item) for item in (cloud_types or []) if _normalize_pansou_cloud_type(item)]
-    if not preferred_clouds:
-        preferred_clouds = ["115", "123", "quark", "uc", "aliyun", "baidu", "tianyi", "xunlei"]
-
-    def _cloud_rank(item: dict) -> int:
-        storage = _normalize_pansou_cloud_type(item.get("storage_type") or item.get("type") or "")
-        full_url = _build_hdhive_full_url(item)
-        if full_url:
-            if _is_115_url(full_url):
-                storage = "115"
-            elif _is_123_url(full_url):
-                storage = "123"
-        if storage in preferred_clouds:
-            return preferred_clouds.index(storage)
-        return len(preferred_clouds) + (0 if not storage else 1)
-
-    def _source_rank(item: dict) -> int:
-        source_blob = " ".join(str(item.get(key) or "") for key in ("source", "description", "release_name", "title"))
-        lower = source_blob.lower()
-        if "lsp115" in lower:
-            return 0
-        if "115" in lower:
-            return 1
-        return 2
-
-    def _score(item: dict):
-        full_url = _build_hdhive_full_url(item)
-        query_score = _resource_query_match_score(item, query_terms)
-        title_key = _normalize_title_for_match(_resource_title(item))
-        return (
-            -query_score,
-            _cloud_rank(item),
-            _source_rank(item),
-            *_pansou_pack_sort_key(item),
-            0 if full_url and _is_115_url(full_url) else 1,
-            title_key,
-            full_url,
-        )
-
-    return sorted([item for item in resources if isinstance(item, dict)], key=_score)
-
-
-def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_title: str = "") -> list:
+def _resolve_nested_115_urls(url: str, *, timeout: int = 10, expected_title: str = "") -> list:
     target = str(url or "").strip()
     if not target.startswith(("http://", "https://")):
         return []
     cache_key = target
     now = time.time()
-    with _PANSOU_NESTED_115_CACHE_LOCK:
-        cached = _PANSOU_NESTED_115_CACHE.get(cache_key)
+    with _DETAIL_NESTED_115_CACHE_LOCK:
+        cached = _DETAIL_NESTED_115_CACHE.get(cache_key)
         if (
             cached
-            and (now - float(cached.get("ts") or 0)) < _PANSOU_NESTED_115_CACHE_TTL_SECONDS
+            and (now - float(cached.get("ts") or 0)) < _DETAIL_NESTED_115_CACHE_TTL_SECONDS
             and "urls" in cached
         ):
             return list(cached.get("urls") or [])
@@ -11814,7 +11305,7 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_tit
             allow_redirects=True,
             timeout=timeout,
             headers={
-                "User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/PanSou)",
+                "User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/1.0)",
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             },
             proxy_scope="service",
@@ -11825,13 +11316,13 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_tit
     if resp is not None:
         _remember(getattr(resp, "url", ""))
         text = getattr(resp, "text", "") or ""
-        detail_title = _pansou_detail_title_from_html(text, fallback=target)
-        detail_plain = _pansou_plain_text_from_html(text)
+        detail_title = _detail_title_from_html(text, fallback=target)
+        detail_plain = _plain_text_from_html(text)
         detail_size = _resource_find_size_token(detail_title) or _resource_find_size_token(detail_plain)
-        for found in _extract_pansou_115_urls_from_text(text):
+        for found in _extract_115_urls_from_text(text):
             _remember(found)
         if not urls:
-            for candidate in _pansou_detail_page_candidates(getattr(resp, "url", target) or target, text):
+            for candidate in _extract_detail_page_candidates(getattr(resp, "url", target) or target, text):
                 if _is_115_url(candidate):
                     _remember(candidate)
                     continue
@@ -11840,7 +11331,7 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_tit
                         candidate,
                         allow_redirects=True,
                         timeout=timeout,
-                        headers={"User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/PanSou)"},
+                        headers={"User-Agent": "Mozilla/5.0 (compatible; tg-file-monitor/1.0)"},
                         proxy_scope="service",
                     )
                 except Exception:
@@ -11848,308 +11339,22 @@ def _resolve_pansou_nested_115_urls(url: str, *, timeout: int = 10, expected_tit
                 _remember(getattr(nested, "url", ""))
                 nested_text = getattr(nested, "text", "") or ""
                 if not detail_size:
-                    detail_size = _resource_find_size_token(_pansou_plain_text_from_html(nested_text))
-                for found in _extract_pansou_115_urls_from_text(nested_text):
+                    detail_size = _resource_find_size_token(_plain_text_from_html(nested_text))
+                for found in _extract_115_urls_from_text(nested_text):
                     _remember(found)
                 if urls:
                     break
     else:
-        detail_title = _pansou_detail_title_from_url(target)
+        detail_title = _detail_title_from_url(target)
         detail_size = _resource_find_size_token(detail_title)
 
-    _pansou_remember_detail_meta(
+    _remember_detail_meta(
         cache_key,
         title=detail_title,
         size_text=detail_size,
         urls=list(urls),
     )
     return urls
-
-
-def _pansou_search_resources(
-    *,
-    base_url: str,
-    keyword: str,
-    max_results: int,
-    auth_token: str = "",
-    cloud_types: Optional[list] = None,
-    source_type: str = "all",
-    plugins: Optional[list] = None,
-    channels: Optional[list] = None,
-    filter_include: Optional[list] = None,
-    filter_exclude: Optional[list] = None,
-    timeout: int = 16,
-) -> tuple[list, str]:
-    base = str(base_url or "").strip().rstrip("/")
-    kw = str(keyword or "").strip()
-    if not base:
-        return [], "未配置 PanSou 地址"
-    if not kw:
-        return [], "缺少 PanSou 搜索关键词"
-    source_type = str(source_type or "all").strip().lower()
-    if source_type not in ("all", "tg", "plugin"):
-        source_type = "all"
-    body = {
-        "kw": kw,
-        "res": "merge",
-        "src": source_type,
-    }
-    normalized_cloud_types = [_normalize_pansou_cloud_type(item) for item in (cloud_types or [])]
-    normalized_cloud_types = [item for item in normalized_cloud_types if item]
-    if normalized_cloud_types:
-        body["cloud_types"] = normalized_cloud_types
-    parsed_plugins = _parse_csv_tokens(plugins)
-    parsed_channels = _parse_csv_tokens(channels)
-    if parsed_plugins:
-        body["plugins"] = parsed_plugins
-    if parsed_channels:
-        body["channels"] = parsed_channels
-    include = _parse_csv_tokens(filter_include)
-    exclude = _parse_csv_tokens(filter_exclude)
-    if include or exclude:
-        body["filter"] = {}
-        if include:
-            body["filter"]["include"] = include
-        if exclude:
-            body["filter"]["exclude"] = exclude
-
-    headers = {
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-        "User-Agent": "tg-file-monitor/PanSou",
-    }
-    if auth_token:
-        headers["Authorization"] = f"Bearer {auth_token}"
-
-    candidate_bases = [base]
-    if re.search(r"://(?:127\.0\.0\.1|localhost)(?::\d+)?$", base, re.IGNORECASE):
-        candidate_bases.append("http://pansou:8888")
-
-    payload = None
-    errors = []
-    for candidate_base in candidate_bases:
-        try:
-            resp = _requests_post(
-                f"{candidate_base}/api/search",
-                json=body,
-                headers=headers,
-                timeout=timeout,
-                proxy_scope="service",
-            )
-            if resp.status_code >= 400:
-                errors.append(f"{candidate_base}: HTTP {resp.status_code}: {resp.text[:160]}")
-                continue
-            payload = resp.json()
-            break
-        except Exception as e:
-            errors.append(f"{candidate_base}: {type(e).__name__}: {e}")
-    if payload is None:
-        return [], "PanSou 请求失败：" + "；".join(errors[:2])
-
-    if not isinstance(payload, dict):
-        return [], "PanSou 响应格式异常"
-    payload_code = str(payload.get("code") or "0")
-    if "code" in payload and payload_code not in ("0", ""):
-        return [], str(payload.get("message") or "PanSou 搜索失败")
-    data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-    if not isinstance(data, dict):
-        return [], "PanSou data 格式异常"
-
-    merged = data.get("merged_by_type") if isinstance(data.get("merged_by_type"), dict) else {}
-    resources = []
-    seen = set()
-
-    def _append_link(cloud_type: str, link: dict, source_title: str = "") -> None:
-        if not isinstance(link, dict):
-            return
-        raw_urls = []
-        primary_url = str(link.get("url") or "").strip()
-        if primary_url:
-            raw_urls.append(primary_url)
-        for obj_url in _pansou_extract_urls_from_obj(link):
-            if obj_url not in raw_urls:
-                raw_urls.append(obj_url)
-        for button_url in _pansou_expand_telegram_button_urls(link):
-            if button_url not in raw_urls:
-                raw_urls.append(button_url)
-        password = str(link.get("password") or "").strip()
-        norm_cloud = _normalize_pansou_cloud_type(cloud_type or link.get("type"))
-        note = str(link.get("note") or link.get("work_title") or source_title or "").strip()
-        source = str(link.get("source") or "").strip()
-        dt = str(link.get("datetime") or "").strip()
-        source_blob = " ".join([source, note, source_title] + _pansou_iter_strings(link, max_items=80))
-        if (
-            not any("115" in item or "resource" in item.lower() for item in raw_urls)
-            and ("lsp115" in source_blob.lower() or "@lsp115" in source_blob.lower() or "115网盘资源分享频道" in source_blob)
-        ):
-            search_keyword = note or source_title or kw
-            search_keyword = re.sub(r"\s+S\d{1,2}\b", "", str(search_keyword or ""), flags=re.IGNORECASE).strip()
-            for button_url in _search_telegram_resource_button_urls("Lsp115", search_keyword, limit=8):
-                if button_url not in raw_urls:
-                    raw_urls.append(button_url)
-            for button_url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword, max_results=24):
-                if button_url not in raw_urls:
-                    raw_urls.append(button_url)
-        raw_urls = [
-            str(item or "").strip()
-            for item in raw_urls
-            if str(item or "").strip().startswith(("http://", "https://", "magnet:", "ed2k://"))
-        ]
-        if not raw_urls:
-            return
-
-        for url in raw_urls[:12]:
-            current_cloud = norm_cloud
-            should_expand_nested_115 = (
-                url.startswith(("http://", "https://"))
-                and not _is_115_url(url)
-                and (
-                    current_cloud == "115"
-                    or "lsp115" in source_blob.lower()
-                    or "115" in source_blob
-                    or "查看资源" in source_blob
-                    or "查看链接" in source_blob
-                    or "点击跳转" in source_blob
-                    or "跳转" in source_blob
-                    or "telegra.ph" in url.lower()
-                    or "graph.org" in url.lower()
-                )
-            )
-            candidate_urls = [url]
-            if should_expand_nested_115:
-                nested_urls = _resolve_pansou_nested_115_urls(url, expected_title=note or source_title or kw)
-                if nested_urls:
-                    candidate_urls = nested_urls
-                    current_cloud = "115"
-
-            for candidate_url in candidate_urls:
-                full_url = candidate_url
-                if password and candidate_url.startswith(("http://", "https://")) and "password=" not in candidate_url and "pwd=" not in candidate_url:
-                    sep = "&" if "?" in candidate_url else "?"
-                    full_url = f"{candidate_url}{sep}password={quote_plus(password)}"
-                key = (current_cloud, full_url)
-                if key in seen:
-                    continue
-                seen.add(key)
-                detail_title = ""
-                detail_size = ""
-                if url and not _is_115_url(url):
-                    detail_meta = _pansou_cached_detail_meta(url)
-                    detail_title = str(detail_meta.get("title") or "").strip() or _pansou_detail_title_from_url(url, fallback="")
-                    detail_size = str(detail_meta.get("size_text") or "").strip()
-                title_text = detail_title or note or source_title or f"PanSou {current_cloud or '资源'}"
-                size_text = (
-                    _resource_size_text(link)
-                    or detail_size
-                    or _resource_size_text({"title": title_text, "source_title": source_title, "note": note})
-                )
-                resources.append({
-                    "title": title_text,
-                    "resource_title": title_text,
-                    "release_name": title_text,
-                    "size_text": size_text,
-                    "full_url": full_url,
-                    "url": candidate_url,
-                    "access_code": password,
-                    "source": source or "pansou",
-                    "provider": "pansou",
-                    "storage_type": current_cloud,
-                    "tags": [item for item in ("PanSou", current_cloud, source) if item],
-                    "description": "\n".join(part for part in (
-                        f"来源: {source}" if source else "",
-                        f"网盘: {current_cloud}" if current_cloud else "",
-                        f"提取码: {password}" if password else "",
-                        f"体积: {size_text}" if size_text else "",
-                        f"详情页: {url}" if candidate_url != url else "",
-                        f"时间: {dt}" if dt else "",
-                    ) if part),
-                    "already_owned": True,
-                    "is_unlocked": True,
-                    "unlock_points": 0,
-                })
-
-    for cloud_type, links in merged.items():
-        if not isinstance(links, list):
-            continue
-        for link in links:
-            _append_link(str(cloud_type or ""), link)
-            if len(resources) >= max(max_results * 4, max_results, 20):
-                break
-
-    if not resources:
-        results = data.get("results") if isinstance(data.get("results"), list) else []
-        for result in results:
-            if not isinstance(result, dict):
-                continue
-            source_title = str(result.get("title") or "").strip()
-            links = result.get("links") if isinstance(result.get("links"), list) else []
-            if not links:
-                _append_link(str(result.get("type") or ""), result, source_title=source_title)
-                if len(resources) >= max(max_results * 4, max_results, 20):
-                    break
-                continue
-            for link in links:
-                enriched_link = dict(result)
-                if isinstance(link, dict):
-                    enriched_link.update(link)
-                _append_link(str((link or {}).get("type") or result.get("type") or ""), enriched_link, source_title=source_title)
-                if len(resources) >= max(max_results * 4, max_results, 20):
-                    break
-
-    has_requested_115 = "115" in normalized_cloud_types or not normalized_cloud_types
-    lsp115_channel_enabled = (
-        not parsed_channels
-        or any(str(item or "").strip().lstrip("@").lower() == "lsp115" for item in parsed_channels)
-    )
-    if has_requested_115 and lsp115_channel_enabled:
-        public_urls = []
-        for search_keyword in [kw, re.sub(r"\s+S\d{1,2}\b", "", kw, flags=re.IGNORECASE).strip()]:
-            if not search_keyword:
-                continue
-            for url in _search_telegram_public_resource_button_urls("Lsp115", search_keyword, max_results=24):
-                if url not in public_urls:
-                    public_urls.append(url)
-        public_urls.sort(key=lambda item: _pansou_pack_sort_key_from_text(" ".join([
-            _pansou_cached_detail_title(item),
-            _pansou_cached_detail_size(item),
-            _pansou_detail_title_from_url(item, fallback=kw),
-        ])))
-        for detail_url in public_urls[:24]:
-            nested_urls = [detail_url] if _is_115_url(detail_url) else _resolve_pansou_nested_115_urls(detail_url, expected_title=kw)
-            resource_title = _pansou_cached_detail_title(detail_url) or _pansou_detail_title_from_url(detail_url, fallback=kw)
-            for nested_url in nested_urls:
-                if not _is_115_url(nested_url):
-                    continue
-                key = ("115", nested_url)
-                if key in seen:
-                    continue
-                seen.add(key)
-                resources.append(_pansou_build_resource_from_url(
-                    url=nested_url,
-                    source_url=detail_url,
-                    title=resource_title,
-                    source="Lsp115",
-                ))
-        if public_urls:
-            _append_self_service_log([
-                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] pansou lsp115 public supplement keyword={kw} detail_urls={len(public_urls)} total_resources={len(resources)}"
-            ])
-
-    if not resources:
-        type_label = "、".join(normalized_cloud_types)
-        if type_label:
-            return [], f"PanSou 未返回 {type_label} 资源（当前已按网盘类型过滤）"
-        return [], "PanSou 未返回可解析资源链接"
-
-    matched_resources = [
-        item for item in resources
-        if isinstance(item, dict) and _resource_query_match_score(item, _pansou_query_match_terms(kw) or [kw]) > 0
-    ]
-    if matched_resources:
-        resources = matched_resources
-    resources = _sort_pansou_resources(resources, kw, normalized_cloud_types)
-
-    return resources[:max(max_results * 4, max_results, 20)], ""
 
 
 def _resource_guess_storage_mode(item) -> str:
@@ -12274,18 +11479,11 @@ def _build_self_service_interactive_resources(
         if not isinstance(raw_item, dict):
             continue
         base_item = dict(raw_item)
-        item_provider = str(base_item.get("provider") or base_item.get("_provider") or "").strip().lower()
-        item_source = str(base_item.get("_source") or "").strip().lower()
-        is_pansou_item = item_provider == "pansou" or item_source == "pansou"
         is_symedia_item = _resource_is_symedia_bridge_item(base_item)
         slug = str(base_item.get("slug") or "").strip()
         title = _resource_title(base_item)
         full_url_for_key = _build_hdhive_full_url(base_item)
-        uniq_key = (
-            f"pansou:{full_url_for_key}"
-            if is_pansou_item and full_url_for_key
-            else (slug or full_url_for_key or f"{index}:{title}")
-        )
+        uniq_key = slug or full_url_for_key or f"{index}:{title}"
         if uniq_key in seen:
             continue
         seen.add(uniq_key)
@@ -12539,12 +11737,10 @@ def _build_115_transfer_payload(config: dict) -> dict:
     return payload
 
 
-def _build_emby_gap_self_service_queries(title: str, year: str = "") -> tuple[str, str]:
+def _build_emby_gap_self_service_queries(title: str, year: str = "") -> str:
     clean_title = str(title or "").strip()
     clean_year = str(year or "").strip()
-    query = " ".join(part for part in (clean_title, clean_year, "电视剧") if part)
-    pansou_query = " ".join(part for part in (clean_title, clean_year) if part)
-    return query, pansou_query
+    return " ".join(part for part in (clean_title, clean_year, "电视剧") if part)
 
 
 def _get_self_service_runtime(config: dict) -> dict:
@@ -12572,21 +11768,13 @@ def _get_self_service_runtime(config: dict) -> dict:
     hdhive_symedia_bridge = _symedia_bridge_client_config(config)
     use_open_api = _parse_config_bool(config.get("self_service_use_open_api"), default=False)
     resource_provider = _normalize_self_service_resource_provider(config.get("self_service_resource_provider"))
-    pansou_enabled = _parse_config_bool(config.get("pansou_enabled"), default=False)
-    pansou_base_url = str(config.get("pansou_base_url") or "").strip().rstrip("/")
-    pansou_ready = bool(pansou_enabled and pansou_base_url)
     hdhive_open_api_direct_ready = bool(hdhive_api_key and (hdhive_access_token or hdhive_refresh_token))
     hdhive_open_api_ready = bool(
         hdhive_open_api_direct_ready
         or hdhive_relay.get("ready")
         or hdhive_symedia_bridge.get("ready")
     )
-    hdhive_ready = bool(hdhive_open_api_ready)
-    if resource_provider == "all" and not pansou_ready:
-        resource_provider = "hdhive"
-    elif resource_provider == "pansou" and not pansou_ready and hdhive_ready:
-        resource_provider = "hdhive"
-    if resource_provider in ("hdhive", "all"):
+    if resource_provider == "hdhive":
         use_open_api = True
     return {
         "enabled": bool(config.get("self_service_enabled", False)),
@@ -12625,13 +11813,6 @@ def _get_self_service_runtime(config: dict) -> dict:
         "storage_mode": _normalize_self_service_storage_mode(config.get("self_service_storage_mode", "any")),
         "base_url": base_url,
         "tmdb_api_key": tmdb_key,
-        "pansou_enabled": pansou_enabled,
-        "pansou_base_url": pansou_base_url,
-        "pansou_auth_token": str(config.get("pansou_auth_token") or "").strip(),
-        "pansou_cloud_types": _parse_csv_tokens(config.get("pansou_cloud_types") or "115"),
-        "pansou_source_type": str(config.get("pansou_source_type") or "all").strip().lower(),
-        "pansou_plugins": _parse_csv_tokens(config.get("pansou_plugins")),
-        "pansou_channels": _parse_csv_tokens(config.get("pansou_channels") or DEFAULT_PANSOU_CHANNELS),
     }
 
 
@@ -12960,17 +12141,12 @@ def _submit_self_service_request(
         return redirect(url_for(endpoint))
 
     resource_provider = _normalize_self_service_resource_provider(runtime.get("resource_provider"))
-    wants_hdhive = resource_provider in ("hdhive", "all")
-    wants_pansou = resource_provider in ("pansou", "all")
+    wants_hdhive = resource_provider == "hdhive"
     effective_use_open_api = bool(runtime.get("use_open_api") or wants_hdhive)
-    pansou_ready = bool(runtime.get("pansou_enabled") and runtime.get("pansou_base_url"))
     if wants_hdhive:
         if not _runtime_hdhive_open_api_ready(runtime):
             flash("未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接，无法使用影巢搜索。", "error")
             return redirect(url_for(endpoint))
-    if wants_pansou and not pansou_ready:
-        flash("已选择 PanSou 资源库，但未启用或未配置 PanSou 地址。", "error")
-        return redirect(url_for(endpoint))
 
     if not runtime.get("effective_targets"):
         flash(missing_targets_message, "error")
@@ -13031,15 +12207,10 @@ def _submit_self_service_request(
     if request_type:
         query_parts.append(request_type)
     query = " ".join([p for p in query_parts if p])
-    pansou_query_parts = [title]
-    if request_year:
-        pansou_query_parts.append(request_year)
-    pansou_query = " ".join([p for p in pansou_query_parts if p])
 
     request_id = uuid.uuid4().hex
     payload = {
         "query": query,
-        "pansou_query": pansou_query,
         "title": title,
         "targets": runtime.get("targets") or [],
         "notify_targets": runtime.get("effective_targets") or [],
@@ -13073,13 +12244,6 @@ def _submit_self_service_request(
         "hdhive_symedia_bridge_share_resolve_path": runtime.get("hdhive_symedia_bridge_share_resolve_path") or "",
         "hdhive_symedia_bridge_115_parent_id": runtime.get("hdhive_symedia_bridge_115_parent_id") or "",
         "hdhive_symedia_bridge_115_parent_name": runtime.get("hdhive_symedia_bridge_115_parent_name") or "",
-        "pansou_enabled": bool(runtime.get("pansou_enabled")),
-        "pansou_base_url": runtime.get("pansou_base_url") or "",
-        "pansou_auth_token": runtime.get("pansou_auth_token") or "",
-        "pansou_cloud_types": runtime.get("pansou_cloud_types") or [],
-        "pansou_source_type": runtime.get("pansou_source_type") or "all",
-        "pansou_plugins": runtime.get("pansou_plugins") or [],
-        "pansou_channels": runtime.get("pansou_channels") or [],
         "open_api_direct_unlock": bool(runtime.get("allow_open_api_direct")),
         "unlock_threshold": 0,
         "storage_mode": runtime.get("storage_mode") or "any",
@@ -14596,15 +13760,9 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         "hdhive": "hdhive",
         "hive": "hdhive",
         "影巢": "hdhive",
-        "pansou": "pansou",
-        "pan_sou": "pansou",
-        "盘搜": "pansou",
         "moviepilot": "moviepilot",
         "movie_pilot": "moviepilot",
         "mp": "moviepilot",
-        "all": "all",
-        "both": "all",
-        "全部": "all",
     }
     cfg["resource_provider"] = provider_aliases.get(provider, "self_service")
     cfg["base_url"] = str(cfg.get("base_url") or "").strip().rstrip("/")
@@ -27493,8 +26651,7 @@ def _submit_emby_gap_item(
     )
     if effective_resource_provider != "moviepilot":
         effective_resource_provider = _normalize_self_service_resource_provider(effective_resource_provider)
-    wants_hdhive_provider = effective_resource_provider in ("hdhive", "all")
-    wants_pansou_provider = effective_resource_provider in ("pansou", "all")
+    wants_hdhive_provider = effective_resource_provider == "hdhive"
     wants_moviepilot_provider = effective_resource_provider == "moviepilot"
     if not wants_moviepilot_provider and not runtime.get("enabled"):
         return {"ok": False, "status": "error", "message": "自助观影申请未启用，无法提交补缺"}
@@ -27509,8 +26666,6 @@ def _submit_emby_gap_item(
     if wants_hdhive_provider:
         if not _runtime_hdhive_open_api_ready(runtime):
             return {"ok": False, "status": "error", "message": "Emby 补缺选择影巢，但未配置 HDHive Open API 应用 Secret + OAuth Token、中转站或 Symedia 桥接"}
-    if wants_pansou_provider and not (runtime.get("pansou_enabled") and runtime.get("pansou_base_url")):
-        return {"ok": False, "status": "error", "message": "Emby 补缺选择 PanSou，但 PanSou 未启用或未配置 API 地址"}
     ignore_rules = _parse_emby_gap_ignore_list(emby_cfg.get("ignore_list"))
     if _emby_gap_ignore_match(ignore_rules, sid, show_title, season_num):
         return {
@@ -27543,7 +26698,7 @@ def _submit_emby_gap_item(
         }
 
     season_label = f"S{season_num:02d}"
-    query, pansou_query = _build_emby_gap_self_service_queries(show_title, show_year)
+    query = _build_emby_gap_self_service_queries(show_title, show_year)
     missing_note = f"缺失 {miss_count} 集"
     if missing_episode_label:
         missing_note += f"：{missing_episode_label}"
@@ -27607,7 +26762,6 @@ def _submit_emby_gap_item(
         ])
     payload = {
         "query": query,
-        "pansou_query": pansou_query,
         "title": show_title,
         "targets": runtime.get("targets") or [],
         "notify_targets": runtime.get("effective_targets") or [],
@@ -27630,13 +26784,6 @@ def _submit_emby_gap_item(
         "hdhive_open_api_relay_enabled": bool(runtime.get("hdhive_open_api_relay_enabled")),
         "hdhive_open_api_relay_base_url": runtime.get("hdhive_open_api_relay_base_url") or "",
         "hdhive_open_api_relay_token": runtime.get("hdhive_open_api_relay_token") or "",
-        "pansou_enabled": bool(runtime.get("pansou_enabled")),
-        "pansou_base_url": runtime.get("pansou_base_url") or "",
-        "pansou_auth_token": runtime.get("pansou_auth_token") or "",
-        "pansou_cloud_types": runtime.get("pansou_cloud_types") or [],
-        "pansou_source_type": runtime.get("pansou_source_type") or "all",
-        "pansou_plugins": runtime.get("pansou_plugins") or [],
-        "pansou_channels": runtime.get("pansou_channels") or [],
         "open_api_direct_unlock": bool(runtime.get("allow_open_api_direct")),
         "unlock_threshold": 0,
         "storage_mode": runtime.get("storage_mode") or "any",

@@ -232,7 +232,7 @@ Key entry points:
 
 Candidate handling:
 
-- Search may come from HDHive OpenAPI, Symedia bridge, PanSou, or mixed sources.
+- Search may come from HDHive OpenAPI, Symedia bridge, or mixed sources.
 - For direct HDHive resource pages, Symedia share resolve is attempted when
   configured.
 - If Symedia share resolve is unavailable, do not misreport this as missing

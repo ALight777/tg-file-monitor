@@ -1,29 +1,4 @@
 services:
-  pansou:
-    image: ghcr.io/fish2018/pansou:latest
-    container_name: pansou
-    ports:
-      # PanSou 纯后端 API；默认只绑定 VPS 本机，避免无鉴权 API 裸露公网。
-      # 在 VPS 上测试：curl http://127.0.0.1:8888/api/health
-      - "127.0.0.1:8888:8888"
-    environment:
-      - PORT=8888
-      # 关闭 PanSou API 鉴权；若你想开启鉴权，请改为 true 并在主程序里配置 PanSou Token。
-      - AUTH_ENABLED=false
-      # PanSou 默认频道很少；这里补充常用 115/综合资源频道，否则限定 115 时容易全部搜不到。
-      - CHANNELS=Lsp115,oneonefivewpfx,Channel_Shares_115,vip115hot,taoxgzy,yunpanx,bsbdbfjfjff,yp123pan,zyfb123,wp123zy,gimy115,QukanMovie
-      - ENABLED_PLUGINS=labi,zhizhen,shandian,duoduo,muou
-      # 如需 PanSou 走代理，可取消下一行注释并改成你的代理地址。
-      # - HTTP_PROXY=http://127.0.0.1:1080
-      # - HTTPS_PROXY=http://127.0.0.1:1080
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8888/api/health >/dev/null || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 20s
-    restart: unless-stopped
-
   telegram-file-monitor:
     # 永久修复依赖缺失：改为本地构建，镜像内会安装当前仓库 requirements.txt 的依赖。
     build: .
@@ -64,19 +39,11 @@ services:
       # - FLASK_SECRET_KEY=please-change-to-a-long-random-secret
       # 如果你通过 HTTPS 反代访问 Web 管理端，建议开启 Secure Cookie。
       # - SESSION_COOKIE_SECURE=true
-      # Compose 内部服务名，主程序容器会通过这个地址调用 PanSou。
-      - PANSOU_BASE_URL=http://pansou:8888
-      - PANSOU_ENABLED=true
       # CloudDrive2 未就绪时不要启动下载与文件监控，避免写入 115open 裸目录。
       - CLOUDFS_REQUIRED_MOUNT=/CloudNAS/115open
       - CLOUDFS_MOUNT_SOURCE=CloudFS
       - CLOUDFS_MOUNT_WAIT_TIMEOUT_SECONDS=300
       - CLOUDFS_MOUNT_POLL_SECONDS=5
-      # 如果 PanSou 开启 AUTH_ENABLED=true，把登录获取到的 JWT 填到这里。
-      # - PANSOU_AUTH_TOKEN=
-
-    depends_on:
-      - pansou
 
     # 重启策略：Docker 或宿主机重启后自动拉起；手动 stop 后不会强制拉起。
     restart: unless-stopped
