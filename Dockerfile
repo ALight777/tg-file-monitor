@@ -35,7 +35,8 @@ COPY requirements.txt .
 
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    MALLOC_ARENA_MAX=2
 
 # Install Python dependencies in smaller layers. Docker Hub has been flaky when
 # uploading one large dependency layer.

@@ -30,8 +30,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as
 from urllib.parse import parse_qs, quote_plus, quote, urlencode, unquote, urljoin, urlsplit, urlunsplit
 from typing import Tuple, Optional, List, Callable
 from flask import Flask, Response, render_template, request, redirect, url_for, flash, jsonify, session, send_file, has_request_context
-from telethon.sync import TelegramClient # Using sync version for simpler Flask integration
-from telethon.errors import SessionPasswordNeededError, PhoneCodeExpiredError, PhoneCodeInvalidError
 from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
 from contextlib import contextmanager
@@ -77,7 +75,46 @@ except ImportError:
     import hdhive_openapi as _hdhive_openapi
     import transfer_log as _transfer_log
 
-from downloader_module import downloader
+
+def _get_downloader():
+    obj = globals().get("downloader")
+    if obj is None:
+        from downloader_module import downloader as _downloader
+        globals()["downloader"] = _downloader
+        obj = _downloader
+    return obj
+
+
+def __getattr__(name: str):
+    if name == "TelegramClient":
+        from telethon.sync import TelegramClient as _TelegramClient
+        globals()["TelegramClient"] = _TelegramClient
+        return _TelegramClient
+    if name in ("SessionPasswordNeededError", "PhoneCodeExpiredError", "PhoneCodeInvalidError"):
+        from telethon import errors as _telethon_errors
+        for err_name in ("SessionPasswordNeededError", "PhoneCodeExpiredError", "PhoneCodeInvalidError"):
+            globals()[err_name] = getattr(_telethon_errors, err_name)
+        return globals()[name]
+    if name == "downloader":
+        return _get_downloader()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _release_python_memory() -> None:
+    try:
+        import gc
+        gc.collect()
+    except Exception:
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            libc = ctypes.CDLL("libc.so.6")
+            trim = getattr(libc, "malloc_trim", None)
+            if trim is not None:
+                trim(0)
+        except Exception:
+            pass
 try:
     from .huangguo_module import (
         HUANGGUO_DEFAULT_CATEGORY_URL,
@@ -312,10 +349,7 @@ EMBY_POSTER_LANDSCAPE_WIDTH = 1920
 EMBY_POSTER_LANDSCAPE_HEIGHT = 1080
 EMBY_POSTER_SMART_CANDIDATE_COUNT = 4
 EMBY_POSTER_PREVIEW_MAX_SECONDS = 30
-_EMBY_POSTER_VISION_LOCK = threading.Lock()
-_EMBY_POSTER_FACE_DETECTOR = None
-_EMBY_POSTER_PROFILE_FACE_DETECTOR = None
-_EMBY_POSTER_PERSON_DETECTOR = None
+_POSTER_VISION_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "poster_vision.py")
 HDHIVE_OPEN_API_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_openapi_relay_state.json')
 HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_symedia_relay_state.json')
 TV_CHANNEL_FILTERS_FILE = os.path.join(CONFIG_DIR, 'tvchannel_filters.json')
@@ -404,7 +438,7 @@ RELAY_BRIDGE_115_SHARE_TITLE_NEGATIVE_CACHE_TTL_SECONDS = 5 * 60
 RELAY_BRIDGE_115_SHARE_TITLE_LOOKUP_TIMEOUT_SECONDS = 10
 RELAY_BRIDGE_115_SHARE_TITLE_RENDER_LOOKUP_LIMIT = 4
 _TMDB_SEARCH_CACHE_MAX_ITEMS = 1024
-_TMDB_TV_DETAIL_CACHE_MAX_ITEMS = 2048
+_TMDB_TV_DETAIL_CACHE_MAX_ITEMS = 512
 _WATCH_CALENDAR_CACHE_MAX_ITEMS = 24
 _OPEN_API_RESOURCES_CACHE_MAX_ITEMS = 2048
 _OPEN_API_RESOURCES_NEGATIVE_CACHE_MAX_ITEMS = 2048
@@ -8015,6 +8049,52 @@ def _build_tmdb_query_candidates(*parts: str, max_items: int = 4) -> list:
     return candidates
 
 
+def _compact_tmdb_tv_detail(data: dict) -> dict:
+    seasons = []
+    for season in data.get("seasons") or []:
+        if not isinstance(season, dict):
+            continue
+        seasons.append({
+            "season_number": season.get("season_number"),
+            "air_date": season.get("air_date"),
+            "episode_count": season.get("episode_count"),
+            "poster_path": season.get("poster_path"),
+        })
+    return {
+        "id": data.get("id"),
+        "name": data.get("name"),
+        "original_name": data.get("original_name"),
+        "first_air_date": data.get("first_air_date"),
+        "last_air_date": data.get("last_air_date"),
+        "poster_path": data.get("poster_path"),
+        "number_of_seasons": data.get("number_of_seasons"),
+        "seasons": seasons,
+    }
+
+
+def _compact_tmdb_tv_season_detail(data: dict) -> dict:
+    episodes = []
+    for ep in data.get("episodes") or []:
+        if not isinstance(ep, dict):
+            continue
+        episodes.append({
+            "episode_number": ep.get("episode_number"),
+            "air_date": ep.get("air_date"),
+            "name": ep.get("name"),
+            "runtime": ep.get("runtime"),
+        })
+    compact = {
+        "id": data.get("id"),
+        "season_number": data.get("season_number"),
+        "air_date": data.get("air_date"),
+        "poster_path": data.get("poster_path"),
+        "episodes": episodes,
+    }
+    if "episode_count" in data:
+        compact["episode_count"] = data.get("episode_count")
+    return compact
+
+
 def _tmdb_fetch_tv_detail(api_key: str, tv_id: str, language: str = "zh-CN") -> Optional[dict]:
     key = (api_key or "").strip()
     if not key:
@@ -8039,8 +8119,9 @@ def _tmdb_fetch_tv_detail(api_key: str, tv_id: str, language: str = "zh-CN") -> 
         data = None
     if not isinstance(data, dict):
         return None
-    _cache_set(_TMDB_TV_DETAIL_CACHE, _TMDB_TV_DETAIL_CACHE_LOCK, cache_key, data, max_items=_TMDB_TV_DETAIL_CACHE_MAX_ITEMS)
-    return data
+    compact = _compact_tmdb_tv_detail(data)
+    _cache_set(_TMDB_TV_DETAIL_CACHE, _TMDB_TV_DETAIL_CACHE_LOCK, cache_key, compact, max_items=_TMDB_TV_DETAIL_CACHE_MAX_ITEMS)
+    return compact
 
 
 def _tmdb_fetch_tv_season_detail(api_key: str, tv_id: str, season: int, language: str = "zh-CN") -> Optional[dict]:
@@ -8068,8 +8149,9 @@ def _tmdb_fetch_tv_season_detail(api_key: str, tv_id: str, season: int, language
         data = None
     if not isinstance(data, dict):
         return None
-    _cache_set(_TMDB_TV_DETAIL_CACHE, _TMDB_TV_DETAIL_CACHE_LOCK, cache_key, data, max_items=_TMDB_TV_DETAIL_CACHE_MAX_ITEMS)
-    return data
+    compact = _compact_tmdb_tv_season_detail(data)
+    _cache_set(_TMDB_TV_DETAIL_CACHE, _TMDB_TV_DETAIL_CACHE_LOCK, cache_key, compact, max_items=_TMDB_TV_DETAIL_CACHE_MAX_ITEMS)
+    return compact
 
 
 def _parse_tmdb_date(raw: str) -> Optional[datetime.date]:
@@ -17770,20 +17852,6 @@ def _extract_role_name_candidates_from_overview(overview: str) -> list:
     return candidates[:30]
 
 
-_PINYIN_FALLBACK_MAP = {
-    "吴": "wu", "文": "wen", "学": "xue", "李": "li", "楠": "nan", "张": "zhang", "燕": "yan",
-    "筱": "xiao", "小": "xiao", "晓": "xiao", "子": "zi", "何": "he", "芬": "fen", "崔": "cui",
-    "振": "zhen", "海": "hai", "徐": "xu", "朗": "lang", "老": "lao", "白": "bai", "章": "zhang",
-    "宝": "bao", "保": "bao", "民": "min", "陈": "chen", "王": "wang", "刘": "liu", "赵": "zhao",
-    "黄": "huang", "周": "zhou", "杨": "yang", "林": "lin", "马": "ma", "胡": "hu", "高": "gao",
-    "梁": "liang", "宋": "song", "郑": "zheng", "谢": "xie", "唐": "tang", "许": "xu", "邓": "deng",
-    "冯": "feng", "曹": "cao", "彭": "peng", "曾": "zeng", "萧": "xiao", "田": "tian", "董": "dong",
-    "袁": "yuan", "于": "yu", "余": "yu", "叶": "ye", "韩": "han", "邱": "qiu", "秦": "qin",
-    "江": "jiang", "石": "shi", "金": "jin", "陆": "lu", "龙": "long", "雷": "lei", "大": "da",
-    "力": "li", "一": "yi", "曼": "man", "韦": "wei", "布": "bu", "马": "ma", "杰": "jie",
-    "克": "ke", "托": "tuo", "尼": "ni", "斯": "si", "塔": "ta",
-}
-
 _COMMON_CHINESE_SURNAMES = set(
     "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜"
     "戚谢邹喻柏水窦章云苏潘葛范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费"
@@ -17813,21 +17881,11 @@ def _normalize_latin_role_key(text: str) -> str:
 
 
 def _candidate_chinese_pinyin_keys(text: str) -> set:
-    token = re.sub(r"\s+", "", str(text or "")).strip()
-    if not token:
-        return set()
-    keys = set()
-    syllables = []
     try:
-        from pypinyin import lazy_pinyin  # type: ignore
-        syllables = [str(v or "").lower() for v in lazy_pinyin(token, errors="ignore") if str(v or "").strip()]
-    except Exception:
-        syllables = [_PINYIN_FALLBACK_MAP.get(ch, "") for ch in token]
-        syllables = [part for part in syllables if part]
-    if syllables:
-        keys.add("".join(syllables))
-        keys.add("".join(part[:1] for part in syllables if part))
-    return {key for key in keys if key}
+        from .pinyin_lite import candidate_pinyin_keys
+    except ImportError:
+        from pinyin_lite import candidate_pinyin_keys
+    return candidate_pinyin_keys(text)
 
 
 def _looks_like_chinese_name(text: str) -> bool:
@@ -18996,6 +19054,8 @@ def _start_emby_role_localization_background(
                 summary={},
             )
             _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
+        finally:
+            _release_python_memory()
 
     _EMBY_ROLE_LOCALIZATION_THREAD = threading.Thread(
         target=_worker,
@@ -21185,6 +21245,8 @@ def _start_emby_subtitle_check_background(
                 episode_reports=[],
             )
             _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
+        finally:
+            _release_python_memory()
 
     _EMBY_SUBTITLE_CHECK_THREAD = threading.Thread(
         target=_worker,
@@ -22374,133 +22436,33 @@ def _emby_score_poster_candidate(path: str) -> dict:
     if not file_path or not os.path.isfile(file_path):
         return result
     try:
-        import cv2
-
-        image = cv2.imread(file_path)
-        if image is None or image.size <= 0:
-            raise ValueError("OpenCV 无法读取候选图片")
-        height, width = image.shape[:2]
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        brightness = float(gray.mean())
-        contrast = float(gray.std())
-        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        saturation = float(hsv[:, :, 1].mean())
-        brightness_score = max(0.0, 1.0 - (abs(brightness - 128.0) / 128.0)) * 22.0
-        contrast_score = min(contrast / 64.0, 1.0) * 22.0
-        sharpness_score = min(sharpness / 500.0, 1.0) * 46.0
-        saturation_score = min(saturation / 110.0, 1.0) * 10.0
-        quality_score = brightness_score + contrast_score + sharpness_score + saturation_score
-        if brightness < 22.0 or brightness > 238.0:
-            quality_score -= 60.0
-
-        global _EMBY_POSTER_FACE_DETECTOR
-        global _EMBY_POSTER_PROFILE_FACE_DETECTOR
-        global _EMBY_POSTER_PERSON_DETECTOR
-        with _EMBY_POSTER_VISION_LOCK:
-            if _EMBY_POSTER_FACE_DETECTOR is None:
-                detector_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-                detector = cv2.CascadeClassifier(detector_path)
-                _EMBY_POSTER_FACE_DETECTOR = detector if not detector.empty() else False
-            if _EMBY_POSTER_PROFILE_FACE_DETECTOR is None:
-                detector_path = os.path.join(cv2.data.haarcascades, "haarcascade_profileface.xml")
-                detector = cv2.CascadeClassifier(detector_path)
-                _EMBY_POSTER_PROFILE_FACE_DETECTOR = detector if not detector.empty() else False
-
-            min_face_side = max(24, int(min(width, height) * 0.07))
-            faces = []
-            if _EMBY_POSTER_FACE_DETECTOR:
-                faces = list(_EMBY_POSTER_FACE_DETECTOR.detectMultiScale(
-                    gray,
-                    scaleFactor=1.1,
-                    minNeighbors=4,
-                    minSize=(min_face_side, min_face_side),
-                ))
-            if not faces and _EMBY_POSTER_PROFILE_FACE_DETECTOR:
-                faces = list(_EMBY_POSTER_PROFILE_FACE_DETECTOR.detectMultiScale(
-                    gray,
-                    scaleFactor=1.12,
-                    minNeighbors=4,
-                    minSize=(min_face_side, min_face_side),
-                ))
-                if not faces:
-                    flipped_faces = list(_EMBY_POSTER_PROFILE_FACE_DETECTOR.detectMultiScale(
-                        cv2.flip(gray, 1),
-                        scaleFactor=1.12,
-                        minNeighbors=4,
-                        minSize=(min_face_side, min_face_side),
-                    ))
-                    faces = [
-                        (width - int(x) - int(w), int(y), int(w), int(h))
-                        for x, y, w, h in flipped_faces
-                    ]
-
-            people = []
-            if not faces:
-                if _EMBY_POSTER_PERSON_DETECTOR is None:
-                    hog = cv2.HOGDescriptor()
-                    hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-                    _EMBY_POSTER_PERSON_DETECTOR = hog
-                people, _ = _EMBY_POSTER_PERSON_DETECTOR.detectMultiScale(
-                    image,
-                    winStride=(8, 8),
-                    padding=(8, 8),
-                    scale=1.05,
-                )
-                people = list(people)
-
-        frame_area = max(1.0, float(width * height))
-        face_count = len(faces)
-        person_count = len(people)
-        score = quality_score
-        if face_count:
-            largest_face = max(faces, key=lambda rect: int(rect[2]) * int(rect[3]))
-            face_area_ratio = (float(largest_face[2]) * float(largest_face[3])) / frame_area
-            face_center_x = float(largest_face[0]) + (float(largest_face[2]) / 2.0)
-            face_center_y = float(largest_face[1]) + (float(largest_face[3]) / 2.0)
-            center_distance = (
-                abs(face_center_x - (width / 2.0)) / max(1.0, width / 2.0)
-                + abs(face_center_y - (height / 2.0)) / max(1.0, height / 2.0)
-            ) / 2.0
-            center_bonus = max(0.0, 1.0 - center_distance) * 180.0
-            score += 10000.0 + (face_count * 500.0) + min(face_area_ratio, 0.5) * 5000.0 + center_bonus
-            selection_label = f"检测到 {face_count} 张人脸"
-        elif person_count:
-            largest_person = max(people, key=lambda rect: int(rect[2]) * int(rect[3]))
-            person_area_ratio = (float(largest_person[2]) * float(largest_person[3])) / frame_area
-            score += 5000.0 + (person_count * 280.0) + min(person_area_ratio, 0.8) * 1800.0
-            selection_label = f"检测到 {person_count} 个人物"
-        else:
-            selection_label = "未检测到明显人物，已选择画质较优画面"
-        result.update({
-            "score": round(float(score), 3),
-            "face_count": face_count,
-            "person_count": person_count,
-            "quality_score": round(float(quality_score), 3),
-            "selection_label": selection_label,
-        })
-        return result
-    except Exception:
-        try:
-            from PIL import Image, ImageStat
-            with Image.open(file_path) as image:
-                gray = image.convert("L").resize((160, 160))
-                stats = ImageStat.Stat(gray)
-                contrast = float(stats.stddev[0] if stats.stddev else 0.0)
-                brightness = float(stats.mean[0] if stats.mean else 0.0)
-                entropy = float(gray.entropy())
-            quality_score = (
-                min(contrast / 64.0, 1.0) * 40.0
-                + max(0.0, 1.0 - (abs(brightness - 128.0) / 128.0)) * 25.0
-                + min(entropy / 8.0, 1.0) * 35.0
+        if os.path.isfile(_POSTER_VISION_SCRIPT):
+            completed = subprocess.run(
+                [sys.executable, _POSTER_VISION_SCRIPT, file_path],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
             )
-            result.update({
-                "score": round(quality_score, 3),
-                "quality_score": round(quality_score, 3),
-                "selection_label": "人物检测不可用，已选择画质较优画面",
-            })
-        except Exception:
-            pass
+            if completed.returncode == 0 and str(completed.stdout or "").strip():
+                parsed = json.loads(str(completed.stdout).strip())
+                if isinstance(parsed, dict) and "score" in parsed:
+                    return {
+                        "score": float(parsed.get("score") or 0.0),
+                        "face_count": int(parsed.get("face_count") or 0),
+                        "person_count": int(parsed.get("person_count") or 0),
+                        "quality_score": float(parsed.get("quality_score") or 0.0),
+                        "selection_label": str(parsed.get("selection_label") or "画面质量较优"),
+                    }
+    except Exception:
+        pass
+    try:
+        try:
+            from .poster_vision import score_poster_candidate_fallback
+        except ImportError:
+            from poster_vision import score_poster_candidate_fallback
+        return score_poster_candidate_fallback(file_path)
+    except Exception:
         return result
 
 
@@ -24590,6 +24552,7 @@ def _run_emby_duplicate_scan_background(config: dict, active_tab: str, selected_
         state.pop("stop_requested", None)
         _save_emby_duplicate_scan_state(state)
     _EMBY_DUPLICATE_SCAN_STOP_EVENT.clear()
+    _release_python_memory()
 
 
 def _start_emby_duplicate_scan_background(config: dict, active_tab: str, selected_library_ids: list, duplicate_year_filter: dict, organize_filter: Optional[dict] = None) -> bool:
@@ -26983,6 +26946,7 @@ def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = F
                 status=result.get("status") or "",
             )
         ])
+        _release_python_memory()
 
     threading.Thread(
         target=_worker,
@@ -27148,9 +27112,10 @@ def _tail_lines_by_bytes(lines: list, max_bytes: int) -> list:
 def _downloader_log_cache_key(max_lines: int, max_bytes: int) -> str:
     try:
         import hashlib
-        logs = downloader.download_logs or []
+        dl = _get_downloader()
+        logs = dl.download_logs or []
         tail = logs[-1] if logs else ''
-        summary = downloader.get_last_download_summary() or {}
+        summary = dl.get_last_download_summary() or {}
         summary_sig = f"{summary.get('file_path','')}|{summary.get('title','')}|{summary.get('resolution','')}"
         raw = f"{len(logs)}|{tail}|{summary_sig}|{max_lines}|{max_bytes}"
         return hashlib.md5(raw.encode('utf-8', errors='ignore')).hexdigest()
@@ -27159,7 +27124,7 @@ def _downloader_log_cache_key(max_lines: int, max_bytes: int) -> str:
 
 
 def _downloader_log_output(max_lines: int, max_bytes: int) -> str:
-    logs = list(downloader.download_logs or [])
+    logs = list(_get_downloader().download_logs or [])
     if max_lines:
         logs = logs[-max_lines:]
     if max_bytes:
@@ -28253,7 +28218,7 @@ def _resolve_huangguo_episode_save_path(cfg: dict, episode) -> str:
 
 def _resolve_huangguo_series_save_path(root_path: str, episode) -> str:
     """Create one readable subdirectory per series beneath the configured root."""
-    series_title = downloader._sanitize_filename_component(
+    series_title = _get_downloader()._sanitize_filename_component(
         getattr(episode, "series_title", "") or "黄果短剧", max_len=100
     ) or "黄果短剧"
     return os.path.join(os.path.abspath(root_path), series_title)
@@ -28875,7 +28840,7 @@ def _huangguo_output_template(
     include_episode: bool = True,
 ) -> str:
     """Return a stable, readable yt-dlp template for one Huangguo episode."""
-    title = downloader._sanitize_filename_component(
+    title = _get_downloader()._sanitize_filename_component(
         getattr(episode, "series_title", "") or getattr(episode, "title", "") or "黄果短剧",
         max_len=100,
     ) or "黄果短剧"
@@ -28906,7 +28871,7 @@ def _rename_huangguo_download_if_needed(
     # Existing names may include the yt-dlp id; preserve it when available.
     match = re.search(r"\[([^\]]+)\]", os.path.basename(source))
     suffix = f" [{match.group(1)}]" if match and not strip_site_id else ""
-    title = downloader._sanitize_filename_component(
+    title = _get_downloader()._sanitize_filename_component(
         getattr(episode, "series_title", "") or "黄果短剧", max_len=100
     ) or "黄果短剧"
     try:
@@ -28918,7 +28883,7 @@ def _rename_huangguo_download_if_needed(
     if os.path.abspath(target) == source:
         return source
     if os.path.exists(target):
-        target = downloader._unique_path(target)
+        target = _get_downloader()._unique_path(target)
     try:
         os.replace(source, target)
         return target
@@ -29384,6 +29349,7 @@ def _run_emby_poster_scheduler_once(config: dict) -> dict:
             ACTIVE_POSTER_GUARD.reset(token)
         if lock_handle is not None:
             lock_handle.close()
+        _release_python_memory()
 
 
 def _run_emby_poster_scheduler_protected(config: dict, guard) -> dict:

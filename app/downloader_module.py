@@ -1,4 +1,3 @@
-import yt_dlp
 import os
 import asyncio
 import logging
@@ -79,6 +78,21 @@ def load_debug_mode():
     _DEBUG_MODE_CACHE = debug_mode
     _DEBUG_MODE_MTIME = mtime
     return debug_mode
+
+def _get_yt_dlp():
+    mod = globals().get("yt_dlp")
+    if mod is None:
+        import yt_dlp as _yt_dlp
+        globals()["yt_dlp"] = _yt_dlp
+        mod = _yt_dlp
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "yt_dlp":
+        return _get_yt_dlp()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 class Downloader:
     def __init__(self):
@@ -752,6 +766,8 @@ class Downloader:
             except Exception as e:
                 self.log(f"无法创建目录 {output_dir}: {e}", "error")
                 return None
+
+        yt_dlp = _get_yt_dlp()
 
         normalized_url = self._normalize_threads_url(url or '')
         if normalized_url and normalized_url != url:

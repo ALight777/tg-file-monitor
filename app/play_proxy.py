@@ -47,6 +47,7 @@ ACTIVE_PLAYS_FILE = os.path.join(CONFIG_DIR, "play_proxy_active.json")
 
 # IP 归属地/运营商查询（ip-api.com 免费批量接口），结果缓存 24h
 _IP_GEO_TTL = 24 * 3600
+_IP_GEO_MAX_ITEMS = 2048
 _ip_geo_cache: dict = {}  # ip -> (expire_ts, {"region": str, "isp": str})
 _ip_geo_lock = threading.Lock()
 
@@ -103,10 +104,16 @@ def resolve_ip_geo(ips) -> dict:
     except Exception as exc:
         logger.debug("[PlayProxy] IP 归属地查询失败: %s", exc)
     with _ip_geo_lock:
+        expired_ips = [k for k, (exp, _) in _ip_geo_cache.items() if exp <= now]
+        for k in expired_ips:
+            _ip_geo_cache.pop(k, None)
         for ip in pending:
             geo = resolved.get(ip) or {"region": "", "isp": ""}
+            _ip_geo_cache.pop(ip, None)
             _ip_geo_cache[ip] = (now + _IP_GEO_TTL, geo)
             result[ip] = geo
+        while len(_ip_geo_cache) > _IP_GEO_MAX_ITEMS:
+            _ip_geo_cache.pop(next(iter(_ip_geo_cache)))
     return result
 
 
@@ -318,9 +325,10 @@ def parse_filepath_mapping(text: str) -> list:
 
 
 class _TTLCache:
-    def __init__(self):
+    def __init__(self, max_items: int = 2048):
         self._data = {}
         self._lock = threading.Lock()
+        self._max_items = max(1, int(max_items or 2048))
 
     def get(self, key):
         with self._lock:
@@ -334,8 +342,16 @@ class _TTLCache:
             return value
 
     def set(self, key, value, ttl):
+        now = time.monotonic()
         with self._lock:
-            self._data[key] = (value, time.monotonic() + max(1, int(ttl)))
+            self._data.pop(key, None)
+            self._data[key] = (value, now + max(1, int(ttl)))
+            if len(self._data) > self._max_items:
+                expired = [k for k, (_, exp) in self._data.items() if exp < now]
+                for k in expired:
+                    self._data.pop(k, None)
+                while len(self._data) > self._max_items:
+                    self._data.pop(next(iter(self._data)))
 
     def clear(self):
         with self._lock:
@@ -670,7 +686,7 @@ class PlayAccount123:
         safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", self.username or self.client_id)
         self._token_file = os.path.join(self._token_dir, f"{safe_id}.json") if safe_id else ""
         self._file_id_cache = _TTLCache()   # 目录路径 -> fileId
-        self._meta_cache = {}               # fileId -> 定位时缓存的文件元数据（web download_info 需要 Size/S3KeyFlag/Etag）
+        self._meta_cache = _TTLCache(max_items=2048)  # fileId -> 定位时缓存的文件元数据（web download_info 需要 Size/S3KeyFlag/Etag）
         self._load_cached_token()
 
     @property
@@ -938,7 +954,7 @@ class PlayAccount123:
             "s3_key_flag": str(item.get("S3KeyFlag") or ""),
             "etag": str(item.get("Etag") or ""),
         }
-        self._meta_cache[meta["file_id"]] = meta
+        self._meta_cache.set(meta["file_id"], meta, 3600)
         return meta
 
     def get_download_url(self, file_id: str, user_agent: str = ""):
