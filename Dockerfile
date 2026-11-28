@@ -11,7 +11,7 @@ RUN sed -i \
     -e "s|http://deb.debian.org/debian-security|${DEBIAN_SECURITY_MIRROR}|g" \
     /etc/apt/sources.list.d/debian.sources
 
-# Install FFmpeg + JS runtimes needed by yt-dlp (node/deno).
+# Install FFmpeg + JS runtime needed by yt-dlp (deno).
 # Keep heavy OS dependencies split so Docker Hub does not need one huge layer upload.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -20,21 +20,13 @@ RUN apt-get update && \
     curl \
     unzip \
     p7zip-full \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
 
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends nodejs \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends npm \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install deno runtime (used by yt-dlp EJS challenge path)
+# Install deno runtime (preferred JS runtime for yt-dlp EJS challenge path)
 RUN curl -fsSL https://deno.land/install.sh | sh
 ENV PATH="/root/.deno/bin:${PATH}"
 
@@ -47,22 +39,15 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
 
 # Install Python dependencies in smaller layers. Docker Hub has been flaky when
 # uploading one large dependency layer.
+# Skip imageio-ffmpeg in Docker because system ffmpeg + ffprobe are already installed above.
 RUN set -eux; \
-    grep -Ev '^(imageio-ffmpeg|p115client|python-asynctools|p115cipher|p115oss|p115pickcode|ddddocr)' requirements.txt > /tmp/requirements-core.txt; \
+    grep -Ev '^(imageio-ffmpeg|p115client|python-asynctools|p115cipher|p115oss|p115pickcode)' requirements.txt > /tmp/requirements-core.txt; \
     pip install --no-cache-dir --default-timeout=1000 -r /tmp/requirements-core.txt; \
     rm /tmp/requirements-core.txt
-RUN set -eux; \
-    grep -E '^imageio-ffmpeg' requirements.txt > /tmp/requirements-media.txt; \
-    pip install --no-cache-dir --default-timeout=1000 -r /tmp/requirements-media.txt; \
-    rm /tmp/requirements-media.txt
 RUN set -eux; \
     grep -E '^(p115client|python-asynctools|p115cipher|p115oss|p115pickcode)' requirements.txt > /tmp/requirements-115.txt; \
     pip install --no-cache-dir --default-timeout=1000 -r /tmp/requirements-115.txt; \
     rm /tmp/requirements-115.txt
-RUN set -eux; \
-    grep -E '^ddddocr' requirements.txt > /tmp/requirements-ocr.txt; \
-    pip install --no-cache-dir --default-timeout=1000 -r /tmp/requirements-ocr.txt; \
-    rm /tmp/requirements-ocr.txt
 RUN pip install --no-cache-dir --default-timeout=1000 gunicorn
 
 # Copy the application code
