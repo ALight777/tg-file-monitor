@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.96",
+    "date": "2026-11-28",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.96",
+    "changes": [
+      "播放代理光鸭限速应急增强：支持播放劫持回落至 115 链路（剥除 emoji 盘标归一化防漏匹配），并兼容非 115 账号清理流程避免崩溃",
+      "全量代码结构重构与精简：清理历史死代码、抽离公共配置/路由/业务服务模块及前端 JS 外置，提升可维护性与稳定性",
+      "彻底移除 PanSou（盘搜）相关功能与容器/UI 配置，保留并解耦 Lsp115 频道详情页嵌套 115 链接解析与 HDHive 打包排序能力"
+    ]
+  },
+  {
     "version": "0.12.95",
     "date": "2026-11-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.95",
