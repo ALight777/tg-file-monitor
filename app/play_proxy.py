@@ -691,7 +691,8 @@ class PlayAccount123:
     def _load_cached_token(self):
         try:
             if self._token_file and os.path.isfile(self._token_file):
-                data = json.loads(open(self._token_file, encoding="utf-8").read())
+                with open(self._token_file, encoding="utf-8") as f:
+                    data = json.load(f)
                 if data.get("token") and float(data.get("expire_ts") or 0) > time.time() + 300:
                     self._token = data["token"]
                     self._token_expire_ts = float(data["expire_ts"])
@@ -1270,7 +1271,8 @@ class PlayAccessLog:
         self._records = []
         try:
             if os.path.isfile(self._path):
-                data = json.loads(open(self._path, encoding="utf-8").read())
+                with open(self._path, encoding="utf-8") as f:
+                    data = json.load(f)
                 if isinstance(data, list):
                     self._records = data[: self._max]
         except Exception:

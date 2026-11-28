@@ -157,6 +157,7 @@ class UISmokeTestCase(unittest.TestCase):
         self.assertNotIn('id="section-huangguo-ai-huanlian"', extension_body)
         self.assertNotIn('id="section-huangguo-ai-mogai"', extension_body)
 
+        tokens_css = self.client.get("/static/ui-tokens.css").get_data(as_text=True)
         theme_css = self.client.get("/static/moviepilot-theme.css").get_data(as_text=True)
         self.assertIn(
             ':root[data-theme="dark"] .extension-workbench .extension-fold',
@@ -166,7 +167,7 @@ class UISmokeTestCase(unittest.TestCase):
             ':root[data-theme="dark"] .extension-workbench .extension-form-card .form-label',
             theme_css,
         )
-        self.assertIn('--mp-font-family:', theme_css)
+        self.assertIn('--mp-font-family:', tokens_css)
         self.assertIn('font-size: 16px', theme_css)
         self.assertIn('Noto+Sans+SC', private_body)
 

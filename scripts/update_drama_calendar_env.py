@@ -8,7 +8,6 @@ import re
 import shutil
 import sys
 import threading
-import unicodedata
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -46,6 +45,10 @@ try:
     import drama_library
 except Exception:  # pragma: no cover - 仅在极端部署缺失时兜底
     drama_library = None
+try:
+    from app import drama_env_utils as _drama_env_utils
+except ImportError:
+    import drama_env_utils as _drama_env_utils
 DEFAULT_TMDB_CACHE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "tmdb_tv_status_cache.json")
 SHORT_DRAMA_ONLINE_MAX_WORKERS = max(1, min(4, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_WORKERS", "1") or 1)))
 SHORT_DRAMA_ONLINE_MAX_TITLES = max(0, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_TITLES", "80") or 80))
@@ -109,12 +112,7 @@ def _tmdb_request_get(url: str, **kwargs):
 
 
 def _normalize_moviepilot_base_url(base_url: str) -> str:
-    text = str(base_url or "").strip()
-    if not text:
-        return ""
-    if not re.match(r"^https?://", text, flags=re.IGNORECASE):
-        text = f"http://{text}"
-    return text.rstrip("/")
+    return _drama_env_utils.normalize_moviepilot_base_url(base_url)
 
 
 # MoviePilot 推荐栏目榜单（MP 前端「推荐」页的来源板块）。
@@ -1536,65 +1534,19 @@ def _sync_moviepilot_all_seasons(
 
 
 def _collect_removed_titles(before_titles: Sequence[str], after_titles: Sequence[str]) -> List[str]:
-    removed: List[str] = []
-    seen_norm: Set[str] = set()
-    after_norms: Set[str] = set()
-    for title in after_titles or []:
-        norm = _normalize_title_for_match(title)
-        if norm:
-            after_norms.add(norm)
-    for title in before_titles or []:
-        norm = _normalize_title_for_match(title)
-        if not norm or norm in seen_norm:
-            continue
-        seen_norm.add(norm)
-        if norm in after_norms:
-            continue
-        removed.append(str(title or "").strip())
-    return removed
+    return _drama_env_utils.collect_removed_titles(before_titles, after_titles)
 
 
 def _collect_added_titles(before_titles: Sequence[str], after_titles: Sequence[str]) -> List[str]:
-    added: List[str] = []
-    seen_norm: Set[str] = set()
-    before_norms: Set[str] = set()
-    for title in before_titles or []:
-        norm = _normalize_title_for_match(title)
-        if norm:
-            before_norms.add(norm)
-    for title in after_titles or []:
-        norm = _normalize_title_for_match(title)
-        if not norm or norm in seen_norm:
-            continue
-        seen_norm.add(norm)
-        if norm in before_norms:
-            continue
-        added.append(str(title or "").strip())
-    return added
+    return _drama_env_utils.collect_added_titles(before_titles, after_titles)
 
 
 def _is_moviepilot_tv_type(raw_type: str) -> bool:
-    value = str(raw_type or "").strip().lower()
-    if not value:
-        return False
-    if value in ("tv", "tvshow", "tv_show", "series", "电视剧"):
-        return True
-    if ("剧" in value) and ("电影" not in value):
-        return True
-    return False
+    return _drama_env_utils.is_moviepilot_tv_type(raw_type)
 
 
 def _is_moviepilot_media_type(raw_type: str) -> bool:
-    value = str(raw_type or "").strip().lower()
-    if not value:
-        return False
-    if _is_moviepilot_tv_type(value):
-        return True
-    if value in ("movie", "movies", "电影"):
-        return True
-    if "电影" in value:
-        return True
-    return False
+    return _drama_env_utils.is_moviepilot_media_type(raw_type)
 
 
 def _remove_moviepilot_subscriptions_by_titles(
@@ -1984,19 +1936,7 @@ def _normalize_sources(raw_sources: Sequence[str]) -> List[str]:
 
 
 def _normalize_douban_collection_url(raw_url: str, fallback_url: str = DOUBAN_AMERICAN_TV_URL) -> str:
-    text = (raw_url or "").strip()
-    if not text:
-        return fallback_url
-
-    url_matches = re.findall(r"https?://m\.douban\.com/subject_collection/[^,\s?#]+", text, flags=re.IGNORECASE)
-    if url_matches:
-        return url_matches[0]
-
-    slug_match = re.search(r"/subject_collection/([^,\s/?#]+)", text)
-    if slug_match:
-        return f"https://m.douban.com/subject_collection/{slug_match.group(1).strip()}"
-
-    return fallback_url
+    return _drama_env_utils.normalize_douban_collection_url(raw_url, fallback_url=fallback_url)
 
 
 def _parse_keyword_filters(raw_keywords: str) -> List[str]:
@@ -2058,18 +1998,7 @@ def _apply_source_keyword_filters(
 
 
 def _clean_extracted_title(title: str) -> str:
-    s = (title or "").strip()
-    if not s:
-        return ""
-    s = html.unescape(s)
-    s = s.replace("\u3000", " ")
-    # 统一去掉尾部季数后缀：例如“极乐凶间 第二季” -> “极乐凶间”。
-    s = re.sub(r"\s*第[一二三四五六七八九十百零两0-9]+季$", "", s).strip()
-    # 去掉常见装饰性括号和特殊符号，只保留中英文、数字与空格。
-    s = re.sub(r"[`~!@#$%^&*=|\\\\/;\"'<>,.?•…\-—_]", "", s)
-    s = re.sub(r"[！＠＃￥％……＆＊［\[\]］【】｛{}｝「」『』《》〈〉〔〕〖〗“”‘’、，。；？～｜×✕]", "", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s if any(char.isalnum() for char in s) else ""
+    return _drama_env_utils.clean_extracted_title(title, require_space_before_season=False)
 
 
 def _strip_trailing_series_season_suffix(title: str) -> str:
@@ -2171,11 +2100,7 @@ def parse_date_from_line(line: str, fallback_year: int) -> Optional[datetime.dat
 
 
 def _normalize_title_for_match(title: str) -> str:
-    # NFKC：全角数字/字母/标点归一为半角（如 坠落２ → 坠落2），
-    # TMDB 中文名常用全角字符，不归一会导致精确匹配漏判。
-    t = unicodedata.normalize("NFKC", (title or "").strip()).lower()
-    t = re.sub(r"[\s\-_:：·\.\,，。\(\)\[\]【】]+", "", t)
-    return t
+    return _drama_env_utils.normalize_title_for_match(title)
 
 
 def _parse_title_alias_map(raw: str) -> Dict[str, str]:
@@ -3038,29 +2963,6 @@ def strip_html(raw_html: str) -> str:
     return text
 
 
-def extract_titles_from_text(text: str, include_keywords: Sequence[str]) -> Tuple[List[str], List[str]]:
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    target_lines: List[str] = []
-    titles: List[str] = []
-    seen_titles: Set[str] = set()
-
-    for line in lines:
-        if not any(kw in line for kw in include_keywords):
-            continue
-
-        target_lines.append(line)
-        for title in re.findall(r"《([^》]+)》", line):
-            cleaned = _clean_extracted_title(title)
-            if not cleaned:
-                continue
-            if cleaned in seen_titles:
-                continue
-            seen_titles.add(cleaned)
-            titles.append(cleaned)
-
-    return titles, target_lines
-
-
 def extract_calendar_title_states(
     text: str,
     include_keywords: Sequence[str],
@@ -3618,48 +3520,6 @@ def _fetch_maoyan_web_heat_titles_legacy(url: str, top_n: int = 0) -> Tuple[List
     return [], last_url
 
 
-def extract_douban_collection_titles(raw_html: str) -> List[str]:
-    names: List[str] = []
-    seen: Set[str] = set()
-
-    blocked_names = {
-        "豆瓣", "豆瓣电影", "豆瓣评分", "全部", "更多", "加载中", "立即打开",
-        "电视剧", "电影", "综艺", "动漫", "纪录片", "热门", "最新",
-    }
-
-    for m in re.findall(r'"title"\s*:\s*"(.*?)"', raw_html, flags=re.IGNORECASE):
-        name = _clean_extracted_title(html.unescape(m))
-        if not name or name in blocked_names:
-            continue
-        if len(name) <= 1:
-            continue
-        if re.fullmatch(r"\d+", name):
-            continue
-        if name in seen:
-            continue
-        seen.add(name)
-        names.append(name)
-
-    if names:
-        return names
-
-    # Fallback: parse anchor text that points to /subject/<id>/
-    for m in re.findall(r'<a[^>]+href=["\'][^"\']*/subject/\d+/?[^"\']*["\'][^>]*>(.*?)</a>', raw_html, flags=re.IGNORECASE | re.DOTALL):
-        name = _clean_extracted_title(strip_html(m).strip())
-        if not name or name in blocked_names:
-            continue
-        if len(name) <= 1:
-            continue
-        if re.fullmatch(r"\d+", name):
-            continue
-        if name in seen:
-            continue
-        seen.add(name)
-        names.append(name)
-
-    return names
-
-
 def _resolve_douban_fetch_count(top_n: Optional[int]) -> int:
     try:
         value = int(top_n or 0)
@@ -4197,92 +4057,19 @@ def _prune_douban_verified_short_drama_titles(
 
 
 def _extract_env_value_by_key(env_content: str, key: str) -> str:
-    for line in (env_content or "").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in line:
-            continue
-        left, raw_v = line.split("=", 1)
-        if left.strip() == key:
-            return _strip_quotes(raw_v)
-    return ""
+    return _drama_env_utils.extract_env_value_by_key(env_content, key)
 
 
 def _extract_titles_from_regex_value(regex_value: str) -> List[str]:
-    if not regex_value:
-        return []
-    found: List[str] = []
-    seen: Set[str] = set()
-    for token in re.findall(r"\^\(\?=\.\*(.*?)\)\.\*\$", regex_value):
-        # 将 re.escape 产生的反斜杠恢复为原始字符。
-        title = re.sub(r"\\(.)", r"\1", token).strip()
-        title = _clean_extracted_title(title)
-        if not title or title in seen:
-            continue
-        seen.add(title)
-        found.append(title)
-    return found
+    return _drama_env_utils.extract_titles_from_regex_value(regex_value)
 
 
 def _merge_regex_values(existing_value: str, add_value: str, remove_values: Sequence[str]) -> str:
-    existing_titles = _extract_titles_from_regex_value(existing_value)
-    remove_norms: Set[str] = set()
-    for old_value in remove_values or []:
-        for title in _extract_titles_from_regex_value(old_value):
-            norm = _normalize_title_for_match(title)
-            if norm:
-                remove_norms.add(norm)
-
-    kept_titles: List[str] = []
-    kept_norms: Set[str] = set()
-    for title in existing_titles:
-        norm = _normalize_title_for_match(title)
-        if not norm or norm in remove_norms or norm in kept_norms:
-            continue
-        kept_titles.append(title)
-        kept_norms.add(norm)
-
-    for title in _extract_titles_from_regex_value(add_value):
-        norm = _normalize_title_for_match(title)
-        if not norm or norm in kept_norms:
-            continue
-        kept_titles.append(title)
-        kept_norms.add(norm)
-
-    return build_regex_from_titles(kept_titles)
-
-
-def _collect_existing_monitored_titles(env_files: Sequence[str], env_key: str) -> Set[str]:
-    existing_norm: Set[str] = set()
-    for env_path in env_files:
-        if not env_path or not os.path.exists(env_path):
-            continue
-        try:
-            with open(env_path, "r", encoding="utf-8") as f:
-                env_content = f.read()
-        except Exception:
-            continue
-        value = _extract_env_value_by_key(env_content, env_key)
-        if not value:
-            continue
-        for title in _extract_titles_from_regex_value(value):
-            norm = _normalize_title_for_match(title)
-            if norm:
-                existing_norm.add(norm)
-    return existing_norm
+    return _drama_env_utils.merge_regex_values(existing_value, add_value, remove_values)
 
 
 def _parse_env_keys(raw_env_key: str) -> List[str]:
-    if not raw_env_key:
-        return []
-    items = [k.strip() for k in re.split(r'[\n,]+', raw_env_key) if k.strip()]
-    seen: Set[str] = set()
-    result: List[str] = []
-    for item in items:
-        if item in seen:
-            continue
-        seen.add(item)
-        result.append(item)
-    return result
+    return _drama_env_utils.parse_env_keys(raw_env_key)
 
 
 def apply_top_n(items: List[str], top_n: int) -> List[str]:
@@ -4616,30 +4403,11 @@ def _prune_library_stock_by_tmdb(
 
 
 def _escape_title_for_regex(title: str) -> str:
-    # Escape regex meta characters, but keep spaces readable.
-    return re.sub(r"([.^$*+?{}\\[\\]\\\\|()])", r"\\\\\\1", title)
+    return _drama_env_utils.escape_title_for_regex(title)
 
 
 def build_regex_from_titles(titles: Sequence[str]) -> str:
-    if not titles:
-        return ""
-
-    unique_titles: List[str] = []
-    seen_norm: Set[str] = set()
-    for t in titles:
-        s = (t or "").strip()
-        if not s:
-            continue
-        norm = _normalize_title_for_match(s)
-        if not norm or norm in seen_norm:
-            continue
-        seen_norm.add(norm)
-        unique_titles.append(s)
-
-    escaped = [_escape_title_for_regex(t) for t in unique_titles]
-    escaped.sort(key=len, reverse=True)
-    # Keep legacy style for compatibility with existing ENV_FILTER_115 rules.
-    return "|".join([f"^(?=.*{item}).*$" for item in escaped])
+    return _drama_env_utils.build_regex_from_titles(titles)
 
 
 def _load_state(state_file: str) -> Dict[str, object]:
@@ -4776,51 +4544,6 @@ def _merge_retained_source_title_map(
     return merged
 
 
-def _collect_tv_filter_state_source_norms(
-    state_file: str,
-    tv_filters_file: str,
-    source_tags: Sequence[str],
-) -> Set[str]:
-    wanted_tags = {
-        str(item or "").strip()
-        for item in (source_tags or [])
-        if str(item or "").strip()
-    }
-    if not wanted_tags:
-        return set()
-
-    state = _load_state(state_file)
-    source_titles = state.get("source_titles") if isinstance(state, dict) else None
-    if not isinstance(source_titles, dict):
-        return set()
-
-    tv_abs = os.path.abspath(tv_filters_file)
-    env_entry = source_titles.get(tv_abs)
-    if not isinstance(env_entry, dict):
-        return set()
-
-    key_entry = env_entry.get(TV_FILTERS_STATE_KEY)
-    if not isinstance(key_entry, dict):
-        return set()
-
-    norms: Set[str] = set()
-    for source_tag in wanted_tags:
-        titles = key_entry.get(source_tag)
-        if not isinstance(titles, list):
-            continue
-        for title in titles:
-            norm = _normalize_title_for_match(str(title or ""))
-            if norm:
-                norms.add(norm)
-    return norms
-
-
-def _remove_value_from_csv(existing: str, value: str) -> str:
-    items = [x.strip() for x in (existing or "").split(",") if x.strip()]
-    kept = [x for x in items if x != value]
-    return ",".join(kept)
-
-
 def _replace_managed_append_value(
     env_content: str,
     key: str,
@@ -4938,13 +4661,7 @@ def _detect_quote_style(v: str) -> str:
 
 
 def _format_env_value(value: str, style: str) -> str:
-    if style == 'single':
-        safe = (value or '').replace("'", "'\\''")
-        return f"'{safe}'"
-    if style == 'bare':
-        return value or ''
-    safe = (value or '').replace('"', '\\"')
-    return f'"{safe}"'
+    return _drama_env_utils.format_env_value(value, style)
 
 
 def _default_tv_filters() -> Dict[str, Any]:
@@ -4983,95 +4700,6 @@ def _save_tv_filters(path: str, data: Dict[str, Any]) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-
-
-def _collect_existing_tv_filter_titles(path: str) -> Set[str]:
-    data = _load_tv_filters(path)
-    drama = data.get("drama") if isinstance(data, dict) else {}
-    whitelist = drama.get("whitelist") if isinstance(drama, dict) else []
-    titles = []
-    for entry in whitelist or []:
-        if not isinstance(entry, str):
-            continue
-        titles.extend(_extract_titles_from_regex_value(entry))
-    norms = set()
-    for t in titles:
-        norm = _normalize_title_for_match(t)
-        if norm:
-            norms.add(norm)
-    return norms
-
-
-def _collect_existing_tv_filter_titles_list(path: str) -> List[str]:
-    data = _load_tv_filters(path)
-    drama = data.get("drama") if isinstance(data, dict) else {}
-    whitelist = drama.get("whitelist") if isinstance(drama, dict) else []
-    if not isinstance(whitelist, list):
-        whitelist = []
-    titles: List[str] = []
-    seen_norm: Set[str] = set()
-    for entry in whitelist:
-        if not isinstance(entry, str):
-            continue
-        extracted = _extract_titles_from_regex_value(entry)
-        if not extracted:
-            continue
-        for title in extracted:
-            norm = _normalize_title_for_match(title)
-            if not norm or norm in seen_norm:
-                continue
-            seen_norm.add(norm)
-            titles.append(title)
-    return titles
-
-
-def _update_tv_filters_drama_whitelist(
-    path: str,
-    titles: Sequence[str],
-    append_mode: bool,
-    dry_run: bool,
-    preserve_titles: Sequence[str] = (),
-) -> str:
-    data = _load_tv_filters(path)
-    drama = data.get("drama") if isinstance(data, dict) else {}
-    if not isinstance(drama, dict):
-        drama = {}
-    whitelist = drama.get("whitelist") if isinstance(drama, dict) else []
-    if not isinstance(whitelist, list):
-        whitelist = []
-
-    existing_titles = []
-    kept_entries = []
-    for entry in whitelist:
-        if not isinstance(entry, str):
-            continue
-        extracted = _extract_titles_from_regex_value(entry)
-        if extracted:
-            existing_titles.extend(extracted)
-        else:
-            kept_entries.append(entry)
-
-    if append_mode:
-        combined = list(existing_titles) + list(titles)
-    else:
-        combined = list(titles)
-
-    combined, _season_suffix_changes = _normalize_series_season_suffix_titles(
-        combined,
-        preserve_titles=preserve_titles,
-    )
-    regex = build_regex_from_titles(combined) if combined else ""
-
-    new_list = list(kept_entries)
-    if regex:
-        new_list.append(regex)
-
-    drama["whitelist"] = new_list
-    data["drama"] = drama
-
-    if not dry_run:
-        _save_tv_filters(path, data)
-    return regex
 
 
 # ---------------------------------------------------------------------------
@@ -5736,102 +5364,11 @@ def _update_drama_library_from_sources(
 
 
 
-def update_env_content_append(env_content: str, key: str, value: str) -> str:
-    lines = env_content.splitlines()
-    updated = False
-    new_lines: List[str] = []
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("#") or "=" not in line:
-            new_lines.append(line)
-            continue
-
-        left, raw_v = line.split("=", 1)
-        if left.strip() == key:
-            quote_style = _detect_quote_style(raw_v)
-            existing = _strip_quotes(raw_v)
-            if not existing:
-                merged = value
-            elif value in [x.strip() for x in existing.split(',') if x.strip()] or value in existing:
-                merged = existing
-            else:
-                merged = f"{existing},{value}"
-            new_lines.append(f"{left}={_format_env_value(merged, quote_style)}")
-            updated = True
-        else:
-            new_lines.append(line)
-
-    if not updated:
-        if new_lines and new_lines[-1].strip() != "":
-            new_lines.append("")
-        new_lines.append(f'{key}="{value}"')
-
-    return "\n".join(new_lines) + "\n"
-
-
 def _make_backup_if_needed(env_path: str) -> str:
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = f"{env_path}.bak_{ts}"
     shutil.copy2(env_path, backup_path)
     return backup_path
-
-
-def normalize_env_regex_file(
-    env_path: str,
-    key: str,
-    *,
-    dry_run: bool,
-    backup: bool,
-    require_existing: bool,
-) -> bool:
-    env_exists = os.path.exists(env_path)
-    if require_existing and not env_exists:
-        raise RuntimeError(f"目标 .env 不存在，已阻止写入: {env_path}")
-
-    original = ""
-    if env_exists:
-        with open(env_path, "r", encoding="utf-8") as f:
-            original = f.read()
-
-    current = _extract_env_value_by_key(original, key)
-    if not current:
-        return False
-
-    normalized = build_regex_from_titles(_extract_titles_from_regex_value(current))
-    if normalized == current:
-        return False
-
-    updated = update_env_content(original, key, normalized)
-
-    before_non_target_keys = _collect_non_target_env_keys(original, key)
-    after_non_target_keys = _collect_non_target_env_keys(updated, key)
-    lost_keys = sorted(before_non_target_keys - after_non_target_keys)
-    if lost_keys:
-        preview = ", ".join(lost_keys[:8])
-        if len(lost_keys) > 8:
-            preview += ", ..."
-        raise RuntimeError(
-            "检测到规范化将导致其他环境变量丢失，已中止写入。"
-            f" 丢失键: {preview}"
-        )
-
-    if dry_run:
-        print(f"[DRY-RUN] 将规范化 {env_path}: {key}")
-        return True
-
-    os.makedirs(os.path.dirname(env_path) or ".", exist_ok=True)
-    if env_exists:
-        emergency_backup = f"{env_path}.autosnap_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        shutil.copy2(env_path, emergency_backup)
-        print(f"[INFO] 已创建应急快照: {emergency_backup}")
-    if backup and env_exists:
-        backup_path = _make_backup_if_needed(env_path)
-        print(f"[INFO] 已备份: {backup_path}")
-    with open(env_path, "w", encoding="utf-8") as f:
-        f.write(updated)
-    print(f"[OK] 已规范化 {os.path.abspath(env_path)}: {key}")
-    return True
 
 
 def _extract_env_key_from_line(line: str) -> Optional[str]:
@@ -5861,73 +5398,6 @@ def _collect_non_target_env_keys(env_content: str, target_key: str) -> Set[str]:
     return keys
 
 
-def write_env_file(
-    env_path: str,
-    key: str,
-    value: str,
-    dry_run: bool,
-    backup: bool,
-    append_mode: bool,
-    source_tag: str,
-    state_file: str,
-    managed_scope: str,
-    require_existing: bool,
-) -> None:
-    original = ""
-    env_exists = os.path.exists(env_path)
-    if require_existing and not env_exists:
-        raise RuntimeError(f"目标 .env 不存在，已阻止写入: {env_path}")
-    if os.path.exists(env_path):
-        with open(env_path, "r", encoding="utf-8") as f:
-            original = f.read()
-
-    if dry_run:
-        print(f"[DRY-RUN] 将更新 {env_path}: {key}=\"{value}\"")
-        return
-
-    if append_mode:
-        updated = _replace_managed_append_value(
-            env_content=original,
-            key=key,
-            source_tag=source_tag,
-            env_path=env_path,
-            new_value=value,
-            state_file=state_file,
-            managed_scope=managed_scope,
-        )
-    else:
-        updated = update_env_content(original, key, value)
-
-    if updated == original:
-        print(f"[INFO] 已无变化，跳过写入: {os.path.abspath(env_path)}")
-        return
-
-    # 防误清空保护：任何情况下都不允许非目标键数量下降。
-    before_non_target_keys = _collect_non_target_env_keys(original, key)
-    after_non_target_keys = _collect_non_target_env_keys(updated, key)
-    lost_keys = sorted(before_non_target_keys - after_non_target_keys)
-    if lost_keys:
-        preview = ", ".join(lost_keys[:8])
-        if len(lost_keys) > 8:
-            preview += ", ..."
-        raise RuntimeError(
-            "检测到写入将导致其他环境变量丢失，已中止写入。"
-            f" 丢失键: {preview}"
-        )
-
-    os.makedirs(os.path.dirname(env_path) or ".", exist_ok=True)
-    if env_exists:
-        emergency_backup = f"{env_path}.autosnap_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        shutil.copy2(env_path, emergency_backup)
-        print(f"[INFO] 已创建应急快照: {emergency_backup}")
-    if backup and env_exists:
-        backup_path = _make_backup_if_needed(env_path)
-        print(f"[INFO] 已备份: {backup_path}")
-    with open(env_path, "w", encoding="utf-8") as f:
-        f.write(updated)
-    print(f"[OK] 已写入 {os.path.abspath(env_path)}: {key}")
-
-
 def _sync_moviepilot_whitelist_from_args(
     titles: Sequence[str],
     args,
@@ -5950,7 +5420,7 @@ def _sync_moviepilot_whitelist_from_args(
     )
 
 
-def main() -> int:
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="抓取追剧日历/票房影片并更新一个或多个 .env 的正则变量")
     parser.add_argument(
         "--source",
@@ -5998,22 +5468,9 @@ def main() -> int:
     parser.add_argument("--remove-movie-premiere-after-days", type=int, default=365, help="仅猫眼来源生效：电影首映超过多少天后移除；-1表示不移除，默认365")
     parser.add_argument("--remove-finished-after-days", type=int, default=-1, help="仅对追剧日历生效：完结多少天后从结果中移除；-1表示不移除")
     parser.add_argument("--stale-finished-days", type=int, default=14, help="TMDB 状态未完结但末集播出超 N 天且无下一集排期时视为完结（TMDB 常把已完结剧挂成 Returning Series）；0=关闭，默认 14")
-    parser.add_argument(
-        "--finish-keywords",
-        default=",".join(FINISH_KEYWORDS),
-        help="用于判定完结的关键词，逗号分隔（默认：完结,收官,大结局）",
-    )
-    parser.add_argument(
-        "--finish-exclude-keywords",
-        default=",".join(FINISH_EXCLUDE_KEYWORDS),
-        help="完结判定排除词（命中则不视为完结），逗号分隔",
-    )
-    parser.add_argument(
-        "--finish-detect-mode",
-        default="hybrid",
-        choices=["keyword", "tmdb", "hybrid"],
-        help="完结判定方式：keyword(仅关键词) / tmdb(仅TMDB) / hybrid(关键词+TMDB)",
-    )
+    parser.add_argument("--finish-keywords", default=",".join(FINISH_KEYWORDS), help="用于判定完结的关键词，逗号分隔（默认：完结,收官,大结局）")
+    parser.add_argument("--finish-exclude-keywords", default=",".join(FINISH_EXCLUDE_KEYWORDS), help="完结判定排除词（命中则不视为完结），逗号分隔")
+    parser.add_argument("--finish-detect-mode", default="hybrid", choices=["keyword", "tmdb", "hybrid"], help="完结判定方式：keyword(仅关键词) / tmdb(仅TMDB) / hybrid(关键词+TMDB)")
     parser.add_argument("--tmdb-api-key", default="", help="TMDB API Key（不传则尝试读取环境变量 TMDB_API_KEY）")
     parser.add_argument("--tmdb-language", default="zh-CN", help="TMDB 查询语言，默认 zh-CN")
     parser.add_argument("--tmdb-region", default="CN", help="TMDB 查询地区，默认 CN")
@@ -6024,32 +5481,11 @@ def main() -> int:
     parser.add_argument("--tmdb-min-score", type=int, default=TMDB_MIN_CONFIDENCE_SCORE, help="TMDB 匹配最低置信分，低于该分不判完结")
     parser.add_argument("--tmdb-max-workers", type=int, default=TMDB_MAX_WORKERS_DEFAULT, help="TMDB 并发查询数，默认 6，最大 8")
     parser.add_argument("--state-file", default=DEFAULT_STATE_FILE, help="追加模式状态文件，用于替换旧的自动生成值")
-    parser.add_argument(
-        "--managed-scope",
-        default="source",
-        choices=["source", "key"],
-        help="追加替换范围：source=仅替换同数据源写入值；key=替换同变量下全部自动值",
-    )
-    parser.add_argument(
-        "--line-keywords",
-        default="上线,开播",
-        help="用于筛选行的关键词，逗号分隔（默认：上线,开播）",
-    )
-    parser.add_argument(
-        "--title-alias-map",
-        default="",
-        help="识别词替换映射，每行一个，格式: 原名=新名 或 原名=>新名",
-    )
-    parser.add_argument(
-        "--env-files",
-        default="",
-        help="目标 .env 文件路径，多个用逗号分隔（可选，若使用 tv-filters-file 可留空）",
-    )
-    parser.add_argument(
-        "--env-key",
-        default="DRAMA_CALENDAR_REGEX",
-        help="写入到 .env 的变量名（默认：DRAMA_CALENDAR_REGEX），支持逗号或换行分隔多个变量",
-    )
+    parser.add_argument("--managed-scope", default="source", choices=["source", "key"], help="追加替换范围：source=仅替换同数据源写入值；key=替换同变量下全部自动值")
+    parser.add_argument("--line-keywords", default="上线,开播", help="用于筛选行的关键词，逗号分隔（默认：上线,开播）")
+    parser.add_argument("--title-alias-map", default="", help="识别词替换映射，每行一个，格式: 原名=新名 或 原名=>新名")
+    parser.add_argument("--env-files", default="", help="目标 .env 文件路径，多个用逗号分隔（可选，若使用 tv-filters-file 可留空）")
+    parser.add_argument("--env-key", default="DRAMA_CALENDAR_REGEX", help="写入到 .env 的变量名（默认：DRAMA_CALENDAR_REGEX），支持逗号或换行分隔多个变量")
     parser.add_argument("--backup", action="store_true", help="写入前备份已存在的 .env 文件")
     parser.add_argument("--append", action="store_true", help="将结果追加到目标变量（适用于关键词白名单）")
     parser.add_argument("--allow-create-env", action="store_true", help="允许自动创建不存在的 .env 文件（默认禁止）")
@@ -6072,6 +5508,497 @@ def main() -> int:
     parser.add_argument("--emby-path-prefixes", default="", help="Emby 入库比对路径白名单（逗号分隔，留空不过滤）：只统计命中前缀的集数，其它网盘的同名集不算已入库")
     parser.add_argument("--no-short-drama-online-verify", action="store_true", help="关闭短剧剔除前的豆瓣线上复核")
     parser.add_argument("--dump-source-titles", default="", help="输出按来源拆分的剧名 JSON（用于回填分类）")
+    return parser
+
+
+def _filter_source_titles_pipeline(
+    titles: List[str],
+    *,
+    source_name: str,
+    disabled_log_label: str,
+    alias_log_label: str,
+    whitelist_raw: str,
+    blacklist_raw: str,
+    ctx: Dict[str, Any],
+) -> List[str]:
+    if ctx["remove_finished_after_days"] >= 0:
+        kept, removed, cache_dirty, fm = _remove_finished_titles_by_tmdb(
+            titles,
+            remove_days=ctx["remove_finished_after_days"],
+            tmdb_enabled=ctx["tmdb_enabled"],
+            finish_detect_mode=ctx["finish_detect_mode"],
+            tmdb_api_key=ctx["tmdb_api_key"],
+            tmdb_language=ctx["tmdb_language"],
+            tmdb_region=ctx["tmdb_region"],
+            tmdb_timeout=ctx["tmdb_timeout"],
+            tmdb_cache=ctx["tmdb_cache"],
+            tmdb_cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
+            tmdb_year_tolerance=ctx["tmdb_year_tolerance"],
+            tmdb_min_score=ctx["tmdb_min_score"],
+            tmdb_marked_finished_titles=ctx["tmdb_marked_finished_titles"],
+            tmdb_max_workers=ctx["tmdb_max_workers"],
+            tmdb_stale_finished_days=ctx["stale_finished_days"],
+        )
+        if cache_dirty:
+            ctx["tmdb_cache_dirty"] = True
+        if removed:
+            ctx["removed_finished_titles"].extend(removed)
+        ctx["finished_map"].update(fm)
+    else:
+        kept = titles
+        if ctx["finish_detect_mode"] in ("tmdb", "hybrid"):
+            print(f"[INFO] {disabled_log_label}未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
+
+    filtered, _, _ = _apply_source_keyword_filters(
+        kept,
+        source_name=source_name,
+        whitelist_keywords=_parse_keyword_filters(whitelist_raw),
+        blacklist_keywords=_parse_keyword_filters(blacklist_raw),
+    )
+    title_alias_map = ctx["title_alias_map"]
+    if title_alias_map:
+        filtered, alias_count = _apply_title_aliases(filtered, title_alias_map)
+        if alias_count:
+            print(f"[INFO] 识别词替换({alias_log_label}): {alias_count}")
+    return filtered
+
+
+def _process_calendar_source(
+    args: argparse.Namespace,
+    include_keywords: List[str],
+    finish_keywords: List[str],
+    finish_exclude_keywords: List[str],
+    ctx: Dict[str, Any],
+) -> Tuple[List[str], List[str], List[str], Dict[str, Dict[str, Any]], Set[str], str]:
+    post_urls = parse_calendar_post_urls(args.post_url)
+    if not post_urls:
+        home_html = _guarded_source_fetch(
+            "追剧日历-首页", "", fetch_text, args.home_url,
+            fail_key="calendar", failed=ctx["failed_sources"],
+        )
+        post_urls = find_calendar_post_urls(home_html, args.home_url) if home_html else []
+    titles, target_lines, title_states, short_drama_titles, list_meta = _guarded_source_fetch(
+        "追剧日历",
+        ([], [], {}, [], {}),
+        fetch_calendar_posts_mixed,
+        post_urls,
+        include_keywords,
+        finish_keywords,
+        finish_exclude_keywords,
+        fail_key="calendar",
+        failed=ctx["failed_sources"],
+    )
+    list_norms: Set[str] = set()
+    for _lt in list_meta:
+        for _variant in (_lt, _strip_trailing_series_season_suffix(_lt)):
+            _ln = _normalize_title_for_match(_variant)
+            if _ln:
+                list_norms.add(_ln)
+    if list_meta:
+        print(f"[INFO] 自定义源清单模式: {len(list_meta)} 条带 tmdbid（完结清理跳过这些条目）")
+
+    remove_days = ctx["remove_finished_after_days"]
+    if remove_days >= 0:
+        today = datetime.date.today()
+        kept_titles: List[str] = []
+        batch_results: Dict[Tuple[str, int], Tuple[Optional[bool], Optional[datetime.date], str]] = {}
+        batch_errors: Dict[Tuple[str, int], Exception] = {}
+        title_specs = []
+        for title in titles:
+            if _normalize_title_for_match(title) in list_norms:
+                continue
+            state = title_states.get(title, {})
+            ref_date = state.get("reference_date") if isinstance(state.get("reference_date"), datetime.date) else None
+            reference_year = ref_date.year if isinstance(ref_date, datetime.date) else None
+            if ctx["tmdb_enabled"]:
+                title_specs.append((title, reference_year))
+
+        if title_specs:
+            batch_results, batch_errors, batch_dirty = _resolve_tmdb_finish_state_batch(
+                title_specs,
+                api_key=ctx["tmdb_api_key"],
+                language=ctx["tmdb_language"],
+                region=ctx["tmdb_region"],
+                timeout=ctx["tmdb_timeout"],
+                cache=ctx["tmdb_cache"],
+                cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
+                year_tolerance=ctx["tmdb_year_tolerance"],
+                min_confidence_score=ctx["tmdb_min_score"],
+                max_workers=ctx["tmdb_max_workers"],
+                stale_finished_days=ctx["stale_finished_days"],
+            )
+            if batch_dirty:
+                ctx["tmdb_cache_dirty"] = True
+
+        for title in titles:
+            state = title_states.get(title, {})
+            finished = False
+            finish_date: Optional[datetime.date] = None
+            ref_date = state.get("reference_date") if isinstance(state.get("reference_date"), datetime.date) else None
+            reference_year = ref_date.year if isinstance(ref_date, datetime.date) else None
+
+            if ctx["tmdb_enabled"]:
+                batch_key = (title, int(reference_year or 0))
+                if batch_key in batch_errors:
+                    print(f"[WARN] TMDB 查询失败，title={title}: {batch_errors[batch_key]}")
+                else:
+                    tmdb_finished, tmdb_date, tmdb_note = batch_results.get(batch_key, (None, None, "tmdb_not_checked"))
+                    if tmdb_finished is True and ctx["finish_detect_mode"] in ("tmdb", "hybrid"):
+                        finished = True
+                        if isinstance(tmdb_date, datetime.date):
+                            finish_date = tmdb_date
+                        ctx["tmdb_marked_finished_titles"].append(f"{title} ({tmdb_note})")
+
+            if not finished or not isinstance(finish_date, datetime.date):
+                kept_titles.append(title)
+                continue
+
+            ctx["finished_map"][title] = finish_date.isoformat()
+            age_days = (today - finish_date).days
+            if age_days >= remove_days:
+                ctx["removed_finished_titles"].append((title, age_days))
+                continue
+            kept_titles.append(title)
+        titles = kept_titles
+    elif ctx["finish_detect_mode"] in ("tmdb", "hybrid"):
+        print("[INFO] 已关闭完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
+
+    calendar_titles, _, _ = _apply_source_keyword_filters(
+        titles,
+        source_name="追剧日历",
+        whitelist_keywords=_parse_keyword_filters(args.calendar_whitelist_keywords),
+        blacklist_keywords=_parse_keyword_filters(args.calendar_blacklist_keywords),
+    )
+    if ctx["title_alias_map"]:
+        calendar_titles, alias_count = _apply_title_aliases(calendar_titles, ctx["title_alias_map"])
+        if alias_count:
+            print(f"[INFO] 识别词替换(追剧日历): {alias_count}")
+    return calendar_titles, target_lines, short_drama_titles, list_meta, list_norms, " | ".join(post_urls)
+
+
+def _process_maoyan_source(args: argparse.Namespace, ctx: Dict[str, Any]) -> Tuple[List[str], List[str], str]:
+    maoyan_url = (args.maoyan_url or MAOYAN_BOX_OFFICE_URL).strip()
+    box_entries: List[Tuple[str, Optional[int]]] = []
+    flaresolverr_url = (getattr(args, "maoyan_flaresolverr_url", "") or "").strip()
+    if flaresolverr_url:
+        box_entries, _ = _guarded_source_fetch(
+            "猫眼票房(FlareSolverr)",
+            ([], ""),
+            fetch_maoyan_box_office_via_flaresolverr,
+            flaresolverr_url,
+            dashboard_url=(getattr(args, "maoyan_dashboard_url", "") or MAOYAN_DASHBOARD_MOVIE_URL).strip(),
+            top_n=int(args.maoyan_top_n or 0),
+        )
+        if box_entries:
+            print(f"[INFO] 猫眼票房(FlareSolverr 大屏): 解析到 {len(box_entries)} 条")
+    if not box_entries:
+        if flaresolverr_url:
+            print("[WARN] FlareSolverr 票房抓取失败，回退旧票房页解析")
+        maoyan_html = _guarded_source_fetch("猫眼票房页", "", fetch_text, maoyan_url, fail_key="maoyan", failed=ctx["failed_sources"])
+        box_entries = [(t, None) for t in extract_maoyan_movie_names(maoyan_html)]
+        box_entries = [(n, d) for n, d in apply_top_n(box_entries, int(args.maoyan_top_n or 0))]
+        if not box_entries:
+            print("[WARN] 猫眼票房旧页未解析到数据（页面已改为加密接口），建议配置 FlareSolverr 地址")
+            if flaresolverr_url:
+                ctx["failed_sources"].add("maoyan")
+    box_titles = [name for name, _ in box_entries]
+
+    maoyan_web_heat_titles: List[str] = []
+    if bool(args.include_maoyan_web_heat):
+        web_heat_url = (args.maoyan_web_heat_url or MAOYAN_WEB_HEAT_URL).strip()
+        web_heat_entries, web_heat_url = _guarded_source_fetch(
+            "猫眼网播剧集榜",
+            ([], web_heat_url),
+            fetch_maoyan_web_heat_entries,
+            web_heat_url,
+            top_n=int(args.maoyan_web_heat_top_n or 0),
+            fail_key="maoyan_web_heat",
+            failed=ctx["failed_sources"],
+        )
+        maoyan_web_heat_titles = [name for name, _, _ in web_heat_entries]
+        web_heat_days_map = {name: days for name, days, _ in web_heat_entries if days is not None}
+        if web_heat_entries:
+            print(f"[INFO] 猫眼网播剧集榜(SSR): {len(web_heat_entries)} 条，含上线天数 {len(web_heat_days_map)} 条")
+
+    if maoyan_web_heat_titles:
+        maoyan_web_heat_titles = _filter_source_titles_pipeline(
+            maoyan_web_heat_titles,
+            source_name="猫眼网播剧集",
+            disabled_log_label="猫眼网播热度",
+            alias_log_label="猫眼网播剧集",
+            whitelist_raw=args.maoyan_whitelist_keywords,
+            blacklist_raw=args.maoyan_blacklist_keywords,
+            ctx=ctx,
+        )
+
+    movie_remove_days = int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365)
+    if movie_remove_days >= 0:
+        days_map = {name: days for name, days in box_entries if days is not None}
+        known_days_titles = [t for t in box_titles if t in days_map]
+        unknown_days_titles = [t for t in box_titles if t not in days_map]
+        removed_by_page_days: List[Tuple[str, int]] = []
+        kept_known: List[str] = []
+        for t in known_days_titles:
+            d = days_map[t]
+            if d > movie_remove_days:
+                removed_by_page_days.append((t, d))
+            else:
+                kept_known.append(t)
+        if removed_by_page_days:
+            print(f"[INFO] 已移除超期电影(页面上映天数): {len(removed_by_page_days)} (阈值={movie_remove_days}天)")
+            for name, days in removed_by_page_days[:30]:
+                print(f"  - {name} (上映已 {days} 天)")
+        if unknown_days_titles:
+            if ctx["tmdb_movie_enabled"]:
+                unknown_days_titles, removed_old_movies, movie_cache_dirty = _remove_old_movie_titles_by_tmdb(
+                    unknown_days_titles,
+                    older_than_days=movie_remove_days,
+                    tmdb_api_key=ctx["tmdb_api_key"],
+                    tmdb_language=ctx["tmdb_language"],
+                    tmdb_region=ctx["tmdb_region"],
+                    tmdb_timeout=ctx["tmdb_timeout"],
+                    tmdb_cache=ctx["tmdb_cache"],
+                    tmdb_cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
+                    tmdb_year_tolerance=ctx["tmdb_year_tolerance"],
+                    tmdb_min_score=ctx["tmdb_min_score"],
+                    tmdb_max_workers=ctx["tmdb_max_workers"],
+                )
+                if movie_cache_dirty:
+                    ctx["tmdb_cache_dirty"] = True
+                if removed_old_movies:
+                    print(f"[INFO] 已移除超期电影(TMDB): {len(removed_old_movies)} (阈值={movie_remove_days}天)")
+                    for name, days in removed_old_movies[:30]:
+                        print(f"  - {name} (首映已 {days} 天)")
+            else:
+                print("[WARN] 猫眼电影首映日期剔除已启用，但未提供 TMDB_API_KEY，无页面上映天数的条目已跳过")
+        box_titles = merge_unique(kept_known, unknown_days_titles)
+    else:
+        print("[INFO] 已关闭电影首映日期剔除(remove_movie_premiere_after_days=-1)")
+
+    maoyan_titles, _, _ = _apply_source_keyword_filters(
+        box_titles,
+        source_name="猫眼票房",
+        whitelist_keywords=_parse_keyword_filters(args.maoyan_whitelist_keywords),
+        blacklist_keywords=_parse_keyword_filters(args.maoyan_blacklist_keywords),
+    )
+    if ctx["title_alias_map"]:
+        maoyan_titles, alias_count = _apply_title_aliases(maoyan_titles, ctx["title_alias_map"])
+        if alias_count:
+            print(f"[INFO] 识别词替换(猫眼): {alias_count}")
+    return maoyan_titles, maoyan_web_heat_titles, maoyan_url
+
+
+def _process_maoyan_web_movie_source(args: argparse.Namespace, ctx: Dict[str, Any]) -> Tuple[List[str], str]:
+    web_movie_url = (args.maoyan_web_movie_url or MAOYAN_WEB_MOVIE_URL).strip()
+    web_movie_entries, web_movie_used_url = _guarded_source_fetch(
+        "猫眼网播-网络电影",
+        ([], web_movie_url),
+        fetch_maoyan_web_movie_entries,
+        web_movie_url,
+        top_n=int(args.maoyan_web_movie_top_n or 0),
+        fail_key="maoyan_web_movie",
+        failed=ctx["failed_sources"],
+    )
+    if not web_movie_entries:
+        print("[WARN] 未获取到网络电影数据，可能是接口变更或网络受限")
+    web_movie_remove_days = int(args.remove_web_movie_after_days if args.remove_web_movie_after_days is not None else -1)
+    if web_movie_remove_days >= 0 and web_movie_entries:
+        kept_entries = []
+        removed_by_days: List[Tuple[str, int]] = []
+        for name, days in web_movie_entries:
+            if days is not None and days > web_movie_remove_days:
+                removed_by_days.append((name, days))
+            else:
+                kept_entries.append((name, days))
+        web_movie_entries = kept_entries
+        if removed_by_days:
+            print(f"[INFO] 网络电影上线超期移除: {len(removed_by_days)} (阈值={web_movie_remove_days}天)")
+            for name, days in removed_by_days[:30]:
+                print(f"  - {name} (上线已 {days} 天)")
+    elif web_movie_remove_days < 0 and web_movie_entries:
+        print("[INFO] 已关闭网络电影上线天数剔除(remove_web_movie_after_days=-1)")
+
+    web_movie_titles, _, _ = _apply_source_keyword_filters(
+        [name for name, _ in web_movie_entries],
+        source_name="猫眼网播-网络电影",
+        whitelist_keywords=_parse_keyword_filters(args.maoyan_web_movie_whitelist_keywords),
+        blacklist_keywords=_parse_keyword_filters(args.maoyan_web_movie_blacklist_keywords),
+    )
+    if ctx["title_alias_map"]:
+        web_movie_titles, alias_count = _apply_title_aliases(web_movie_titles, ctx["title_alias_map"])
+        if alias_count:
+            print(f"[INFO] 识别词替换(猫眼网播-网络电影): {alias_count}")
+    return web_movie_titles, (web_movie_used_url or web_movie_url)
+
+
+def _process_mp_ranking_source(args: argparse.Namespace, ctx: Dict[str, Any]) -> Tuple[Dict[str, List[str]], str, Dict[str, Dict[str, Any]]]:
+    mp_ranking_min_year = int(args.mp_ranking_min_year or 0) or (datetime.date.today().year - 2)
+    mp_base = (args.moviepilot_url or "").strip()
+    mp_token = (args.moviepilot_token or "").strip()
+    mp_ranking_titles: Dict[str, List[str]] = {}
+    mp_ranking_source_url = ""
+    mp_ranking_meta: Dict[str, Dict[str, Any]] = {}
+    if mp_base and mp_token:
+        mp_ranking_titles, mp_ranking_source_url, mp_ranking_meta = _fetch_mp_ranking_boards(
+            mp_base,
+            mp_token,
+            timeout=int(args.moviepilot_timeout or 15),
+            min_year=mp_ranking_min_year,
+            categories=args.mp_ranking_categories,
+            regions=args.mp_ranking_regions,
+            air_statuses=args.mp_ranking_air_statuses,
+            ended_grace_days=int(args.mp_ranking_ended_grace_days or 0),
+            movie_older_than_days=int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365),
+        )
+        if mp_ranking_titles:
+            total = sum(len(v) for v in mp_ranking_titles.values())
+            print(f"[INFO] MP 推荐榜: 抓取 {total} 条（最低年份 {mp_ranking_min_year}）")
+            gate_thresholds = []
+            mp_grace = int(args.mp_ranking_ended_grace_days or 0)
+            if mp_grace > 0:
+                gate_thresholds.append(mp_grace)
+            if ctx["remove_finished_after_days"] >= 0:
+                gate_thresholds.append(ctx["remove_finished_after_days"])
+            undecided = _mp_ranking_undecided_titles(mp_ranking_titles, mp_ranking_meta)
+            if undecided and gate_thresholds and ctx["tmdb_enabled"]:
+                gate_days = min(gate_thresholds)
+                gate_results, gate_errors, gate_dirty = _resolve_tmdb_finish_state_batch(
+                    [(t, 0) for t in undecided],
+                    api_key=ctx["tmdb_api_key"],
+                    language=ctx["tmdb_language"],
+                    region=ctx["tmdb_region"],
+                    timeout=ctx["tmdb_timeout"],
+                    cache=ctx["tmdb_cache"],
+                    cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
+                    year_tolerance=ctx["tmdb_year_tolerance"],
+                    min_confidence_score=ctx["tmdb_min_score"],
+                    max_workers=ctx["tmdb_max_workers"],
+                    stale_finished_days=ctx["stale_finished_days"],
+                )
+                if gate_dirty:
+                    ctx["tmdb_cache_dirty"] = True
+                today = datetime.date.today()
+                gate_cut: Set[str] = set()
+                for t in undecided:
+                    if (t, 0) in gate_errors:
+                        continue
+                    fin, fdate, _note = gate_results.get((t, 0), (None, None, ""))
+                    if fin is True and isinstance(fdate, datetime.date) and (today - fdate).days > gate_days:
+                        gate_cut.add(t)
+                        print(f"[INFO] MP 推荐榜: 完结复核剔除 {t}（TMDB 完结 {(today - fdate).days} 天 > {gate_days}）")
+                if gate_cut:
+                    _cut_titles_from_sources(mp_ranking_titles, gate_cut)
+                    print(f"[INFO] MP 推荐榜: 完结复核剔除共 {len(gate_cut)} 条（豆瓣榜无状态字段，TMDB 兜底）")
+            if not mp_ranking_titles:
+                print("[WARN] MP 推荐榜完结复核后无剩余条目，本次移出受管范围")
+                ctx["failed_sources"].update(MP_RANKING_TYPE_SOURCE.values())
+        else:
+            print("[WARN] MP 推荐榜未抓取到任何条目，本次移出受管范围")
+            ctx["failed_sources"].update(MP_RANKING_TYPE_SOURCE.values())
+    elif "mp_ranking" in set(args.source):
+        print("[WARN] mp_ranking 来源需要 --moviepilot-url 与 --moviepilot-token，本次跳过")
+        ctx["failed_sources"].update(MP_RANKING_TYPE_SOURCE.values())
+    return mp_ranking_titles, mp_ranking_source_url, mp_ranking_meta
+
+
+def _sync_moviepilot_after_write(
+    args: argparse.Namespace,
+    guard_titles_for_mp: List[str],
+    removed_titles_for_mp: List[str],
+    library_path: str,
+    ctx: Dict[str, Any],
+) -> None:
+    moviepilot_result = _sync_moviepilot_whitelist_from_args(
+        guard_titles_for_mp, args, tmdbid_hints=_collect_library_tmdbid_hints(library_path)
+    )
+    if moviepilot_result.get("skipped"):
+        print(f"[WARN] MoviePilot 同步已跳过: {moviepilot_result.get('message')}")
+    else:
+        print(
+            f"[INFO] MoviePilot 同步完成: attempted={int(moviepilot_result.get('attempted') or 0)} "
+            f"added={int(moviepilot_result.get('added') or 0)} "
+            f"existing={int(moviepilot_result.get('existing') or 0)} "
+            f"tmdb_enriched={int(moviepilot_result.get('tmdb_enriched') or 0)} "
+            f"library_complete={int(moviepilot_result.get('library_complete') or 0)} "
+            f"deferred={int(moviepilot_result.get('deferred') or 0)} "
+            f"failed={int(moviepilot_result.get('failed') or 0)}"
+        )
+        if moviepilot_result.get("history_error") or (
+                int(moviepilot_result.get("history_items") or 0) > 0
+                and int(moviepilot_result.get("history_keyed") or 0) == 0):
+            print(f"[WARN] MoviePilot 订阅历史不可用"
+                  f"（{moviepilot_result.get('history_error') or '条目无法识别身份字段'}；"
+                  f"条目 {moviepilot_result.get('history_items', 0)}/可识别 {moviepilot_result.get('history_keyed', 0)}），"
+                  f"已暂缓 {moviepilot_result.get('history_unavailable', 0)} 个无法确认的季，避免重复建订阅")
+        for item in (moviepilot_result.get("failures") or [])[:20]:
+            print(f"[WARN] MoviePilot 同步失败: {item}")
+
+    moviepilot_remove_result = _remove_moviepilot_subscriptions_by_titles(
+        removed_titles_for_mp,
+        enabled=True,
+        base_url=(args.moviepilot_url or "").strip(),
+        api_token=(args.moviepilot_token or "").strip(),
+        timeout=int(args.moviepilot_timeout or 15),
+    )
+    if moviepilot_remove_result.get("skipped"):
+        print(f"[INFO] MoviePilot 删除同步已跳过: {moviepilot_remove_result.get('message')}")
+    else:
+        print(
+            f"[INFO] MoviePilot 删除同步完成: attempted={int(moviepilot_remove_result.get('attempted') or 0)} "
+            f"deleted={int(moviepilot_remove_result.get('deleted') or 0)} "
+            f"missing={int(moviepilot_remove_result.get('missing') or 0)} "
+            f"failed={int(moviepilot_remove_result.get('failed') or 0)}"
+        )
+        for item in (moviepilot_remove_result.get("failures") or [])[:20]:
+            print(f"[WARN] MoviePilot 删除同步失败: {item}")
+
+    guard_finish_checker = None
+    if ctx["tmdb_enabled"]:
+        def guard_finish_checker(title, _item=None):
+            try:
+                finished, _finished_date, _note = _resolve_tmdb_finish_state(
+                    title,
+                    api_key=ctx["tmdb_api_key"],
+                    language=ctx["tmdb_language"],
+                    region=ctx["tmdb_region"],
+                    timeout=ctx["tmdb_timeout"],
+                    cache=ctx["tmdb_cache"],
+                    cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
+                    reference_year=None,
+                    year_tolerance=ctx["tmdb_year_tolerance"],
+                    min_confidence_score=ctx["tmdb_min_score"],
+                    stale_finished_days=ctx["stale_finished_days"],
+                )
+            except Exception:
+                return False
+            return bool(finished)
+
+    moviepilot_guard_result = _guard_moviepilot_tv_subscription_states(
+        guard_titles_for_mp,
+        enabled=True,
+        base_url=(args.moviepilot_url or "").strip(),
+        api_token=(args.moviepilot_token or "").strip(),
+        timeout=int(args.moviepilot_timeout or 15),
+        pending_total_episode_le=1,
+        resume_total_episode_gt=1,
+        finish_checker=guard_finish_checker,
+    )
+    if moviepilot_guard_result.get("skipped"):
+        print(f"[INFO] MoviePilot 状态保护已跳过: {moviepilot_guard_result.get('message')}")
+    else:
+        print(
+            f"[INFO] MoviePilot 状态保护完成: attempted={int(moviepilot_guard_result.get('attempted') or 0)} "
+            f"deleted={int(moviepilot_guard_result.get('deleted') or 0)} "
+            f"set_pending={int(moviepilot_guard_result.get('set_pending') or 0)} "
+            f"set_running={int(moviepilot_guard_result.get('set_running') or 0)} "
+            f"failed={int(moviepilot_guard_result.get('failed') or 0)}"
+        )
+        for item in (moviepilot_guard_result.get("failures") or [])[:20]:
+            print(f"[WARN] MoviePilot 状态保护失败: {item}")
+
+
+def main() -> int:
+    parser = _build_arg_parser()
     args = parser.parse_args()
     try:
         args.source = _normalize_sources(args.source)
@@ -6083,60 +6010,20 @@ def main() -> int:
         print("[ERROR] line-keywords 不能为空", file=sys.stderr)
         return 2
 
-    finish_keywords = [k.strip() for k in str(args.finish_keywords or '').split(',') if k.strip()]
-    if not finish_keywords:
-        finish_keywords = list(FINISH_KEYWORDS)
-    finish_exclude_keywords = [k.strip() for k in str(args.finish_exclude_keywords or '').split(',') if k.strip()]
-    if not finish_exclude_keywords:
-        finish_exclude_keywords = list(FINISH_EXCLUDE_KEYWORDS)
+    finish_keywords = [k.strip() for k in str(args.finish_keywords or "").split(",") if k.strip()] or list(FINISH_KEYWORDS)
+    finish_exclude_keywords = [k.strip() for k in str(args.finish_exclude_keywords or "").split(",") if k.strip()] or list(FINISH_EXCLUDE_KEYWORDS)
 
-    title_alias_map = _parse_title_alias_map(args.title_alias_map)
-
-    tv_filters_file = (args.tv_filters_file or "").strip()
-    if tv_filters_file:
+    if (args.tv_filters_file or "").strip():
         print("[WARN] --tv-filters-file 已废弃，名单统一写入 drama_library.json", file=sys.stderr)
     library_path = os.path.abspath((args.drama_library_file or "").strip() or DEFAULT_DRAMA_LIBRARY_FILE)
-    env_files = [p.strip() for p in (args.env_files or "").split(",") if p.strip()]
-    if env_files:
+    if [p.strip() for p in (args.env_files or "").split(",") if p.strip()]:
         print("[WARN] --env-files 名单写入路径已废弃，不再写 .env 正则", file=sys.stderr)
 
-    env_keys = _parse_env_keys(args.env_key) or ["DRAMA_CALENDAR_REGEX"]
+    _parse_env_keys(args.env_key)
     remove_finished_after_days = int(args.remove_finished_after_days if args.remove_finished_after_days is not None else -1)
     stale_finished_days = max(0, int(args.stale_finished_days if args.stale_finished_days is not None else 14))
 
     try:
-        source_url = ""
-        target_lines: List[str] = []
-        removed_finished_titles: List[Tuple[str, int]] = []
-        tmdb_marked_finished_titles: List[str] = []
-        # 检出完结（含未到期保留）的标题 -> 完结日期 ISO，落库时标记 status=finished
-        finished_map: Dict[str, str] = {}
-        calendar_titles: List[str] = []
-        calendar_short_drama_titles: List[str] = []
-        # 「TMDB 命名格式」清单（upcoming-tmdb 汇总页）：标题 -> {tmdb_id, category, year}
-        calendar_list_meta: Dict[str, Dict[str, Any]] = {}
-        calendar_list_norms: Set[str] = set()
-        maoyan_titles: List[str] = []
-        maoyan_web_heat_titles: List[str] = []
-        maoyan_web_movie_titles: List[str] = []
-        douban_titles: List[str] = []
-        douban_asia_titles: List[str] = []
-        douban_domestic_titles: List[str] = []
-        douban_domestic_subject_hints: Dict[str, dict] = {}
-        douban_variety_titles: List[str] = []
-        douban_animation_titles: List[str] = []
-        calendar_source_url = ""
-        maoyan_source_url = ""
-        maoyan_web_movie_source_url = ""
-        douban_source_url = ""
-        douban_asia_source_url = ""
-        douban_domestic_source_url = ""
-        douban_variety_source_url = ""
-        douban_animation_source_url = ""
-        mp_ranking_titles: Dict[str, List[str]] = {}
-        mp_ranking_source_url = ""
-        mp_ranking_meta: Dict[str, Dict[str, Any]] = {}
-
         finish_detect_mode = (args.finish_detect_mode or "hybrid").strip().lower()
         tmdb_api_key = (args.tmdb_api_key or os.environ.get("TMDB_API_KEY") or "").strip()
         tmdb_language = (args.tmdb_language or "zh-CN").strip() or "zh-CN"
@@ -6146,9 +6033,7 @@ def main() -> int:
         tmdb_min_score = max(1, int(args.tmdb_min_score or TMDB_MIN_CONFIDENCE_SCORE))
         tmdb_max_workers = max(1, min(8, int(args.tmdb_max_workers or TMDB_MAX_WORKERS_DEFAULT)))
         tmdb_cache = _load_tmdb_cache(args.tmdb_cache_file)
-        tmdb_cache_dirty = False
         tmdb_enabled = bool(tmdb_api_key) and finish_detect_mode in ("tmdb", "hybrid")
-        tmdb_movie_enabled = bool(tmdb_api_key)
 
         if finish_detect_mode in ("tmdb", "hybrid"):
             if tmdb_enabled:
@@ -6159,663 +6044,159 @@ def main() -> int:
             else:
                 reason = "未提供 TMDB_API_KEY" if not tmdb_api_key else "finish-detect-mode 非 tmdb/hybrid"
                 print(f"[INFO] TMDB 未启用: {reason}")
-
         if finish_detect_mode in ("tmdb", "hybrid") and not tmdb_api_key:
             print("[WARN] 未提供 TMDB_API_KEY，完结判定将回退为关键词模式")
             if finish_detect_mode == "tmdb":
                 finish_detect_mode = "keyword"
 
+        ctx: Dict[str, Any] = {
+            "remove_finished_after_days": remove_finished_after_days,
+            "stale_finished_days": stale_finished_days,
+            "finish_detect_mode": finish_detect_mode,
+            "tmdb_api_key": tmdb_api_key,
+            "tmdb_language": tmdb_language,
+            "tmdb_region": tmdb_region,
+            "tmdb_timeout": tmdb_timeout,
+            "tmdb_year_tolerance": tmdb_year_tolerance,
+            "tmdb_min_score": tmdb_min_score,
+            "tmdb_max_workers": tmdb_max_workers,
+            "tmdb_cache": tmdb_cache,
+            "tmdb_cache_ttl_hours": int(args.tmdb_cache_ttl_hours or 24),
+            "tmdb_cache_dirty": False,
+            "tmdb_enabled": tmdb_enabled,
+            "tmdb_movie_enabled": bool(tmdb_api_key),
+            "title_alias_map": _parse_title_alias_map(args.title_alias_map),
+            "removed_finished_titles": [],
+            "tmdb_marked_finished_titles": [],
+            "finished_map": {},
+            "failed_sources": set(),
+        }
+
         selected_sources = set(args.source)
         include_all_sources = "all" in selected_sources
-        failed_sources: Set[str] = set()
 
+        target_lines: List[str] = []
+        calendar_titles: List[str] = []
+        calendar_short_drama_titles: List[str] = []
+        calendar_list_meta: Dict[str, Dict[str, Any]] = {}
+        calendar_list_norms: Set[str] = set()
+        calendar_source_url = ""
         if "calendar" in selected_sources or include_all_sources:
-            post_urls = parse_calendar_post_urls(args.post_url)
-            if not post_urls:
-                home_html = _guarded_source_fetch("追剧日历-首页", "", fetch_text, args.home_url, fail_key="calendar", failed=failed_sources)
-                post_urls = find_calendar_post_urls(home_html, args.home_url) if home_html else []
-            titles, target_lines, title_states, calendar_short_drama_titles, calendar_list_meta = _guarded_source_fetch(
-                "追剧日历",
-                ([], [], {}, [], {}),
-                fetch_calendar_posts_mixed,
-                post_urls,
-                include_keywords,
-                finish_keywords,
-                finish_exclude_keywords,
-                fail_key="calendar",
-                failed=failed_sources,
-            )
-            # 「TMDB 命名格式」清单页（upcoming-tmdb 汇总）是主人手工维护的权威名单：
-            # 自带 tmdbid，条目不参与短剧过滤与完结移除（清单里有老剧/待播剧，判完结
-            # 会被自动清理掉又随清单回来，无限抖动）。
-            # 清单标题后续会被季数后缀归一化（「重生2」→「重生」，见 source_title_map
-            # 构建处），跳过集合必须同时覆盖归一化后的形态，否则存量清理仍会对
-            # 归一化后的清单条目按标题误判完结并移除，造成抖动。
-            calendar_list_norms = set()
-            for _lt in calendar_list_meta:
-                for _variant in (_lt, _strip_trailing_series_season_suffix(_lt)):
-                    _ln = _normalize_title_for_match(_variant)
-                    if _ln:
-                        calendar_list_norms.add(_ln)
-            if calendar_list_meta:
-                print(f"[INFO] 自定义源清单模式: {len(calendar_list_meta)} 条带 tmdbid（完结清理跳过这些条目）")
+            (
+                calendar_titles, target_lines, calendar_short_drama_titles,
+                calendar_list_meta, calendar_list_norms, calendar_source_url,
+            ) = _process_calendar_source(args, include_keywords, finish_keywords, finish_exclude_keywords, ctx)
 
-            remove_days = remove_finished_after_days
-            if remove_days >= 0:
-                today = datetime.date.today()
-                kept_titles: List[str] = []
-                batch_results: Dict[Tuple[str, int], Tuple[Optional[bool], Optional[datetime.date], str]] = {}
-                batch_errors: Dict[Tuple[str, int], Exception] = {}
-                title_specs = []
-                for title in titles:
-                    # 清单条目（主人手工维护的权威名单）不参与完结判定/移除：
-                    # 清单里有待播剧与老剧，判完结会被自动清理又随清单回来，无限抖动。
-                    if _normalize_title_for_match(title) in calendar_list_norms:
-                        continue
-                    state = title_states.get(title, {})
-                    ref_date = state.get("reference_date") if isinstance(state.get("reference_date"), datetime.date) else None
-                    reference_year = ref_date.year if isinstance(ref_date, datetime.date) else None
-                    # 完结判定只走 TMDB 状态 + 入库追平（博客关键词路已移除），所有剧都进 TMDB 判定
-                    if tmdb_enabled:
-                        title_specs.append((title, reference_year))
-
-                if title_specs:
-                    batch_results, batch_errors, batch_dirty = _resolve_tmdb_finish_state_batch(
-                        title_specs,
-                        api_key=tmdb_api_key,
-                        language=tmdb_language,
-                        region=tmdb_region,
-                        timeout=tmdb_timeout,
-                        cache=tmdb_cache,
-                        cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                        year_tolerance=tmdb_year_tolerance,
-                        min_confidence_score=tmdb_min_score,
-                        max_workers=tmdb_max_workers,
-                        stale_finished_days=stale_finished_days,
-                    )
-                    if batch_dirty:
-                        tmdb_cache_dirty = True
-
-                for title in titles:
-                    state = title_states.get(title, {})
-                    # 完结判定只走 TMDB 状态 + 入库追平（博客关键词路已移除）
-                    finished = False
-                    finish_date: Optional[datetime.date] = None
-                    ref_date = state.get("reference_date") if isinstance(state.get("reference_date"), datetime.date) else None
-                    reference_year = ref_date.year if isinstance(ref_date, datetime.date) else None
-
-                    if tmdb_enabled:
-                        batch_key = (title, int(reference_year or 0))
-                        if batch_key in batch_errors:
-                            print(f"[WARN] TMDB 查询失败，title={title}: {batch_errors[batch_key]}")
-                        else:
-                            tmdb_finished, tmdb_date, tmdb_note = batch_results.get(batch_key, (None, None, "tmdb_not_checked"))
-                            if tmdb_finished is True and finish_detect_mode in ("tmdb", "hybrid"):
-                                finished = True
-                                if isinstance(tmdb_date, datetime.date):
-                                    finish_date = tmdb_date
-                                tmdb_marked_finished_titles.append(f"{title} ({tmdb_note})")
-
-                    if not finished:
-                        kept_titles.append(title)
-                        continue
-
-                    if not isinstance(finish_date, datetime.date):
-                        kept_titles.append(title)
-                        continue
-
-                    finished_map[title] = finish_date.isoformat()
-                    age_days = (today - finish_date).days
-                    if age_days >= remove_days:
-                        removed_finished_titles.append((title, age_days))
-                        continue
-
-                    kept_titles.append(title)
-                titles = kept_titles
-            else:
-                if finish_detect_mode in ("tmdb", "hybrid"):
-                    print("[INFO] 已关闭完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
-
-            calendar_titles, _, _ = _apply_source_keyword_filters(
-                titles,
-                source_name="追剧日历",
-                whitelist_keywords=_parse_keyword_filters(args.calendar_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.calendar_blacklist_keywords),
-            )
-            if title_alias_map:
-                calendar_titles, alias_count = _apply_title_aliases(calendar_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(追剧日历): {alias_count}")
-            calendar_source_url = " | ".join(post_urls)
-
-        if tmdb_cache_dirty:
+        if ctx["tmdb_cache_dirty"]:
             try:
                 _save_tmdb_cache(args.tmdb_cache_file, tmdb_cache)
             except Exception as e:
                 print(f"[WARN] TMDB 缓存写入失败: {e}")
 
+        maoyan_titles: List[str] = []
+        maoyan_web_heat_titles: List[str] = []
+        maoyan_source_url = ""
         if "maoyan" in selected_sources or include_all_sources:
-            maoyan_url = (args.maoyan_url or MAOYAN_BOX_OFFICE_URL).strip()
-            # 电影票房：优先 FlareSolverr 渲染大屏页（/i/dashboard/movie，含上映天数）；
-            # 未配置或失败时回退旧票房页 HTML 解析（2026 起该页已无内嵌数据，通常返回空）。
-            box_entries: List[Tuple[str, Optional[int]]] = []
-            flaresolverr_url = (getattr(args, 'maoyan_flaresolverr_url', '') or '').strip()
-            if flaresolverr_url:
-                box_entries, box_used_url = _guarded_source_fetch(
-                    "猫眼票房(FlareSolverr)",
-                    ([], ""),
-                    fetch_maoyan_box_office_via_flaresolverr,
-                    flaresolverr_url,
-                    dashboard_url=(getattr(args, 'maoyan_dashboard_url', '') or MAOYAN_DASHBOARD_MOVIE_URL).strip(),
-                    top_n=int(args.maoyan_top_n or 0),
-                )
-                if box_entries:
-                    print(f"[INFO] 猫眼票房(FlareSolverr 大屏): 解析到 {len(box_entries)} 条")
-            if not box_entries:
-                if flaresolverr_url:
-                    print("[WARN] FlareSolverr 票房抓取失败，回退旧票房页解析")
-                maoyan_html = _guarded_source_fetch("猫眼票房页", "", fetch_text, maoyan_url, fail_key="maoyan", failed=failed_sources)
-                box_entries = [(t, None) for t in extract_maoyan_movie_names(maoyan_html)]
-                box_entries = [(n, d) for n, d in apply_top_n(box_entries, int(args.maoyan_top_n or 0))]
-                if not box_entries:
-                    print("[WARN] 猫眼票房旧页未解析到数据（页面已改为加密接口），建议配置 FlareSolverr 地址")
-                    if flaresolverr_url:
-                        # 两路票房都失败：保护 maoyan 存量条目，本次移出受管范围
-                        failed_sources.add("maoyan")
-            box_titles = [name for name, _ in box_entries]
+            maoyan_titles, maoyan_web_heat_titles, maoyan_source_url = _process_maoyan_source(args, ctx)
 
-            maoyan_web_heat_titles: List[str] = []
-            web_heat_days_map: Dict[str, int] = {}
-            if bool(args.include_maoyan_web_heat):
-                web_heat_url = (args.maoyan_web_heat_url or MAOYAN_WEB_HEAT_URL).strip()
-                web_heat_entries, web_heat_url = _guarded_source_fetch(
-                    "猫眼网播剧集榜",
-                    ([], web_heat_url),
-                    fetch_maoyan_web_heat_entries,
-                    web_heat_url,
-                    top_n=int(args.maoyan_web_heat_top_n or 0),
-                    fail_key="maoyan_web_heat",
-                    failed=failed_sources,
-                )
-                maoyan_web_heat_titles = [name for name, _, _ in web_heat_entries]
-                web_heat_days_map = {name: days for name, days, _ in web_heat_entries if days is not None}
-                if web_heat_entries:
-                    print(f"[INFO] 猫眼网播剧集榜(SSR): {len(web_heat_entries)} 条，含上线天数 {len(web_heat_days_map)} 条")
-
-            remove_days = remove_finished_after_days
-            if remove_days >= 0 and maoyan_web_heat_titles:
-                maoyan_web_heat_titles, removed_from_web_heat, maoyan_tv_cache_dirty, web_heat_finished_map = _remove_finished_titles_by_tmdb(
-                    maoyan_web_heat_titles,
-                    remove_days=remove_days,
-                    tmdb_enabled=tmdb_enabled,
-                    finish_detect_mode=finish_detect_mode,
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_cache=tmdb_cache,
-                    tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    tmdb_marked_finished_titles=tmdb_marked_finished_titles,
-                    tmdb_max_workers=tmdb_max_workers,
-                    tmdb_stale_finished_days=stale_finished_days,
-                )
-                if maoyan_tv_cache_dirty:
-                    tmdb_cache_dirty = True
-                if removed_from_web_heat:
-                    removed_finished_titles.extend(removed_from_web_heat)
-                finished_map.update(web_heat_finished_map)
-            else:
-                if finish_detect_mode in ("tmdb", "hybrid") and maoyan_web_heat_titles:
-                    print("[INFO] 猫眼网播热度未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
-
-            movie_remove_days = int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365)
-            if movie_remove_days >= 0:
-                # 大屏/SSR 自带「上映/上线N天」的条目直接按天数剔除，只有缺天数的才走 TMDB。
-                days_map = {name: days for name, days in box_entries if days is not None}
-                known_days_titles = [t for t in box_titles if t in days_map]
-                unknown_days_titles = [t for t in box_titles if t not in days_map]
-                removed_by_page_days: List[Tuple[str, int]] = []
-                kept_known: List[str] = []
-                for t in known_days_titles:
-                    d = days_map[t]
-                    if d > movie_remove_days:
-                        removed_by_page_days.append((t, d))
-                    else:
-                        kept_known.append(t)
-                if removed_by_page_days:
-                    print(f"[INFO] 已移除超期电影(页面上映天数): {len(removed_by_page_days)} (阈值={movie_remove_days}天)")
-                    for name, days in removed_by_page_days[:30]:
-                        print(f"  - {name} (上映已 {days} 天)")
-                if unknown_days_titles:
-                    if tmdb_movie_enabled:
-                        unknown_days_titles, removed_old_movies, movie_cache_dirty = _remove_old_movie_titles_by_tmdb(
-                            unknown_days_titles,
-                            older_than_days=movie_remove_days,
-                            tmdb_api_key=tmdb_api_key,
-                            tmdb_language=tmdb_language,
-                            tmdb_region=tmdb_region,
-                            tmdb_timeout=tmdb_timeout,
-                            tmdb_cache=tmdb_cache,
-                            tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                            tmdb_year_tolerance=tmdb_year_tolerance,
-                            tmdb_min_score=tmdb_min_score,
-                            tmdb_max_workers=tmdb_max_workers,
-                        )
-                        if movie_cache_dirty:
-                            tmdb_cache_dirty = True
-                        if removed_old_movies:
-                            print(f"[INFO] 已移除超期电影(TMDB): {len(removed_old_movies)} (阈值={movie_remove_days}天)")
-                            for name, days in removed_old_movies[:30]:
-                                print(f"  - {name} (首映已 {days} 天)")
-                    else:
-                        print("[WARN] 猫眼电影首映日期剔除已启用，但未提供 TMDB_API_KEY，无页面上映天数的条目已跳过")
-                box_titles = merge_unique(kept_known, unknown_days_titles)
-            else:
-                print("[INFO] 已关闭电影首映日期剔除(remove_movie_premiere_after_days=-1)")
-
-            maoyan_titles, _, _ = _apply_source_keyword_filters(
-                box_titles,
-                source_name="猫眼票房",
-                whitelist_keywords=_parse_keyword_filters(args.maoyan_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.maoyan_blacklist_keywords),
-            )
-            # 网播热度是剧集榜，与票房(电影)拆成独立来源标签 maoyan_web_heat，
-            # 避免剧集被打上 maoyan(电影) 分类。
-            maoyan_web_heat_titles, _, _ = _apply_source_keyword_filters(
-                maoyan_web_heat_titles,
-                source_name="猫眼网播剧集",
-                whitelist_keywords=_parse_keyword_filters(args.maoyan_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.maoyan_blacklist_keywords),
-            )
-            if title_alias_map:
-                maoyan_titles, alias_count = _apply_title_aliases(maoyan_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(猫眼): {alias_count}")
-                maoyan_web_heat_titles, alias_count = _apply_title_aliases(maoyan_web_heat_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(猫眼网播剧集): {alias_count}")
-            maoyan_source_url = maoyan_url
-
+        maoyan_web_movie_titles: List[str] = []
+        maoyan_web_movie_source_url = ""
         if "maoyan_web_movie" in selected_sources or include_all_sources:
-            web_movie_url = (args.maoyan_web_movie_url or MAOYAN_WEB_MOVIE_URL).strip()
-            web_movie_entries, web_movie_used_url = _guarded_source_fetch(
-                "猫眼网播-网络电影",
-                ([], web_movie_url),
-                fetch_maoyan_web_movie_entries,
-                web_movie_url,
-                top_n=int(args.maoyan_web_movie_top_n or 0),
-                fail_key="maoyan_web_movie",
-                failed=failed_sources,
-            )
-            if not web_movie_entries:
-                print("[WARN] 未获取到网络电影数据，可能是接口变更或网络受限")
-            web_movie_remove_days = int(args.remove_web_movie_after_days if args.remove_web_movie_after_days is not None else -1)
-            removed_web_movie_by_days: List[Tuple[str, int]] = []
-            if web_movie_remove_days >= 0 and web_movie_entries:
-                kept_entries = []
-                for name, days in web_movie_entries:
-                    if days is None:
-                        kept_entries.append((name, days))
-                        continue
-                    if days > web_movie_remove_days:
-                        removed_web_movie_by_days.append((name, days))
-                        continue
-                    kept_entries.append((name, days))
-                web_movie_entries = kept_entries
-                if removed_web_movie_by_days:
-                    print(f"[INFO] 网络电影上线超期移除: {len(removed_web_movie_by_days)} (阈值={web_movie_remove_days}天)")
-                    for name, days in removed_web_movie_by_days[:30]:
-                        print(f"  - {name} (上线已 {days} 天)")
-            elif web_movie_remove_days < 0 and web_movie_entries:
-                print("[INFO] 已关闭网络电影上线天数剔除(remove_web_movie_after_days=-1)")
+            maoyan_web_movie_titles, maoyan_web_movie_source_url = _process_maoyan_web_movie_source(args, ctx)
 
-            web_movie_titles = [name for name, _ in web_movie_entries]
-
-            # 网络电影是电影，不参与剧集完结判定（_remove_finished_titles_by_tmdb 走的是
-            # TMDB search/tv，电影名撞完结剧集会被误判「完结 N 天」）；其生命周期由上方的
-            # 上线超期移除(remove_web_movie_after_days)规则负责。
-
-            maoyan_web_movie_titles, _, _ = _apply_source_keyword_filters(
-                web_movie_titles,
-                source_name="猫眼网播-网络电影",
-                whitelist_keywords=_parse_keyword_filters(args.maoyan_web_movie_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.maoyan_web_movie_blacklist_keywords),
-            )
-            if title_alias_map:
-                maoyan_web_movie_titles, alias_count = _apply_title_aliases(maoyan_web_movie_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(猫眼网播-网络电影): {alias_count}")
-            maoyan_web_movie_source_url = web_movie_used_url or web_movie_url
-
+        douban_titles: List[str] = []
+        douban_source_url = ""
         if "douban" in selected_sources or include_all_sources:
             douban_url = _normalize_douban_collection_url((args.douban_url or DOUBAN_AMERICAN_TV_URL).strip(), fallback_url=DOUBAN_AMERICAN_TV_URL)
             req_count = _resolve_douban_fetch_count(args.douban_top_n)
-            titles = _guarded_source_fetch("豆瓣美剧", [], fetch_douban_collection_titles, douban_url, count=req_count, timeout=20, fail_key="douban", failed=failed_sources)
-            titles = apply_top_n(titles, int(args.douban_top_n or 0))
-
-            remove_days = remove_finished_after_days
-            if remove_days >= 0:
-                douban_titles, removed_from_douban, douban_cache_dirty, douban_fm = _remove_finished_titles_by_tmdb(
-                    titles,
-                    remove_days=remove_days,
-                    tmdb_enabled=tmdb_enabled,
-                    finish_detect_mode=finish_detect_mode,
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_cache=tmdb_cache,
-                    tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    tmdb_marked_finished_titles=tmdb_marked_finished_titles,
-                    tmdb_max_workers=tmdb_max_workers,
-                    tmdb_stale_finished_days=stale_finished_days,
-                )
-                if douban_cache_dirty:
-                    tmdb_cache_dirty = True
-                if removed_from_douban:
-                    removed_finished_titles.extend(removed_from_douban)
-                finished_map.update(douban_fm)
-            else:
-                douban_titles = titles
-                if finish_detect_mode in ("tmdb", "hybrid"):
-                    print("[INFO] 豆瓣来源未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
-
-            douban_titles, _, _ = _apply_source_keyword_filters(
-                douban_titles,
-                source_name="豆瓣美剧",
-                whitelist_keywords=_parse_keyword_filters(args.douban_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.douban_blacklist_keywords),
+            raw_titles = apply_top_n(
+                _guarded_source_fetch("豆瓣美剧", [], fetch_douban_collection_titles, douban_url, count=req_count, timeout=20, fail_key="douban", failed=ctx["failed_sources"]),
+                int(args.douban_top_n or 0),
             )
-            if title_alias_map:
-                douban_titles, alias_count = _apply_title_aliases(douban_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(豆瓣美剧): {alias_count}")
+            douban_titles = _filter_source_titles_pipeline(
+                raw_titles, source_name="豆瓣美剧", disabled_log_label="豆瓣来源", alias_log_label="豆瓣美剧",
+                whitelist_raw=args.douban_whitelist_keywords, blacklist_raw=args.douban_blacklist_keywords, ctx=ctx,
+            )
             douban_source_url = douban_url
 
+        douban_asia_titles: List[str] = []
+        douban_asia_source_url = ""
         if "douban_asia" in selected_sources or include_all_sources:
             top_n_asia = args.douban_asia_top_n if args.douban_asia_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_asia)
-            korean_titles = _guarded_source_fetch("豆瓣韩剧", [], fetch_douban_collection_titles, DOUBAN_KOREAN_TV_URL, count=req_count, timeout=20, fail_key="douban_asia", failed=failed_sources)
-            japanese_titles = _guarded_source_fetch("豆瓣日剧", [], fetch_douban_collection_titles, DOUBAN_JAPANESE_TV_URL, count=req_count, timeout=20, fail_key="douban_asia", failed=failed_sources)
-            titles = merge_unique(korean_titles, japanese_titles)
-            titles = apply_top_n(titles, int(top_n_asia or 0))
-
-            remove_days = remove_finished_after_days
-            if remove_days >= 0:
-                douban_asia_titles, removed_from_douban_asia, douban_asia_cache_dirty, douban_asia_fm = _remove_finished_titles_by_tmdb(
-                    titles,
-                    remove_days=remove_days,
-                    tmdb_enabled=tmdb_enabled,
-                    finish_detect_mode=finish_detect_mode,
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_cache=tmdb_cache,
-                    tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    tmdb_marked_finished_titles=tmdb_marked_finished_titles,
-                    tmdb_max_workers=tmdb_max_workers,
-                    tmdb_stale_finished_days=stale_finished_days,
-                )
-                if douban_asia_cache_dirty:
-                    tmdb_cache_dirty = True
-                if removed_from_douban_asia:
-                    removed_finished_titles.extend(removed_from_douban_asia)
-                finished_map.update(douban_asia_fm)
-            else:
-                douban_asia_titles = titles
-                if finish_detect_mode in ("tmdb", "hybrid"):
-                    print("[INFO] 豆瓣日韩来源未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
-
-            douban_asia_titles, _, _ = _apply_source_keyword_filters(
-                douban_asia_titles,
-                source_name="豆瓣日韩剧",
-                whitelist_keywords=_parse_keyword_filters(args.douban_asia_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.douban_asia_blacklist_keywords),
+            korean_titles = _guarded_source_fetch("豆瓣韩剧", [], fetch_douban_collection_titles, DOUBAN_KOREAN_TV_URL, count=req_count, timeout=20, fail_key="douban_asia", failed=ctx["failed_sources"])
+            japanese_titles = _guarded_source_fetch("豆瓣日剧", [], fetch_douban_collection_titles, DOUBAN_JAPANESE_TV_URL, count=req_count, timeout=20, fail_key="douban_asia", failed=ctx["failed_sources"])
+            raw_titles = apply_top_n(merge_unique(korean_titles, japanese_titles), int(top_n_asia or 0))
+            douban_asia_titles = _filter_source_titles_pipeline(
+                raw_titles, source_name="豆瓣日韩剧", disabled_log_label="豆瓣日韩来源", alias_log_label="豆瓣日韩",
+                whitelist_raw=args.douban_asia_whitelist_keywords, blacklist_raw=args.douban_asia_blacklist_keywords, ctx=ctx,
             )
-            if title_alias_map:
-                douban_asia_titles, alias_count = _apply_title_aliases(douban_asia_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(豆瓣日韩): {alias_count}")
             douban_asia_source_url = f"{DOUBAN_KOREAN_TV_URL},{DOUBAN_JAPANESE_TV_URL}"
 
+        douban_domestic_titles: List[str] = []
+        douban_domestic_subject_hints: Dict[str, dict] = {}
+        douban_domestic_source_url = ""
         if "douban_domestic" in selected_sources or include_all_sources:
             top_n_domestic = args.douban_domestic_top_n if args.douban_domestic_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_domestic)
             verify_req_count = max(req_count, 50) if not bool(args.no_short_drama_online_verify) else req_count
-            domestic_items = _guarded_source_fetch("豆瓣国产剧", [], fetch_douban_collection_items, DOUBAN_DOMESTIC_TV_URL, count=verify_req_count, timeout=20, fail_key="douban_domestic", failed=failed_sources)
+            domestic_items = _guarded_source_fetch("豆瓣国产剧", [], fetch_douban_collection_items, DOUBAN_DOMESTIC_TV_URL, count=verify_req_count, timeout=20, fail_key="douban_domestic", failed=ctx["failed_sources"])
             douban_domestic_subject_hints = _index_douban_subject_hints(domestic_items)
-            titles = []
-            seen_domestic_titles: Set[str] = set()
+            raw_titles: List[str] = []
+            seen_dom: Set[str] = set()
             for it in domestic_items[:req_count]:
                 name = _clean_extracted_title(str(it.get("title") or ""))
-                if not name or name in seen_domestic_titles:
-                    continue
-                seen_domestic_titles.add(name)
-                titles.append(name)
-            titles = apply_top_n(titles, int(top_n_domestic or 0))
-
-            remove_days = remove_finished_after_days
-            if remove_days >= 0:
-                douban_domestic_titles, removed_from_douban_domestic, douban_domestic_cache_dirty, douban_domestic_fm = _remove_finished_titles_by_tmdb(
-                    titles,
-                    remove_days=remove_days,
-                    tmdb_enabled=tmdb_enabled,
-                    finish_detect_mode=finish_detect_mode,
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_cache=tmdb_cache,
-                    tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    tmdb_marked_finished_titles=tmdb_marked_finished_titles,
-                    tmdb_max_workers=tmdb_max_workers,
-                    tmdb_stale_finished_days=stale_finished_days,
-                )
-                if douban_domestic_cache_dirty:
-                    tmdb_cache_dirty = True
-                if removed_from_douban_domestic:
-                    removed_finished_titles.extend(removed_from_douban_domestic)
-                finished_map.update(douban_domestic_fm)
-            else:
-                douban_domestic_titles = titles
-                if finish_detect_mode in ("tmdb", "hybrid"):
-                    print("[INFO] 豆瓣国产剧来源未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
-
-            douban_domestic_titles, _, _ = _apply_source_keyword_filters(
-                douban_domestic_titles,
-                source_name="豆瓣国产剧",
-                whitelist_keywords=_parse_keyword_filters(args.douban_domestic_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.douban_domestic_blacklist_keywords),
+                if name and name not in seen_dom:
+                    seen_dom.add(name)
+                    raw_titles.append(name)
+            raw_titles = apply_top_n(raw_titles, int(top_n_domestic or 0))
+            douban_domestic_titles = _filter_source_titles_pipeline(
+                raw_titles, source_name="豆瓣国产剧", disabled_log_label="豆瓣国产剧来源", alias_log_label="豆瓣国产剧",
+                whitelist_raw=args.douban_domestic_whitelist_keywords, blacklist_raw=args.douban_domestic_blacklist_keywords, ctx=ctx,
             )
-            if title_alias_map:
-                douban_domestic_titles, alias_count = _apply_title_aliases(douban_domestic_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(豆瓣国产剧): {alias_count}")
             douban_domestic_source_url = DOUBAN_DOMESTIC_TV_URL
 
+        douban_variety_titles: List[str] = []
+        douban_variety_source_url = ""
         if "douban_variety" in selected_sources or include_all_sources:
             top_n_variety = args.douban_variety_top_n if args.douban_variety_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_variety)
-            titles = _guarded_source_fetch("豆瓣综艺", [], fetch_douban_collection_titles, DOUBAN_VARIETY_SHOW_URL, count=req_count, timeout=20, fail_key="douban_variety", failed=failed_sources)
-            titles = apply_top_n(titles, int(top_n_variety or 0))
-
-            remove_days = remove_finished_after_days
-            if remove_days >= 0:
-                douban_variety_titles, removed_from_douban_variety, douban_variety_cache_dirty, douban_variety_fm = _remove_finished_titles_by_tmdb(
-                    titles,
-                    remove_days=remove_days,
-                    tmdb_enabled=tmdb_enabled,
-                    finish_detect_mode=finish_detect_mode,
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_cache=tmdb_cache,
-                    tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    tmdb_marked_finished_titles=tmdb_marked_finished_titles,
-                    tmdb_max_workers=tmdb_max_workers,
-                    tmdb_stale_finished_days=stale_finished_days,
-                )
-                if douban_variety_cache_dirty:
-                    tmdb_cache_dirty = True
-                if removed_from_douban_variety:
-                    removed_finished_titles.extend(removed_from_douban_variety)
-                finished_map.update(douban_variety_fm)
-            else:
-                douban_variety_titles = titles
-                if finish_detect_mode in ("tmdb", "hybrid"):
-                    print("[INFO] 豆瓣综艺来源未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
-
-            douban_variety_titles, _, _ = _apply_source_keyword_filters(
-                douban_variety_titles,
-                source_name="豆瓣综艺",
-                whitelist_keywords=_parse_keyword_filters(args.douban_variety_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.douban_variety_blacklist_keywords),
+            raw_titles = apply_top_n(
+                _guarded_source_fetch("豆瓣综艺", [], fetch_douban_collection_titles, DOUBAN_VARIETY_SHOW_URL, count=req_count, timeout=20, fail_key="douban_variety", failed=ctx["failed_sources"]),
+                int(top_n_variety or 0),
             )
-            if title_alias_map:
-                douban_variety_titles, alias_count = _apply_title_aliases(douban_variety_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(豆瓣综艺): {alias_count}")
+            douban_variety_titles = _filter_source_titles_pipeline(
+                raw_titles, source_name="豆瓣综艺", disabled_log_label="豆瓣综艺来源", alias_log_label="豆瓣综艺",
+                whitelist_raw=args.douban_variety_whitelist_keywords, blacklist_raw=args.douban_variety_blacklist_keywords, ctx=ctx,
+            )
             douban_variety_source_url = DOUBAN_VARIETY_SHOW_URL
 
+        douban_animation_titles: List[str] = []
+        douban_animation_source_url = ""
         if "douban_animation" in selected_sources or include_all_sources:
             top_n_animation = args.douban_animation_top_n if args.douban_animation_top_n is not None else args.douban_top_n
             req_count = _resolve_douban_fetch_count(top_n_animation)
-            titles = _guarded_source_fetch("豆瓣动漫", [], fetch_douban_collection_titles, DOUBAN_ANIMATION_URL, count=req_count, timeout=20, fail_key="douban_animation", failed=failed_sources)
-            titles = apply_top_n(titles, int(top_n_animation or 0))
-
-            remove_days = remove_finished_after_days
-            if remove_days >= 0:
-                douban_animation_titles, removed_from_douban_animation, douban_animation_cache_dirty, douban_animation_fm = _remove_finished_titles_by_tmdb(
-                    titles,
-                    remove_days=remove_days,
-                    tmdb_enabled=tmdb_enabled,
-                    finish_detect_mode=finish_detect_mode,
-                    tmdb_api_key=tmdb_api_key,
-                    tmdb_language=tmdb_language,
-                    tmdb_region=tmdb_region,
-                    tmdb_timeout=tmdb_timeout,
-                    tmdb_cache=tmdb_cache,
-                    tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                    tmdb_year_tolerance=tmdb_year_tolerance,
-                    tmdb_min_score=tmdb_min_score,
-                    tmdb_marked_finished_titles=tmdb_marked_finished_titles,
-                    tmdb_max_workers=tmdb_max_workers,
-                    tmdb_stale_finished_days=stale_finished_days,
-                )
-                if douban_animation_cache_dirty:
-                    tmdb_cache_dirty = True
-                if removed_from_douban_animation:
-                    removed_finished_titles.extend(removed_from_douban_animation)
-                finished_map.update(douban_animation_fm)
-            else:
-                douban_animation_titles = titles
-                if finish_detect_mode in ("tmdb", "hybrid"):
-                    print("[INFO] 豆瓣动漫来源未开启完结移除(remove_finished_after_days=-1)，本次不会触发 TMDB 完结检查")
-
-            douban_animation_titles, _, _ = _apply_source_keyword_filters(
-                douban_animation_titles,
-                source_name="豆瓣动漫",
-                whitelist_keywords=_parse_keyword_filters(args.douban_animation_whitelist_keywords),
-                blacklist_keywords=_parse_keyword_filters(args.douban_animation_blacklist_keywords),
+            raw_titles = apply_top_n(
+                _guarded_source_fetch("豆瓣动漫", [], fetch_douban_collection_titles, DOUBAN_ANIMATION_URL, count=req_count, timeout=20, fail_key="douban_animation", failed=ctx["failed_sources"]),
+                int(top_n_animation or 0),
             )
-            if title_alias_map:
-                douban_animation_titles, alias_count = _apply_title_aliases(douban_animation_titles, title_alias_map)
-                if alias_count:
-                    print(f"[INFO] 识别词替换(豆瓣动漫): {alias_count}")
+            douban_animation_titles = _filter_source_titles_pipeline(
+                raw_titles, source_name="豆瓣动漫", disabled_log_label="豆瓣动漫来源", alias_log_label="豆瓣动漫",
+                whitelist_raw=args.douban_animation_whitelist_keywords, blacklist_raw=args.douban_animation_blacklist_keywords, ctx=ctx,
+            )
             douban_animation_source_url = DOUBAN_ANIMATION_URL
 
-        if tmdb_cache_dirty:
+        if ctx["tmdb_cache_dirty"]:
             try:
                 _save_tmdb_cache(args.tmdb_cache_file, tmdb_cache)
             except Exception as e:
                 print(f"[WARN] TMDB 缓存写入失败: {e}")
 
-        # MP 推荐榜单（虚拟源 mp_ranking，入库时展开成 mp_ranking_movie/tv/animation/variety）
-        mp_ranking_min_year = int(args.mp_ranking_min_year or 0)
-        if mp_ranking_min_year <= 0:
-            mp_ranking_min_year = datetime.date.today().year - 2
-        mp_base = (args.moviepilot_url or "").strip()
-        mp_token = (args.moviepilot_token or "").strip()
-        if ("mp_ranking" in selected_sources or include_all_sources) and mp_base and mp_token:
-            mp_ranking_titles, mp_ranking_source_url, mp_ranking_meta = _fetch_mp_ranking_boards(
-                mp_base,
-                mp_token,
-                timeout=int(args.moviepilot_timeout or 15),
-                min_year=mp_ranking_min_year,
-                categories=args.mp_ranking_categories,
-                regions=args.mp_ranking_regions,
-                air_statuses=args.mp_ranking_air_statuses,
-                ended_grace_days=int(args.mp_ranking_ended_grace_days or 0),
-                movie_older_than_days=int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365),
-            )
-            if mp_ranking_titles:
-                total = sum(len(v) for v in mp_ranking_titles.values())
-                print(f"[INFO] MP 推荐榜: 抓取 {total} 条（最低年份 {mp_ranking_min_year}）")
-                # 豆瓣榜条目 status/first_air_date/last_air_date 全 null，payload 完结闸
-                # 判不了（air_status=unknown）。《好一个乖乖女》式完结老剧从豆瓣热榜
-                # 混进来后会「入库→加订阅→完结清理→删订阅」每轮空转。对这些判定不了
-                # 的条目用 TMDB 完结状态补刀，阈值与完结清理/完结宽限取较小者对齐。
-                # TMDB 不可用或判不出完结时保留（宁可漏剔，不误杀在播剧）。
-                gate_thresholds = []
-                mp_grace = int(args.mp_ranking_ended_grace_days or 0)
-                if mp_grace > 0:
-                    gate_thresholds.append(mp_grace)
-                if remove_finished_after_days >= 0:
-                    gate_thresholds.append(remove_finished_after_days)
-                undecided = _mp_ranking_undecided_titles(mp_ranking_titles, mp_ranking_meta)
-                if undecided and gate_thresholds and tmdb_enabled:
-                    gate_days = min(gate_thresholds)
-                    gate_specs = [(t, 0) for t in undecided]
-                    gate_results, gate_errors, gate_dirty = _resolve_tmdb_finish_state_batch(
-                        gate_specs,
-                        api_key=tmdb_api_key,
-                        language=tmdb_language,
-                        region=tmdb_region,
-                        timeout=tmdb_timeout,
-                        cache=tmdb_cache,
-                        cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                        year_tolerance=tmdb_year_tolerance,
-                        min_confidence_score=tmdb_min_score,
-                        max_workers=tmdb_max_workers,
-                        stale_finished_days=stale_finished_days,
-                    )
-                    if gate_dirty:
-                        tmdb_cache_dirty = True
-                    today = datetime.date.today()
-                    gate_cut: Set[str] = set()
-                    for t in undecided:
-                        if (t, 0) in gate_errors:
-                            continue
-                        fin, fdate, _note = gate_results.get((t, 0), (None, None, ""))
-                        if fin is True and isinstance(fdate, datetime.date) and (today - fdate).days > gate_days:
-                            gate_cut.add(t)
-                            print(f"[INFO] MP 推荐榜: 完结复核剔除 {t}（TMDB 完结 {(today - fdate).days} 天 > {gate_days}）")
-                    if gate_cut:
-                        _cut_titles_from_sources(mp_ranking_titles, gate_cut)
-                        print(f"[INFO] MP 推荐榜: 完结复核剔除共 {len(gate_cut)} 条（豆瓣榜无状态字段，TMDB 兜底）")
-                if not mp_ranking_titles:
-                    # 抓取正常但被完结复核清空（极端情况）：与抓取失败同等处理，
-                    # 移出受管范围，避免 sink 按「本轮未出现」把存量条目全摘掉。
-                    print("[WARN] MP 推荐榜完结复核后无剩余条目，本次移出受管范围")
-                    failed_sources.update(MP_RANKING_TYPE_SOURCE.values())
-            else:
-                print("[WARN] MP 推荐榜未抓取到任何条目，本次移出受管范围")
-                failed_sources.update(MP_RANKING_TYPE_SOURCE.values())
-        elif "mp_ranking" in selected_sources:
-            print("[WARN] mp_ranking 来源需要 --moviepilot-url 与 --moviepilot-token，本次跳过")
-            failed_sources.update(MP_RANKING_TYPE_SOURCE.values())
+        mp_ranking_titles: Dict[str, List[str]] = {}
+        mp_ranking_source_url = ""
+        mp_ranking_meta: Dict[str, Dict[str, Any]] = {}
+        if "mp_ranking" in selected_sources or include_all_sources:
+            mp_ranking_titles, mp_ranking_source_url, mp_ranking_meta = _process_mp_ranking_source(args, ctx)
 
         source_results = {
             "calendar": (calendar_titles, calendar_source_url),
@@ -6837,59 +6218,35 @@ def main() -> int:
             merge_order = [args.source[0]]
         else:
             merge_order = [name for name in SOURCE_CHOICES if name != "all" and (include_all_sources or name in selected_sources)]
-        # 猫眼网播剧集榜作为独立来源标签跟随 maoyan 受管（剧集分类，不再混进票房）
         if "maoyan" in merge_order and bool(args.include_maoyan_web_heat):
             merge_order.insert(merge_order.index("maoyan") + 1, "maoyan_web_heat")
-        # 虚拟源 mp_ranking 展开成四个真实来源标签（movie/tv/animation/variety）
         if "mp_ranking" in merge_order:
             _idx = merge_order.index("mp_ranking")
-            merge_order[_idx:_idx + 1] = [
-                "mp_ranking_tv", "mp_ranking_movie", "mp_ranking_animation", "mp_ranking_variety",
-            ]
+            merge_order[_idx:_idx + 1] = ["mp_ranking_tv", "mp_ranking_movie", "mp_ranking_animation", "mp_ranking_variety"]
 
-        source_url_parts: List[str] = []
         if len(merge_order) == 1:
             source_url = source_results[merge_order[0]][1]
         else:
-            for name in merge_order:
-                source_url_parts.append(f"{name}={source_results[name][1]}")
-            source_url = "; ".join(source_url_parts)
+            source_url = "; ".join(f"{name}={source_results[name][1]}" for name in merge_order)
 
-        # Keep all selected sources in the map so the UI can show empty groups if needed.
-        # Do not de-duplicate across sources here; we only dedupe within each source.
         source_title_map: Dict[str, List[str]] = {}
         source_season_suffix_normalized_count = 0
         for name in merge_order:
             source_titles = source_results[name][0]
-            # 猫眼包含电影榜，片名末尾数字可能是续集编号（如“年会不能停2”），
-            # 不能套用电视剧的季数后缀清理。
             if name not in {"maoyan", "maoyan_web_movie"}:
-                movie_preserve = _season_suffix_preserve_movies(
-                    source_titles, mp_ranking_meta, calendar_list_meta)
-                source_titles, source_season_changes = _normalize_series_season_suffix_titles(
-                    source_titles, preserve_titles=movie_preserve)
+                movie_preserve = _season_suffix_preserve_movies(source_titles, mp_ranking_meta, calendar_list_meta)
+                source_titles, source_season_changes = _normalize_series_season_suffix_titles(source_titles, preserve_titles=movie_preserve)
                 source_season_suffix_normalized_count += source_season_changes
             source_title_map[name] = dedupe_titles_normalized(source_titles)
 
-        # 清单条目的身份/类别元数据并入 item_meta 通道：tmdb_id 直补免搜索，
-        # category 覆盖来源推导（清单里的电影不能被 calendar 来源标成剧）。
-        # from_list 标记随条目落库：app 侧自动完结清理据此跳过清单条目
-        # （清单是主人维护的权威名单，条目多为待播续集/翻拍，按标题判完结会
-        # 撞到同名老剧造成「清理→清单回签→再清理」抖动）。
         for _list_title, _list_entry in calendar_list_meta.items():
             _marked_entry = dict(_list_entry)
             _marked_entry["from_list"] = True
             mp_ranking_meta.setdefault(_list_title, {}).update(_marked_entry)
-            # 季数后缀归一化会把「重生2」写成「重生」：元数据同步落到归一化键上，
-            # 否则清单的 tmdbid/from_list 与最终入库标题脱钩。
             _stripped_title = _strip_trailing_series_season_suffix(_list_title)
             if _stripped_title and _stripped_title != _list_title:
                 mp_ranking_meta.setdefault(_stripped_title, {}).update(_marked_entry)
-        # 清单电影并入电影标题集合：不进剧集完结判定，走电影首映超期逻辑。
-        calendar_list_movie_titles = [
-            t for t, m in calendar_list_meta.items() if m.get("category") == "movie"
-        ]
-
+        calendar_list_movie_titles = [t for t, m in calendar_list_meta.items() if m.get("category") == "movie"]
         movie_source_titles = dedupe_titles_normalized(
             list(source_title_map.get("maoyan", []))
             + list(source_title_map.get("maoyan_web_movie", []))
@@ -6907,20 +6264,19 @@ def main() -> int:
                 print(f"[ERROR] 写入来源映射失败: {e}", file=sys.stderr)
                 return 1
 
-        titles = []
-        seen_norm = set()
+        titles: List[str] = []
+        seen_norm: Set[str] = set()
         for name in merge_order:
             for title in source_title_map.get(name, []):
                 norm = _normalize_title_for_match(title)
-                if not norm or norm in seen_norm:
-                    continue
-                seen_norm.add(norm)
-                titles.append(title)
+                if norm and norm not in seen_norm:
+                    seen_norm.add(norm)
+                    titles.append(title)
         titles_before_append = len(titles)
 
         skipped_existing_titles: List[str] = []
         if bool(args.append):
-            existing_monitored_norm: Set[str] = _collect_library_title_norms(library_path)
+            existing_monitored_norm = _collect_library_title_norms(library_path)
             if existing_monitored_norm:
                 for title in titles:
                     norm = _normalize_title_for_match(title)
@@ -6928,31 +6284,24 @@ def main() -> int:
                         skipped_existing_titles.append(title)
 
         before_tv_titles_for_write: List[str] = _collect_library_titles(library_path)
-
-        # 抓取失败的来源本次移出受管范围：既不摘其旧条目标签，也不替换
+        failed_sources = ctx["failed_sources"]
         effective_managed_sources = [n for n in merge_order if n not in failed_sources]
         if failed_sources:
             print(f"[WARN] 以下来源本次抓取失败，其存量条目原样保留（不受本轮写入影响）: {', '.join(sorted(failed_sources))}")
 
         write_titles = list(titles)
-        write_append_mode = bool(args.append)
         if bool(args.append):
-            # 追加模式：受管来源的旧条目本次会被替换，其余来源条目保留
             replace_norms = _collect_library_source_norms(library_path, effective_managed_sources)
-            preserved_titles = []
-            for title in before_tv_titles_for_write:
-                norm = _normalize_title_for_match(title)
-                if norm and norm in replace_norms:
-                    continue
-                preserved_titles.append(title)
+            preserved_titles = [
+                title for title in before_tv_titles_for_write
+                if not (_normalize_title_for_match(title) in replace_norms)
+            ]
             write_titles = dedupe_titles_normalized(list(preserved_titles) + list(titles))
-            write_append_mode = False
 
         season_suffix_normalized_count = source_season_suffix_normalized_count
         if write_titles:
             write_titles, write_season_suffix_changes = _normalize_series_season_suffix_titles(
-                write_titles,
-                preserve_titles=movie_source_titles,
+                write_titles, preserve_titles=movie_source_titles
             )
             season_suffix_normalized_count += write_season_suffix_changes
 
@@ -6961,7 +6310,6 @@ def main() -> int:
         short_drama_online_confirmed: List[Tuple[str, str]] = []
         final_online_removed_short_drama: List[Tuple[str, str]] = []
         final_online_protected_non_short: List[Tuple[str, str]] = []
-        # 清单条目是主人手工维护的权威名单，不参与短剧过滤
         if calendar_list_norms:
             calendar_short_drama_titles = [
                 t for t in calendar_short_drama_titles
@@ -6969,42 +6317,26 @@ def main() -> int:
             ]
         if write_titles and calendar_short_drama_titles:
             (
-                write_titles,
-                removed_short_drama_from_write,
-                short_drama_online_protected,
-                short_drama_online_confirmed,
+                write_titles, removed_short_drama_from_write,
+                short_drama_online_protected, short_drama_online_confirmed,
             ) = _remove_short_drama_titles_with_online_verify(
-                write_titles,
-                calendar_short_drama_titles,
-                verify_online=(not bool(args.no_short_drama_online_verify)),
+                write_titles, calendar_short_drama_titles, verify_online=(not bool(args.no_short_drama_online_verify)),
             )
 
-        should_verify_final_short_drama = (
+        if (
             write_titles
             and (not bool(args.no_short_drama_online_verify))
             and (include_all_sources or "calendar" in merge_order or "douban_domestic" in merge_order)
-        )
-        if should_verify_final_short_drama:
+        ):
             write_titles_orig_snapshot = list(write_titles)
-            (
-                write_titles,
-                final_online_removed_short_drama,
-                final_online_protected_non_short,
-            ) = _prune_douban_verified_short_drama_titles(
-                write_titles,
-                subject_hints=douban_domestic_subject_hints,
-                priority_titles=titles,
+            write_titles, final_online_removed_short_drama, final_online_protected_non_short = _prune_douban_verified_short_drama_titles(
+                write_titles, subject_hints=douban_domestic_subject_hints, priority_titles=titles,
             )
             if calendar_list_norms:
-                # 清单条目是主人手工维护的权威名单：被豆瓣复核误判短剧的恢复回来
-                removed_norms = {
-                    _normalize_title_for_match(t)
-                    for t, _r in final_online_removed_short_drama
-                }
+                removed_norms = {_normalize_title_for_match(t) for t, _r in final_online_removed_short_drama}
                 restored = [
                     t for t in write_titles_orig_snapshot
-                    if _normalize_title_for_match(t) in calendar_list_norms
-                    and _normalize_title_for_match(t) in removed_norms
+                    if _normalize_title_for_match(t) in calendar_list_norms and _normalize_title_for_match(t) in removed_norms
                 ]
                 if restored:
                     write_titles = dedupe_titles_normalized(list(write_titles) + restored)
@@ -7014,19 +6346,18 @@ def main() -> int:
                     ]
                     print(f"[INFO] 清单条目跳过短剧复核恢复: {len(restored)} 条")
 
-        final_remove_days = remove_finished_after_days
-        if write_titles and final_remove_days >= 0 and tmdb_enabled:
-            # 电影不参与剧集完结判定（_remove_finished_titles_by_tmdb 走 TMDB search/tv，
-            # 片名撞完结剧集会被误判「完结 N 天」）：先拆出电影来源标题，完结清理只跑剧集部分。
+        removed_finished_titles = ctx["removed_finished_titles"]
+        finished_map = ctx["finished_map"]
+        if write_titles and remove_finished_after_days >= 0 and tmdb_enabled:
             final_movie_norms = {_normalize_title_for_match(t) for t in movie_source_titles}
-            final_movie_norms.discard('')
-            # 清单条目不参与完结移除（见上）：直接保留
-            final_tv_titles = [t for t in write_titles
-                               if _normalize_title_for_match(t) not in final_movie_norms
-                               and _normalize_title_for_match(t) not in calendar_list_norms]
+            final_movie_norms.discard("")
+            final_tv_titles = [
+                t for t in write_titles
+                if _normalize_title_for_match(t) not in final_movie_norms and _normalize_title_for_match(t) not in calendar_list_norms
+            ]
             pruned_write_titles, removed_from_final_whitelist, final_prune_cache_dirty, final_finished_map = _remove_finished_titles_by_tmdb(
                 final_tv_titles,
-                remove_days=final_remove_days,
+                remove_days=remove_finished_after_days,
                 tmdb_enabled=tmdb_enabled,
                 finish_detect_mode=finish_detect_mode,
                 tmdb_api_key=tmdb_api_key,
@@ -7034,30 +6365,23 @@ def main() -> int:
                 tmdb_region=tmdb_region,
                 tmdb_timeout=tmdb_timeout,
                 tmdb_cache=tmdb_cache,
-                tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
+                tmdb_cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
                 tmdb_year_tolerance=tmdb_year_tolerance,
                 tmdb_min_score=tmdb_min_score,
-                tmdb_marked_finished_titles=tmdb_marked_finished_titles,
+                tmdb_marked_finished_titles=ctx["tmdb_marked_finished_titles"],
                 tmdb_max_workers=tmdb_max_workers,
                 tmdb_stale_finished_days=stale_finished_days,
             )
             if final_prune_cache_dirty:
-                tmdb_cache_dirty = True
+                ctx["tmdb_cache_dirty"] = True
             finished_map.update(final_finished_map)
             if removed_from_final_whitelist:
-                existing_removed_norms = {
-                    _normalize_title_for_match(name)
-                    for name, _days in removed_finished_titles
-                    if _normalize_title_for_match(name)
-                }
+                existing_removed_norms = {_normalize_title_for_match(name) for name, _d in removed_finished_titles if _normalize_title_for_match(name)}
                 for name, days in removed_from_final_whitelist:
                     norm = _normalize_title_for_match(name)
-                    if norm and norm in existing_removed_norms:
-                        continue
-                    removed_finished_titles.append((name, days))
-                    if norm:
+                    if norm and norm not in existing_removed_norms:
+                        removed_finished_titles.append((name, days))
                         existing_removed_norms.add(norm)
-            # 合并回电影标题并保留原顺序：剧集保留白名单结果，电影原样保留。
             kept_tv_norms = {_normalize_title_for_match(t) for t in pruned_write_titles}
             write_titles = [
                 t for t in write_titles
@@ -7066,8 +6390,6 @@ def main() -> int:
                 or _normalize_title_for_match(t) in calendar_list_norms
             ]
 
-        # 名单级存量清理：既有条目不因掉出榜单而免于复检——
-        # 完结超期剧集/首映超期电影直接移出名单，完结未到期补 finished 标记（角标展示）。
         stock_movie_days = int(args.remove_movie_premiere_after_days if args.remove_movie_premiere_after_days is not None else 365)
         if tmdb_enabled and (remove_finished_after_days >= 0 or stock_movie_days >= 0):
             stock_removed, stock_finished_map, stock_cache_dirty = _prune_library_stock_by_tmdb(
@@ -7081,7 +6403,7 @@ def main() -> int:
                 tmdb_region=tmdb_region,
                 tmdb_timeout=tmdb_timeout,
                 tmdb_cache=tmdb_cache,
-                tmdb_cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
+                tmdb_cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
                 tmdb_year_tolerance=tmdb_year_tolerance,
                 tmdb_min_score=tmdb_min_score,
                 tmdb_max_workers=tmdb_max_workers,
@@ -7090,51 +6412,43 @@ def main() -> int:
                 skip_norms=calendar_list_norms,
             )
             if stock_cache_dirty:
-                tmdb_cache_dirty = True
+                ctx["tmdb_cache_dirty"] = True
             if stock_finished_map:
                 finished_map.update(stock_finished_map)
             if stock_removed:
-                existing_removed_norms = {
-                    _normalize_title_for_match(name)
-                    for name, _days in removed_finished_titles
-                    if _normalize_title_for_match(name)
-                }
+                existing_removed_norms = {_normalize_title_for_match(name) for name, _d in removed_finished_titles if _normalize_title_for_match(name)}
                 for name, days in stock_removed:
                     norm = _normalize_title_for_match(name)
-                    if norm and norm in existing_removed_norms:
-                        continue
-                    removed_finished_titles.append((name, days))
-                    if norm:
+                    if norm and norm not in existing_removed_norms:
+                        removed_finished_titles.append((name, days))
                         existing_removed_norms.add(norm)
-                # 被存量清理移除的标题若本次又抓到，不再回名单
-                write_titles = [t for t in write_titles
-                                if _normalize_title_for_match(t) not in existing_removed_norms]
-                for src in list(source_title_map.keys()):
-                    source_title_map[src] = [t for t in (source_title_map.get(src) or [])
-                                             if _normalize_title_for_match(t) not in existing_removed_norms]
+                write_titles = [t for t in write_titles if _normalize_title_for_match(t) not in existing_removed_norms]
+                for src_k in list(source_title_map.keys()):
+                    source_title_map[src_k] = [t for t in (source_title_map.get(src_k) or []) if _normalize_title_for_match(t) not in existing_removed_norms]
 
-        if tmdb_cache_dirty:
+        if ctx["tmdb_cache_dirty"]:
             try:
                 _save_tmdb_cache(args.tmdb_cache_file, tmdb_cache)
             except Exception as e:
                 print(f"[WARN] TMDB 缓存写入失败: {e}")
 
-        regex = build_regex_from_titles(write_titles)  # 仅用于日志展示
+        build_regex_from_titles(write_titles)
 
         if not titles:
-            # 有些场景并非抓取失败，而是“全部命中去重/剔除规则后无需更新”。
             if titles_before_append > 0 or skipped_existing_titles or removed_finished_titles:
                 print("[INFO] 本次无新增剧名可写入，已跳过 drama_library.json 更新")
                 if args.moviepilot_sync and not args.dry_run:
                     current_titles = _collect_library_titles(library_path)
                     sync_result = _sync_moviepilot_whitelist_from_args(
-                        current_titles, args,
-                        tmdbid_hints=_collect_library_tmdbid_hints(library_path))
-                    print(f"[INFO] MoviePilot 全季复核: added={sync_result.get('added', 0)} "
-                          f"existing={sync_result.get('existing', 0)} "
-                          f"library_complete={sync_result.get('library_complete', 0)} "
-                          f"deferred={sync_result.get('deferred', 0)} "
-                          f"failed={sync_result.get('failed', 0)}")
+                        current_titles, args, tmdbid_hints=_collect_library_tmdbid_hints(library_path)
+                    )
+                    print(
+                        f"[INFO] MoviePilot 全季复核: added={sync_result.get('added', 0)} "
+                        f"existing={sync_result.get('existing', 0)} "
+                        f"library_complete={sync_result.get('library_complete', 0)} "
+                        f"deferred={sync_result.get('deferred', 0)} "
+                        f"failed={sync_result.get('failed', 0)}"
+                    )
                     if sync_result.get("history_error") or (
                             int(sync_result.get("history_items") or 0) > 0
                             and int(sync_result.get("history_keyed") or 0) == 0):
@@ -7170,7 +6484,6 @@ def main() -> int:
                 calendar_regions=args.calendar_regions,
                 calendar_air_statuses=args.calendar_air_statuses,
             )
-            # 同步维护 state.source_titles（供旧视图/回填逻辑读取）
             _update_state_source_titles(
                 args.state_file or DEFAULT_STATE_FILE,
                 [library_path],
@@ -7180,14 +6493,13 @@ def main() -> int:
                 replace_sources=merge_order,
             )
 
-        source_label = ",".join(args.source)
-        print(f"[INFO] 数据源: {source_label}")
+        print(f"[INFO] 数据源: {",".join(args.source)}")
         print(f"[INFO] 来源链接: {source_url}")
         if "calendar" in selected_sources or include_all_sources:
-            print(f"[INFO] 关键词: {','.join(include_keywords)}")
+            print(f"[INFO] 关键词: {",".join(include_keywords)}")
             print(f"[INFO] 命中行数: {len(target_lines)}")
-            print(f"[INFO] 完结判定词: {','.join(finish_keywords)}")
-            print(f"[INFO] 完结排除词: {','.join(finish_exclude_keywords)}")
+            print(f"[INFO] 完结判定词: {",".join(finish_keywords)}")
+            print(f"[INFO] 完结排除词: {",".join(finish_exclude_keywords)}")
             print(f"[INFO] 完结判定模式: {finish_detect_mode}")
             print(f"[INFO] 完结移除天数: {remove_finished_after_days}")
             if tmdb_enabled:
@@ -7208,83 +6520,70 @@ def main() -> int:
             print(f"[INFO] 豆瓣链接: {(args.douban_url or DOUBAN_AMERICAN_TV_URL).strip()}")
             print(f"[INFO] 豆瓣前N: {_format_douban_top_n_label(args.douban_top_n)}")
         if "douban_asia" in selected_sources or include_all_sources:
-            top_n_asia = args.douban_asia_top_n if args.douban_asia_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣日韩链接: {DOUBAN_KOREAN_TV_URL},{DOUBAN_JAPANESE_TV_URL}")
-            print(f"[INFO] 豆瓣日韩前N: {_format_douban_top_n_label(top_n_asia)}")
+            print(f"[INFO] 豆瓣日韩前N: {_format_douban_top_n_label(args.douban_asia_top_n if args.douban_asia_top_n is not None else args.douban_top_n)}")
         if "douban_domestic" in selected_sources or include_all_sources:
-            top_n_domestic = args.douban_domestic_top_n if args.douban_domestic_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣国产剧链接: {DOUBAN_DOMESTIC_TV_URL}")
-            print(f"[INFO] 豆瓣国产剧前N: {_format_douban_top_n_label(top_n_domestic)}")
+            print(f"[INFO] 豆瓣国产剧前N: {_format_douban_top_n_label(args.douban_domestic_top_n if args.douban_domestic_top_n is not None else args.douban_top_n)}")
         if "douban_variety" in selected_sources or include_all_sources:
-            top_n_variety = args.douban_variety_top_n if args.douban_variety_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣综艺链接: {DOUBAN_VARIETY_SHOW_URL}")
-            print(f"[INFO] 豆瓣综艺前N: {_format_douban_top_n_label(top_n_variety)}")
+            print(f"[INFO] 豆瓣综艺前N: {_format_douban_top_n_label(args.douban_variety_top_n if args.douban_variety_top_n is not None else args.douban_top_n)}")
         if "douban_animation" in selected_sources or include_all_sources:
-            top_n_animation = args.douban_animation_top_n if args.douban_animation_top_n is not None else args.douban_top_n
             print(f"[INFO] 豆瓣动漫链接: {DOUBAN_ANIMATION_URL}")
-            print(f"[INFO] 豆瓣动漫前N: {_format_douban_top_n_label(top_n_animation)}")
+            print(f"[INFO] 豆瓣动漫前N: {_format_douban_top_n_label(args.douban_animation_top_n if args.douban_animation_top_n is not None else args.douban_top_n)}")
+
         print(f"[INFO] 提取剧名数: {len(titles)}")
         if len(write_titles) != len(titles):
             print(f"[INFO] 最终写入剧名数: {len(write_titles)}")
         if season_suffix_normalized_count:
             print(f"[INFO] 已去掉白名单季数后缀: {season_suffix_normalized_count}")
-        if removed_short_drama_from_write:
-            print(f"[INFO] 已从白名单剔除短剧: {len(removed_short_drama_from_write)}")
-            for item in removed_short_drama_from_write[:20]:
-                print(f"  - {item}")
-        if short_drama_online_protected:
-            print(f"[INFO] 豆瓣复核保留非短剧: {len(short_drama_online_protected)}")
-            for item, reason in short_drama_online_protected[:20]:
-                print(f"  - {item} [{reason}]")
-        if short_drama_online_confirmed:
-            print(f"[INFO] 豆瓣复核确认短剧: {len(short_drama_online_confirmed)}")
-            for item, reason in short_drama_online_confirmed[:20]:
-                print(f"  - {item} [{reason}]")
-        if final_online_removed_short_drama:
-            print(f"[INFO] 豆瓣复核从最终白名单移除短剧: {len(final_online_removed_short_drama)}")
-            for item, reason in final_online_removed_short_drama[:20]:
-                print(f"  - {item} [{reason}]")
-        if final_online_protected_non_short:
-            print(f"[INFO] 豆瓣复核确认保留非短剧: {len(final_online_protected_non_short)}")
-            for item, reason in final_online_protected_non_short[:20]:
-                print(f"  - {item} [{reason}]")
-        if skipped_existing_titles:
-            print(f"[INFO] 已跳过历史已监控剧名: {len(skipped_existing_titles)}")
-            for item in skipped_existing_titles[:20]:
-                print(f"  - {item}")
-
+        for label, items in (
+            ("已从白名单剔除短剧", removed_short_drama_from_write),
+            ("已跳过历史已监控剧名", skipped_existing_titles),
+        ):
+            if items:
+                print(f"[INFO] {label}: {len(items)}")
+                for item in items[:20]:
+                    print(f"  - {item}")
+        for label, pair_items in (
+            ("豆瓣复核保留非短剧", short_drama_online_protected),
+            ("豆瓣复核确认短剧", short_drama_online_confirmed),
+            ("豆瓣复核从最终白名单移除短剧", final_online_removed_short_drama),
+            ("豆瓣复核确认保留非短剧", final_online_protected_non_short),
+        ):
+            if pair_items:
+                print(f"[INFO] {label}: {len(pair_items)}")
+                for item, reason in pair_items[:20]:
+                    print(f"  - {item} [{reason}]")
         if removed_finished_titles:
             print(f"[INFO] 已移除完结剧: {len(removed_finished_titles)}")
             for name, days in removed_finished_titles:
                 print(f"  - {name} (完结已 {days} 天)")
-        if tmdb_marked_finished_titles:
-            print(f"[INFO] TMDB 补充判定为完结: {len(tmdb_marked_finished_titles)}")
-            for item in tmdb_marked_finished_titles[:20]:
+        if ctx["tmdb_marked_finished_titles"]:
+            print(f"[INFO] TMDB 补充判定为完结: {len(ctx['tmdb_marked_finished_titles'])}")
+            for item in ctx["tmdb_marked_finished_titles"][:20]:
                 print(f"  - {item}")
-
         for t in write_titles:
             print(f"  - {t}")
 
-        before_tv_titles_for_mp: List[str] = []
-        if bool(args.moviepilot_sync) and (not args.dry_run):
-            before_tv_titles_for_mp = list(before_tv_titles_for_write)
-
+        before_tv_titles_for_mp = list(before_tv_titles_for_write) if (bool(args.moviepilot_sync) and not args.dry_run) else []
         if args.dry_run:
             print(f"[DRY-RUN] 将写入追剧总名单: {library_path}")
         else:
-            print(f"[INFO] 已写入追剧总名单: {library_path}"
-                  f"（新增 {len(library_summary.get('added', []))}，"
-                  f"移除 {len(library_summary.get('removed', []))}，"
-                  f"总计 {library_summary.get('total', 0)}）")
+            print(
+                f"[INFO] 已写入追剧总名单: {library_path}"
+                f"（新增 {len(library_summary.get('added', []))}，"
+                f"移除 {len(library_summary.get('removed', []))}，"
+                f"总计 {library_summary.get('total', 0)}）"
+            )
             if library_summary.get("pending"):
                 print(f"[WARN] 以下 {len(library_summary['pending'])} 部 tmdbid 待确认：")
                 for line in library_summary["pending"][:20]:
                     print(f"  - {line}")
 
-        added_titles_for_mp: List[str] = []
         removed_titles_for_mp: List[str] = []
         guard_titles_for_mp: List[str] = list(titles)
-        if bool(args.moviepilot_sync) and (not args.dry_run):
+        if bool(args.moviepilot_sync) and not args.dry_run:
             after_tv_titles_for_mp = _collect_library_titles(library_path)
             added_titles_for_mp = _collect_added_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
             removed_titles_for_mp = _collect_removed_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
@@ -7300,107 +6599,10 @@ def main() -> int:
 
         if bool(args.moviepilot_sync):
             if args.dry_run:
-                preview_add_count = len(_collect_added_titles(before_tv_titles_for_write, write_titles))
-                preview_remove_count = len(_collect_removed_titles(before_tv_titles_for_write, write_titles))
-                print(f"[DRY-RUN] 将同步 MoviePilot 新增订阅: {preview_add_count}")
-                print(f"[DRY-RUN] 将同步 MoviePilot 删除订阅: {preview_remove_count}")
+                print(f"[DRY-RUN] 将同步 MoviePilot 新增订阅: {len(_collect_added_titles(before_tv_titles_for_write, write_titles))}")
+                print(f"[DRY-RUN] 将同步 MoviePilot 删除订阅: {len(_collect_removed_titles(before_tv_titles_for_write, write_titles))}")
             else:
-                # Reconcile retained whitelist titles too: a new season or a
-                # previous metadata outage does not necessarily change a title.
-                add_targets = guard_titles_for_mp
-                moviepilot_result = _sync_moviepilot_whitelist_from_args(
-                    add_targets, args,
-                    tmdbid_hints=_collect_library_tmdbid_hints(library_path))
-                if moviepilot_result.get("skipped"):
-                    print(f"[WARN] MoviePilot 同步已跳过: {moviepilot_result.get('message')}")
-                else:
-                    print(
-                        f"[INFO] MoviePilot 同步完成: attempted={int(moviepilot_result.get('attempted') or 0)} "
-                        f"added={int(moviepilot_result.get('added') or 0)} "
-                        f"existing={int(moviepilot_result.get('existing') or 0)} "
-                        f"tmdb_enriched={int(moviepilot_result.get('tmdb_enriched') or 0)} "
-                        f"library_complete={int(moviepilot_result.get('library_complete') or 0)} "
-                        f"deferred={int(moviepilot_result.get('deferred') or 0)} "
-                        f"failed={int(moviepilot_result.get('failed') or 0)}"
-                    )
-                    if moviepilot_result.get("history_error") or (
-                            int(moviepilot_result.get("history_items") or 0) > 0
-                            and int(moviepilot_result.get("history_keyed") or 0) == 0):
-                        print(f"[WARN] MoviePilot 订阅历史不可用"
-                              f"（{moviepilot_result.get('history_error') or '条目无法识别身份字段'}；"
-                              f"条目 {moviepilot_result.get('history_items', 0)}/可识别 {moviepilot_result.get('history_keyed', 0)}），"
-                              f"已暂缓 {moviepilot_result.get('history_unavailable', 0)} 个无法确认的季，避免重复建订阅")
-                    failures = moviepilot_result.get("failures") or []
-                    for item in failures[:20]:
-                        print(f"[WARN] MoviePilot 同步失败: {item}")
-
-                moviepilot_remove_result = _remove_moviepilot_subscriptions_by_titles(
-                    removed_titles_for_mp,
-                    enabled=True,
-                    base_url=(args.moviepilot_url or "").strip(),
-                    api_token=(args.moviepilot_token or "").strip(),
-                    timeout=int(args.moviepilot_timeout or 15),
-                )
-                if moviepilot_remove_result.get("skipped"):
-                    print(f"[INFO] MoviePilot 删除同步已跳过: {moviepilot_remove_result.get('message')}")
-                else:
-                    print(
-                        f"[INFO] MoviePilot 删除同步完成: attempted={int(moviepilot_remove_result.get('attempted') or 0)} "
-                        f"deleted={int(moviepilot_remove_result.get('deleted') or 0)} "
-                        f"missing={int(moviepilot_remove_result.get('missing') or 0)} "
-                        f"failed={int(moviepilot_remove_result.get('failed') or 0)}"
-                    )
-                    failures = moviepilot_remove_result.get("failures") or []
-                    for item in failures[:20]:
-                        print(f"[WARN] MoviePilot 删除同步失败: {item}")
-
-                guard_finish_checker = None
-                if tmdb_enabled:
-                    # 守卫删除“已完结”订阅前先用 TMDB 完结状态兜底：在播剧已播集
-                    # 全入库时 MP 也报 lack=0，误删会被同步重新添加（死循环通知）。
-                    # 名单内标题本轮存量清理已热过缓存，这里基本是纯缓存命中。
-                    def guard_finish_checker(title, _item=None):
-                        try:
-                            finished, _finished_date, _note = _resolve_tmdb_finish_state(
-                                title,
-                                api_key=tmdb_api_key,
-                                language=tmdb_language,
-                                region=tmdb_region,
-                                timeout=tmdb_timeout,
-                                cache=tmdb_cache,
-                                cache_ttl_hours=int(args.tmdb_cache_ttl_hours or 24),
-                                reference_year=None,
-                                year_tolerance=tmdb_year_tolerance,
-                                min_confidence_score=tmdb_min_score,
-                                stale_finished_days=stale_finished_days,
-                            )
-                        except Exception:
-                            return False
-                        return bool(finished)
-
-                moviepilot_guard_result = _guard_moviepilot_tv_subscription_states(
-                    guard_titles_for_mp,
-                    enabled=True,
-                    base_url=(args.moviepilot_url or "").strip(),
-                    api_token=(args.moviepilot_token or "").strip(),
-                    timeout=int(args.moviepilot_timeout or 15),
-                    pending_total_episode_le=1,
-                    resume_total_episode_gt=1,
-                    finish_checker=guard_finish_checker,
-                )
-                if moviepilot_guard_result.get("skipped"):
-                    print(f"[INFO] MoviePilot 状态保护已跳过: {moviepilot_guard_result.get('message')}")
-                else:
-                    print(
-                        f"[INFO] MoviePilot 状态保护完成: attempted={int(moviepilot_guard_result.get('attempted') or 0)} "
-                        f"deleted={int(moviepilot_guard_result.get('deleted') or 0)} "
-                        f"set_pending={int(moviepilot_guard_result.get('set_pending') or 0)} "
-                        f"set_running={int(moviepilot_guard_result.get('set_running') or 0)} "
-                        f"failed={int(moviepilot_guard_result.get('failed') or 0)}"
-                    )
-                    failures = moviepilot_guard_result.get("failures") or []
-                    for item in failures[:20]:
-                        print(f"[WARN] MoviePilot 状态保护失败: {item}")
+                _sync_moviepilot_after_write(args, guard_titles_for_mp, removed_titles_for_mp, library_path, ctx)
 
         return 0
     except requests.RequestException as e:
@@ -7414,7 +6616,6 @@ def main() -> int:
             print(f"[ERROR] 网络请求失败: {e}", file=sys.stderr)
         return 1
     except Exception as e:
-        # 完整 traceback 进 stderr：追剧日志页能直接看到崩溃行，不再只有一行消息
         import traceback
         traceback.print_exc()
         print(f"[ERROR] 执行失败: {e}", file=sys.stderr)

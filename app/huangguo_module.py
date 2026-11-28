@@ -9,7 +9,7 @@ import html
 import base64
 import re
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional
+from typing import Iterable, List, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 

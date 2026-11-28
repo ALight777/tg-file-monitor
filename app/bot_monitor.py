@@ -16,7 +16,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Dict, List, Optional, Set, Tuple
 from telethon import TelegramClient, events, functions, types
-from telethon.sessions import SQLiteSession
 import sys
 from dotenv import load_dotenv
 from urllib.parse import urlparse, urlunparse, unquote
@@ -31,6 +30,22 @@ try:
         extract_proxy_scope_config as _extract_proxy_scope_config,
         normalize_proxy_scope as _shared_normalize_proxy_scope,
     )
+    from .config_utils import (
+        get_115_cookie as _shared_get_115_cookie,
+        is_netscape_cookie_data_line as _shared_is_netscape_cookie_data_line,
+        load_json_dict_from_disk as _shared_load_json_dict_from_disk,
+        normalize_cookie_domain as _shared_normalize_cookie_domain,
+    )
+    from .transfer_log import (
+        append_transfer_log_record as _shared_append_transfer_log_record,
+        transfer_log_clean_text as _shared_transfer_log_clean_text,
+        transfer_log_is_noisy_title as _shared_transfer_log_is_noisy_title,
+        transfer_log_is_probable_link as _shared_transfer_log_is_probable_link,
+        transfer_log_items_summary as _shared_transfer_log_items_summary,
+        transfer_log_pick_title as _shared_transfer_log_pick_title,
+        transfer_log_title_from_release_name as _shared_transfer_log_title_from_release_name,
+    )
+    from .services import bot_message_service as _bot_message_service
 except ImportError:
     from proxy_helpers import (
         build_proxy_url_from_scope_config as _build_proxy_url_from_scope_cfg,
@@ -38,6 +53,22 @@ except ImportError:
         extract_proxy_scope_config as _extract_proxy_scope_config,
         normalize_proxy_scope as _shared_normalize_proxy_scope,
     )
+    from config_utils import (
+        get_115_cookie as _shared_get_115_cookie,
+        is_netscape_cookie_data_line as _shared_is_netscape_cookie_data_line,
+        load_json_dict_from_disk as _shared_load_json_dict_from_disk,
+        normalize_cookie_domain as _shared_normalize_cookie_domain,
+    )
+    from transfer_log import (
+        append_transfer_log_record as _shared_append_transfer_log_record,
+        transfer_log_clean_text as _shared_transfer_log_clean_text,
+        transfer_log_is_noisy_title as _shared_transfer_log_is_noisy_title,
+        transfer_log_is_probable_link as _shared_transfer_log_is_probable_link,
+        transfer_log_items_summary as _shared_transfer_log_items_summary,
+        transfer_log_pick_title as _shared_transfer_log_pick_title,
+        transfer_log_title_from_release_name as _shared_transfer_log_title_from_release_name,
+    )
+    from services import bot_message_service as _bot_message_service
 
 from downloader_module import downloader
 try:
@@ -169,121 +200,27 @@ def _is_monitor_resource_card_message(msg, text: str = "") -> bool:
 
 
 def _transfer_log_clean_text(value, limit: int = 1200) -> str:
-    text = re.sub(r"\s+", " ", str("" if value is None else value)).strip()
-    if limit and len(text) > limit:
-        return text[: max(0, limit - 1)] + "…"
-    return text
+    return _shared_transfer_log_clean_text(value, limit)
 
 
 def _transfer_log_items_summary(items, selected_ids=None, fallback: str = "", limit: int = 6) -> str:
-    selected_set = {str(item).strip() for item in (selected_ids or []) if str(item).strip()}
-    names = []
-    if isinstance(items, (list, tuple)):
-        for item in items:
-            raw_id = ""
-            name = ""
-            if isinstance(item, dict):
-                raw_id = str(item.get("id") or item.get("file_id") or item.get("fid") or item.get("cid") or "").strip()
-                name = str(
-                    item.get("name")
-                    or item.get("title")
-                    or item.get("n")
-                    or item.get("file_name")
-                    or item.get("filename")
-                    or raw_id
-                    or ""
-                ).strip()
-            else:
-                name = str(item or "").strip()
-            if selected_set and raw_id and raw_id not in selected_set:
-                continue
-            name = _transfer_log_clean_text(name, 180)
-            if name and name not in names:
-                names.append(name)
-            if len(names) >= limit:
-                break
-    if names:
-        suffix = ""
-        if isinstance(items, (list, tuple)) and len(items) > len(names):
-            suffix = f" 等 {len(items)} 项"
-        return "、".join(names) + suffix
-    return _transfer_log_clean_text(fallback, 300)
+    return _shared_transfer_log_items_summary(items, fallback=fallback, limit=limit, selected_ids=selected_ids)
 
 
 def _transfer_log_is_probable_link(value) -> bool:
-    text = str(value or "").strip()
-    if not text:
-        return False
-    return bool(re.match(r"^[a-z][a-z0-9+.-]*://", text, flags=re.IGNORECASE)) or text.startswith("www.")
-
-
-_TRANSFER_LOG_RELEASE_MARKER_RE = re.compile(
-    r"(?:\b(?:2160p|1080p|720p|480p|web[-_. ]?dl|webrip|bluray|bdrip|hdtv|remux|hdr|dv|hlg|sdr|"
-    r"hevc|avc|x26[45]|h[ ._-]?26[45]|aac|ddp\d?(?:\.\d)?|dts|atmos|truehd|flac|nf|amzn|hmax|"
-    r"50fps|60fps|10bit|8bit)\b|hiveweb|pure@hiveweb)",
-    re.IGNORECASE,
-)
-
-_TRANSFER_LOG_NOISY_TITLE_RE = re.compile(
-    r"(?:<!doctype\b|<html\b|class\s*=\s*[\"']no-js|<!--\s*\[?if\b|"
-    r"\bHTTP\s*5\d\d\b|OpenAPI\s+fallback|未配置\s*HDHive\s*OpenAPI|"
-    r"已尝试\s*[:：]\s*/(?:discover|plugin)/|115\s*(?:资源)?(?:正在)?(?:审核|审查)|"
-    r"资源(?:正在)?被\s*115\s*(?:审核|审查))",
-    re.IGNORECASE,
-)
+    return _shared_transfer_log_is_probable_link(value)
 
 
 def _transfer_log_is_noisy_title(value) -> bool:
-    text = _transfer_log_clean_text(value, 500)
-    if not text:
-        return False
-    if _TRANSFER_LOG_NOISY_TITLE_RE.search(text):
-        return True
-    return text.count("<") >= 2 and text.count(">") >= 2
+    return _shared_transfer_log_is_noisy_title(value)
 
 
 def _transfer_log_title_from_release_name(value) -> str:
-    text = _transfer_log_clean_text(value, 260)
-    if not text or _transfer_log_is_probable_link(text) or _transfer_log_is_noisy_title(text):
-        return ""
-    first = re.split(r"\s*、\s*", text, maxsplit=1)[0]
-    first = re.sub(r"\s+等\s+\d+\s+项$", "", first).strip()
-    first = re.sub(r"\.(?:mkv|mp4|avi|mov|wmv|flv|ts|m2ts|iso|strm)$", "", first, flags=re.IGNORECASE)
-    normalized = re.sub(r"[._]+", " ", first)
-    normalized = re.sub(r"\s+", " ", normalized).strip(" -_")
-    if not normalized:
-        return ""
-    pieces = []
-    for token in normalized.split(" "):
-        token = token.strip()
-        if not token:
-            continue
-        if pieces and _TRANSFER_LOG_RELEASE_MARKER_RE.search(token):
-            break
-        pieces.append(token)
-    title = " ".join(pieces).strip(" -_")
-    title = re.sub(r"\s+", " ", title)
-    if len(title) < 2:
-        return ""
-    if title == text:
-        return ""
-    return title
+    return _shared_transfer_log_title_from_release_name(value)
 
 
 def _transfer_log_pick_title(*values) -> str:
-    for value in values:
-        text = _transfer_log_clean_text(value, 260)
-        if not text:
-            continue
-        if _transfer_log_is_probable_link(text):
-            continue
-        if _transfer_log_is_noisy_title(text):
-            continue
-        release_title = _transfer_log_title_from_release_name(text)
-        if release_title:
-            return release_title
-        return text
-    return ""
+    return _shared_transfer_log_pick_title(*values)
 
 
 def _transfer_log_title_from_message_text(text: str, *links) -> str:
@@ -320,48 +257,13 @@ def _transfer_log_title_from_message_text(text: str, *links) -> str:
 
 
 def _append_transfer_log_record(**fields) -> None:
-    now_ts = time.time()
-    success = fields.get("success")
-    status = str(fields.get("status") or "").strip().lower()
-    if status not in {"success", "failed", "partial", "pending", "skipped"}:
-        status = "success" if success is True else "failed" if success is False else "partial"
-    extra = fields.get("extra") if isinstance(fields.get("extra"), dict) else {}
-    unlock_points = _extract_hdhive_unlock_points(fields.get("unlock_points"))
-    if unlock_points is None:
-        unlock_points = _extract_hdhive_unlock_points(extra)
-    if unlock_points is None:
-        unlock_points = _extract_hdhive_unlock_points(fields.get("source_detail") or fields.get("message"))
-    if unlock_points is not None:
-        extra = {**extra, "unlock_points": unlock_points}
-    content = _transfer_log_clean_text(fields.get("content") or "", 500)
-    title = _transfer_log_pick_title(fields.get("title"), fields.get("movie_title"), content, extra.get("title"))
-    if _transfer_log_is_probable_link(content):
-        content = title
-    record = {
-        "id": uuid.uuid4().hex,
-        "created_at_ts": now_ts,
-        "created_at": datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S"),
-        "status": status,
-        "title": title,
-        "content": content or title,
-        "link": _transfer_log_clean_text(fields.get("link") or "", 700),
-        "source": _transfer_log_clean_text(fields.get("source") or "telegram_bot", 80),
-        "source_label": _transfer_log_clean_text(fields.get("source_label") or "Telegram Bot", 120),
-        "source_detail": _transfer_log_clean_text(fields.get("source_detail") or "", 220),
-        "cloud": _transfer_log_clean_text(fields.get("cloud") or "115", 40),
-        "target_cid": _transfer_log_clean_text(fields.get("target_cid") or "", 80),
-        "request_id": "",
-        "message": _transfer_log_clean_text(fields.get("message") or "", 400),
-        "unlock_points": unlock_points,
-        "duration_ms": fields.get("duration_ms") or "",
-        "extra": extra,
-    }
-    try:
-        os.makedirs(os.path.dirname(TRANSFER_LOG_FILE), exist_ok=True)
-        with open(TRANSFER_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
-    except Exception:
-        logger.debug("Failed to append transfer log", exc_info=True)
+    _shared_append_transfer_log_record(
+        log_file=TRANSFER_LOG_FILE,
+        default_source="telegram_bot",
+        default_source_label="Telegram Bot",
+        logger=logger,
+        **fields,
+    )
 
 
 def _log_bot_share_transfer_result(
@@ -459,18 +361,7 @@ def load_config():
 
 
 def _load_config_from_disk():
-    if not os.path.exists(CONFIG_FILE):
-        return {}
-    try:
-        with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
-            config = json.load(f)
-        if not isinstance(config, dict):
-            logger.error("Invalid config format: top-level JSON must be an object")
-            return {}
-        return config
-    except Exception as e:
-        logger.error(f"Failed to load config: {e}")
-        return {}
+    return _shared_load_json_dict_from_disk(CONFIG_FILE, default={}, logger=logger)
 
 
 def _normalize_proxy_scope(scope: str) -> str:
@@ -657,15 +548,11 @@ def _format_restricted_content_download_reply(platform: str) -> str:
 
 
 def _is_netscape_cookie_data_line(line: str) -> bool:
-    text = str(line or '').strip()
-    return bool(text and (not text.startswith('#') or text.startswith(COOKIE_HTTPONLY_PREFIX)))
+    return _shared_is_netscape_cookie_data_line(line, httponly_prefix=COOKIE_HTTPONLY_PREFIX)
 
 
 def _normalize_cookie_domain_for_merge(domain: str) -> str:
-    text = str(domain or '').strip()
-    if text.startswith(COOKIE_HTTPONLY_PREFIX):
-        text = text[len(COOKIE_HTTPONLY_PREFIX):]
-    return text.lower()
+    return _shared_normalize_cookie_domain(domain, httponly_prefix=COOKIE_HTTPONLY_PREFIX)
 
 
 _115_CID_TOKEN_RE = re.compile(
@@ -2647,7 +2534,7 @@ def get_115_secondary_client(config: dict):
 
 
 def _get_115_cookie(config: dict) -> str:
-    return ((config or {}).get('115_cookie') or (config or {}).get('web_115_cookie') or '').strip()
+    return _shared_get_115_cookie(config)
 
 
 def _get_115_secondary_cookie(config: dict) -> str:
@@ -3840,7 +3727,7 @@ def merge_cookies_logic(existing_path, new_path):
         # Cleanup temp
         if validated_new_path != new_path and os.path.exists(validated_new_path):
             try: os.remove(validated_new_path)
-            except: pass
+            except Exception: pass
         return False, str(e)
 
     # 2. Read and Filter Existing Cookies
@@ -3866,7 +3753,7 @@ def merge_cookies_logic(existing_path, new_path):
         # Clean up temp existing if created
         if validated_existing_path != existing_path and os.path.exists(validated_existing_path):
             try: os.remove(validated_existing_path)
-            except: pass
+            except Exception: pass
 
     # 3. Write Merged Result
     try:
@@ -3881,7 +3768,7 @@ def merge_cookies_logic(existing_path, new_path):
         # Cleanup temp new
         if validated_new_path != new_path and os.path.exists(validated_new_path):
             try: os.remove(validated_new_path)
-            except: pass
+            except Exception: pass
             
         return True, f"Updated {len(new_cookies_lines)} cookies. Overwrote {len(new_domains)} domains."
     except Exception as e:
@@ -4128,32 +4015,57 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
     return client
 
 
+def _register_download_setting_callbacks(client, bm_mod):
+    callbacks = [
+        (b"dl_yt_super_fast_720p", "youtube_quality_mode", "super_fast_720p", "YouTube 模式已设为超快720p"),
+        (b"dl_yt_fast_compatible", "youtube_quality_mode", "fast_compatible", "YouTube 模式已设为快速1080p"),
+        (b"dl_yt_balanced_hd", "youtube_quality_mode", "balanced_hd", "YouTube 模式已设为均衡高清"),
+        (b"dl_yt_ultra_quality", "youtube_quality_mode", "ultra_quality", "YouTube 模式已设为超清优先"),
+        (b"dl_general_super_fast_720p", "quality_mode", "super_fast_720p", "通用模式已设为超快720p"),
+        (b"dl_general_balanced_hd", "quality_mode", "balanced_hd", "通用模式已设为均衡高清"),
+        (b"dl_general_fast_compatible", "quality_mode", "fast_compatible", "通用模式已设为快速1080p"),
+        (b"dl_general_ultra_quality", "quality_mode", "ultra_quality", "通用模式已设为超清优先"),
+        (b"dl_upload_transcode", "upload_mode", "transcode", "上传策略已设为兼容转码"),
+        (b"dl_upload_original", "upload_mode", "original", "上传策略已设为原码直传"),
+        (b"dl_upload_document", "upload_mode", "document", "上传策略已设为原码文件发送"),
+    ]
+    for data_bytes, cfg_key, cfg_val, toast in callbacks:
+        @client.on(events.CallbackQuery(data=data_bytes))
+        async def _handler(event, _k=cfg_key, _v=cfg_val, _toast=toast):
+            cfg = load_config()
+            dl_cfg = _bot_message_service.ensure_downloader_config(cfg)
+            dl_cfg[_k] = _v
+            if _bot_message_service.save_runtime_config(bm_mod, cfg):
+                await event.answer(_toast)
+                await event.respond(
+                    _bot_message_service.build_download_settings_text(bm_mod, cfg),
+                    buttons=_bot_message_service.build_download_settings_buttons(types),
+                )
+            else:
+                await event.answer("保存失败", alert=True)
+
+
 async def main():
+    bm_mod = sys.modules[__name__]
     lock_fp = acquire_single_instance_lock()
     if lock_fp is None:
         downloader.log("检测到已有 bot_monitor 实例在运行，当前进程退出以避免 session 锁冲突。", "warning")
         return
 
     config = load_config()
-    
-    # Priority: Config > Env fallback
-    api_id = os.environ.get('TELEGRAM_API_ID') or config.get('telegram', {}).get('api_id')
-    api_hash = os.environ.get('TELEGRAM_API_HASH') or config.get('telegram', {}).get('api_hash')
-    config_bot_token = (config.get('bot', {}).get('token') or '').strip()
-    env_bot_token = (os.environ.get('TELEGRAM_BOT_TOKEN') or '').strip()
+    api_id = os.environ.get("TELEGRAM_API_ID") or config.get("telegram", {}).get("api_id")
+    api_hash = os.environ.get("TELEGRAM_API_HASH") or config.get("telegram", {}).get("api_hash")
+    config_bot_token = (config.get("bot", {}).get("token") or "").strip()
+    env_bot_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     bot_token = config_bot_token or env_bot_token
-    bot_token_source = 'config.json' if config_bot_token else ('env' if env_bot_token else 'none')
+    bot_token_source = "config.json" if config_bot_token else ("env" if env_bot_token else "none")
 
-    downloader.log(
-        f"Bot token source={bot_token_source}, fingerprint={_token_fingerprint(bot_token)}",
-        "info"
-    )
+    downloader.log(f"Bot token source={bot_token_source}, fingerprint={_token_fingerprint(bot_token)}", "info")
 
     if not api_id or not api_hash or not bot_token:
         downloader.log("Bot credentials (API ID, Hash, or Token) missing. Bot monitor will not start.", "warning")
         return
 
-    # Ensure integer
     try:
         api_id = int(api_id)
     except (ValueError, TypeError):
@@ -4161,500 +4073,92 @@ async def main():
         return
 
     session_path = os.path.join(CONFIG_DIR, TELEGRAM_SESSION_NAME)
-    
-    # Pre-configure the database file with WAL mode before creating session
-    db_file = session_path + '.session'
+    db_file = session_path + ".session"
     try:
-        # Open database and set WAL mode before Telethon uses it
         conn = sqlite3.connect(db_file, timeout=10)
-        conn.execute('PRAGMA journal_mode=WAL')
-        conn.execute('PRAGMA busy_timeout=10000')
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
         conn.commit()
         conn.close()
         downloader.log("Pre-configured session database with WAL mode")
     except Exception as e:
         downloader.log(f"Warning: Could not pre-configure database: {e}", "warning")
-    
-    # Now create the Telethon session
+
     telethon_proxy = _build_telethon_proxy_from_config(config)
-    telethon_args = {}
-    if telethon_proxy:
-        telethon_args["proxy"] = telethon_proxy
+    telethon_args = {"proxy": telethon_proxy} if telethon_proxy else {}
     client = TelegramClient(session_path, api_id, api_hash, **telethon_args)
 
-    # State management for interactive flows
-    waiting_for_cookies = set()
-    waiting_for_download_path = set()
+    waiting_for_cookies: Set[int] = set()
+    waiting_for_download_path: Set[int] = set()
 
-    def save_runtime_config(cfg: dict) -> bool:
-        try:
-            with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump(cfg, f, indent=4, ensure_ascii=False)
-            return True
-        except Exception as e:
-            downloader.log(f"保存配置失败: {e}", "error")
-            return False
+    welcome_text = (
+        "👋 **你好！我是您的文件监控助手。**\n\n"
+        "我可以帮您下载视频（支持 YouTube、TikTok、X/Twitter、Facebook、Instagram 等）。\n\n"
+        "👇 **点击下方按钮开始交互**"
+    )
+    help_text = (
+        "🛠 **帮助菜单**\n\n"
+        "1. **发送链接**: 直接粘贴 URL。\n"
+        "2. **更新 Cookies**: 点击菜单按钮后发送文件或文本。\n"
+        "3. **TG 表情转 GIF**: 直接发送贴纸或自定义表情。\n"
+        "4. **下载设置**: 发送 `/download_settings` 或点 `⚙️ 下载设置`\n"
+        "5. **检查 Cookies**: 发送 `/cookies_status`\n"
+        "6. **深度检查 Cookies**: 发送 `/cookies_check`\n"
+        "7. **搜寻影视**: 发送 `/movie <剧名>` (例如: `/movie 金玉满堂`)\n"
+        "8. **115 转存**: 发送 115 分享链接（可带 `cid=目标目录`）\n"
+        "9. **光鸭转存**: 发送光鸭分享链接（可带 `cid=目标目录` 或 `gy=光鸭目录ID`）\n"
+        "10. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
+    )
 
-    def ensure_downloader_config(cfg: dict) -> dict:
-        if not isinstance(cfg, dict):
-            cfg = {}
-        downloader_cfg = cfg.get('downloader')
-        if not isinstance(downloader_cfg, dict):
-            downloader_cfg = {}
-            cfg['downloader'] = downloader_cfg
-        return downloader_cfg
-
-    def quality_mode_label(mode: str) -> str:
-        labels = {
-            'super_fast_720p': '超快 720p',
-            'fast_compatible': '快速兼容 1080p',
-            'balanced_hd': '均衡高清',
-            'ultra_quality': '超清优先',
-        }
-        return labels.get(mode, mode or '未设置')
-
-    def upload_mode_label(mode: str) -> str:
-        labels = {
-            'transcode': '兼容转码上传',
-            'original': '原码直传',
-            'document': '原码文件发送',
-        }
-        return labels.get(mode, mode or '未设置')
-
-    def build_download_settings_text(cfg: dict) -> str:
-        downloader_cfg = ensure_downloader_config(cfg)
-        default_path = (downloader_cfg.get('default_path') or '').strip() or os.path.join(BASE_DIR, 'downloads')
-        general_mode = normalize_quality_mode(
-            downloader_cfg.get('quality_mode', 'balanced_hd'),
-            default='balanced_hd'
-        )
-        yt_mode = normalize_quality_mode(
-            downloader_cfg.get('youtube_quality_mode', 'ultra_quality'),
-            default='ultra_quality',
-        )
-        upload_mode = normalize_upload_mode(
-            downloader_cfg.get('upload_mode', 'transcode'),
-            default='transcode',
-        )
-        return (
-            "⚙️ **下载设置**\n"
-            f"- 下载目录: `{default_path}`\n"
-            f"- 通用画质(非YouTube): `{general_mode}` ({quality_mode_label(general_mode)})\n"
-            f"- YouTube画质覆盖: `{yt_mode}` ({quality_mode_label(yt_mode)})\n\n"
-            f"- 上传策略: `{upload_mode}` ({upload_mode_label(upload_mode)})\n\n"
-            "点击按钮可直接修改。"
-        )
-
-    def build_download_settings_buttons():
-        return [
-            [
-                types.KeyboardButtonCallback("YT: 超快720p", data=b'dl_yt_super_fast_720p'),
-                types.KeyboardButtonCallback("YT: 快速1080p", data=b'dl_yt_fast_compatible'),
-            ],
-            [
-                types.KeyboardButtonCallback("YT: 均衡高清", data=b'dl_yt_balanced_hd'),
-                types.KeyboardButtonCallback("YT: 超清优先", data=b'dl_yt_ultra_quality'),
-            ],
-            [
-                types.KeyboardButtonCallback("通用: 超快720p", data=b'dl_general_super_fast_720p'),
-                types.KeyboardButtonCallback("通用: 均衡高清", data=b'dl_general_balanced_hd'),
-            ],
-            [
-                types.KeyboardButtonCallback("通用: 快速1080p", data=b'dl_general_fast_compatible'),
-                types.KeyboardButtonCallback("通用: 超清优先", data=b'dl_general_ultra_quality'),
-            ],
-            [
-                types.KeyboardButtonCallback("设置下载目录", data=b'dl_set_path'),
-                types.KeyboardButtonCallback("刷新设置", data=b'dl_settings'),
-            ],
-            [
-                types.KeyboardButtonCallback("上传: 兼容转码", data=b'dl_upload_transcode'),
-                types.KeyboardButtonCallback("上传: 原码直传", data=b'dl_upload_original'),
-            ],
-            [
-                types.KeyboardButtonCallback("上传: 原码文件发送", data=b'dl_upload_document'),
-            ],
-        ]
-
-    def locate_cookies_file(cfg) -> Tuple[Optional[str], List[str]]:
-        configured = (cfg.get('downloader', {}) or {}).get('cookies_file')
-        candidates: List[str] = []
-        if configured:
-            candidates.append(os.path.abspath(os.path.expanduser(configured)))
-        candidates.append(os.path.join(CONFIG_DIR, 'cookies.txt'))
-        candidates.append(os.path.abspath('cookies.txt'))
-
-        seen = set()
-        paths: List[str] = []
-        for p in candidates:
-            if p and p not in seen:
-                seen.add(p)
-                paths.append(p)
-
-        for p in paths:
-            if os.path.exists(p):
-                return p, paths
-        return None, paths
-
-    def inspect_cookies_file(path: str) -> Dict[str, object]:
-        now_ts = int(time.time())
-        total_lines = 0
-        valid_lines = 0
-        malformed_lines = 0
-        expired_lines = 0
-        domains: Set[str] = set()
-        cookie_names: Set[str] = set()
-
-        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
-            for raw in f:
-                line = (raw or '').strip()
-                if not _is_netscape_cookie_data_line(line):
-                    continue
-
-                total_lines += 1
-                parts = line.split('\t')
-                if len(parts) < 7:
-                    malformed_lines += 1
-                    continue
-
-                valid_lines += 1
-                domain = _normalize_cookie_domain_for_merge(parts[0])
-                name = (parts[5] or '').strip()
-                expires = (parts[4] or '').strip()
-
-                if domain:
-                    domains.add(domain)
-                if name:
-                    cookie_names.add(name)
-
-                try:
-                    exp_ts = int(expires)
-                    if exp_ts > 0 and exp_ts < now_ts:
-                        expired_lines += 1
-                except Exception:
-                    pass
-
-        yt_domains = {d for d in domains if 'youtube.com' in d or 'youtu.be' in d}
-        google_domains = {d for d in domains if 'google.com' in d}
-        key_login_cookies = {
-            'SID', 'HSID', 'SSID', 'APISID', 'SAPISID',
-            '__Secure-1PSID', '__Secure-3PSID', 'LOGIN_INFO'
-        }
-        present_key = sorted(list(key_login_cookies.intersection(cookie_names)))
-
-        return {
-            'total_lines': total_lines,
-            'valid_lines': valid_lines,
-            'malformed_lines': malformed_lines,
-            'expired_lines': expired_lines,
-            'domains': domains,
-            'yt_domains': yt_domains,
-            'google_domains': google_domains,
-            'cookie_names': cookie_names,
-            'present_key': present_key,
-        }
-
-    def build_cookies_status_text(cfg):
-        found, _ = locate_cookies_file(cfg)
-
-        if not found:
-            return (
-                "🍪 **Cookies 状态**\n"
-                "- 状态: 未找到 cookies 文件\n"
-                "- 建议: 发送 `/start` -> 点击 `🍪 更新 Cookies` 上传 `cookies.txt`"
-            )
-
-        try:
-            st = os.stat(found)
-            size_kb = st.st_size / 1024
-            mtime = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S')
-        except Exception:
-            size_kb = 0
-            mtime = '未知'
-
-        hint = "✅ 文件存在，可用于下载测试"
-        if size_kb < 1:
-            hint = "⚠️ 文件过小，可能不是有效导出的 Cookies"
-
-        return (
-            "🍪 **Cookies 状态**\n"
-            f"- 路径: `{found}`\n"
-            f"- 大小: `{size_kb:.1f} KB`\n"
-            f"- 修改时间: `{mtime}`\n"
-            f"- 检查结果: {hint}"
-        )
-
-    def build_cookies_check_text(cfg):
-        found, searched_paths = locate_cookies_file(cfg)
-        if not found:
-            searched = '\n'.join([f"  - `{p}`" for p in searched_paths]) or "  - (无)"
-            return (
-                "🍪 **Cookies 深度检查**\n"
-                "- 结果: 未找到 cookies 文件\n"
-                "- 已检查路径:\n"
-                f"{searched}\n"
-                "- 建议: 发送 `/start` -> 点击 `🍪 更新 Cookies` 上传最新 `cookies.txt`"
-            )
-
-        try:
-            st = os.stat(found)
-            info = inspect_cookies_file(found)
-        except Exception as e:
-            return (
-                "🍪 **Cookies 深度检查**\n"
-                f"- 路径: `{found}`\n"
-                f"- 结果: 读取失败 `{e}`"
-            )
-
-        valid_lines = int(info['valid_lines'])
-        malformed_lines = int(info['malformed_lines'])
-        expired_lines = int(info['expired_lines'])
-        yt_domains = sorted(list(info['yt_domains']))
-        google_domains = sorted(list(info['google_domains']))
-        present_key = info['present_key']
-
-        verdict = "✅ 基本可用"
-        if valid_lines == 0:
-            verdict = "❌ 无有效 Netscape Cookie 记录"
-        elif not yt_domains and not google_domains:
-            verdict = "⚠️ 缺少 YouTube/Google 域名记录"
-        elif len(present_key) < 2:
-            verdict = "⚠️ 登录态关键信息偏少，可能仍会触发风控"
-
-        return (
-            "🍪 **Cookies 深度检查**\n"
-            f"- 路径: `{found}`\n"
-            f"- 文件大小: `{st.st_size / 1024:.1f} KB`\n"
-            f"- 有效记录: `{valid_lines}`\n"
-            f"- 格式异常行: `{malformed_lines}`\n"
-            f"- 已过期记录: `{expired_lines}`\n"
-            f"- YouTube域: `{len(yt_domains)}`\n"
-            f"- Google域: `{len(google_domains)}`\n"
-            f"- 关键登录Cookie: `{', '.join(present_key) if present_key else '未检测到'}`\n"
-            f"- 结论: {verdict}\n"
-            "- 提示: 若仍下载失败，请在浏览器保持登录后重新导出 cookies。"
-        )
-
-    def has_strong_youtube_cookies(cfg) -> bool:
-        """Heuristic: enough evidence that login cookies are present."""
-        found, _ = locate_cookies_file(cfg)
-        if not found:
-            return False
-        try:
-            info = inspect_cookies_file(found)
-        except Exception:
-            return False
-
-        yt_domains = set(info.get('yt_domains') or [])
-        google_domains = set(info.get('google_domains') or [])
-        present_key = set(info.get('present_key') or [])
-
-        has_domain = bool(yt_domains or google_domains)
-        # At least 2 key cookies usually means usable login state exists.
-        return has_domain and len(present_key) >= 2
-
-    # --- Command Handlers ---
-    @client.on(events.NewMessage(pattern='/start'))
+    @client.on(events.NewMessage(pattern="/start"))
     async def start_handler(event):
-        welcome_text = (
-            "👋 **你好！我是您的文件监控助手。**\n\n"
-            "我可以帮您下载视频（支持 YouTube、TikTok、X/Twitter、Facebook、Instagram 等）。\n\n"
-            "👇 **点击下方按钮开始交互**"
-        )
         await event.reply(welcome_text, buttons=build_main_menu_buttons())
 
-    @client.on(events.CallbackQuery(data=b'clear_history'))
+    @client.on(events.CallbackQuery(data=b"clear_history"))
     async def clear_history_callback_handler(event):
         await event.answer("正在清理...")
         chat_id = event.chat_id
-        
-        # 1. Clear Internal Logs
         downloader.clear_logs()
-        
-        # 2. Delete Chat History
-        # Bots generally cannot fetch history (GetHistoryRequest) to find message IDs to delete.
-        # They can only delete messages if they already know the IDs.
-        # Since we don't track IO, we cannot bulk delete past messages safely.
-        
-        # Send confirmation
         await client.send_message(chat_id, "✅ **日志已清除**\n(由于 Telegram 限制，机器人无法删除历史聊天记录，请您手动清理)")
-        
-        # Send Start Menu again to refresh UI
-        # Construct a fake event or just send the text/buttons directly
-        welcome_text = (
-            "👋 **你好！我是您的文件监控助手。**\n\n"
-            "我可以帮您下载视频（支持 YouTube、TikTok、X/Twitter、Facebook、Instagram 等）。\n\n"
-            "👇 **点击下方按钮开始交互**"
-        )
         await client.send_message(chat_id, welcome_text, buttons=build_main_menu_buttons())
 
-    @client.on(events.NewMessage(pattern='/download_settings'))
+    @client.on(events.NewMessage(pattern="/download_settings"))
     async def download_settings_handler(event):
         cfg = load_config()
-        await event.reply(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
+        await event.reply(
+            _bot_message_service.build_download_settings_text(bm_mod, cfg),
+            buttons=_bot_message_service.build_download_settings_buttons(types),
+        )
 
-    @client.on(events.CallbackQuery(data=b'dl_settings'))
+    @client.on(events.CallbackQuery(data=b"dl_settings"))
     async def download_settings_callback_handler(event):
         await event.answer("已刷新")
         cfg = load_config()
-        await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
+        await event.respond(
+            _bot_message_service.build_download_settings_text(bm_mod, cfg),
+            buttons=_bot_message_service.build_download_settings_buttons(types),
+        )
 
-    @client.on(events.CallbackQuery(data=b'dl_set_path'))
+    @client.on(events.CallbackQuery(data=b"dl_set_path"))
     async def download_set_path_callback_handler(event):
         waiting_for_download_path.add(event.sender_id)
         await event.answer()
-        await event.respond(
-            "请发送新的下载目录绝对路径，例如：`/app/downloads`\n"
-            "发送 `/cancel` 可取消。"
-        )
+        await event.respond("请发送新的下载目录绝对路径，例如：`/app/downloads`\n发送 `/cancel` 可取消。")
 
-    @client.on(events.CallbackQuery(data=b'dl_yt_super_fast_720p'))
-    async def download_set_yt_super_fast_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['youtube_quality_mode'] = 'super_fast_720p'
-        if save_runtime_config(cfg):
-            await event.answer("YouTube 模式已设为超快720p")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
+    _register_download_setting_callbacks(client, bm_mod)
 
-    @client.on(events.CallbackQuery(data=b'dl_yt_fast_compatible'))
-    async def download_set_yt_fast_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['youtube_quality_mode'] = 'fast_compatible'
-        if save_runtime_config(cfg):
-            await event.answer("YouTube 模式已设为快速1080p")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_yt_balanced_hd'))
-    async def download_set_yt_balanced_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['youtube_quality_mode'] = 'balanced_hd'
-        if save_runtime_config(cfg):
-            await event.answer("YouTube 模式已设为均衡高清")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_yt_ultra_quality'))
-    async def download_set_yt_ultra_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['youtube_quality_mode'] = 'ultra_quality'
-        if save_runtime_config(cfg):
-            await event.answer("YouTube 模式已设为超清优先")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_general_super_fast_720p'))
-    async def download_set_general_super_fast_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['quality_mode'] = 'super_fast_720p'
-        if save_runtime_config(cfg):
-            await event.answer("通用模式已设为超快720p")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_general_balanced_hd'))
-    async def download_set_general_balanced_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['quality_mode'] = 'balanced_hd'
-        if save_runtime_config(cfg):
-            await event.answer("通用模式已设为均衡高清")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_general_fast_compatible'))
-    async def download_set_general_fast_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['quality_mode'] = 'fast_compatible'
-        if save_runtime_config(cfg):
-            await event.answer("通用模式已设为快速1080p")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_general_ultra_quality'))
-    async def download_set_general_ultra_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['quality_mode'] = 'ultra_quality'
-        if save_runtime_config(cfg):
-            await event.answer("通用模式已设为超清优先")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_upload_transcode'))
-    async def download_set_upload_transcode_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['upload_mode'] = 'transcode'
-        if save_runtime_config(cfg):
-            await event.answer("上传策略已设为兼容转码")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_upload_original'))
-    async def download_set_upload_original_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['upload_mode'] = 'original'
-        if save_runtime_config(cfg):
-            await event.answer("上传策略已设为原码直传")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'dl_upload_document'))
-    async def download_set_upload_document_handler(event):
-        cfg = load_config()
-        downloader_cfg = ensure_downloader_config(cfg)
-        downloader_cfg['upload_mode'] = 'document'
-        if save_runtime_config(cfg):
-            await event.answer("上传策略已设为原码文件发送")
-            await event.respond(build_download_settings_text(cfg), buttons=build_download_settings_buttons())
-        else:
-            await event.answer("保存失败", alert=True)
-
-    @client.on(events.CallbackQuery(data=b'update_cookies'))
+    @client.on(events.CallbackQuery(data=b"update_cookies"))
     async def cookie_callback_handler(event):
-        sender_id = event.sender_id
-        waiting_for_cookies.add(sender_id)
+        waiting_for_cookies.add(event.sender_id)
         await event.answer()
         await event.respond("请现在发送 `cookies.txt` 文件，或者直接粘贴 Cookies 内容发送给我。\n(发送 /cancel 可取消操作)")
 
-    @client.on(events.CallbackQuery(data=b'help_menu'))
+    @client.on(events.CallbackQuery(data=b"help_menu"))
     async def help_callback_handler(event):
         await event.answer()
-        help_text = (
-            "🛠 **帮助菜单**\n\n"
-            "1. **发送链接**: 直接粘贴 URL。\n"
-            "2. **更新 Cookies**: 点击菜单按钮后发送文件或文本。\n"
-            "3. **TG 表情转 GIF**: 直接发送贴纸或自定义表情。\n"
-            "4. **下载设置**: 发送 `/download_settings` 或点 `⚙️ 下载设置`\n"
-            "5. **检查 Cookies**: 发送 `/cookies_status`\n"
-            "6. **深度检查 Cookies**: 发送 `/cookies_check`\n"
-            "7. **搜寻影视**: 发送 `/movie <剧名>` (例如: `/movie 金玉满堂`)\n"
-            "8. **115 转存**: 发送 115 分享链接（可带 `cid=目标目录`）\n"
-            "9. **光鸭转存**: 发送光鸭分享链接（可带 `cid=目标目录` 或 `gy=光鸭目录ID`）\n"
-            "10. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
-        )
         await event.respond(help_text)
 
-    @client.on(events.NewMessage(pattern='/cancel'))
+    @client.on(events.NewMessage(pattern="/cancel"))
     async def cancel_handler(event):
         sender_id = event.sender_id
         was_waiting = False
@@ -4670,1385 +4174,68 @@ async def main():
         if sender_id in PENDING_GUANGYA_SHARE:
             PENDING_GUANGYA_SHARE.pop(sender_id, None)
             was_waiting = True
+        await event.reply("❌ 操作已取消。" if was_waiting else "当前没有进行中的操作。")
 
-        if was_waiting:
-            await event.reply("❌ 操作已取消。")
-        else:
-            await event.reply("当前没有进行中的操作。")
-
-    @client.on(events.NewMessage(pattern='/help'))
+    @client.on(events.NewMessage(pattern="/help"))
     async def help_handler(event):
-        # reuse help logic or redirect
-        await help_callback_handler(event) # This might fail if event types differ (NewMessage vs CallbackQuery)
-        # So just copy text or make a common func. Simpler to just reply here.
-        help_text = (
-            "🛠 **帮助菜单**\n\n"
-            "1. **发送链接**: 直接粘贴 URL。\n"
-            "2. **更新 Cookies**: 输入 /start 点击按钮。\n"
-            "3. **TG 表情转 GIF**: 直接发送贴纸或自定义表情。\n"
-            "4. **下载设置**: 发送 `/download_settings`\n"
-            "5. **检查 Cookies**: 发送 `/cookies_status`\n"
-            "6. **深度检查 Cookies**: 发送 `/cookies_check`\n"
-            "7. **搜寻影视**: 发送 `/movie <剧名>`\n"
-            "8. **115 转存**: 发送 115 分享链接（可带 `cid=目标目录`）\n"
-            "9. **光鸭转存**: 发送光鸭分享链接（可带 `cid=目标目录` 或 `gy=光鸭目录ID`）\n"
-            "10. **影巢转 115**: 发送影巢链接（可带 `cid=目标目录`）\n"
-        )
         await event.reply(help_text)
 
-    @client.on(events.NewMessage(pattern='/cookies_status'))
+    @client.on(events.NewMessage(pattern="/cookies_status"))
     async def cookies_status_handler(event):
         cfg = load_config()
-        await event.reply(build_cookies_status_text(cfg))
+        await event.reply(_bot_message_service.build_cookies_status_text(bm_mod, cfg))
 
-    @client.on(events.NewMessage(pattern='/cookies_check'))
+    @client.on(events.NewMessage(pattern="/cookies_check"))
     async def cookies_check_handler(event):
         cfg = load_config()
-        await event.reply(build_cookies_check_text(cfg))
+        await event.reply(_bot_message_service.build_cookies_check_text(bm_mod, cfg))
 
-
-    @client.on(events.NewMessage(pattern='/movie'))
+    @client.on(events.NewMessage(pattern="/movie"))
     async def movie_handler(event):
-        # Extract title: /movie <title>
-        command_parts = event.text.split(' ', 1)
+        command_parts = event.text.split(" ", 1)
         if len(command_parts) < 2:
             await event.reply("🔎 **影巢搜索**\n使用方法: `/movie <影视名称>`\n例如: `/movie 奥本海默`")
             return
-        
         title = command_parts[1].strip()
         if not title:
             await event.reply("❌ 请输入影视名称。")
             return
-
-        # Load config and add to resource_requests
-        import uuid
-        import time
-        
-        config = load_config()
-        resource_requests = config.get("resource_requests", [])
-        
-        new_req = {
+        cfg = load_config()
+        resource_requests = cfg.get("resource_requests", [])
+        resource_requests.insert(0, {
             "id": str(uuid.uuid4()),
             "title": title,
             "status": "pending",
             "result": "",
             "error": "",
             "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "chat_id": event.chat_id
-        }
-        
-        resource_requests.insert(0, new_req)
-        config["resource_requests"] = resource_requests
-        
-        # Save config
+            "chat_id": event.chat_id,
+        })
+        cfg["resource_requests"] = resource_requests
         try:
-            with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-                json.dump(config, f, indent=4, ensure_ascii=False)
-            
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=4, ensure_ascii=False)
             await event.reply(f"🎬 **影视资源申请已提交**\n名称: {title}\n状态: 排队中...\n\n系统搜索完成后将给您发送结果。")
             logger.info(f"Bot: Added resource request '{title}' via /movie command.")
         except Exception as e:
             logger.error(f"Bot: Failed to save resource request: {e}")
             await event.reply(f"❌ 提交失败: {str(e)}")
 
-    @client.on(events.NewMessage(pattern='/status'))
+    @client.on(events.NewMessage(pattern="/status"))
     async def status_handler(event):
-        # We can expand this to show queue stats later
         await event.reply("✅ **服务运行正常**\n等待任务中...")
 
     @client.on(events.NewMessage(incoming=True))
     async def message_handler(event):
-        # Reload config to get the latest settings (e.g., download path)
-        config = load_config()
-        
-        if not event.is_private:
-            return
-
-        text = (event.text or '').strip()
-        
-        # Ignore commands handled by other handlers
-        if text.startswith('/'):
-            return
-
-        # Ignore self-service notifications pushed by app.py message queue
-        if text.startswith((
-            "📩 自助观影申请已提交",
-            "✅ 资源已入库",
-            "⚠️ 已解析到资源链接",
-            "❌ 资源未找到",
-        )):
-            return
-
-        # The monitor may target this bot when forwarding HDHive results.  If
-        # a relay contains direct offline links, preserve the intentional
-        # 115-offline handoff; otherwise it is already processed and must not
-        # enter the interactive cookie/video flow.
-        if _is_monitor_relay_message(text):
-            relay_links = _extract_direct_resource_links_from_text(text)
-            offline_links = [
-                link for link in relay_links
-                if _resource_link_type(link) in ('ed2k', 'magnet')
-            ]
-            if offline_links:
-                await _add_115_offline_links_reply(event, config, offline_links)
-                return
-            # Resolved 115/Guangya links still need the normal share-transfer
-            # branches below. Only an informational relay is safe to ignore.
-            if not (
-                _extract_115_share_link_from_message(event.message)
-                or _extract_guangya_share_link_from_message(event.message)
-            ):
-                downloader.log("忽略监控转发的 HDHive 结果消息")
-                return
-
-        if _is_monitor_resource_card_message(event.message, text):
-            # A resolved resource card may contain a 115 URL in its message
-            # text, or carry a Guangya URL in an inline button. Let either
-            # reach the normal transfer branches.
-            has_transferable_share = (
-                _extract_115_share_link_from_message(event.message)
-                or _extract_guangya_share_link_from_message(event.message)
-            )
-            if not has_transferable_share:
-                downloader.log("忽略监控转发的影视资源卡片")
-                return
-
-        sender_id = event.sender_id
-        downloader.log(
-            f"Bot处理消息 sender={sender_id} msg={getattr(event.message, 'id', 0) or 0}"
+        await _bot_message_service.dispatch_private_message(
+            bm_mod, client, event, waiting_for_cookies, waiting_for_download_path
         )
-        
-        # --- 1. Check for Cookies Content (Direct Text) ---
-        # Heuristic: starts with # Netscape OR contains typical cookie fields OR specific domains
-        is_cookie = False
-        if text.startswith("# Netscape"):
-            is_cookie = True
-        elif len(text) > 50 and ("\t" in text or "    " in text): # Looks like columnar data
-             if "TRUE" in text or "FALSE" in text or ".instagram.com" in text or ".youtube.com" in text or "google.com" in text:
-                 is_cookie = True
-        # Also check for Raw Header (key=value; key2=value2)
-        elif len(text) > 50 and ';' in text and '=' in text and ("instagram.com" in text or "youtube.com" in text or "Cookie:" in text):
-             is_cookie = True
-        
-        if is_cookie:
-             try:
-                # Sanitize cookies: Try to convert space-separated to tab-separated if needed
-                # We keep this sanitization step because _prepare_cookies doesn't fix space-separated Netscape
-                lines = text.strip().splitlines()
-                sanitized_lines = []
-                for line in lines:
-                    line = line.strip()
-                    if not _is_netscape_cookie_data_line(line):
-                        sanitized_lines.append(line)
-                        continue
-                    
-                    if '\t' in line:
-                        sanitized_lines.append(line)
-                    elif ';' in line and '=' in line and '\t' not in line:
-                         # Raw Header format? Leave for _prepare_cookies to handle if it matches heuristic there
-                         # Just append line
-                         sanitized_lines.append(line)
-                    else:
-                        # Try to fix space-separated lines
-                        parts = line.split()
-                        # Netscape format has at least 7 fields
-                        if len(parts) >= 6:
-                            if parts[1].upper() in ['TRUE', 'FALSE'] and parts[3].upper() in ['TRUE', 'FALSE']:
-                                fixed_line = "\t".join(parts[:6])
-                                if len(parts) > 6:
-                                    fixed_line += "\t" + " ".join(parts[6:])
-                                else:
-                                    fixed_line += "\t" 
-                                sanitized_lines.append(fixed_line)
-                            else:
-                                sanitized_lines.append(line)
-                        else:
-                            sanitized_lines.append(line)
 
-                # Save sanitized text to TEMP file
-                temp_text_path = os.path.join(CONFIG_DIR, f'temp_cookies_text_{int(time.time())}.txt')
-                with open(temp_text_path, 'w', encoding='utf-8') as f:
-                    f.write('\n'.join(sanitized_lines))
-                
-                # Merge
-                cookies_path = os.path.join(CONFIG_DIR, 'cookies.txt')
-                success, msg = merge_cookies_logic(cookies_path, temp_text_path)
-                
-                # Cleanup temp
-                if os.path.exists(temp_text_path):
-                    os.remove(temp_text_path)
-
-                if success:
-                    await event.reply(f"✅ Cookies 合并成功！\n{msg}")
-                    downloader.log(f"Merged cookies from text message by user {sender_id}")
-                else:
-                    await event.reply(f"❌ Cookies 合并失败: {msg}")
-
-                # Clear waiting state if it exists
-                if sender_id in waiting_for_cookies:
-                    waiting_for_cookies.remove(sender_id)
-                return
-             except Exception as e:
-                downloader.log(f"Failed to process text cookies: {e}", "error")
-                await event.reply(f"❌ 处理失败: {e}")
-             return
-
-        # --- 2. Interactive Flow: Waiting for File/Confirmation ---
-        if sender_id in waiting_for_cookies:
-            # Check for File
-            if event.file:
-                 # Check extension or just try
-                 file_name = event.file.name or "unknown_file"
-                 await event.reply("收到文件，正在处理...")
-                 try:
-                     temp_file_path = os.path.join(CONFIG_DIR, f'temp_cookies_file_{int(time.time())}_{file_name}')
-                     await event.download_media(file=temp_file_path)
-                     
-                     cookies_path = os.path.join(CONFIG_DIR, 'cookies.txt')
-                     success, msg = merge_cookies_logic(cookies_path, temp_file_path)
-                     
-                     # Cleanup temp
-                     if os.path.exists(temp_file_path):
-                        os.remove(temp_file_path)
-
-                     if success:
-                         await event.reply(f"✅ Cookies 文件合并成功！\n{msg}\n文件: {cookies_path}")
-                         downloader.log(f"Merged cookies from file by user {sender_id}")
-                         waiting_for_cookies.remove(sender_id)
-                     else:
-                        await event.reply(f"❌ Cookies 合并失败: {msg}")
-
-                     return
-                 except Exception as e:
-                     downloader.log(f"Failed to process cookies file: {e}", "error")
-                     await event.reply(f"❌ 处理失败: {e}")
-                     return
-            
-            # Check for ANY Text if waiting (Force Accept) - Reuse logic from above logic?
-            # Actually the "Is Cookie" check above handles it. 
-            # If text didn't trigger "is_cookie" but we are waiting, maybe it matches JSON/Header but failed regex?
-            # Let's try to process it anyway if we are waiting.
-            if text and not text.startswith('/'):
-                 try:
-                    # Same logic as above for text
-                    # We can just copy paste the temp file writing and merging
-                    temp_text_path = os.path.join(CONFIG_DIR, f'temp_cookies_text_force_{int(time.time())}.txt')
-                    with open(temp_text_path, 'w', encoding='utf-8') as f:
-                        f.write(text) # Just write raw text, merge_cookies_logic will try _prepare_cookies which handles JSON/Header
-
-                    cookies_path = os.path.join(CONFIG_DIR, 'cookies.txt')
-                    success, msg = merge_cookies_logic(cookies_path, temp_text_path)
-                    
-                    if os.path.exists(temp_text_path):
-                        os.remove(temp_text_path)
-
-                    if success:
-                         await event.reply(f"✅ (交互模式) Cookies 合并成功！\n{msg}")
-                         waiting_for_cookies.remove(sender_id)
-                         return
-                    else:
-                         # If fail, maybe tell user to correct format
-                         await event.reply(f"❌ 无法识别有效的 Cookies 格式 (JSON/Netscape/Header)。\n错误: {msg}")
-                         return
-
-                 except Exception as e:
-                    await event.reply(f"❌ 保存失败: {e}")
-                    return
-
-            await event.reply("请发送 `cookies.txt` 文件或粘贴 Cookies 内容。\n发送 /cancel 取消。")
-            return
-
-        # --- 3. Normal Flow: URLs ---
-        # If user sends a file but not waiting for cookies, ignore or hint
-        if sender_id in waiting_for_download_path:
-            new_path = (text or '').strip()
-            if not new_path:
-                await event.reply("❌ 路径不能为空，请重新发送。")
-                return
-
-            if not os.path.isabs(new_path):
-                await event.reply("❌ 请输入绝对路径，例如：`/app/downloads`")
-                return
-
-            try:
-                os.makedirs(new_path, exist_ok=True)
-                test_file = os.path.join(new_path, '.write_test')
-                with open(test_file, 'w', encoding='utf-8') as f:
-                    f.write('ok')
-                os.remove(test_file)
-            except Exception as e:
-                await event.reply(f"❌ 目录不可写: `{new_path}`\n原因: `{e}`")
-                return
-
-            cfg = load_config()
-            downloader_cfg = ensure_downloader_config(cfg)
-            downloader_cfg['default_path'] = new_path
-            if save_runtime_config(cfg):
-                waiting_for_download_path.discard(sender_id)
-                await event.reply(
-                    "✅ 下载目录已更新。\n"
-                    + build_download_settings_text(cfg),
-                    buttons=build_download_settings_buttons()
-                )
-            else:
-                await event.reply("❌ 保存失败，请稍后重试。")
-            return
-
-        if await _handle_emoji_to_gif_request(client, event):
-            return
-
-        if await _handle_telegram_gif_to_gif_file_request(client, event):
-            return
-
-        # --- 3.4 Guangya GCID Flash JSON Import ---
-        if await _handle_guangya_flash_json_import(event, text, config):
-            return
-
-        # --- 3.45 Guangya Share Transfer Flow ---
-        if sender_id in PENDING_GUANGYA_SHARE:
-            pending = PENDING_GUANGYA_SHARE.get(sender_id) or {}
-            items = pending.get('items') or []
-            link = pending.get('link') or ''
-            if not items or not link:
-                PENDING_GUANGYA_SHARE.pop(sender_id, None)
-            else:
-                selection_text = (text or '').strip().lower()
-                if selection_text in ('all', '全部'):
-                    selected_ids = [item.get('id') for item in items if item.get('id')]
-                else:
-                    tokens = [t for t in re.split(r'[,\s]+', selection_text) if t]
-                    selected_ids = []
-                    for token in tokens:
-                        if token.isdigit():
-                            idx = int(token)
-                            if 1 <= idx <= len(items):
-                                selected_ids.append(items[idx - 1].get('id'))
-                            else:
-                                selected_ids.append(token)
-                        else:
-                            selected_ids.append(token)
-                    selected_ids = [i for i in selected_ids if i]
-
-                if not selected_ids:
-                    await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
-                    return
-
-                client_guangya, err_msg = get_guangya_client(config)
-                if not client_guangya:
-                    await event.reply(f"❌ 光鸭转存失败: {err_msg}")
-                    return
-
-                target_cid = pending.get('target_cid') or ''
-                if not target_cid:
-                    target_cid, target_err = _resolve_guangya_target_cid(client_guangya, text, config)
-                    if target_err:
-                        await event.reply(f"❌ {target_err}")
-                        return
-                if not target_cid:
-                    await event.reply("❌ 需要指定光鸭目标目录，例如：`cid=123456`、`gy=123456` 或 `gypath=影视/国产剧`")
-                    return
-
-                await event.reply("收到选择，开始转存到光鸭...")
-                transfer_config = dict(config)
-                if 'guangya_use_message_title' in pending:
-                    transfer_config['guangya_use_message_title'] = pending['guangya_use_message_title']
-                result = await _receive_guangya_share_link_with_timeout(
-                    client_guangya,
-                    transfer_config,
-                    link,
-                    target_cid=target_cid,
-                    file_ids=selected_ids,
-                    accept_all=False,
-                    folder_name=pending.get('folder_name') or '',
-                )
-                _log_bot_share_transfer_result(
-                    result,
-                    link,
-                    target_cid=result.get('target_cid') or target_cid,
-                    items=items,
-                    selected_ids=selected_ids,
-                    fallback_content="光鸭分享选择转存",
-                    source="telegram_bot_guangya",
-                    source_label="Telegram Bot 光鸭转存",
-                    source_detail="手动选择条目",
-                    cloud="光鸭",
-                    movie_title=pending.get("movie_title") or "",
-                )
-                if result.get('success'):
-                    folder = result.get('folder_name')
-                    lines = ["✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else "")]
-                    rename_line = _format_guangya_rename_line(result)
-                    if rename_line:
-                        lines.append(rename_line)
-                    await event.reply("\n".join(lines), parse_mode=None)
-                else:
-                    await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
-                PENDING_GUANGYA_SHARE.pop(sender_id, None)
-                return
-
-        guangya_share_link = _extract_guangya_share_link_from_message(event.message)
-        if guangya_share_link:
-            message_title = _transfer_log_title_from_message_text(text, guangya_share_link)
-            title_naming_enabled = _guangya_title_naming_enabled(config, event.message)
-            folder_name = _extract_guangya_folder_name(text)
-            if not title_naming_enabled:
-                folder_name = ''
-            client_guangya, err_msg = get_guangya_client(config)
-            if not client_guangya:
-                await event.reply(f"❌ 光鸭转存失败: {err_msg}")
-                return
-
-            target_cid, target_err = _resolve_guangya_target_cid(client_guangya, text, config)
-            if target_err:
-                await event.reply(f"❌ {target_err}")
-                return
-            if not target_cid:
-                await event.reply("❌ 请在消息中带上光鸭目标目录，例如：`cid=123456`、`gy=123456` 或 `gypath=影视/国产剧`")
-                return
-
-            await event.reply("收到光鸭分享链接，正在转存...")
-            result = await _receive_guangya_share_link_auto_all(
-                client_guangya,
-                {**config, 'guangya_use_message_title': title_naming_enabled},
-                guangya_share_link,
-                target_cid=target_cid,
-                folder_name=folder_name,
-            )
-            if result.get('need_select'):
-                items = result.get('items') or []
-                if items:
-                    PENDING_GUANGYA_SHARE[sender_id] = {
-                        'link': guangya_share_link,
-                        'items': items,
-                        'target_cid': target_cid,
-                        'movie_title': message_title,
-                        'folder_name': folder_name,
-                        'guangya_use_message_title': title_naming_enabled,
-                    }
-                    await event.reply(
-                        "光鸭分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
-                        + _format_cloud_items(items)
-                    )
-                else:
-                    await event.reply("❌ 解析光鸭分享内容失败，未获取到文件列表。")
-                return
-
-            _log_bot_share_transfer_result(
-                result,
-                guangya_share_link,
-                target_cid=result.get('target_cid') or target_cid,
-                fallback_content="光鸭分享转存",
-                source="telegram_bot_guangya",
-                source_label="Telegram Bot 光鸭转存",
-                cloud="光鸭",
-                movie_title=message_title,
-            )
-            if result.get('success'):
-                folder = result.get('folder_name')
-                lines = ["✅ 光鸭转存完成" + (f"\n文件夹：{folder}" if folder else "")]
-                rename_line = _format_guangya_rename_line(result)
-                if rename_line:
-                    lines.append(rename_line)
-                await event.reply("\n".join(lines), parse_mode=None)
-            else:
-                await event.reply(f"❌ 光鸭转存失败: {result.get('message') or '未知错误'}")
-            return
-
-        # --- 3.5 115 Share Transfer Flow ---
-        if sender_id in PENDING_115_SHARE:
-            pending = PENDING_115_SHARE.get(sender_id) or {}
-            items = pending.get('items') or []
-            link = pending.get('link') or ''
-            if not items or not link:
-                PENDING_115_SHARE.pop(sender_id, None)
-            else:
-                selection_text = (text or '').strip().lower()
-                if selection_text in ('all', '全部'):
-                    selected_ids = [item.get('id') for item in items if item.get('id')]
-                else:
-                    tokens = [t for t in re.split(r'[,\s]+', selection_text) if t]
-                    selected_ids = []
-                    for token in tokens:
-                        if token.isdigit():
-                            idx = int(token)
-                            if 1 <= idx <= len(items):
-                                selected_ids.append(items[idx - 1].get('id'))
-                            else:
-                                selected_ids.append(token)
-                        else:
-                            selected_ids.append(token)
-                    selected_ids = [i for i in selected_ids if i]
-
-                if not selected_ids:
-                    await event.reply("❌ 未识别到有效序号或文件ID，请重新回复。")
-                    return
-
-                pending_account = pending.get('account') or 'primary'
-                reply_route_token = _extract_115_cid_token(text)
-                if reply_route_token:
-                    pending_account = _route_token_preferred_account(reply_route_token, config, pending_account)
-                target_cid = (_extract_115_target_cid(text, config, event.message, pending_account)
-                              or pending.get('target_cid') or '')
-                if not target_cid:
-                    await event.reply("❌ 需要指定目标 CID，例如：`cid=123456`")
-                    return
-
-                if pending_account == 'secondary':
-                    client_115, err_msg = get_115_secondary_client(config)
-                else:
-                    client_115, err_msg = get_115_client(config)
-                if not client_115:
-                    await event.reply(f"❌ 115 转存失败: {err_msg}")
-                    return
-
-                await event.reply("收到选择，开始转存...")
-                result = await _receive_115_share_link_with_timeout(
-                    client_115,
-                    config,
-                    link,
-                    target_cid=target_cid,
-                    file_ids=selected_ids,
-                    accept_all=False,
-                    share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
-                )
-                _log_bot_share_transfer_result(
-                    result,
-                    link,
-                    target_cid=target_cid,
-                    items=items,
-                    selected_ids=selected_ids,
-                    fallback_content=pending.get("fallback_content") or "115 分享选择转存",
-                    source=pending.get("source") or "telegram_bot_115",
-                    source_label=pending.get("source_label") or "Telegram Bot 115 转存",
-                    source_detail=pending.get("source_detail") or "手动选择条目",
-                    cloud="115",
-                    movie_title=pending.get("movie_title") or "",
-                )
-                resolve_note = pending.get("source_detail") or ""
-                if result.get('success'):
-                    feedback_lines = _append_hdhive_unlock_points_feedback(["✅ 转存完成"], resolve_note)
-                    await event.reply("\n".join(feedback_lines))
-                else:
-                    feedback_lines = _append_hdhive_unlock_points_feedback(
-                        [f"❌ 转存失败: {result.get('message') or '未知错误'}"],
-                        resolve_note,
-                    )
-                    await event.reply("\n".join(feedback_lines))
-                PENDING_115_SHARE.pop(sender_id, None)
-                return
-
-        share_link = _extract_115_share_link_from_message(event.message)
-        if share_link:
-            message_title = _transfer_log_title_from_message_text(text, share_link)
-            share_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
-                config, event.message)
-            share_account = _route_token_preferred_account(share_route_token, config, 'primary')
-            target_cid = _extract_115_target_cid(text, config, event.message, share_account)
-            if not target_cid:
-                await event.reply("❌ 请在消息中带上目标目录 CID，例如：`cid=123456`")
-                return
-
-            if share_account == 'secondary':
-                client_115, err_msg = get_115_secondary_client(config)
-            else:
-                client_115, err_msg = get_115_client(config)
-            if not client_115:
-                await event.reply(f"❌ 115 转存失败: {err_msg}")
-                return
-
-            account_hint = "（副账号）" if share_account == 'secondary' else ""
-            await event.reply(f"收到 115 分享链接，正在转存{account_hint}...")
-            result = await _receive_115_share_link_auto_all(
-                client_115,
-                config,
-                share_link,
-                target_cid=target_cid,
-                share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
-            )
-            if result.get('need_select'):
-                items = result.get('items') or []
-                if items:
-                    PENDING_115_SHARE[sender_id] = {
-                        'link': share_link,
-                        'items': items,
-                        'target_cid': target_cid,
-                        'account': share_account,
-                        'source': 'telegram_bot_115',
-                        'source_label': 'Telegram Bot 115 转存',
-                        'fallback_content': '115 分享转存',
-                        'movie_title': message_title,
-                    }
-                    await event.reply(
-                        "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
-                        + _format_115_items(items)
-                    )
-                else:
-                    await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
-                return
-
-            _log_bot_share_transfer_result(
-                result,
-                share_link,
-                target_cid=target_cid,
-                fallback_content="115 分享转存",
-                source="telegram_bot_115",
-                source_label="Telegram Bot 115 转存",
-                cloud="115",
-                movie_title=message_title,
-            )
-            if result.get('success'):
-                await event.reply("✅ 转存完成")
-            else:
-                await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}")
-            return
-
-        direct_offline_links = [
-            link for link in _extract_direct_resource_links_from_text(text)
-            if _resource_link_type(link) in ('ed2k', 'magnet')
-        ]
-        if direct_offline_links:
-            if await _add_115_offline_links_reply(event, config, direct_offline_links):
-                return
-
-        # --- 3.55 Lsp115 detail/button link -> resource link ---
-        lsp115_detail_urls = _extract_lsp115_detail_urls_from_message(event.message)
-        lsp115_resources = await _resolve_lsp115_resource_links_from_message(event.message)
-        if not lsp115_resources:
-            # Forwarded posts lose their inline buttons (e.g. 查看资源 ->
-            # telegra.ph); only the in-text ad links survive, which is why a
-            # forward can degrade to airport login pages.  Re-read the
-            # original channel message and extract from it instead.
-            try:
-                origin_msg = await _fetch_lsp115_forward_origin_message(event.client, event.message)
-            except Exception:
-                origin_msg = None
-            if origin_msg is not None:
-                origin_urls = _extract_lsp115_detail_urls_from_message(origin_msg)
-                origin_resources = await _resolve_lsp115_resource_links_from_message(origin_msg)
-                if origin_resources:
-                    downloader.log(
-                        f"Lsp115 转发消息按钮丢失，已从原频道消息解析出 {len(origin_resources)} 个资源",
-                        "info",
-                    )
-                    lsp115_resources = origin_resources
-                    lsp115_detail_urls = origin_urls + [u for u in lsp115_detail_urls if u not in origin_urls]
-
-        lsp115_offline_links = [
-            link for link, _, link_type in lsp115_resources
-            if link_type in ('ed2k', 'magnet')
-        ]
-        if lsp115_offline_links:
-            source_url = next((source for link, source, link_type in lsp115_resources if link_type in ('ed2k', 'magnet')), '')
-            if await _add_115_offline_links_reply(event, config, lsp115_offline_links, source_url=source_url):
-                return
-
-        lsp115_link, lsp115_source_url, lsp115_link_type = next(
-            ((link, source, link_type) for link, source, link_type in lsp115_resources if link_type == '115'),
-            ('', '', ''),
-        )
-        if lsp115_link:
-            message_title = _transfer_log_title_from_message_text(text, lsp115_link, lsp115_source_url)
-            lsp_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
-                config, event.message)
-            lsp_account = _route_token_preferred_account(lsp_route_token, config, 'primary')
-            target_cid = _extract_115_target_cid(text, config, event.message, lsp_account)
-            if lsp_account == 'secondary':
-                client_115, err_msg = get_115_secondary_client(config)
-            else:
-                client_115, err_msg = get_115_client(config)
-            if not client_115:
-                await event.reply(
-                    "✅ 已解析 Lsp115 里的 115 链接:\n"
-                    f"{lsp115_link}\n\n"
-                    f"⚠️ 未自动转存：{err_msg}\n"
-                    "如需转存，请配置 115 Cookie 并发送 `cid=目标目录`。"
-                )
-                return
-
-            if not target_cid:
-                await event.reply(
-                    "✅ 已解析 Lsp115 里的 115 链接:\n"
-                    f"{lsp115_link}\n\n"
-                    "⚠️ 未自动转存：请在消息中带上 `cid=目标目录`。"
-                )
-                return
-
-            await event.reply("检测到 Lsp115 资源，已解析 115 链接，正在转存...")
-            result = await _receive_115_share_link_auto_all(
-                client_115,
-                config,
-                lsp115_link,
-                target_cid=target_cid,
-                share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
-            )
-            if result.get('need_select'):
-                items = result.get('items') or []
-                if items:
-                    PENDING_115_SHARE[sender_id] = {
-                        'link': lsp115_link,
-                        'items': items,
-                        'target_cid': target_cid,
-                        'account': lsp_account,
-                        'source': 'telegram_bot_lsp115',
-                        'source_label': 'Telegram Bot Lsp115 转存',
-                        'source_detail': lsp115_source_url,
-                        'fallback_content': 'Lsp115 资源转存',
-                        'movie_title': message_title,
-                    }
-                    await event.reply(
-                        "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
-                        + _format_115_items(items)
-                    )
-                else:
-                    await event.reply("❌ 解析分享内容失败，未获取到文件列表。")
-                return
-
-            _log_bot_share_transfer_result(
-                result,
-                lsp115_link,
-                target_cid=target_cid,
-                fallback_content="Lsp115 资源转存",
-                source="telegram_bot_lsp115",
-                source_label="Telegram Bot Lsp115 转存",
-                source_detail=lsp115_source_url,
-                cloud="115",
-                movie_title=message_title,
-            )
-            if result.get('success'):
-                await event.reply("✅ 转存完成")
-            else:
-                source_note = f"\n来源: {lsp115_source_url}" if lsp115_source_url else ""
-                await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}{source_note}")
-            return
-
-        if lsp115_detail_urls:
-            await event.reply(
-                "❌ Lsp115 详情页解析失败，未从“查看资源”页面提取到 115/ed2k/magnet 链接。\n"
-                f"详情页: {lsp115_detail_urls[0]}"
-            )
-            return
-
-        # --- 3.6 HDHive Link -> 115 Share / Offline Transfer ---
-        hdhive_link = _extract_hdhive_link_from_message(event.message)
-        if hdhive_link:
-            message_title = _transfer_log_title_from_message_text(text, hdhive_link)
-            hdhive_route_token = _extract_115_cid_token(text) or _forwarded_channel_offline_cid_raw(
-                config, event.message)
-            hdhive_account = _route_token_preferred_account(hdhive_route_token, config, 'primary')
-            target_cid = _extract_115_target_cid(text, config, event.message, hdhive_account)
-            hdhive_alt_cid = _offline_failover_target_cid(
-                config, target_cid, _has_explicit_115_cid(text) or bool(
-                    _offline_cid_from_forwarded_channel(config, event.message)))
-            msg = await event.reply("检测到影巢链接，正在解析资源直链...")
-
-            real_url, note = await _resolve_hdhive_115_link(hdhive_link, config)
-            note_text = _sanitize_hdhive_resolve_note(note)
-            if not real_url:
-                hint = ""
-                if not config.get('hdhive_open_api_key'):
-                    hint = "未配置 HDHive Open API 应用 Secret、中转站或 Symedia 桥接。"
-                await msg.edit(f"❌ 影巢链接解析失败。{note_text} {hint}".strip())
-                return
-
-            reply_link = _extract_115_share_link(real_url) or real_url
-            link_type = _resource_link_type(reply_link)
-            link_label = _resource_link_label(link_type)
-            if hdhive_account == 'secondary':
-                client_115, err_msg = get_115_secondary_client(config)
-            else:
-                client_115, err_msg = get_115_client(config)
-            if not client_115:
-                lines = [f"✅ 已解析 {link_label} 链接"]
-                lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
-                if note_text:
-                    lines.append(f"解析说明: {note_text}")
-                lines.extend(["", f"⚠️ 未自动转存：{err_msg}", "如需转存，请配置 115 Cookie 和目标目录 CID。"])
-                await msg.edit("\n".join(lines))
-                return
-
-            if not target_cid:
-                lines = [f"✅ 已解析 {link_label} 链接"]
-                lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
-                if note_text:
-                    lines.append(f"解析说明: {note_text}")
-                lines.extend(["", "⚠️ 未自动转存：请在消息中带上 `cid=目标目录`。"])
-                await msg.edit("\n".join(lines))
-                return
-
-            if link_type not in ('115', 'ed2k', 'magnet'):
-                lines = ["❌ 影巢解析结果不支持自动转存"]
-                lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
-                if note_text:
-                    lines.append(f"解析说明: {note_text}")
-                await msg.edit("\n".join(lines))
-                return
-
-            lines = [f"✅ 已解析 {link_label} 链接"]
-            lines.extend(_compact_hdhive_resource_feedback(reply_link, link_type))
-            if note_text:
-                lines.append(f"解析说明: {note_text}")
-            lines.append("")
-            if link_type in ('ed2k', 'magnet'):
-                progress_tag = ''
-                if hdhive_account == 'secondary':
-                    progress_tag = '（主号今日配额已尽，直接用副账号）' if _offline_quota_exhausted_today('primary') else '（副账号）'
-                lines.append(f"正在添加到 115 离线任务{progress_tag}...")
-            else:
-                lines.append("开始转存到 115 ...")
-            await msg.edit("\n".join(lines))
-            result = await _receive_hdhive_resolved_link(
-                client_115,
-                config,
-                reply_link,
-                target_cid=target_cid,
-                alt_target_cid=hdhive_alt_cid,
-                explicit_cid=_extract_explicit_115_cid(text, config),
-                cid_token=hdhive_route_token,
-                share_folder_clean_override=_forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
-            )
-            if link_type == '115' and result.get('need_select'):
-                items = result.get('items') or []
-                if items:
-                    PENDING_115_SHARE[sender_id] = {
-                        'link': reply_link,
-                        'items': items,
-                        'target_cid': target_cid,
-                        'account': hdhive_account,
-                        'source': 'telegram_bot_hdhive',
-                        'source_label': 'Telegram Bot 影巢转存',
-                        'source_detail': note_text,
-                        'fallback_content': hdhive_link,
-                        'movie_title': message_title,
-                    }
-                    await _reply_and_delete_progress(
-                        event,
-                        "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
-                        + _format_115_items(items),
-                        msg,
-                    )
-                else:
-                    await _reply_and_delete_progress(event, "❌ 解析分享内容失败，未获取到文件列表。", msg)
-                return
-
-            _log_bot_share_transfer_result(
-                result,
-                reply_link,
-                target_cid=target_cid,
-                fallback_content=hdhive_link,
-                source="telegram_bot_hdhive",
-                source_label=(
-                    "Telegram Bot 影巢离线转存"
-                    if link_type in ('ed2k', 'magnet')
-                    else "Telegram Bot 影巢转存"
-                ),
-                source_detail=note_text,
-                cloud="115_offline" if link_type in ('ed2k', 'magnet') else "115",
-                movie_title=message_title,
-            )
-            feedback = _format_hdhive_transfer_result_feedback(result, reply_link, link_type, note_text)
-            await _reply_and_delete_progress(event, feedback, msg)
-            return
-
-        if event.file:
-            if not _message_has_any_link(event.message, text):
-                await event.reply("请先通过 /start 菜单点击 '🍪 更新 Cookies' 按钮后再发送文件。")
-                return
-
-        url_match = re.search(r'https?://\S+', text)
-        if url_match:
-            url = url_match.group(0).rstrip(')>,.;!\"\'')
-            if _is_guangya_url(url):
-                await event.reply(
-                    "⚠️ 这是光鸭云盘分享链接，不走视频下载。\n"
-                    "请确认已在 Web 配置页填写光鸭 Access Token 和默认目标目录，"
-                    "或在消息中带上 `cid=目录ID` / `gy=目录ID` 后重试。"
-                )
-                return
-            if _is_telegram_url(url):
-                await event.reply("⚠️ Telegram 链接不支持下载，已忽略。")
-                return
-            if _is_hdhive_profile_url(url):
-                await event.reply(
-                    "⚠️ 这是影巢用户主页链接，不是可下载资源链接。\n"
-                    "请发送影巢资源页（`/resource/...`）或页面中的 115/ed2k/magnet 直链。"
-                )
-                return
-            if "threads.com" in url or "threads.net" in url:
-                normalized_threads_url = _normalize_threads_url(url)
-                if normalized_threads_url != url:
-                    downloader.log(f"Threads 链接已规范化: {url} -> {normalized_threads_url}", "info")
-                    url = normalized_threads_url
-            if _is_recent_url_request(sender_id, url):
-                return
-            # sender = await event.get_sender() # Might fail if user restricted privacy? just use sender_id
-            downloader.log(f"Received URL from {sender_id}: {url}")
-            # await event.reply(f"📥 **已加入下载队列**\n链接: {url}")
-            
-            msg = await event.reply("收到链接，正在准备下载...")
-            
-            default_path, bad_path = resolve_writable_download_dir(config)
-            if bad_path:
-                downloader.log(
-                    f"配置下载目录不可写: {bad_path}，自动回退到项目目录 downloads/",
-                    "warning"
-                )
-            if not default_path:
-                await msg.edit("❌ **下载失败**\n原因: `下载目录不可写，请检查 downloader.default_path 权限配置。`")
-                return
-            
-            try:
-                # Check if it looks like a supported URL (basic check)
-                if "youtube.com" in url or "youtu.be" in url or "instagram.com" in url:
-                    pass
-                else:
-                    # await event.reply("这看起来像是一个链接，但我不仅确认支持 YouTube 或 Instagram。尝试下载中...")
-                    pass
-
-                cookies_file = config.get('downloader', {}).get('cookies_file')
-                cookies_from_browser = config.get('downloader', {}).get('cookies_from_browser')
-                
-                # Try to auto-detect cookies.txt in config dir or root if not specified
-                if not cookies_file:
-                     possible_paths = [
-                         os.path.join(CONFIG_DIR, 'cookies.txt'),
-                         'cookies.txt'
-                     ]
-                     for p in possible_paths:
-                         if os.path.exists(p):
-                             cookies_file = os.path.abspath(p)
-                             break
-
-                youtube_quality_mode = None
-                if "youtube.com" in url or "youtu.be" in url:
-                    youtube_quality_mode = resolve_youtube_quality_mode(config)
-                    downloader.log(f"YouTube 下载启用画质覆盖: {youtube_quality_mode}", "info")
-
-                downloader_cfg = config.get('downloader', {}) if isinstance(config, dict) else {}
-                if not isinstance(downloader_cfg, dict):
-                    downloader_cfg = {}
-                upload_mode = normalize_upload_mode(
-                    downloader_cfg.get('upload_mode', 'transcode'),
-                    default='transcode',
-                )
-                use_transcode_upload = (upload_mode == 'transcode')
-                force_document_mode = (upload_mode == 'document')
-                downloader.log(f"上传策略: {upload_mode}", "info")
-
-                download_started_at = time.perf_counter()
-                filename = await downloader.download_task(
-                    url,
-                    default_path,
-                    cookies_file,
-                    cookies_from_browser,
-                    _build_proxy_url_from_config(config, "downloader") or None,
-                    youtube_quality_mode,
-                    False,
-                )
-                download_elapsed = time.perf_counter() - download_started_at
-
-                if filename and os.path.exists(filename):
-                    original_download_path = filename
-                    original_probe = None
-                    original_streaming_compatible = False
-                    download_meta = downloader.get_last_download_metadata()
-                    try:
-                        original_probe = downloader._probe_media_streams(original_download_path)
-                        original_streaming_compatible = is_streaming_compatible_media(original_probe)
-                    except Exception:
-                        original_probe = None
-                        original_streaming_compatible = False
-                    if (not original_streaming_compatible) and download_meta.get('assume_streaming_compatible'):
-                        original_streaming_compatible = True
-                        downloader.log("Threads 视频标记为兼容流媒体，跳过转码判断。", "info")
-
-                    compat_elapsed = 0.0
-                    transcoded_for_upload = False
-                    force_document_fallback = False
-                    part_size_kb = 512
-                    max_upload_parts = 4000
-                    max_upload_bytes = part_size_kb * 1024 * max_upload_parts
-
-                    async def _run_compatibility_pass(current_file: str, force: bool = False):
-                        started_at = time.perf_counter()
-                        fixed_path = await asyncio.get_running_loop().run_in_executor(
-                            downloader.executor,
-                            downloader._maybe_make_telegram_compatible,
-                            current_file,
-                            force,
-                        )
-                        elapsed = time.perf_counter() - started_at
-                        if fixed_path and os.path.exists(fixed_path):
-                            changed = os.path.abspath(fixed_path) != os.path.abspath(current_file)
-                            return fixed_path, elapsed, changed
-                        return current_file, elapsed, False
-
-                    assume_streaming_compatible = False
-                    if use_transcode_upload:
-                        # Final guard: local files (or edge outputs) should still pass compatibility check.
-                        try:
-                            filename, compat_elapsed, transcoded_for_upload = await _run_compatibility_pass(filename)
-                        except Exception as _fix_err:
-                            downloader.log(f"Upload compatibility precheck failed, fallback to original file: {_fix_err}", "warning")
-
-                        # If still incompatible, run a forced compatibility pass once.
-                        probe_now = None
-                        try:
-                            probe_now = downloader._probe_media_streams(filename)
-                        except Exception:
-                            probe_now = None
-
-                        if not is_streaming_compatible_media(probe_now):
-                            try:
-                                filename, extra_elapsed, forced_changed = await _run_compatibility_pass(
-                                    filename,
-                                    force=True,
-                                )
-                                compat_elapsed += extra_elapsed
-                                if forced_changed:
-                                    transcoded_for_upload = True
-                                    assume_streaming_compatible = True
-                            except Exception as _force_err:
-                                downloader.log(f"强制兼容转码失败: {_force_err}", "warning")
-
-                            try:
-                                probe_now = downloader._probe_media_streams(filename)
-                            except Exception:
-                                probe_now = None
-
-                        # If still not compatible after forced pass, fallback to document.
-                        compatible_after_pass = is_streaming_compatible_media(probe_now)
-                        if (probe_now is None) and assume_streaming_compatible:
-                            compatible_after_pass = True
-
-                        if not compatible_after_pass:
-                            force_document_fallback = True
-                            await msg.edit(
-                                "⚠️ **转码失败，改用文件方式上传**\n"
-                                "当前源视频不兼容 Telegram 流媒体播放，且兼容转码未成功。\n"
-                                "已切换为文件上传（不保证流媒体播放）。"
-                            )
-                            downloader.log(
-                                f"转码失败，改为文件上传: 源文件不兼容(vcodec={(original_probe or {}).get('vcodec')}, pix_fmt={(original_probe or {}).get('pix_fmt')})。",
-                                "warning",
-                            )
-
-                    async def _ensure_mp4_for_upload(current_file: str):
-                        ext = os.path.splitext(current_file)[1].lower()
-                        if ext == '.mp4':
-                            return current_file, False, 0.0
-                        remuxed = ""
-                        try:
-                            remuxed = downloader._remux_to_mp4(current_file)
-                        except Exception as remux_err:
-                            downloader.log(f"容器修复失败: {remux_err}", "warning")
-                        if remuxed and os.path.exists(remuxed):
-                            return remuxed, True, 0.0
-                        if use_transcode_upload or ext == '.unknown_video':
-                            try:
-                                fixed, extra_elapsed, changed = await _run_compatibility_pass(
-                                    current_file,
-                                    force=True,
-                                )
-                                return fixed, changed, extra_elapsed
-                            except Exception as force_err:
-                                downloader.log(f"强制转码为 mp4 失败: {force_err}", "warning")
-                        return current_file, False, 0.0
-
-                    # Ensure upload uses mp4 container when possible (especially for unknown ext).
-                    filename, remuxed_or_transcoded, extra_elapsed = await _ensure_mp4_for_upload(filename)
-                    if remuxed_or_transcoded:
-                        transcoded_for_upload = True
-                    if extra_elapsed:
-                        compat_elapsed += extra_elapsed
-
-                    try:
-                        file_size_bytes = os.path.getsize(filename)
-                    except Exception:
-                        file_size_bytes = 0
-
-                    if file_size_bytes > max_upload_bytes and upload_mode == 'original':
-                        downloader.log(
-                            f"原码文件过大({file_size_bytes} bytes)，超过 Telegram 分片上限，尝试先转码压缩...",
-                            "warning",
-                        )
-                        try:
-                            filename, extra_compat_elapsed, changed = await _run_compatibility_pass(filename)
-                            compat_elapsed += extra_compat_elapsed
-                            transcoded_for_upload = transcoded_for_upload or changed
-                            file_size_bytes = os.path.getsize(filename)
-                        except Exception as _oversize_fix_err:
-                            downloader.log(f"超限转码尝试失败: {_oversize_fix_err}", "warning")
-
-                    if file_size_bytes > max_upload_bytes:
-                        size_gb = file_size_bytes / (1024 * 1024 * 1024)
-                        limit_gb = max_upload_bytes / (1024 * 1024 * 1024)
-                        await msg.edit(
-                            "❌ **上传失败（文件过大）**\n"
-                            f"当前文件大小约 `{size_gb:.2f} GB`，超过当前可上传上限约 `{limit_gb:.2f} GB`。\n"
-                            "建议切换到较低画质（如 1080p）或启用兼容转码后重试。"
-                        )
-                        return
-
-                    download_meta = download_meta if 'download_meta' in locals() else downloader.get_last_download_metadata()
-                    source_url = (download_meta.get('source_url') or url or '').strip()
-                    source_title = (download_meta.get('title') or '').strip()
-                    source_resolution = (download_meta.get('resolution') or '').strip()
-                    if not source_title:
-                        base_title = os.path.splitext(os.path.basename(filename))[0].strip()
-                        if base_title:
-                            source_title = base_title
-
-                    final_probe = None
-                    try:
-                        final_probe = downloader._probe_media_streams(filename)
-                    except Exception:
-                        final_probe = None
-
-                    if not source_resolution and final_probe and final_probe.get('video_stream'):
-                        try:
-                            probe_w = int(final_probe.get('width') or 0)
-                            probe_h = int(final_probe.get('height') or 0)
-                            probe_rot = int(final_probe.get('rotation') or 0) % 360
-                            if probe_rot in (90, 270):
-                                probe_w, probe_h = probe_h, probe_w
-                            if probe_w > 0 and probe_h > 0:
-                                source_resolution = f"{probe_w}x{probe_h}"
-                        except Exception:
-                            pass
-
-                    lines = [
-                        "✅ **下载完成**",
-                        f"文件: `{os.path.basename(filename)}`",
-                    ]
-                    if source_url:
-                        lines.append(f"原链接: {source_url}")
-                    if source_title:
-                        lines.append(f"标题: {source_title}")
-                    if source_resolution:
-                        lines.append(f"分辨率: {source_resolution}")
-                    lines.append("正在上传...")
-
-                    await msg.edit("\n".join(lines))
-
-                    upload_caption_parts = ["下载完成"]
-                    if source_title:
-                        upload_caption_parts.append(f"标题: {source_title}")
-                    if source_resolution:
-                        upload_caption_parts.append(f"分辨率: {source_resolution}")
-
-                    upload_attributes = None
-                    force_document_upload = force_document_mode
-                    supports_streaming_upload = not force_document_mode
-                    try:
-                        if final_probe and final_probe.get('video_stream'):
-                            probe_w = int(final_probe.get('width') or 0)
-                            probe_h = int(final_probe.get('height') or 0)
-                            probe_rot = int(final_probe.get('rotation') or 0) % 360
-                            if probe_rot in (90, 270):
-                                probe_w, probe_h = probe_h, probe_w
-
-                            stream_duration = (final_probe.get('video_stream') or {}).get('duration')
-                            duration_seconds = int(round(float(stream_duration or 0))) if stream_duration else 0
-                            if duration_seconds <= 0:
-                                duration_seconds = 1
-
-                            if probe_w > 0 and probe_h > 0:
-                                upload_attributes = [
-                                    types.DocumentAttributeVideo(
-                                        duration=duration_seconds,
-                                        w=probe_w,
-                                        h=probe_h,
-                                        supports_streaming=True,
-                                    )
-                                ]
-
-                            if force_document_mode:
-                                upload_attributes = None
-                            elif not is_streaming_compatible_media(final_probe):
-                                force_document_upload = True
-                                supports_streaming_upload = False
-                                upload_attributes = None
-                    except Exception as attr_err:
-                        downloader.log(f"Upload video attribute probe failed, fallback to auto attributes: {attr_err}", "warning")
-
-                    if force_document_fallback:
-                        force_document_upload = True
-                        supports_streaming_upload = False
-                        upload_attributes = None
-
-                    if force_document_upload and not force_document_mode:
-                        downloader.log(
-                            f"检测到原码可能不兼容 Telegram 流媒体播放(vcodec={(final_probe or {}).get('vcodec')}, pix_fmt={(final_probe or {}).get('pix_fmt')})，改为文件发送避免只有声音无画面。",
-                            "warning",
-                        )
-                    elif force_document_mode:
-                        downloader.log("当前上传策略为原码文件发送，已强制使用 document 方式上传。", "info")
-
-                    upload_started_at = time.perf_counter()
-                    try:
-                        await client.send_file(
-                            event.chat_id,
-                            filename,
-                            caption="\n".join(upload_caption_parts),
-                            attributes=upload_attributes,
-                            force_document=force_document_upload,
-                            supports_streaming=supports_streaming_upload,
-                            part_size_kb=part_size_kb,
-                        )
-                    except Exception as upload_err:
-                        err_text = str(upload_err)
-                        if 'SaveBigFilePartRequest' in err_text or 'number of file parts is invalid' in err_text.lower():
-                            size_gb = (os.path.getsize(filename) / (1024 * 1024 * 1024)) if os.path.exists(filename) else 0
-                            await msg.edit(
-                                "❌ **上传失败（文件过大）**\n"
-                                f"当前文件大小约 `{size_gb:.2f} GB`，超出当前分片上传限制。\n"
-                                "请降低下载画质（建议 1080p）后重试。"
-                            )
-                            downloader.log(f"上传失败(分片上限): {upload_err}", "warning")
-                            return
-                        raise
-                    upload_elapsed = time.perf_counter() - upload_started_at
-
-                    # Keep original source file; only cleanup uploaded transcode artifact.
-                    if (
-                        transcoded_for_upload
-                        and os.path.abspath(filename) != os.path.abspath(original_download_path)
-                        and os.path.exists(filename)
-                    ):
-                        try:
-                            os.remove(filename)
-                            downloader.log(
-                                f"上传成功后已清理转码文件: {os.path.basename(filename)}",
-                                "info",
-                            )
-                        except Exception as cleanup_err:
-                            downloader.log(f"转码文件清理失败: {cleanup_err}", "warning")
-
-                    downloader.log(
-                        f"任务耗时统计: download={download_elapsed:.2f}s, compat={compat_elapsed:.2f}s, "
-                        f"upload={upload_elapsed:.2f}s, upload_mode={upload_mode}, transcoded={transcoded_for_upload}, "
-                        f"file={os.path.basename(filename)}",
-                        "info",
-                    )
-
-                    # Cleanup: Delete status message AND user's original message
-                    try:
-                        await msg.delete()
-                        await event.delete()
-                    except:
-                        pass
-                else:
-                    last_error = (downloader.get_last_error() or "").lower()
-                    if 'ffmpeg' in last_error:
-                        await msg.edit(
-                            "❌ **下载失败（缺少 FFmpeg）**\n"
-                            "你当前已启用“最高画质”策略，但服务器未安装 FFmpeg，无法合并最佳音视频流。\n"
-                            "请先安装 FFmpeg 后重试。"
-                        )
-                        return
-
-                    platform_key = ""
-                    try:
-                        platform_key = downloader.get_last_source_platform()
-                    except Exception:
-                        platform_key = ""
-                    platform_key = platform_key or _download_platform_from_url(url)
-                    is_youtube_platform = platform_key == "youtube"
-                    if hasattr(downloader, "is_cookies_required_error"):
-                        cookies_required = downloader.is_cookies_required_error()
-                    else:
-                        cookies_required = downloader.is_youtube_cookies_required_error()
-                    restricted_content = (
-                        hasattr(downloader, "is_platform_content_restricted_error")
-                        and downloader.is_platform_content_restricted_error()
-                    )
-                    ip_or_client_limited = (
-                        is_youtube_platform
-                        and downloader.is_youtube_client_or_ip_limited_error()
-                    )
-                    strong_cookies = is_youtube_platform and has_strong_youtube_cookies(config)
-
-                    # If we already have strong cookies but still hit Sign-in style failures,
-                    # it is commonly an IP/client risk-control issue rather than missing cookies.
-                    if ip_or_client_limited or (cookies_required and strong_cookies):
-                        js_runtime_hint = ""
-                        if downloader.is_js_runtime_missing():
-                            js_runtime_hint = "\n4. 当前服务器缺少 JS 运行时（deno/node），先安装后再试"
-                        await msg.edit(
-                            "❌ **下载失败（YouTube 风控/出口受限）**\n"
-                            "当前 Cookies 已检测到登录态，但仍被 YouTube 限制。\n"
-                            "建议依次尝试：\n"
-                            "1. 临时关闭代理后重试\n"
-                            "2. 更换网络出口/IP（优先住宅网络）\n"
-                            "3. 使用该出口网络重新登录并导出 Cookies"
-                            f"{js_runtime_hint}"
-                        )
-                        return
-
-                    if restricted_content:
-                        await msg.edit(_format_restricted_content_download_reply(platform_key))
-                        return
-
-                    if cookies_required:
-                        await msg.edit(_format_cookies_required_download_reply(platform_key))
-                        return
-
-                    reason = downloader.get_last_error() or "未拿到可下载的视频流，可能需要代理或有效 Cookies。"
-                    await msg.edit(f"❌ **下载失败**\n原因: `{reason}`")
-            except Exception as e:
-                downloader.log(f"Bot processing error: {e}", "error")
-                await msg.edit(f"发生错误: {str(e)}")
-        else:
-            await event.reply("请发送有效的视频链接（支持 YouTube/Instagram 等）。")
-
-    # Ensure existing session matches the current bot token.
-    # Otherwise Telethon may ignore the provided bot token and keep old auth.
-    expected_bot_id = _extract_bot_id_from_token(bot_token)
-    try:
-        await client.connect()
-        if await client.is_user_authorized():
-            me = await client.get_me()
-            current_id = int(getattr(me, 'id', 0) or 0)
-            is_bot = bool(getattr(me, 'bot', False))
-
-            must_reset = False
-            reset_reason = ""
-            if not is_bot:
-                must_reset = True
-                reset_reason = "session is bound to a user account"
-            elif expected_bot_id and current_id and current_id != expected_bot_id:
-                must_reset = True
-                reset_reason = f"session bot id {current_id} != token bot id {expected_bot_id}"
-
-            if must_reset:
-                downloader.log(
-                    f"Detected stale bot session ({reset_reason}), rebuilding bot session...",
-                    "warning"
-                )
-                await client.disconnect()
-                for suffix in ('.session', '.session-journal', '.session-shm', '.session-wal'):
-                    try:
-                        p = session_path + suffix
-                        if os.path.exists(p):
-                            os.remove(p)
-                    except Exception as e:
-                        downloader.log(f"Failed to remove old session file: {e}", "warning")
-                telethon_proxy = _build_telethon_proxy_from_config(config)
-                telethon_args = {}
-                if telethon_proxy:
-                    telethon_args["proxy"] = telethon_proxy
-                client = TelegramClient(session_path, api_id, api_hash, **telethon_args)
-        else:
-            await client.disconnect()
-    except Exception as e:
-        downloader.log(f"Session precheck failed, continue with fresh login attempt: {e}", "warning")
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+    client = await _bot_message_service.ensure_valid_bot_session(
+        bm_mod, client, session_path, api_id, api_hash, bot_token, config
+    )
 
     downloader.log("Starting Bot...")
-    # Retry logic for database lock
     max_retries = 10
     for i in range(max_retries):
         try:
@@ -6057,14 +4244,13 @@ async def main():
             break
         except Exception as e:
             if "database is locked" in str(e).lower() and i < max_retries - 1:
-                wait_time = min(3 * (i + 1), 15)  # Progressive backoff, max 15s
+                wait_time = min(3 * (i + 1), 15)
                 downloader.log(f"Database locked, retrying {i+1}/{max_retries} in {wait_time}s...")
                 await asyncio.sleep(wait_time)
             else:
                 downloader.log(f"Failed to start bot after {max_retries} retries: {e}", "error")
                 raise e
-    
-    # Set Bot Menu Commands
+
     try:
         await client(functions.bots.SetBotCommandsRequest(
             commands=[
@@ -6076,7 +4262,7 @@ async def main():
                 types.BotCommand("status", "检查服务状态"),
             ],
             scope=types.BotCommandScopeDefault(),
-            lang_code=""
+            lang_code="",
         ))
         downloader.log("Bot commands menu set successfully.")
     except Exception as e:
@@ -6098,6 +4284,7 @@ async def main():
     else:
         await client.run_until_disconnected()
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     setup_logging()
     asyncio.run(main())

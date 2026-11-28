@@ -11,7 +11,7 @@ import threading
 import fcntl
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import Optional, Dict, Any, Iterable
-from urllib.parse import parse_qs, unquote, urlencode, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -302,7 +302,7 @@ class Client115:
     
     def fs_files_cooling_down(self) -> bool:
         """115 对 fs_files（读目录）接口风控后，冷却期内应避免继续调用。"""
-        return time.monotonic() < self._fs_files_405_until
+        return time.monotonic() < float(getattr(self, "_fs_files_405_until", 0.0) or 0.0)
 
     def _mark_fs_files_rate_limited(self) -> None:
         """记录 fs_files 命中 405 风控，冷却期内短路后续目录读取。"""
@@ -2204,7 +2204,7 @@ class Client115:
                         'message': '通知完成成功',
                         'response': response_data
                     }
-            except:
+            except Exception:
                 pass
             
             return {

@@ -252,11 +252,6 @@ def parse_whitelist_keywords(raw: Any) -> List[str]:
     return result
 
 
-def parse_watch_codes(raw: Any) -> List[str]:
-    """Backward-compatible alias for older callers and persisted configuration."""
-    return parse_whitelist_keywords(raw)
-
-
 def parse_section_whitelist(raw: Any) -> List[str]:
     return parse_whitelist_keywords(raw)
 

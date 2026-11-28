@@ -212,8 +212,10 @@ def test_manual_configuration_ui_renders_both_profiles():
     for mode in ('auto', 'manual'):
         for field in ('item_interval_seconds', 'max_frames', 'cooldown_minutes', 'failure_threshold'):
             assert f'drama_emby_poster_{mode}_protection_{field}' in body
-    assert 'guardedPosterFetch(previewUrl' in body
-    assert 'await fetch(applyUrl' in body
+    js_body = client.get('/static/pages/emby_manage.js').get_data(as_text=True)
+    assert '/static/pages/emby_manage.js' in body
+    assert 'guardedPosterFetch(previewUrl' in js_body
+    assert 'await fetch(applyUrl' in js_body
 
 
 def test_emby_upload_405_stops_without_cloud_cooldown(guard_path):

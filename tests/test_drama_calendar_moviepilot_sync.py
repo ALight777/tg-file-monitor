@@ -272,7 +272,7 @@ class DramaLibraryStockPruneTestCase(unittest.TestCase):
              "sources": ["calendar"], "aliases": [], "status": "finished",
              "finished_at": f"{expired_date.isoformat()} 00:00:00"},
             {"title": "完结保留剧", "tmdbid": 2, "media_type": "tv", "category": "tv",
-             "sources": ["manual"], "aliases": [], "status": "ongoing", "finished_at": None},
+             "sources": ["calendar"], "aliases": [], "status": "ongoing", "finished_at": None},
             {"title": "在播剧", "tmdbid": 3, "media_type": "tv", "category": "tv",
              "sources": ["calendar"], "aliases": [], "status": "ongoing", "finished_at": None},
             {"title": "老电影", "tmdbid": 4, "media_type": "movie", "category": "movie",

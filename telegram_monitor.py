@@ -1,14 +1,12 @@
 import os
 import json
 import asyncio
-import random
 import time
 import threading
 import traceback
 import sys
 import sqlite3
 import re
-import codecs
 import shutil
 import hashlib
 from functools import lru_cache
@@ -22,7 +20,7 @@ from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 import requests
 from telethon.sync import TelegramClient
 from telethon import events, functions
-from telethon.tl.types import MessageMediaPhoto, MessageMediaDocument, MessageMediaWebPage
+from telethon.tl.types import MessageMediaDocument, MessageMediaWebPage
 from telethon.errors import FloodWaitError
 from dotenv import load_dotenv
 
@@ -37,7 +35,10 @@ from proxy_helpers import (
     build_telethon_proxy_from_scope_config,
     extract_proxy_scope_config,
     normalize_proxy_scope,
+    requests_request as _shared_requests_request,
 )
+from config_utils import atomic_write_json as _shared_atomic_write_json
+import hdhive_openapi as _hdhive_openapi
 
 # --- Paths & Config ---
 CONFIG_DIR = os.path.join(BASE_DIR, 'config')
@@ -456,11 +457,14 @@ def _build_telethon_proxy_from_config(config: Optional[dict] = None) -> Optional
 
 
 def _requests_request(method: str, url: str, *, config: Optional[dict] = None, proxy_scope: Optional[str] = None, **kwargs):
-    if proxy_scope and 'proxies' not in kwargs:
-        proxies = _build_requests_proxies(config, proxy_scope)
-        if proxies:
-            kwargs['proxies'] = proxies
-    return requests.request(method, url, **kwargs)
+    return _shared_requests_request(
+        method,
+        url,
+        config=config,
+        proxy_scope=proxy_scope,
+        proxies_resolver=_build_requests_proxies,
+        **kwargs,
+    )
 
 
 def _requests_get(url: str, *, config: Optional[dict] = None, proxy_scope: Optional[str] = None, **kwargs):
@@ -472,18 +476,7 @@ def _requests_post(url: str, *, config: Optional[dict] = None, proxy_scope: Opti
 
 
 def _atomic_write_json(path: str, data: dict, *, indent: int = 4) -> None:
-    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-    tmp_path = f"{path}.tmp.{os.getpid()}.{int(time.time() * 1000)}"
-    try:
-        with open(tmp_path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=indent)
-        os.replace(tmp_path, path)
-    finally:
-        try:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        except Exception:
-            pass
+    _shared_atomic_write_json(path, data, indent=indent)
 
 
 def save_config(config: dict):
@@ -1452,91 +1445,59 @@ def _reserve_hdhive_open_api_slot(
     window_seconds: int = _HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS,
     max_requests: int = _HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
 ) -> float:
-    token = str(api_key or "").strip()
-    if not token:
-        return 0.0
-    base = str(url or "").strip().lower()
-    if "/api/open" in base:
-        base = base.split("/api/open", 1)[0]
-    key = (base, token)
-    now = float(now_ts) if now_ts is not None else time.monotonic()
-    window = max(1, int(window_seconds or 60))
-    cap = max(1, int(max_requests or 3))
-    cutoff = now - window
-
-    with _HDHIVE_OPEN_API_RATE_LIMIT_LOCK:
-        history = _HDHIVE_OPEN_API_RATE_LIMIT_CACHE.get(key, [])
-        history = [ts for ts in history if ts >= cutoff]
-        if len(history) < cap:
-            history.append(now)
-            _HDHIVE_OPEN_API_RATE_LIMIT_CACHE[key] = history
-            return 0.0
-        oldest = min(history) if history else now
-        _HDHIVE_OPEN_API_RATE_LIMIT_CACHE[key] = history
-        return max(0.0, window - (now - oldest))
+    return _hdhive_openapi.reserve_hdhive_open_api_slot(
+        url,
+        api_key,
+        now_ts=now_ts,
+        window_seconds=window_seconds,
+        max_requests=max_requests,
+        cache=_HDHIVE_OPEN_API_RATE_LIMIT_CACHE,
+        lock=_HDHIVE_OPEN_API_RATE_LIMIT_LOCK,
+    )
 
 
 def _wait_for_hdhive_open_api_slot(url: str, api_key: str) -> None:
-    while True:
-        wait_seconds = _reserve_hdhive_open_api_slot(
-            url,
-            api_key,
-            max_requests=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
-        )
-        if wait_seconds <= 0:
-            return
-        time.sleep(min(60.0, wait_seconds + 0.05))
+    _hdhive_openapi.wait_for_hdhive_open_api_slot(
+        url,
+        api_key,
+        max_requests=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
+        window_seconds=_HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS,
+        cache=_HDHIVE_OPEN_API_RATE_LIMIT_CACHE,
+        lock=_HDHIVE_OPEN_API_RATE_LIMIT_LOCK,
+    )
 
 
 def _hdhive_open_api_backoff_key(url: str, api_key: str) -> Tuple[str, str]:
-    token = str(api_key or "").strip()
-    base = str(url or "").strip().lower()
-    if "/api/open" in base:
-        base = base.split("/api/open", 1)[0]
-    return base, token
+    return _hdhive_openapi.hdhive_open_api_backoff_key(url, api_key)
 
 
 def _get_hdhive_open_api_backoff_seconds(url: str, api_key: str, *, now_ts: Optional[float] = None) -> int:
-    key = _hdhive_open_api_backoff_key(url, api_key)
-    if not key[1]:
-        return 0
-    now = float(now_ts) if now_ts is not None else time.time()
-    with _HDHIVE_OPEN_API_BACKOFF_LOCK:
-        until_ts = float(_HDHIVE_OPEN_API_BACKOFF_CACHE.get(key) or 0)
-        if until_ts <= now:
-            _HDHIVE_OPEN_API_BACKOFF_CACHE.pop(key, None)
-            return 0
-        return int(max(1, round(until_ts - now)))
+    return _hdhive_openapi.get_hdhive_open_api_backoff_seconds(
+        url,
+        api_key,
+        now_ts=now_ts,
+        cache=_HDHIVE_OPEN_API_BACKOFF_CACHE,
+        lock=_HDHIVE_OPEN_API_BACKOFF_LOCK,
+    )
 
 
 def _set_hdhive_open_api_backoff(url: str, api_key: str, seconds: int) -> None:
-    key = _hdhive_open_api_backoff_key(url, api_key)
-    if not key[1]:
-        return
-    wait_seconds = max(1, min(int(seconds or 0), _HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS))
-    with _HDHIVE_OPEN_API_BACKOFF_LOCK:
-        current_until = float(_HDHIVE_OPEN_API_BACKOFF_CACHE.get(key) or 0)
-        new_until = max(current_until, time.time() + wait_seconds)
-        _HDHIVE_OPEN_API_BACKOFF_CACHE[key] = new_until
+    _hdhive_openapi.set_hdhive_open_api_backoff(
+        url,
+        api_key,
+        seconds,
+        max_seconds=_HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS,
+        cache=_HDHIVE_OPEN_API_BACKOFF_CACHE,
+        lock=_HDHIVE_OPEN_API_BACKOFF_LOCK,
+    )
 
 
 def _hdhive_open_api_base_from_url(url: str) -> str:
-    try:
-        parsed = urlparse(str(url or '').strip())
-    except Exception:
-        return ''
-    if not parsed.scheme or not parsed.netloc:
-        return ''
-    return f"{parsed.scheme}://{parsed.netloc}".rstrip('/')
+    return _hdhive_openapi.hdhive_open_api_base_from_url(url, default_base="")
 
 
 def _extract_hdhive_open_api_token_pair(resp: dict, old_refresh_token: str = '') -> Tuple[str, str]:
-    data = resp.get('data') if isinstance(resp, dict) else None
-    if not isinstance(data, dict):
-        data = resp if isinstance(resp, dict) else {}
-    access_token = str(data.get('access_token') or data.get('accessToken') or '').strip()
-    refresh_token = str(data.get('refresh_token') or data.get('refreshToken') or old_refresh_token or '').strip()
-    return access_token, refresh_token
+    return _hdhive_openapi.extract_hdhive_open_api_token_pair(resp, old_refresh_token)
 
 
 def _config_bool(value, default: bool = False) -> bool:
@@ -1566,11 +1527,7 @@ def _get_hdhive_runtime_config(config_obj: Optional[dict] = None) -> dict:
 def _normalize_hdhive_auto_unlock_max_points(raw, default: int = 0) -> int:
     """影巢自动解锁积分上限：0 = 不限制；>0 时解锁请求携带 max_score 封顶。
     仅作用于监控频道的自动解锁；自助解析（app.py）不走此限制。"""
-    try:
-        value = int(raw if raw not in (None, "") else default)
-    except Exception:
-        value = int(default or 0)
-    return max(0, min(value, 100000))
+    return _hdhive_openapi.normalize_hdhive_auto_unlock_max_points(raw, default)
 
 
 def _get_hdhive_auto_unlock_max_points(config_obj: Optional[dict] = None) -> int:
@@ -1605,31 +1562,15 @@ _HDHIVE_OPEN_API_META_PATHS = frozenset({
 
 
 def _hdhive_open_api_requires_user_token(url: str) -> bool:
-    try:
-        path = urlparse(str(url or "").strip()).path.rstrip("/")
-    except Exception:
-        path = ""
-    if not path:
-        return True
-    return path not in _HDHIVE_OPEN_API_META_PATHS
+    return _hdhive_openapi.hdhive_open_api_requires_user_token(url)
 
 
 def _hdhive_open_api_missing_secret_response() -> dict:
-    return {
-        "success": False,
-        "code": "MISSING_API_KEY",
-        "status": 401,
-        "message": "Open API 应用 Secret 为空",
-    }
+    return _hdhive_openapi.hdhive_open_api_missing_secret_response()
 
 
 def _hdhive_open_api_user_required_response() -> dict:
-    return {
-        "success": False,
-        "code": "OPENAPI_USER_REQUIRED",
-        "status": 401,
-        "message": "Open API 非 meta 接口需要用户 OAuth 授权 Token，请先完成授权。",
-    }
+    return _hdhive_openapi.hdhive_open_api_user_required_response()
 
 
 def _hdhive_open_api_refresh_access_token(
@@ -1639,87 +1580,17 @@ def _hdhive_open_api_refresh_access_token(
     *,
     timeout: int = 20,
 ) -> dict:
-    base = str(base_url or '').strip().rstrip('/')
-    token = str(refresh_token or '').strip()
-    if not base:
-        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API base_url 为空"}
-    if not api_key:
-        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API 应用 Secret 为空"}
-    if not token:
-        return {"success": False, "code": "OPENAPI_REAUTH_REQUIRED", "message": "Open API Refresh Token 为空"}
-    headers = {
-        "X-API-Key": api_key,
-        "Accept": "application/json",
-        "Content-Type": "application/json",
-    }
-    try:
-        resp = _requests_request(
-            'POST',
-            f"{base}/api/public/openapi/oauth/refresh",
-            headers=headers,
-            json={"refresh_token": token},
-            timeout=timeout,
-            proxy_scope="service",
-        )
-    except Exception as e:
-        return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
-    status_code = int(getattr(resp, 'status_code', 0) or 0)
-    try:
-        data = resp.json()
-    except Exception:
-        data = None
-    if isinstance(data, dict):
-        if status_code >= 400 and "status" not in data:
-            data = dict(data)
-            data["status"] = status_code
-        return data
-    try:
-        raw_text = (resp.text or '').strip()
-    except Exception:
-        raw_text = ''
-    compact_text = re.sub(r"\s+", " ", raw_text)[:240] or "Invalid JSON response"
-    return {"success": False, "code": str(status_code), "message": compact_text}
+    return _hdhive_openapi.hdhive_open_api_refresh_access_token(
+        base_url,
+        api_key,
+        refresh_token,
+        timeout=timeout,
+        request_fn=_requests_request,
+    )
 
 
 def _parse_retry_after_seconds(value, default_seconds: int = 20) -> int:
-    text = str(value or "").strip()
-    if not text:
-        return int(default_seconds)
-    try:
-        retry_after = int(float(text))
-    except Exception:
-        retry_after = int(default_seconds)
-    return max(1, min(retry_after, 300))
-
-
-def _simple_cache_get(cache: dict, lock: threading.Lock, key, ttl_seconds: int):
-    now = time.time()
-    with lock:
-        rec = cache.get(key)
-        if not isinstance(rec, tuple) or len(rec) != 2:
-            return None
-        ts, value = rec
-        try:
-            ts = float(ts)
-        except Exception:
-            cache.pop(key, None)
-            return None
-        if (now - ts) > max(1, int(ttl_seconds or 1)):
-            cache.pop(key, None)
-            return None
-        return value
-
-
-def _simple_cache_set(cache: dict, lock: threading.Lock, key, value, max_items: int = 2048) -> None:
-    with lock:
-        cache[key] = (time.time(), value)
-        if len(cache) <= max_items:
-            return
-        try:
-            for stale_key, _ in sorted(cache.items(), key=lambda kv: float(kv[1][0]))[: max(1, len(cache) - max_items)]:
-                cache.pop(stale_key, None)
-        except Exception:
-            pass
+    return _hdhive_openapi.parse_retry_after_seconds(value, default_seconds=default_seconds)
 
 
 def _hdhive_open_api_request(
@@ -1732,140 +1603,28 @@ def _hdhive_open_api_request(
     access_token: Optional[str] = None,
     refresh_token: Optional[str] = None,
 ) -> dict:
-    if access_token is None or refresh_token is None:
-        configured_access_token, configured_refresh_token = _get_hdhive_open_api_tokens()
-        if access_token is None:
-            access_token = configured_access_token
-        if refresh_token is None:
-            refresh_token = configured_refresh_token
-    api_key = str(api_key or "").strip()
-    access_token = str(access_token or "").strip()
-    refresh_token = str(refresh_token or "").strip()
-    if not api_key:
-        return _hdhive_open_api_missing_secret_response()
-    requires_user_token = _hdhive_open_api_requires_user_token(url)
-    refreshed_once = False
-    if requires_user_token and not access_token:
-        if not refresh_token:
-            return _hdhive_open_api_user_required_response()
-        refresh_resp = _hdhive_open_api_refresh_access_token(
-            _hdhive_open_api_base_from_url(url),
-            api_key,
-            refresh_token,
-            timeout=timeout,
-        )
-        if isinstance(refresh_resp, dict) and refresh_resp.get("success") is True:
-            new_access_token, new_refresh_token = _extract_hdhive_open_api_token_pair(refresh_resp, refresh_token)
-            if new_access_token:
-                access_token = new_access_token
-                refresh_token = new_refresh_token or refresh_token
-                refreshed_once = True
-                headers_token = access_token
-                try:
-                    _persist_hdhive_open_api_tokens(access_token, refresh_token)
-                except Exception:
-                    pass
-            else:
-                headers_token = ""
-        else:
-            headers_token = ""
-        if not access_token:
-            return refresh_resp if isinstance(refresh_resp, dict) else _hdhive_open_api_user_required_response()
-    else:
-        headers_token = access_token
-    headers = {
-        "X-API-Key": api_key,
-        "Accept": "application/json",
-    }
-    if headers_token:
-        headers["Authorization"] = f"Bearer {headers_token}"
-    if method.upper() in ("POST", "PATCH"):
-        headers["Content-Type"] = "application/json"
-    backoff_seconds = _get_hdhive_open_api_backoff_seconds(url, api_key)
-    if backoff_seconds > 0:
-        return {"success": False, "code": "429", "message": f"Open API 冷却中，请 {backoff_seconds} 秒后重试"}
-    max_attempts = 3 if refresh_token else 2
-    for attempt in range(max_attempts):
-        _wait_for_hdhive_open_api_slot(url, api_key)
-        try:
-            resp = _requests_request(method, url, headers=dict(headers), json=json_body, timeout=timeout, proxy_scope="service")
-        except Exception as e:
-            return {"success": False, "code": "NETWORK_ERROR", "message": f"{type(e).__name__}: {e}"}
-
-        status_code = int(getattr(resp, "status_code", 0) or 0)
-        if status_code == 429:
-            try:
-                rate_data = resp.json()
-            except Exception:
-                rate_data = None
-            retry_after = _parse_retry_after_seconds(
-                ((rate_data or {}).get("retry_after_seconds") if isinstance(rate_data, dict) else None)
-                or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
-                default_seconds=20,
-            )
-            _set_hdhive_open_api_backoff(url, api_key, retry_after)
-            if attempt < (max_attempts - 1):
-                time.sleep(retry_after)
-                continue
-            return {"success": False, "code": "429", "message": f"Open API 请求过于频繁，请 {retry_after} 秒后重试"}
-
-        try:
-            data = resp.json()
-        except Exception:
-            data = None
-        if isinstance(data, dict):
-            if status_code >= 400 and "status" not in data:
-                data = dict(data)
-                data["status"] = status_code
-            code = str(data.get("code") or "").strip()
-            try:
-                data_status = int(data.get("status") or 0)
-            except Exception:
-                data_status = 0
-            if code == "429" or code in _HDHIVE_OPEN_API_RATE_LIMIT_CODES or data_status == 429:
-                retry_after = _parse_retry_after_seconds(
-                    data.get("retry_after_seconds") or (getattr(resp, "headers", {}) or {}).get("Retry-After"),
-                    default_seconds=20,
-                )
-                _set_hdhive_open_api_backoff(url, api_key, retry_after)
-                if attempt < (max_attempts - 1):
-                    time.sleep(retry_after)
-                    continue
-                return {"success": False, "code": code or "429", "status": 429, "message": f"Open API 请求过于频繁，请 {retry_after} 秒后重试"}
-            if code == "OPENAPI_REFRESH_REQUIRED" and refresh_token and not refreshed_once:
-                refreshed_once = True
-                refresh_resp = _hdhive_open_api_refresh_access_token(
-                    _hdhive_open_api_base_from_url(url),
-                    api_key,
-                    refresh_token,
-                    timeout=timeout,
-                )
-                if isinstance(refresh_resp, dict) and refresh_resp.get("success") is True:
-                    new_access_token, new_refresh_token = _extract_hdhive_open_api_token_pair(refresh_resp, refresh_token)
-                    if new_access_token:
-                        access_token = new_access_token
-                        refresh_token = new_refresh_token or refresh_token
-                        headers["Authorization"] = f"Bearer {access_token}"
-                        try:
-                            _persist_hdhive_open_api_tokens(access_token, refresh_token)
-                        except Exception:
-                            pass
-                        continue
-                return refresh_resp if isinstance(refresh_resp, dict) else data
-            return data
-
-        try:
-            raw_text = (resp.text or "").strip()
-        except Exception:
-            raw_text = ""
-        compact_text = re.sub(r"\s+", " ", raw_text)[:240]
-        if "Attention Required!" in compact_text and "Cloudflare" in compact_text:
-            compact_text = "Cloudflare challenge blocked request"
-        if not compact_text:
-            compact_text = "Invalid JSON response"
-        return {"success": False, "code": str(status_code), "message": compact_text}
-
-    return {"success": False, "code": "429", "message": "Open API 请求过于频繁，请稍后重试"}
+    return _hdhive_openapi.hdhive_open_api_request(
+        method,
+        url,
+        api_key,
+        json_body=json_body,
+        timeout=timeout,
+        access_token=access_token,
+        refresh_token=refresh_token,
+        get_tokens_fn=_get_hdhive_open_api_tokens,
+        persist_tokens_fn=_persist_hdhive_open_api_tokens,
+        refresh_fn=_hdhive_open_api_refresh_access_token,
+        request_fn=_requests_request,
+        max_requests=_HDHIVE_OPEN_API_RATE_LIMIT_MAX_REQUESTS,
+        window_seconds=_HDHIVE_OPEN_API_RATE_LIMIT_WINDOW_SECONDS,
+        rate_limit_cache=_HDHIVE_OPEN_API_RATE_LIMIT_CACHE,
+        rate_limit_lock=_HDHIVE_OPEN_API_RATE_LIMIT_LOCK,
+        backoff_cache=_HDHIVE_OPEN_API_BACKOFF_CACHE,
+        backoff_lock=_HDHIVE_OPEN_API_BACKOFF_LOCK,
+        backoff_max_seconds=_HDHIVE_OPEN_API_BACKOFF_MAX_SECONDS,
+        rate_limit_codes=_HDHIVE_OPEN_API_RATE_LIMIT_CODES,
+        default_base_url="",
+    )
 
 
 def _hdhive_open_api_unlock(base_url: str, api_key: str, slug: str, *, max_score: int = 0) -> dict:
@@ -1878,13 +1637,7 @@ def _hdhive_open_api_unlock(base_url: str, api_key: str, slug: str, *, max_score
 
 
 def _normalize_hdhive_open_api_relay_base_url(raw_base_url: str) -> str:
-    base = str(raw_base_url or "").strip().rstrip("/")
-    if not base:
-        return ""
-    suffix = "/api/hdhive/relay"
-    if base.endswith(suffix):
-        return base
-    return base + suffix
+    return _hdhive_openapi.normalize_hdhive_open_api_relay_base_url(raw_base_url)
 
 
 def _hdhive_relay_log_clean_value(value) -> str:
@@ -2147,13 +1900,7 @@ def _hdhive_symedia_bridge_storage_from_cloud_type(raw) -> str:
 
 
 def _normalize_hdhive_symedia_bridge_relay_base_url(raw_base_url: str) -> str:
-    base = str(raw_base_url or "").strip().rstrip("/")
-    if not base:
-        return ""
-    suffix = "/api/hdhive/symedia-relay"
-    if base.endswith(suffix):
-        return base
-    return base + suffix
+    return _hdhive_openapi.normalize_hdhive_symedia_bridge_relay_base_url(raw_base_url)
 
 
 def _hdhive_symedia_bridge_api_base(raw_base_url: str) -> str:
@@ -2463,15 +2210,10 @@ def _hdhive_is_hdhive_resource_url(url: str) -> bool:
 
 def _is_hdhive_host(host: str) -> bool:
     """Return whether *host* belongs to HDHive/RE0."""
-    normalized = str(host or "").lower().rstrip(".")
-    if ":" in normalized and not normalized.startswith("["):
-        normalized = normalized.split(":", 1)[0]
-    return bool(
-        normalized == HDHIVE_CANONICAL_DOMAIN
-        or normalized.endswith(f".{HDHIVE_CANONICAL_DOMAIN}")
-        or normalized == HDHIVE_LEGACY_DOMAIN
-        or normalized.endswith(f".{HDHIVE_LEGACY_DOMAIN}")
-        or re.search(r"(?:^|\.)hdhive\.[a-z]{2,}$", normalized)
+    return _hdhive_openapi.is_hdhive_host(
+        host,
+        canonical_domain=HDHIVE_CANONICAL_DOMAIN,
+        legacy_domain=HDHIVE_LEGACY_DOMAIN,
     )
 
 
@@ -2692,106 +2434,11 @@ def _hdhive_symedia_bridge_resolve_115_share_url(
 
 
 def _coerce_hdhive_unlock_points(value) -> Optional[int]:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        if isinstance(value, int):
-            return abs(value)
-        if isinstance(value, float):
-            return abs(int(value))
-    except Exception:
-        pass
-
-    text = str(value).strip()
-    if not text:
-        return None
-
-    try:
-        parsed = int(text)
-        return abs(parsed)
-    except Exception:
-        pass
-
-    try:
-        parsed_float = float(text)
-        return abs(int(parsed_float))
-    except Exception:
-        pass
-
-    m = re.search(r"(\d+)\s*积分", text)
-    if not m:
-        m = re.search(r"(\d+)", text)
-    if m:
-        try:
-            return int(m.group(1))
-        except Exception:
-            return None
-    return None
+    return _hdhive_openapi.coerce_hdhive_unlock_points(value)
 
 
 def _hdhive_open_api_extract_unlock_points(data: dict) -> Optional[int]:
-    point_keys = {
-        "unlock_points",
-        "unlockpoints",
-        "unlock_point",
-        "unlockpoint",
-        "points",
-        "point",
-        "score",
-        "cost",
-        "need_points",
-        "needpoints",
-        "points_cost",
-        "pointscost",
-        "point_cost",
-        "pointcost",
-        "deducted_points",
-        "deductedpoints",
-        "consumed_points",
-        "consumedpoints",
-        "spent_points",
-        "spentpoints",
-        "credits_used",
-        "creditsused",
-        "credit_cost",
-        "creditcost",
-        "jifen",
-    }
-    text_keys = {"message", "description", "__error", "detail", "error"}
-
-    def _extract(value, depth: int = 0) -> Optional[int]:
-        if depth > 8:
-            return None
-        if isinstance(value, dict):
-            for key, item in value.items():
-                key_text = str(key or "").strip()
-                key_norm = re.sub(r"[^a-z0-9_]+", "", key_text.lower())
-                if key_norm in point_keys or re.search(r"(unlock.*points?|points?|积分|score|cost|credits?|jifen|deduct|consume|spent|扣除|消耗|花费)", key_text, flags=re.I):
-                    parsed = _coerce_hdhive_unlock_points(item)
-                    if parsed is not None:
-                        return parsed
-            for key in text_keys:
-                if key not in value:
-                    continue
-                text_value = str(value.get(key) or "")
-                if not re.search(r"(积分|points?|point|score|cost|credits?|jifen|扣除|消耗|花费)", text_value, flags=re.I):
-                    continue
-                parsed = _coerce_hdhive_unlock_points(text_value)
-                if parsed is not None:
-                    return parsed
-            for item in value.values():
-                if isinstance(item, (dict, list, tuple)):
-                    parsed = _extract(item, depth + 1)
-                    if parsed is not None:
-                        return parsed
-        elif isinstance(value, (list, tuple)):
-            for item in value:
-                parsed = _extract(item, depth + 1)
-                if parsed is not None:
-                    return parsed
-        return None
-
-    return _extract(data)
+    return _hdhive_openapi.hdhive_open_api_extract_unlock_points(data)
 
 
 def _append_hdhive_unlock_points_note(note: str, points: Optional[int]) -> str:
@@ -3072,26 +2719,7 @@ def _extract_hdhive_page_title(html_text: str) -> str:
 
 
 def _is_generic_hdhive_title(value: str) -> bool:
-    text = re.sub(r"\s+", " ", str(value or "")).strip()
-    if not text:
-        return False
-    lowered = text.lower().strip(" -_|")
-    if lowered in {
-        "hdhive",
-        "hd hive",
-        "hdhive.com",
-        "www.hdhive.com",
-        "re0",
-        "re0.me",
-        "www.re0.me",
-        "影巢",
-    }:
-        return True
-    if "attention required" in lowered and "cloudflare" in lowered:
-        return True
-    if lowered in {"just a moment", "just a moment...", "please wait", "cloudflare"}:
-        return True
-    return False
+    return _hdhive_openapi.is_generic_hdhive_title(value)
 
 
 def _fetch_hdhive_resource_title_sync(hdhive_url: str) -> str:
@@ -3211,14 +2839,6 @@ def _resolve_hdhive_115_url_sync(hdhive_url: str) -> Optional[str]:
     else:
         _hdhive_resolve_cache[hdhive_url] = (now, None)
     return real_url
-
-
-async def resolve_hdhive_115_url(hdhive_url: str) -> Optional[str]:
-    to_thread = getattr(asyncio, 'to_thread', None)
-    if to_thread:
-        return await to_thread(_resolve_hdhive_115_url_sync, hdhive_url)
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _resolve_hdhive_115_url_sync, hdhive_url)
 
 
 def _resolve_hdhive_115_url_with_note_uncached_sync(
@@ -5079,7 +4699,7 @@ def extract_keywords(text, limit=30):
     # 3. Remove Emojis
     try:
         text = emoji.replace_emoji(text, replace='')
-    except:
+    except Exception:
         pass
 
     # 4. Remove illegal chars
@@ -5091,7 +4711,7 @@ def extract_keywords(text, limit=30):
         try:
             if keyword:
                 text = re.sub(re.escape(keyword), '', text, flags=re.IGNORECASE)
-        except:
+        except Exception:
             pass
     
     # 6. Normalize separators and tokenize
@@ -5178,13 +4798,13 @@ def sanitize_filename(text, limit=60):
         try:
             if keyword:
                 text = re.sub(re.escape(keyword), '', text, flags=re.IGNORECASE)
-        except:
+        except Exception:
             pass
 
     # 5. Remove Emojis
     try:
         text = emoji.replace_emoji(text, replace='')
-    except:
+    except Exception:
         pass # If emoji module fails or not loaded
 
     # 5. Simple Illegal Char Removal

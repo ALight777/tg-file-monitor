@@ -150,4 +150,6 @@ def test_orientation_controls_render_and_keep_saved_config(configured_mode):
     settings = parser.options['drama_emby_poster_scheduler_image_mode']
     assert [value for value, selected in settings if selected] == [configured_mode]
     assert 'embyPosterBatchAuto' in body
-    assert "selectTargetMode('auto')" in body
+    js_body = client.get('/static/pages/emby_manage.js').get_data(as_text=True)
+    assert '/static/pages/emby_manage.js' in body
+    assert "selectTargetMode('auto')" in js_body

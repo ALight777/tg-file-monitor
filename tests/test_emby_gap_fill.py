@@ -990,7 +990,9 @@ class EmbyGapFillTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         body = response.get_data(as_text=True)
-        self.assertIn("const initialRunning = true;", body)
+        self.assertIn('id="embyManageBootData"', body)
+        self.assertIn('"initialRunning": true', body)
+        self.assertIn('/static/pages/emby_manage.js', body)
         self.assertNotIn("Object of type Undefined", body)
 
     def test_run_emby_gap_fill_large_scan_uses_bulk_missing_query(self):

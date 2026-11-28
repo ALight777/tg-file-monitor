@@ -13,6 +13,17 @@ from urllib.parse import urlparse, urlunparse
 import requests
 from concurrent.futures import ThreadPoolExecutor
 
+try:
+    from .config_utils import (
+        is_netscape_cookie_data_line as _shared_is_netscape_cookie_data_line,
+        normalize_cookie_domain as _shared_normalize_cookie_domain,
+    )
+except ImportError:
+    from config_utils import (
+        is_netscape_cookie_data_line as _shared_is_netscape_cookie_data_line,
+        normalize_cookie_domain as _shared_normalize_cookie_domain,
+    )
+
 # Global logging configuration setup
 def setup_logging():
     debug_mode = load_debug_mode()
@@ -36,15 +47,11 @@ COOKIE_HTTPONLY_PREFIX = "#HttpOnly_"
 
 
 def _is_netscape_cookie_data_line(line: str) -> bool:
-    text = str(line or '').strip()
-    return bool(text and (not text.startswith('#') or text.startswith(COOKIE_HTTPONLY_PREFIX)))
+    return _shared_is_netscape_cookie_data_line(line, httponly_prefix=COOKIE_HTTPONLY_PREFIX)
 
 
 def _normalize_cookie_domain(domain: str) -> str:
-    text = str(domain or '').strip()
-    if text.startswith(COOKIE_HTTPONLY_PREFIX):
-        text = text[len(COOKIE_HTTPONLY_PREFIX):]
-    return text.lower()
+    return _shared_normalize_cookie_domain(domain, httponly_prefix=COOKIE_HTTPONLY_PREFIX)
 
 def load_debug_mode():
     """从配置文件加载 debug_mode 设置"""
@@ -122,7 +129,7 @@ class Downloader:
             try:
                 p = d.get('_percent_str', 'N/A').replace('%','')
                 self.log(f"正在下载: {p}% - 剩余 {d.get('_eta_str', 'N/A')}", "info")
-            except:
+            except Exception:
                 pass
         elif d['status'] == 'finished':
             self.log(f"下载完成: {d['filename']}", "success")
@@ -1256,7 +1263,7 @@ class Downloader:
         finally:
             if final_cookies_path and final_cookies_path != cookies_file and os.path.exists(final_cookies_path):
                 try: os.remove(final_cookies_path)
-                except: pass
+                except Exception: pass
 
     def _process_info(self, ydl, info):
         if info is None:

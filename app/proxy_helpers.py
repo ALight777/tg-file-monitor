@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from typing import Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote
+
+import requests
 
 
 _DEFAULT_SCOPE_ALIASES = {
@@ -130,3 +132,36 @@ def build_telethon_proxy_from_scope_config(scope_cfg: Mapping[str, str]) -> Opti
         )
     except Exception:
         return None
+
+
+def requests_request(
+    method: str,
+    url: str,
+    *,
+    config: Optional[dict] = None,
+    proxy_scope: Optional[str] = None,
+    session: Any = None,
+    proxies_resolver: Optional[Callable[[Optional[dict], Optional[str]], Optional[dict]]] = None,
+    load_config_fn: Optional[Callable[[], dict]] = None,
+    **kwargs,
+):
+    if proxy_scope and "proxies" not in kwargs:
+        if proxies_resolver is not None:
+            proxies = proxies_resolver(config, proxy_scope)
+        else:
+            cfg = config if isinstance(config, dict) else (load_config_fn() if load_config_fn is not None else {})
+            scope_cfg = extract_proxy_scope_config(cfg, proxy_scope, allow_legacy_proxy=True)
+            proxies = build_requests_proxies_from_scope_config(scope_cfg)
+        if proxies:
+            kwargs["proxies"] = proxies
+    http = session if session is not None else requests
+    return http.request(method, url, **kwargs)
+
+
+def requests_get(url: str, **kwargs):
+    return requests_request("GET", url, **kwargs)
+
+
+def requests_post(url: str, **kwargs):
+    return requests_request("POST", url, **kwargs)
+

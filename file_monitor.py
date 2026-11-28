@@ -6,8 +6,6 @@ import time
 import shutil
 import subprocess
 import tempfile
-import traceback
-import sys
 import hashlib
 import re
 import glob
@@ -29,6 +27,11 @@ def _remote_name_key(value):
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
+
+from app.config_utils import (
+    load_json_dict_from_disk as _shared_load_json_dict_from_disk,
+    normalize_extension_whitelist as _shared_normalize_extension_whitelist,
+)
 
 # 直接使用项目本地的 115 API 客户端（不要回退到其他项目路径）
 try:
@@ -183,23 +186,12 @@ def _rename_jav_files_in_115_folder(client_115, target_cid: str, min_age_seconds
 
 
 def _load_config_from_disk():
-    if not os.path.exists(CONFIG_FILE):
-        return dict(_DEFAULT_CONFIG)
-    try:
-        with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
-            config = json.load(f)
-        if not isinstance(config, dict):
-            return dict(_DEFAULT_CONFIG)
-
-        # 环境变量覆盖（敏感信息优先）
-        if os.environ.get('COOKIE_115'):
-            config['115_cookie'] = os.environ.get('COOKIE_115')
-        elif os.environ.get('WEB_115_COOKIE'):
-            config['115_cookie'] = os.environ.get('WEB_115_COOKIE')
-
-        return config
-    except Exception:
-        return dict(_DEFAULT_CONFIG)
+    config = _shared_load_json_dict_from_disk(CONFIG_FILE, default=_DEFAULT_CONFIG)
+    if os.environ.get('COOKIE_115'):
+        config['115_cookie'] = os.environ.get('COOKIE_115')
+    elif os.environ.get('WEB_115_COOKIE'):
+        config['115_cookie'] = os.environ.get('WEB_115_COOKIE')
+    return config
 
 
 def load_config():
@@ -2006,34 +1998,7 @@ def _extract_target_cid(target):
 
 
 def _normalize_extension_whitelist(raw):
-    if raw is None:
-        return []
-
-    if isinstance(raw, (list, tuple, set)):
-        parts = []
-        for item in raw:
-            parts.extend(re.split(r"[\s,;，；、]+", str(item or "")))
-    else:
-        parts = re.split(r"[\s,;，；、]+", str(raw or ""))
-
-    normalized = []
-    seen = set()
-    allow_all = False
-    for part in parts:
-        ext = str(part or "").strip().lower()
-        if not ext:
-            continue
-        if ext in ("*", "*.*"):
-            allow_all = True
-            break
-        ext = ext.lstrip("*.").strip(".")
-        if not ext or "/" in ext or "\\" in ext:
-            continue
-        if ext not in seen:
-            normalized.append(ext)
-            seen.add(ext)
-
-    return [] if allow_all else normalized
+    return _shared_normalize_extension_whitelist(raw)
 
 
 def _iter_recursive_sync_files(
@@ -2471,10 +2436,6 @@ def _delete_source_after_second_transfer(filepath, filename, action_type, delete
         debug_log(f"删除文件路径: {filepath}")
     except Exception as e:
         log_message(f"⚠️  根据策略删除源文件失败: {filename}, 原因: {e}", level="ERROR")
-
-
-def _is_second_transfer_relogin_required(check):
-    return str((check or {}).get("error") or "").strip() == "COOKIE_RELOGIN_REQUIRED"
 
 
 def _should_disable_mid_second_transfer_check(check):

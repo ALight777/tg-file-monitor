@@ -1,3 +1,4 @@
+import os
 import unittest
 import time
 from unittest.mock import patch
@@ -65,8 +66,11 @@ class VersionUpdateCheckTestCase(unittest.TestCase):
         self.assertIn("release.changes", body)
         self.assertIn('id="releaseNotesToggle"', body)
         self.assertIn("release-notes-extra", body)
-        self.assertIn(".release-notes-item > span", body)
-        self.assertIn("color: var(--mp-ink, #334155) !important", body)
+        index_css_path = os.path.join(os.path.dirname(app_module.__file__), "static", "pages", "index.css")
+        with open(index_css_path, "r", encoding="utf-8") as f:
+            index_css = f.read()
+        self.assertIn(".release-notes-item > span", index_css)
+        self.assertIn("color: var(--mp-ink, #334155) !important", index_css)
         self.assertIn("release-notes-link small", body)
 
     def test_version_check_api_returns_update_status(self):

@@ -189,10 +189,6 @@ def media_type_for_category(category: Any) -> str:
     return _CATEGORY_MEDIA_TYPE_MAP.get(str(category or "").strip(), MEDIA_TYPE_TV)
 
 
-def _item_key(title: Any, media_type: Any) -> str:
-    return f"{normalize_title(title)}|{str(media_type or MEDIA_TYPE_TV)}"
-
-
 def find_item_by_tmdbid(data: Dict[str, Any], tmdbid: Any, media_type: Any = None) -> Optional[Dict[str, Any]]:
     try:
         tid = int(tmdbid)
