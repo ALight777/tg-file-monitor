@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.12.98",
+    "date": "2026-11-29",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.98",
+    "changes": [
+      "容器内存大幅优化：自研轻量单字拼音库（app/pinyin_lite.py）替代 pypinyin，重型依赖（telethon/yt_dlp/downloader）改为按需延迟加载，收敛播放代理与 TMDB 详情缓存上限，并配置 MALLOC_ARENA_MAX=2 与 malloc_trim 主动回收，容器常驻内存降幅约 48%",
+      "恢复并隔离海报人脸/人物检测：约束 opencv-python-headless<5.0.0 恢复 Haar 人脸与 HOG 人物检测能力，并将视觉评分拆入独立子进程（app/poster_vision.py）即用即释放内存",
+      "无损精简 Docker 镜像体积：移除未使用的 ddddocr、Node.js/npm 及重复的 imageio-ffmpeg 依赖，镜像体积从 2.44 GB 缩减至 1.57 GB"
+    ]
+  },
+  {
     "version": "0.12.96",
     "date": "2026-11-28",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.96",
