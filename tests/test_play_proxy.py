@@ -944,6 +944,97 @@ class TestPlayAccountGuangya:
         assert url == "https://guangyacdn.com/a"
 
 
+class TestGuangyaSpeedProbe:
+    """光鸭限速探测：出链实测首段速度，低于阈值按映射顺序切换下一个光鸭账号。"""
+
+    def _make_gy_acc(self, name, file_id, url):
+        acc = play_proxy.PlayAccountGuangya(name, {"access_token": "at", "refresh_token": "rt"})
+        client = mock.Mock()
+        client.fs_files.return_value = {"code": 0, "data": {"list": [
+            {"fileId": file_id, "fileName": "a.mkv", "fileSize": 1, "resType": 1},
+        ]}}
+        client.get_download_url.return_value = (url, "")
+        acc.client = client
+        return acc, client
+
+    def _make_mgr(self, monkeypatch, tmp_path, probe_cfg=None):
+        monkeypatch.setattr(play_proxy, "CONFIG_DIR", str(tmp_path))
+        mgr = PlayProxyManager()
+        if probe_cfg:
+            mgr.config.update(probe_cfg)
+        return mgr
+
+    def test_probe_disabled_no_probe(self, tmp_path, monkeypatch):
+        mgr = self._make_mgr(monkeypatch, tmp_path)
+        acc, _ = self._make_gy_acc("大号", "f1", "https://cdn/big")
+        mgr._accounts["大号"] = acc
+        with mock.patch.object(mgr, "_probe_guangya_speed") as probe:
+            assert mgr._resolve_account_url(["大号"], [], "a.mkv") == "https://cdn/big"
+            probe.assert_not_called()
+
+    def test_slow_account_falls_to_next(self, tmp_path, monkeypatch):
+        mgr = self._make_mgr(monkeypatch, tmp_path, {
+            "guangya_speed_probe_enabled": True,
+            "guangya_speed_probe_min_kbps": 1024,
+        })
+        big, big_client = self._make_gy_acc("大号", "f1", "https://cdn/big")
+        small, small_client = self._make_gy_acc("小号", "f2", "https://cdn/small")
+        mgr._accounts["大号"] = big
+        mgr._accounts["小号"] = small
+        with mock.patch.object(mgr, "_probe_guangya_speed", side_effect=[100.0, 5000.0]) as probe:
+            meta = {}
+            url = mgr._resolve_account_url(["大号", "小号"], [], "a.mkv", meta=meta)
+            assert url == "https://cdn/small"
+            assert meta["account"] == "小号(光鸭)"
+            assert probe.call_count == 2
+        # 大号已标记限速：后续请求直接跳过，不再出链/探测
+        big_client.get_download_url.reset_mock()
+        with mock.patch.object(mgr, "_probe_guangya_speed", return_value=5000.0) as probe2:
+            url2 = mgr._resolve_account_url(["大号", "小号"], [], "a.mkv")
+            assert url2 == "https://cdn/small"
+            big_client.get_download_url.assert_not_called()
+            probe2.assert_not_called()  # 小号链接走缓存，无需探测
+
+    def test_probe_pass_caches_url(self, tmp_path, monkeypatch):
+        mgr = self._make_mgr(monkeypatch, tmp_path, {
+            "guangya_speed_probe_enabled": True,
+            "guangya_speed_probe_min_kbps": 1024,
+        })
+        acc, client = self._make_gy_acc("光鸭", "f1", "https://cdn/a")
+        mgr._accounts["光鸭"] = acc
+        with mock.patch.object(mgr, "_probe_guangya_speed", return_value=3000.0) as probe:
+            assert mgr._resolve_account_url(["光鸭"], [], "a.mkv") == "https://cdn/a"
+            assert probe.call_count == 1
+            # 缓存命中不再探测、不再出链
+            assert mgr._resolve_account_url(["光鸭"], [], "a.mkv") == "https://cdn/a"
+            assert probe.call_count == 1
+            assert client.get_download_url.call_count == 1
+
+    def test_probe_error_treated_as_pass(self, tmp_path, monkeypatch):
+        mgr = self._make_mgr(monkeypatch, tmp_path, {
+            "guangya_speed_probe_enabled": True,
+        })
+        acc, _ = self._make_gy_acc("光鸭", "f1", "https://cdn/a")
+        mgr._accounts["光鸭"] = acc
+        with mock.patch.object(mgr, "_probe_guangya_speed", return_value=None):
+            assert mgr._resolve_account_url(["光鸭"], [], "a.mkv") == "https://cdn/a"
+
+    def test_probe_calc(self, tmp_path, monkeypatch):
+        """_probe_guangya_speed 的速率计算与中断逻辑（mock requests）。"""
+        mgr = self._make_mgr(monkeypatch, tmp_path, {
+            "guangya_speed_probe_bytes": 128 * 1024,
+            "guangya_speed_probe_timeout": 30,
+        })
+        resp = mock.Mock()
+        resp.status_code = 206
+        resp.iter_content = lambda chunk: iter([b"x" * (64 * 1024)] * 4)
+        resp.__enter__ = lambda s: s
+        resp.__exit__ = lambda s, *a: False
+        with mock.patch.object(play_proxy.requests, "get", return_value=resp):
+            kbps = mgr._probe_guangya_speed("https://cdn/x")
+            assert kbps is not None and kbps > 0
+
+
 class TestClientGuangyaDownloadUrl:
     """ClientGuangya.get_download_url 的响应解析（signedURL 优先，downloadUrl 兜底）。"""
 
@@ -1288,7 +1379,7 @@ class TestGuangyaFallback115:
         monkeypatch.setattr(mgr, "_try_guangya_fallback_115",
                             lambda *a, **k: calls.append("fb") or None)
         monkeypatch.setattr(mgr, "_resolve_guangya_url",
-                            lambda *a, **k: calls.append("gy") or "http://gy/x")
+                            lambda *a, **k: calls.append("gy") or ("http://gy/x", False, None))
         assert mgr._resolve_account_url(["光鸭"], [], "a.mkv") == "http://gy/x"
         assert calls == ["fb", "gy"]
 

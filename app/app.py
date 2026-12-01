@@ -894,6 +894,12 @@ def _default_playback_proxy_config() -> dict:
         "emby_servers": [],
         # 光鸭限速应急：非空时光鸭路径先用该 115 账号模糊匹配出链
         "guangya_fallback_115_account": "",
+        # 光鸭限速探测：出链实测首段速度，低于阈值按映射顺序切换下一光鸭账号
+        "guangya_speed_probe_enabled": False,
+        "guangya_speed_probe_bytes": 524288,
+        "guangya_speed_probe_min_kbps": 1024,
+        "guangya_speed_probe_timeout": 15,
+        "guangya_slow_cache_seconds": 300,
     }
 
 

@@ -195,6 +195,13 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     # 光鸭限速应急开关：命中光鸭账号出链前，先用该 115 账号按同相对路径
     # （集号/归一化文件名模糊匹配）劫持到 115 直链；空字符串 = 关闭。
     "guangya_fallback_115_account": "",
+    # 光鸭限速探测：出链后先下载首段实测速度，低于阈值视为限速，
+    # 按映射顺序切换到下一个光鸭账号（大号限速 → 小号镜像接管）。
+    "guangya_speed_probe_enabled": False,
+    "guangya_speed_probe_bytes": 524288,     # 探测下载字节数（512KB）
+    "guangya_speed_probe_min_kbps": 1024,    # 最低速度阈值 KB/s（约 1MB/s）
+    "guangya_speed_probe_timeout": 15,       # 探测总超时（秒）
+    "guangya_slow_cache_seconds": 300,       # 限速账号判定缓存（期间直接跳过该账号）
     # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
     "log_level": "INFO",
 }
@@ -340,6 +347,10 @@ class _TTLCache:
                 self._data.pop(key, None)
                 return None
             return value
+
+    def delete(self, key):
+        with self._lock:
+            self._data.pop(key, None)
 
     def set(self, key, value, ttl):
         now = time.monotonic()
@@ -1771,11 +1782,21 @@ class PlayProxyManager:
                 url = self._try_guangya_fallback_115(acct, rel_path, user_agent, meta)
                 if url:
                     return url
-                url = self._resolve_guangya_url(acct, rel_path, user_agent)
+                # 限速判定缓存：命中直接跳过该账号，避免反复探测拖慢起播
+                if self._guangya_slow_marked(acct.name):
+                    logger.info("[PlayProxy] 光鸭账号 %s 处于限速缓存期，跳过", acct.name)
+                    continue
+                url, from_cache, cache_key = self._resolve_guangya_url(acct, rel_path, user_agent)
                 if url:
-                    if meta is not None:
-                        meta["account"] = f"{acct.name}(光鸭)"
-                    return url
+                    # 缓存命中的链接此前已通过探测；新生成的链接探测一次
+                    if from_cache or self._guangya_speed_ok(url, user_agent, acct.name):
+                        if meta is not None:
+                            meta["account"] = f"{acct.name}(光鸭)"
+                        return url
+                    # 探测不达标：驱逐该链接缓存，按映射顺序尝试下一个光鸭账号（镜像小号接管）
+                    if cache_key:
+                        self._url_cache.delete(cache_key)
+                    logger.info("[PlayProxy] 光鸭账号 %s 限速，切换下一账号重试: %s", acct.name, rel_path)
                 continue
             has_115 = True
         if not has_115:
@@ -1842,24 +1863,87 @@ class PlayProxyManager:
         return url
 
     def _resolve_guangya_url(self, account: "PlayAccountGuangya", rel_path: str, user_agent: str = ""):
+        """返回 (url, from_cache, cache_key)。缓存命中的链接此前已通过限速探测，直接采信。"""
         if not account.available:
             logger.warning("[PlayProxy] 光鸭账号不可用: %s（%s）", account.name,
                            account._init_error or "未配置光鸭 Token")
-            return None
+            return None, False, None
         meta = account.locate_file(rel_path)
         if not meta:
-            return None
+            return None, False, None
         cache_key = f"urlgy:{account.name}:{meta['file_id']}"
         url = self._url_cache.get(cache_key)
         if url:
             logger.debug("[PlayProxy] 光鸭直链缓存命中: %s / %s", account.name, meta["name"])
-            return url
+            return url, True, cache_key
         url = account.get_download_url(meta["file_id"], user_agent=user_agent)
         if url:
             ttl = int(self.config.get("url_cache_expire") or 1800)
             self._url_cache.set(cache_key, url, ttl)
             logger.info("[PlayProxy] 出链成功: 账号=%s(光鸭) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
-        return url
+        return url, False, cache_key
+
+    def _guangya_slow_marked(self, name: str) -> bool:
+        return bool(self._url_cache.get(f"gyslow:{name}"))
+
+    def _mark_guangya_slow(self, name: str, kbps, measured: str = ""):
+        ttl = int(self.config.get("guangya_slow_cache_seconds") or 300)
+        self._url_cache.set(f"gyslow:{name}", True, ttl)
+        logger.warning("[PlayProxy] 光鸭账号 %s 判定限速（%s），%ds 内跳过", name, measured or "探测失败", ttl)
+
+    def _probe_guangya_speed(self, url: str, user_agent: str = ""):
+        """下载链接首段实测速度，返回 KB/s（浮点）；异常返回 None。
+
+        只拉前 probe_bytes 字节即中断，代价约一次小文件下载。
+        """
+        try:
+            probe_bytes = max(64 * 1024, int(self.config.get("guangya_speed_probe_bytes") or 524288))
+            timeout = max(3, int(self.config.get("guangya_speed_probe_timeout") or 15))
+        except (TypeError, ValueError):
+            probe_bytes, timeout = 524288, 15
+        headers = {"Range": f"bytes=0-{probe_bytes - 1}"}
+        if user_agent:
+            headers["User-Agent"] = user_agent
+        try:
+            start = time.monotonic()
+            with requests.get(url, headers=headers, stream=True, timeout=timeout,
+                              proxies={"http": None, "https": None}) as resp:
+                if resp.status_code not in (200, 206):
+                    logger.warning("[PlayProxy] 光鸭限速探测 HTTP %s", resp.status_code)
+                    return None
+                got = 0
+                for chunk in resp.iter_content(64 * 1024):
+                    if not chunk:
+                        continue
+                    got += len(chunk)
+                    if got >= probe_bytes or time.monotonic() - start > timeout:
+                        break
+            elapsed = time.monotonic() - start
+            if got <= 0 or elapsed <= 0:
+                return None
+            kbps = got / 1024.0 / elapsed
+            return round(kbps, 1)
+        except Exception as exc:
+            logger.warning("[PlayProxy] 光鸭限速探测异常: %s", exc)
+            return None
+
+    def _guangya_speed_ok(self, url: str, user_agent: str, name: str):
+        """限速探测判定。探测开关关闭时直接通过；探测异常按通过处理（不误杀）。"""
+        if not self.config.get("guangya_speed_probe_enabled"):
+            return True
+        kbps = self._probe_guangya_speed(url, user_agent)
+        if kbps is None:
+            logger.warning("[PlayProxy] 光鸭账号 %s 限速探测无结果，按通过处理", name)
+            return True
+        try:
+            min_kbps = float(self.config.get("guangya_speed_probe_min_kbps") or 1024)
+        except (TypeError, ValueError):
+            min_kbps = 1024.0
+        if kbps < min_kbps:
+            self._mark_guangya_slow(name, kbps, measured=f"实测 {kbps:.0f} KB/s < 阈值 {min_kbps:.0f} KB/s")
+            return False
+        logger.info("[PlayProxy] 光鸭账号 %s 限速探测通过: %.0f KB/s", name, kbps)
+        return True
 
     def _resolve_115_url(self, src_name, play_name, rel_path: str, user_agent: str = "",
                          out_meta: dict = None, thresholds=None, server_conf: dict = None):

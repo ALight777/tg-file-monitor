@@ -98,6 +98,19 @@
                 <datalist id="ppGyFallback115List"></datalist>
                 <span class="text-muted small" title="限速应急：光鸭路径先用该 115 账号按集号/文件名模糊匹配出 115 直链，未命中回退光鸭"><i class="bi bi-question-circle"></i></span>
             </div>
+            <div class="d-flex align-items-center gap-2">
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" id="ppGySpeedProbe">
+                    <label class="form-check-label text-muted small" for="ppGySpeedProbe">光鸭限速探测</label>
+                </div>
+                <span class="text-muted small" title="出链后下载首段实测速度，低于阈值按映射顺序切换下一个光鸭账号（大号限速 → 镜像小号接管）。strm 路径不变，大小号需保持相同目录结构"><i class="bi bi-question-circle"></i></span>
+                <input type="number" class="form-control form-control-sm" id="ppGyProbeBytes" min="64" style="width:80px" title="探测字节数(KB)">
+                <span class="text-muted small">KB探测</span>
+                <input type="number" class="form-control form-control-sm" id="ppGyProbeMinKbps" min="1" style="width:80px" title="最低速度阈值(KB/s)">
+                <span class="text-muted small">KB/s阈值</span>
+                <input type="number" class="form-control form-control-sm" id="ppGyProbeTimeout" min="3" style="width:60px" title="探测超时(秒)">
+                <span class="text-muted small">秒</span>
+            </div>
             <span class="text-muted small d-none d-xl-inline"><i class="bi bi-info-circle me-1"></i>客户端填 <code>/playproxy/&lt;入口名&gt;</code>，映射 <code>/前缀/ =&gt; 账号</code>（<code>&gt;&gt;</code> 跨号秒传，<code>http://</code> 拼 URL）</span>
         </div>
     </div>
@@ -420,6 +433,10 @@ document.addEventListener('DOMContentLoaded', function () {
             enabled: $('#ppEnabled').checked,
             url_cache_expire: parseInt($('#ppUrlCacheExpire').value, 10) || 1800,
             guangya_fallback_115_account: $('#ppGyFallback115').value.trim(),
+            guangya_speed_probe_enabled: $('#ppGySpeedProbe').checked,
+            guangya_speed_probe_bytes: (parseInt($('#ppGyProbeBytes').value, 10) || 512) * 1024,
+            guangya_speed_probe_min_kbps: parseInt($('#ppGyProbeMinKbps').value, 10) || 1024,
+            guangya_speed_probe_timeout: parseInt($('#ppGyProbeTimeout').value, 10) || 15,
             accounts_115: $$('.account-item').map(item => ({
                 name: $('.acc-name', item).value.trim(),
                 cookie: $('.acc-cookie', item).value.trim(),
@@ -466,6 +483,10 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#ppEnabled').checked = !!cfg.enabled;
         $('#ppUrlCacheExpire').value = cfg.url_cache_expire || 1800;
         $('#ppGyFallback115').value = cfg.guangya_fallback_115_account || '';
+        $('#ppGySpeedProbe').checked = !!cfg.guangya_speed_probe_enabled;
+        $('#ppGyProbeBytes').value = Math.round((cfg.guangya_speed_probe_bytes || 524288) / 1024);
+        $('#ppGyProbeMinKbps').value = cfg.guangya_speed_probe_min_kbps || 1024;
+        $('#ppGyProbeTimeout').value = cfg.guangya_speed_probe_timeout || 15;
         refreshGyFallback115Options(cfg.accounts_115 || []);
         (cfg.accounts_115 || []).forEach(addAccount);
         (cfg.accounts_123 || []).forEach(addAccount123);

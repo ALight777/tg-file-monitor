@@ -215,6 +215,23 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         except (TypeError, ValueError):
             new_block["url_cache_expire"] = 1800
         new_block["guangya_fallback_115_account"] = str(block.get("guangya_fallback_115_account") or "").strip()
+        new_block["guangya_speed_probe_enabled"] = bool(block.get("guangya_speed_probe_enabled"))
+        try:
+            new_block["guangya_speed_probe_bytes"] = max(64 * 1024, int(block.get("guangya_speed_probe_bytes") or 524288))
+        except (TypeError, ValueError):
+            new_block["guangya_speed_probe_bytes"] = 524288
+        try:
+            new_block["guangya_speed_probe_min_kbps"] = max(1, int(block.get("guangya_speed_probe_min_kbps") or 1024))
+        except (TypeError, ValueError):
+            new_block["guangya_speed_probe_min_kbps"] = 1024
+        try:
+            new_block["guangya_speed_probe_timeout"] = max(3, int(block.get("guangya_speed_probe_timeout") or 15))
+        except (TypeError, ValueError):
+            new_block["guangya_speed_probe_timeout"] = 15
+        try:
+            new_block["guangya_slow_cache_seconds"] = max(30, int(block.get("guangya_slow_cache_seconds") or 300))
+        except (TypeError, ValueError):
+            new_block["guangya_slow_cache_seconds"] = 300
 
         config = app_mod.load_config()
         existing = config.get("playback_proxy") or {}
