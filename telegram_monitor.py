@@ -4871,7 +4871,8 @@ def _normalize_keyword_list(value) -> List[str]:
 
 # 正文行起始标记：命中后即认为进入简介/正文区，不再属于标题域
 _DRAMA_BODY_LINE_RE = re.compile(
-    r'^\s*(?:简介|剧情简介|剧情介绍|剧情|内容简介|内容|介绍|梗概|synopsis|plot)\s*[:：]?',
+    r'^\s*(?:简介|剧情简介|剧情介绍|剧情|内容简介|内容|介绍|梗概|synopsis|plot)\s*[:：]?'
+    r'|^\s*(?:[📺⭐🍿🖥📦💾👤🏷🔗🎧🎵⏱🗓]|TMDB|豆瓣|IMDb)',
     re.IGNORECASE,
 )
 _HASHTAG_RE = re.compile(r'#[^\s#]+')

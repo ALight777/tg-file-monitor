@@ -43,6 +43,18 @@ CAPTION_ZHONGSHENG = (
     "标签:#重生 #悬疑"
 )
 
+# 真实案例 2026-12-03：MP 榜单 caption 头部是元数据行（🍿 豆瓣:… /
+# 📺 TMDB:…），旧正则只认「简介」边界，这些行全部计入标题域；名单里
+# 榜单电影《DB》的超短词条「DB」子串命中任意消息的「TMDB」字样，
+# 导致日名单整体失效。此处消息标题与 DB 无关，只有元数据行含 TMDB。
+CAPTION_MP_RANK = (
+    "[电影·MP] 黑暗之城 (2010)\n"
+    "🍿 豆瓣: 6.5\n"
+    "📺 TMDB: 12345\n"
+    "简介:这是一段与 DB 无关的剧情介绍……\n"
+    "标签:#电影"
+)
+
 
 class ExtractTitleMatchScopeTestCase(unittest.TestCase):
     def test_scope_contains_title_line_and_hashtags(self):
@@ -61,6 +73,19 @@ class ExtractTitleMatchScopeTestCase(unittest.TestCase):
     def test_empty_text(self):
         self.assertEqual(telegram_monitor.extract_title_match_scope(None), "")
         self.assertEqual(telegram_monitor.extract_title_match_scope(""), "")
+
+    def test_metadata_lines_cut_title_scope(self):
+        """emoji/TMDB/豆瓣/IMDb 开头的元数据行是正文边界，标题域只剩标题行。"""
+        scope = telegram_monitor.extract_title_match_scope(CAPTION_MP_RANK)
+        self.assertIn("黑暗之城 (2010)", scope)
+        self.assertNotIn("TMDB", scope)
+        self.assertNotIn("豆瓣", scope)
+        allowed, drama_hit, missed = telegram_monitor._evaluate_channel_whitelists(
+            CAPTION_MP_RANK, [], [], ["DB"],
+        )
+        self.assertFalse(allowed)
+        self.assertFalse(drama_hit)
+        self.assertEqual(missed, "tv")
 
 
 class DramaWhitelistTitleScopeTestCase(unittest.TestCase):
