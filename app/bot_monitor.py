@@ -2944,6 +2944,175 @@ def _get_guangya_transfer_timeout(config: dict) -> int:
     return 90
 
 
+def _get_guangya_recheck_delays(config: dict) -> list:
+    """光鸭转存成功后的延迟复查秒数列表。
+
+    分享方经常「先发更新公告、后把文件放进分享」，首次转存可能只拿到旧文件。
+    默认 180 秒后按原链接复查一次；逗号分隔可配多次（如 "180,600"）；
+    配 0 或留空字符串显式关闭。单次延迟限制在 30~3600 秒。
+    """
+    raw = str((config or {}).get("guangya_transfer_recheck_delays", "180") or "").strip()
+    if not raw or raw == "0":
+        return []
+    delays = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            seconds = int(float(part))
+        except (TypeError, ValueError):
+            continue
+        if seconds > 0:
+            delays.append(max(30, min(3600, seconds)))
+    return delays
+
+
+def _walk_guangya_share_file_ids(client_guangya, link: str, max_depth: int = 3) -> tuple:
+    """遍历分享内全部叶子文件，返回 (file_id 集合, 错误信息)。同步阻塞，须放进线程调用。"""
+    try:
+        share_id, code = client_guangya.parse_share_link(link)
+        if not share_id:
+            return set(), "未识别到有效的光鸭分享 ID"
+        token, err = client_guangya._share_access_token(share_id, code)
+        if err:
+            return set(), err
+        collected = set()
+
+        def _walk(parent_id: str, depth: int) -> str:
+            if depth > max_depth:
+                return ""
+            items, walk_err = client_guangya._share_files_list(token, parent_id=parent_id)
+            if walk_err:
+                return walk_err
+            for item in items:
+                if item.get("is_dir"):
+                    sub_err = _walk(item.get("id"), depth + 1)
+                    if sub_err:
+                        return sub_err
+                else:
+                    file_id = str(item.get("id") or "").strip()
+                    if file_id:
+                        collected.add(file_id)
+            return ""
+
+        err = _walk("", 0)
+        if err:
+            return set(), err
+        return collected, ""
+    except Exception as exc:  # 防御：分享接口任何异常都不应炸掉主流程
+        return set(), str(exc)
+
+
+# 同一链接只允许一个进行中的复查任务，避免并发复查把同一文件恢复出 "name (1).mp4" 副本
+_GUANGYA_RECHECK_TASKS: dict = {}
+
+
+async def _guangya_transfer_recheck_loop(client_guangya, config: dict, link: str,
+                                         folder_name: str, base_cid: str,
+                                         snapshot_ids: set, delays: list) -> None:
+    """按 delays 依次复查分享，只恢复快照之后新出现的文件。
+
+    不能用整链重转：symedia 归档后会搬走并删除目标文件夹，整链重转会把旧集
+    全部拉回待归档，造成权重守卫重复拦截、不归档目录堆积。这里改为「分享
+    快照差集」——首轮转存后记录分享内全部文件 ID，复查时只恢复差集，
+    无新增则零动作，天然幂等。
+    """
+    known = set(snapshot_ids)
+    try:
+        for delay in delays:
+            await asyncio.sleep(delay)
+            try:
+                current_ids, err = await asyncio.to_thread(
+                    _walk_guangya_share_file_ids, client_guangya, link)
+                if err:
+                    logger.warning("Guangya recheck list failed link=%s err=%s", link, err)
+                    continue
+                new_ids = sorted(current_ids - known)
+                if not new_ids:
+                    logger.info("Guangya recheck: no new files link=%s (share has %d files)",
+                                link, len(current_ids))
+                    continue
+                logger.info("Guangya recheck: %d new file(s) in share link=%s, restoring",
+                            len(new_ids), link)
+
+                def _restore_new_files():
+                    folder_id = str(base_cid or "").strip()
+                    if folder_name:
+                        # symedia 归档后会删掉空标题文件夹，这里幂等重建
+                        folder_id, ferr = client_guangya.ensure_folder_path(
+                            folder_name, parent_id=base_cid)
+                        if ferr or not folder_id:
+                            return {"success": False, "message": ferr or "重建标题文件夹失败"}
+                    res = client_guangya.receive_share_link(
+                        link, target_cid=folder_id, file_ids=new_ids, accept_all=True)
+                    if isinstance(res, dict) and res.get("success") and folder_name:
+                        try:
+                            res["rename"] = client_guangya.rename_files_with_title(
+                                folder_id, folder_name)
+                        except Exception as exc:
+                            res["rename"] = {"renamed": 0, "error": str(exc)}
+                    return res
+
+                result = await asyncio.to_thread(_restore_new_files)
+                if isinstance(result, dict) and result.get("success"):
+                    known.update(new_ids)
+                    rename = result.get("rename") or {}
+                    logger.info(
+                        "Guangya recheck restore done link=%s folder=%r files=%d "
+                        "rename(renamed=%s skipped=%s conflicts=%s failed=%s)",
+                        link, folder_name, len(new_ids),
+                        rename.get("renamed", "-"), rename.get("skipped", "-"),
+                        rename.get("conflicts", "-"), rename.get("failed", "-"),
+                    )
+                else:
+                    logger.warning(
+                        "Guangya recheck restore failed link=%s message=%s",
+                        link, (result or {}).get("message") if isinstance(result, dict) else result)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Guangya recheck error link=%s", link)
+    finally:
+        _GUANGYA_RECHECK_TASKS.pop(link, None)
+
+
+def _schedule_guangya_transfer_recheck(client_guangya, config: dict, link: str,
+                                       kwargs: dict, result: dict) -> None:
+    """光鸭转存成功后调度延迟复查（分享方文件晚到的竞态自愈）。"""
+    delays = _get_guangya_recheck_delays(config)
+    if not delays:
+        return
+    folder_name = str((result or {}).get("folder_name") or kwargs.get("folder_name") or "").strip()
+    base_cid = str(kwargs.get("target_cid") or "").strip()
+    if not folder_name or not base_cid:
+        # 仅「按消息标题建文件夹」模式支持复查（该模式才有去重与文件夹重建保障）
+        return
+    existing = _GUANGYA_RECHECK_TASKS.get(link)
+    if existing is not None and not existing.done():
+        logger.info("Guangya recheck already running link=%s, skip scheduling", link)
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _prepare_and_run():
+        snapshot, err = await asyncio.to_thread(
+            _walk_guangya_share_file_ids, client_guangya, link)
+        if err:
+            logger.warning("Guangya recheck snapshot failed link=%s err=%s; recheck skipped",
+                           link, err)
+            return
+        logger.info("Guangya recheck scheduled link=%s snapshot=%d files delays=%s",
+                    link, len(snapshot), delays)
+        await _guangya_transfer_recheck_loop(
+            client_guangya, config, link, folder_name, base_cid, snapshot, delays)
+
+    task = loop.create_task(_prepare_and_run())
+    _GUANGYA_RECHECK_TASKS[link] = task
+
+
 def _get_115_share_snap_max_attempts(config: dict) -> int:
     """分享列表读取的最大尝试次数（含首次），超时/连接抖动才重试，默认 2（重试 1 次）。"""
     try:
@@ -3207,6 +3376,10 @@ async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict,
                         entry.get('name'), entry.get('target'),
                         entry.get('status'), entry.get('message') or '',
                     )
+            try:
+                _schedule_guangya_transfer_recheck(client_guangya, config, link, kwargs, result)
+            except Exception:
+                logger.exception("Guangya recheck schedule failed link=%s", link)
         return result
     except asyncio.TimeoutError:
         CLIENT_GUANGYA = None

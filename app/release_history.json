@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.0",
+    "date": "2026-12-03",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.0",
+    "changes": [
+      "光鸭转存新增延迟复查：分享方常先发更新公告、后把文件放进分享，首次转存可能只拿到旧集。转存成功后按配置延迟（默认 180 秒，guangya_transfer_recheck_delays 逗号分隔可多次，0 关闭）自动复查同一链接，基于分享文件快照差集只恢复新增文件，配合既有按季集去重天然幂等，不再漏收集数也不会把已归档旧集拉回待归档",
+      "复查仅在按消息标题建文件夹模式生效，自动重建已被 symedia 清理的标题文件夹并执行规范改名；同一链接同时只跑一个复查任务，避免并发恢复出重复副本"
+    ]
+  },
+  {
     "version": "0.12.99",
     "date": "2026-12-01",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.99",
