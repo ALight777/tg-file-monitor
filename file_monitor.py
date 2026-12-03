@@ -12,6 +12,8 @@ import glob
 import unicodedata
 import uuid
 import sqlite3
+import traceback
+import urllib.request
 
 def _remote_name_key(value):
     text = unicodedata.normalize("NFKC", str(value or ""))
@@ -2478,13 +2480,54 @@ def _remote_missing_result(result) -> bool:
     return any(token in text for token in ("文件不存在", "目录不存在", "已删除", "not found", "70005"))
 
 
-def _complete_second_transfer_hit(check, filepath, filename, action_type, delete_source_after_transfer, client_115, target):
+
+def _notify_symedia_file_created(cloud_path):
+    """秒传走 115 API 直达云端，CD2 挂载无写入事件，symedia Webhook 监控收不到通知。
+    这里按 CD2 file_notify webhook 格式补发一条 create 事件，让 symedia 生成 strm。"""
+    try:
+        cfg = load_config() or {}
+        if not cfg.get("symedia_webhook_notify_enabled", True):
+            return
+        base_url = str(cfg.get("symedia_webhook_url")
+                       or "http://192.168.5.7:8099/api/v1/webhook/clouddrive2/file_notify").strip()
+        sep = "&" if "?" in base_url else "?"
+        url = f"{base_url}{sep}device_name=tg-file-monitor&user_name=tg&type=notify"
+        now = str(int(time.time()))
+        body = {
+            "device_name": "tg-file-monitor",
+            "user_name": "tg",
+            "version": "tg-file-monitor",
+            "event_category": "file",
+            "event_name": "notify",
+            "event_time": now,
+            "send_time": now,
+            "data": [{
+                "action": "create",
+                "is_dir": "false",
+                "source_file": cloud_path,
+                "destination_file": "",
+            }],
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+        debug_log(f"已通知 symedia 生成 strm: {cloud_path}")
+    except Exception as exc:
+        debug_log(f"通知 symedia 失败（不影响同步结果）: {cloud_path}; {exc}")
+
+def _complete_second_transfer_hit(check, filepath, filename, action_type, delete_source_after_transfer, client_115, target, notify_path=None):
     if not (check and check.get('success') and check.get('can_transfer') and check.get('already_exists')):
         return False
 
     if check.get('transferred'):
         log_message(f"✅ 秒传成功！文件已秒传到目标文件夹: {filename} ({action_type})")
         _delete_source_after_second_transfer(filepath, filename, action_type, delete_source_after_transfer)
+        if notify_path:
+            _notify_symedia_file_created(notify_path)
         return True
 
     file_id = check.get('file_id')
@@ -2499,6 +2542,8 @@ def _complete_second_transfer_hit(check, filepath, filename, action_type, delete
         if copy_result.get('success') and copy_result.get('transferred'):
             log_message(f"✅ 完整秒传成功！文件已添加到目标文件夹: {filename}")
             _delete_source_after_second_transfer(filepath, filename, action_type, delete_source_after_transfer)
+            if notify_path:
+                _notify_symedia_file_created(notify_path)
             return True
         error_msg = copy_result.get('message', '未知错误')
         log_message(f"❌ 文件复制失败: {filename}\n原因: {error_msg}", level="ERROR")
@@ -2728,7 +2773,7 @@ def _process_directory_with_second_transfer(
                         compute_sha1(only_file), os.path.getsize(only_file), flat_name,
                         target=f"U_1_{target_cid}", file_path=only_file,
                     )
-                    if _complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}"):
+                    if _complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}", notify_path=os.path.join(destination_dir, flat_name)):
                         if action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False):
                             os.remove(only_file)
                         _cleanup_completed_source_subdir(filepath, task, True)
@@ -2741,7 +2786,7 @@ def _process_directory_with_second_transfer(
                         compute_sha1(only_file), os.path.getsize(only_file), flat_name,
                         target=f"U_1_{target_cid}", file_path=only_file,
                     )
-                    if _complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}"):
+                    if _complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}", notify_path=os.path.join(destination_dir, flat_name)):
                         if action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False):
                             os.remove(only_file)
                         _cleanup_completed_source_subdir(filepath, task, True)
@@ -2755,7 +2800,7 @@ def _process_directory_with_second_transfer(
                     if source_meta.get("pickcode") else None
                 ),
             )
-            if _complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}"):
+            if _complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}", notify_path=os.path.join(destination_dir, flat_name)):
                 if action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False):
                     deleted = source_client_115.delete_items([source_meta["id"]])
                     if deleted.get("success"):
@@ -2826,6 +2871,7 @@ def _process_directory_with_second_transfer(
             task.get("delete_source_after_transfer", False),
             client_115,
             f"U_1_{target_cid}",
+            notify_path=os.path.join(destination_dir, flat_name),
         ):
             if os.path.isdir(filepath):
                 _remove_empty_directory_tree(filepath)
@@ -3048,20 +3094,33 @@ def _process_directory_with_second_transfer(
             False if cross_account else task.get("delete_source_after_transfer", False),
             client_115,
             f"U_1_{remote_cid}",
+            notify_path=os.path.join(local_dir, basename),
         ):
             if cross_account and delete_source:
-                deleted = source_client_115.delete_items([source_meta["id"]])
-                if not deleted.get("success"):
+                source_id = source_meta.get("id") if isinstance(source_meta, dict) else None
+                if not source_id:
                     log_message(
-                        f"⚠️ 目标秒传成功，源账号文件 API 删除暂未完成，将由目录清理继续处理: {rel_path}; "
-                        f"{deleted.get('message') or deleted.get('error') or deleted.get('response') or '未知错误'}",
+                        f"⚠️ 目标秒传成功，但源账号文件元数据缺失（API 未返回 id），"
+                        f"改用挂载侧删除源文件: {rel_path}",
                         level="WARNING",
                     )
-                else:
                     try:
                         os.remove(source_file)
                     except OSError:
                         pass
+                else:
+                    deleted = source_client_115.delete_items([source_id])
+                    if not deleted.get("success"):
+                        log_message(
+                            f"⚠️ 目标秒传成功，源账号文件 API 删除暂未完成，将由目录清理继续处理: {rel_path}; "
+                            f"{deleted.get('message') or deleted.get('error') or deleted.get('response') or '未知错误'}",
+                            level="WARNING",
+                        )
+                    else:
+                        try:
+                            os.remove(source_file)
+                        except OSError:
+                            pass
             transferred += 1
             if receipt_enabled:
                 _sync_copy_receipt(source_file, os.path.join(local_dir, basename), task, target_cid,
@@ -3573,6 +3632,7 @@ def perform_local_action(filepath, filename, destination_dir, action_type, handl
                     delete_source_after_transfer,
                     client_115,
                     target,
+                    notify_path=os.path.join(destination_dir, filename),
                 ):
                     return True
                 log_message(f"⚠️  中途秒传命中但未能完成 115 入目标，回退到完整本地{action_type}: {filename}")
@@ -4487,7 +4547,7 @@ def monitor_files():
             try:
                 result = future.result() or {}
             except Exception as e:
-                log_message(f"❌ 文件同步任务异常: {info.get('filename') or filepath}\n原因: {e}", level="ERROR")
+                log_message(f"❌ 文件同步任务异常: {info.get('filename') or filepath}\n原因: {e}\n{traceback.format_exc()}", level="ERROR")
                 result = {"success": False}
 
             state_key = info.get("state_key")
