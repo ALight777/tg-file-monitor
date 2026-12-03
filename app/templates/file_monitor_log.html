@@ -13,7 +13,7 @@
             <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 align-items-start">
                 <div>
                     <h2 class="log-title"><i class="bi bi-journal-text me-2"></i>文件同步日志中心</h2>
-                    <div class="log-desc">集中查看文件监控与目录同步过程中的实时输出。页面结构已统一，但原来的日志刷新方式和接口都保持不变。</div>
+                    <div class="log-desc">默认仅展示同步成功 / 失败的文件日志，滚动过程日志（等待稳定、跳过、扫描等）不展示；需要排查时可通过「显示过程日志」展开全部输出。</div>
                     <div class="log-chip-row">
                         <span class="log-chip {% if auto_refresh %}is-on{% endif %}">实时刷新 {% if auto_refresh %}开启{% else %}关闭{% endif %}</span>
                         <span class="log-chip">刷新间隔 {{ refresh_interval }}s</span>
@@ -33,7 +33,7 @@
             <div class="log-viewer-title"><i class="bi bi-terminal me-2"></i>实时日志输出</div>
             <div class="log-meta-row mt-1">
                 <span>来源: 文件同步进程</span>
-                <span>默认定位顶部</span>
+                <span id="logModeLabel">{% if show_all %}全部日志{% else %}仅成功/失败日志{% endif %}</span>
                 <span>支持增量刷新</span>
             </div>
             <div class="log-inline-toolbar">
@@ -42,6 +42,12 @@
                         <input class="form-check-input" type="checkbox" id="autoRefreshToggle" {% if auto_refresh %}checked{% endif %}>
                         <label class="form-check-label small" for="autoRefreshToggle">
                             <i class="bi bi-arrow-clockwise"></i>实时刷新 <span id="refreshCountdown">{{ refresh_interval }}</span>s
+                        </label>
+                    </div>
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" id="showAllToggle" {% if show_all %}checked{% endif %}>
+                        <label class="form-check-label small" for="showAllToggle">
+                            <i class="bi bi-list-ul"></i>显示过程日志
                         </label>
                     </div>
                 </div>
@@ -71,6 +77,7 @@
 <script>
 const refreshInterval = {{ refresh_interval|default(5) }};
 let autoRefresh = {{ 'true' if auto_refresh else 'false' }};
+let showAll = {{ 'true' if show_all else 'false' }};
 let countdown = refreshInterval;
 let countdownId = null;
 let lastKey = "";
@@ -80,6 +87,8 @@ const logContent = document.getElementById('logContent');
 const autoRefreshToggle = document.getElementById('autoRefreshToggle');
 const refreshCountdown = document.getElementById('refreshCountdown');
 const manualRefreshBtn = document.getElementById('manualRefreshBtn');
+const showAllToggle = document.getElementById('showAllToggle');
+const logModeLabel = document.getElementById('logModeLabel');
 
 function scrollToTop() {
     if (!logContainer) return;
@@ -90,6 +99,9 @@ function refreshLog() {
     const url = new URL("{{ url_for('file_monitor_log_data') }}", window.location.origin);
     if (lastKey) {
         url.searchParams.set('last_key', lastKey);
+    }
+    if (showAll) {
+        url.searchParams.set('show_all', '1');
     }
     fetch(url)
         .then(response => response.json())
@@ -135,6 +147,17 @@ if (autoRefreshToggle) {
             if (refreshCountdown) refreshCountdown.textContent = countdown;
             startAutoRefresh();
         }
+    });
+}
+
+if (showAllToggle) {
+    showAllToggle.addEventListener('change', function() {
+        showAll = this.checked;
+        lastKey = "";
+        if (logModeLabel) {
+            logModeLabel.textContent = showAll ? '全部日志' : '仅成功/失败日志';
+        }
+        refreshLog();
     });
 }
 

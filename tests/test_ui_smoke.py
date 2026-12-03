@@ -415,6 +415,44 @@ class UISmokeTestCase(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn(marker, body)
 
+    def test_file_monitor_log_filters_result_lines_by_default(self):
+        self._login()
+        sample_lines = [
+            "[2026-12-03 10:00:00] [INFO] ⏳ 等待云端上传完成，暂不交给整理程序: a.mkv",
+            "[2026-12-03 10:00:01] [INFO] ⏭️ 文件未变化且已同步，跳过重复上传: b.mkv",
+            "[2026-12-03 10:00:02] [INFO] ✅ 115 已确认大小和 SHA1，已移入待整理目录: c.mkv",
+            "[2026-12-03 10:00:03] [ERROR] ❌ 文件复制失败: d.mkv",
+            "[2026-12-03 10:00:04] [ERROR] ⚠️ 115 秒传失败，保留源文件: e.mkv",
+        ]
+        with patch.object(
+            app_module.file_monitor_mgr,
+            "get_full_log_lines",
+            return_value=list(sample_lines),
+        ):
+            # 默认：仅成功/失败行
+            response = self.client.get("/file_monitor_log_data")
+            self.assertEqual(response.status_code, 200)
+            output = response.get_json()["log_output"]
+            self.assertIn("c.mkv", output)
+            self.assertIn("d.mkv", output)
+            self.assertIn("e.mkv", output)
+            self.assertNotIn("a.mkv", output)
+            self.assertNotIn("b.mkv", output)
+
+            # show_all=1：过程日志也展示
+            response_all = self.client.get("/file_monitor_log_data?show_all=1")
+            self.assertEqual(response_all.status_code, 200)
+            output_all = response_all.get_json()["log_output"]
+            self.assertIn("a.mkv", output_all)
+            self.assertIn("b.mkv", output_all)
+            self.assertIn("c.mkv", output_all)
+
+            # last_key 兼容：同模式下 last_key 命中返回 changed=False
+            key = response.get_json()["key"]
+            response_cached = self.client.get(f"/file_monitor_log_data?last_key={key}")
+            self.assertEqual(response_cached.status_code, 200)
+            self.assertFalse(response_cached.get_json()["changed"])
+
     def test_logged_in_json_endpoints_return_success(self):
         self._login()
 

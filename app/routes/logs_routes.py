@@ -439,39 +439,51 @@ def register_logs_routes(flask_app, app_mod) -> None:
         )
 
     # --- 文件监控日志 ---
+    # 默认只展示「同步成功 / 失败」的结果行，过程性的滚动日志（等待稳定、跳过、
+    # 扫描等）平时不展示；前端可通过 show_all=1 展开查看全部。
+    _FILE_SYNC_RESULT_MARKERS = ("✅", "❌", "⚡", "成功", "失败")
+
+    def _is_file_sync_result_line(line):
+        if "[ERROR]" in line or "[CRITICAL]" in line:
+            return True
+        return any(marker in line for marker in _FILE_SYNC_RESULT_MARKERS)
+
+    def _render_file_monitor_log_output(max_lines, max_bytes, show_all):
+        lines = app_mod.file_monitor_mgr.get_full_log_lines(max_lines=max_lines, max_bytes=max_bytes)
+        if not show_all:
+            lines = [line for line in lines if _is_file_sync_result_line(line)]
+        if not lines:
+            return "暂无日志。" if show_all else "暂无成功/失败的文件日志。"
+        colored_lines = [app_mod.colorize_log_line(line) for line in lines]
+        return "\n".join(reversed(colored_lines))
+
     @flask_app.route("/file_monitor_log")
     @login_required
     def file_monitor_log():
         cfg = app_mod.load_config()
         interval, auto_refresh, max_lines, max_bytes = app_mod._resolve_log_view_config(cfg)
-        log_output = app_mod.file_monitor_mgr.get_colored_log_output(
-            app_mod.colorize_log_line,
-            empty_text="暂无日志。",
-            max_lines=max_lines,
-            max_bytes=max_bytes,
-        )
+        show_all = request.args.get("show_all") == "1"
+        log_output = _render_file_monitor_log_output(max_lines, max_bytes, show_all)
         return render_template(
             "file_monitor_log.html",
             log_output=log_output,
             refresh_interval=interval,
             auto_refresh=auto_refresh,
+            show_all=show_all,
         )
 
     @flask_app.route("/file_monitor_log_data")
     @login_required
     def file_monitor_log_data():
         cfg = app_mod.load_config()
+        show_all = request.args.get("show_all") == "1"
         _, _, max_lines, max_bytes = app_mod._resolve_log_view_config(cfg)
         last_key = (request.args.get("last_key") or "").strip()
         current_key = app_mod.file_monitor_mgr.get_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)
+        current_key = f"{current_key}:{'all' if show_all else 'result'}"
         if last_key and last_key == current_key:
             return jsonify({"changed": False, "key": current_key})
-        log_output = app_mod.file_monitor_mgr.get_colored_log_output(
-            app_mod.colorize_log_line,
-            empty_text="暂无日志。",
-            max_lines=max_lines,
-            max_bytes=max_bytes,
-        )
+        log_output = _render_file_monitor_log_output(max_lines, max_bytes, show_all)
         return jsonify({"changed": True, "key": current_key, "log_output": log_output})
 
     @flask_app.route("/clear_file_monitor_log", methods=["POST"])
