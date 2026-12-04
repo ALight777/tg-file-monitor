@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.01",
+    "date": "2026-12-04",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.01",
+    "changes": [
+      "修复黄果短剧每部剧只下载一集：站点 12 月改版后选集链接属性顺序变为 data-ep-id 在前 href 在后，旧解析要求 href 在前导致全部不匹配、回退到单视频分支只下第 1 集；选集解析改为逐标签提取，与属性顺序无关",
+      "修复黄果栏目卡片集数角标失效：站点去掉 data-ep-base 属性导致最新集数恒为 0，解析兼容 hg-drama-card__episode 纯文本新结构，完结/更新中集数恢复正确识别"
+    ]
+  },
+  {
     "version": "0.13.0",
     "date": "2026-12-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.0",
