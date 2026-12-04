@@ -51,6 +51,12 @@ _EMBY_SESSIONS_TTL = 10
 # 活跃播放登记落盘文件（重启后恢复，重启前开始的播放仍可被会话匹配续上）
 ACTIVE_PLAYS_FILE = os.path.join(CONFIG_DIR, "play_proxy_active.json")
 
+# 115 目录路径 -> cid 映射的持久化文件：容器重启后冷启动无需逐级列目录（冷起播最大头，实测 3.7s）
+PLAY_DIR_CID_FILE = os.path.join(CONFIG_DIR, "play_dir_cid_cache.json")
+# 持久化条目的 wall-clock 有效期（秒）：媒体库目录结构相对稳定，给 24h；
+# 陈旧 cid（目录被删/重建）由 locate 路径的失效重试兜底
+_DIR_CID_PERSIST_TTL = 24 * 3600
+
 # IP 归属地/运营商查询（ip-api.com 免费批量接口），结果缓存 24h
 _IP_GEO_TTL = 24 * 3600
 _IP_GEO_MAX_ITEMS = 2048
@@ -381,10 +387,93 @@ class _TTLCache:
             return {"entries": len(self._data), "alive": alive}
 
 
+class _DirCidStore:
+    """115 目录路径 -> cid 映射的磁盘持久化（按播放账号分组）。
+
+    结构: {"<account>": {"<dir_lower>": {"cid": "...", "exp": <wall-clock 过期时间>}}}
+    容器重启后冷启动直接从磁盘回填内存缓存，省去逐级列目录的 115 API 调用。
+    """
+
+    def __init__(self, path: str = PLAY_DIR_CID_FILE):
+        self.path = path
+        self._lock = threading.Lock()
+        self._data = self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_locked(self):
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self._data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+    def get(self, account: str, dir_lower: str):
+        """返回 (cid, 剩余秒数)；不存在或已过期返回 None。"""
+        with self._lock:
+            ent = (self._data.get(account) or {}).get(dir_lower)
+            if not ent:
+                return None
+            remain = float(ent.get("exp") or 0) - time.time()
+            if remain <= 0:
+                return None
+            cid = str(ent.get("cid") or "")
+            return (cid, remain) if cid else None
+
+    def load_account(self, account: str):
+        """返回 {dir_lower: (cid, 剩余秒数)}，跳过并清理过期条目。"""
+        now = time.time()
+        out = {}
+        with self._lock:
+            entries = self._data.get(account) or {}
+            stale = []
+            for k, ent in entries.items():
+                remain = float(ent.get("exp") or 0) - now
+                cid = str(ent.get("cid") or "")
+                if remain > 0 and cid:
+                    out[k] = (cid, remain)
+                else:
+                    stale.append(k)
+            if stale:
+                for k in stale:
+                    entries.pop(k, None)
+                try:
+                    self._save_locked()
+                except Exception as exc:
+                    logger.warning("[PlayProxy] 目录 cid 缓存清理落盘失败: %s", exc)
+        return out
+
+    def set(self, account: str, dir_lower: str, cid: str, ttl: int = _DIR_CID_PERSIST_TTL):
+        with self._lock:
+            self._data.setdefault(account, {})[dir_lower] = {
+                "cid": str(cid), "exp": time.time() + max(60, int(ttl)),
+            }
+            try:
+                self._save_locked()
+            except Exception as exc:
+                logger.warning("[PlayProxy] 目录 cid 缓存落盘失败: %s", exc)
+
+    def delete(self, account: str, dir_lower: str):
+        with self._lock:
+            entries = self._data.get(account)
+            if not entries or dir_lower not in entries:
+                return
+            entries.pop(dir_lower, None)
+            try:
+                self._save_locked()
+            except Exception as exc:
+                logger.warning("[PlayProxy] 目录 cid 缓存落盘失败: %s", exc)
+
+
 class PlayAccount115:
     """一个独立的 115 播放账号（cookie 在播放版块内单独配置）。"""
 
-    def __init__(self, name: str, conf: dict):
+    def __init__(self, name: str, conf: dict, dir_store=None):
         self.name = name
         self.cookie = str(conf.get("cookie") or "").strip()
         self.safe_code = str(conf.get("safe_code") or "").strip()
@@ -395,6 +484,51 @@ class PlayAccount115:
         self.client = Client115(self.cookie) if self.cookie else None
         self._dir_cid_cache = _TTLCache()   # 目录路径 -> cid
         self._file_meta_cache = _TTLCache() # 文件相对路径 -> meta
+        self._dir_store = dir_store         # _DirCidStore 或 None（测试构造时无持久化）
+        self._load_persisted_dir_cache()
+
+    def _load_persisted_dir_cache(self):
+        """启动时把磁盘上未过期的 目录->cid 回填进内存缓存，冷启动免逐级列目录。"""
+        if not self._dir_store:
+            return
+        try:
+            for dir_lower, (cid, remain) in self._dir_store.load_account(self.name).items():
+                self._dir_cid_cache.set(dir_lower, cid, max(60, int(remain)))
+        except Exception as exc:
+            logger.warning("[PlayProxy] %s 加载目录 cid 缓存失败: %s", self.name, exc)
+
+    def _persist_dir_cid(self, dir_lower: str, cid: str):
+        if not self._dir_store:
+            return
+        try:
+            self._dir_store.set(self.name, dir_lower, cid)
+        except Exception:
+            pass
+
+    def _invalidate_dir_cid(self, rel_dir: str):
+        """目录 cid 疑似陈旧（目录被删/重建）时，同时清掉内存与磁盘缓存。"""
+        key = rel_dir.strip("/").lower()
+        self._dir_cid_cache.delete(key)
+        if self._dir_store:
+            try:
+                self._dir_store.delete(self.name, key)
+            except Exception:
+                pass
+
+    def _peek_dir_cid(self, rel_dir: str):
+        """仅查询缓存（内存或磁盘），不触发列目录；无缓存返回 None。"""
+        key = rel_dir.strip("/").lower()
+        hit = self._dir_cid_cache.get(key)
+        if hit is not None:
+            return hit
+        if self._dir_store:
+            try:
+                ent = self._dir_store.get(self.name, key)
+                if ent:
+                    return ent[0]
+            except Exception:
+                pass
+        return None
 
     @property
     def available(self) -> bool:
@@ -426,7 +560,10 @@ class PlayAccount115:
             offset += 200
 
     def resolve_dir_cid(self, rel_dir: str, ttl: int = 600):
-        """把相对目录路径解析成 cid（逐级列目录，带缓存）。失败返回 None。"""
+        """把相对目录路径解析成 cid（逐级列目录，带缓存）。失败返回 None。
+
+        缓存层级：内存 TTLCache -> 磁盘持久化（重启存活）-> 115 逐级列目录。
+        """
         rel_dir = rel_dir.strip("/")
         if not rel_dir:
             return "0"
@@ -434,6 +571,16 @@ class PlayAccount115:
         cached = self._dir_cid_cache.get(cache_key)
         if cached is not None:
             return cached
+        # 内存 miss 回查磁盘：容器重启后冷启动免逐级列目录
+        if self._dir_store:
+            try:
+                ent = self._dir_store.get(self.name, cache_key)
+            except Exception:
+                ent = None
+            if ent:
+                cid, remain = ent
+                self._dir_cid_cache.set(cache_key, cid, max(60, int(remain)))
+                return cid
         cid = "0"
         for part in rel_dir.split("/"):
             item = self._find_child(cid, part, want_dir=True)
@@ -441,6 +588,7 @@ class PlayAccount115:
                 return None
             cid = str(item["id"])
         self._dir_cid_cache.set(cache_key, cid, ttl)
+        self._persist_dir_cid(cache_key, cid)
         return cid
 
     def locate_file(self, rel_path: str, ttl: int = 300):
@@ -453,11 +601,23 @@ class PlayAccount115:
         if cached is not None:
             return cached or None
         parts = rel_path.split("/")
-        dir_cid = self.resolve_dir_cid("/".join(parts[:-1]))
+        parent = "/".join(parts[:-1])
+        had_cached_dir = bool(parent) and self._peek_dir_cid(parent) is not None
+        dir_cid = self.resolve_dir_cid(parent)
         if dir_cid is None:
             self._file_meta_cache.set(cache_key, False, 60)
             return None
         item = self._find_child(dir_cid, parts[-1], want_dir=False)
+        if not item and had_cached_dir:
+            # 目录 cid 可能陈旧（目录被删/重建，持久化把陈旧窗口从 600s 拉到 24h 后必须兜底）：
+            # 清缓存重新逐级解析，cid 变了才值得重找一次（cid 没变说明文件确实不存在）
+            self._invalidate_dir_cid(parent)
+            dir_cid2 = self.resolve_dir_cid(parent)
+            if dir_cid2 and dir_cid2 != dir_cid:
+                logger.info("[PlayProxy] %s 目录 cid 已更新 %s -> %s，重找文件: %s",
+                            self.name, dir_cid, dir_cid2, rel_path)
+                dir_cid = dir_cid2
+                item = self._find_child(dir_cid, parts[-1], want_dir=False)
         if not item and parts[-1].lower().endswith(".strm"):
             # Emby 的 .strm 在云端对应同名真实视频文件
             stem = parts[-1][:-5].lower()
@@ -519,14 +679,27 @@ class PlayAccount115:
         # .strm 对应同主干真实视频；非视频后缀（nfo/jpg 等）不参与模糊定位
         if ext.lower() not in _VIDEO_EXTS and ext.lower() != ".strm":
             return None
-        dir_cid = self.resolve_dir_cid("/".join(parts[:-1]))
+        parent = "/".join(parts[:-1])
+        had_cached_dir = bool(parent) and self._peek_dir_cid(parent) is not None
+        dir_cid = self.resolve_dir_cid(parent)
         if dir_cid is None:
             return None
         candidates = []
         offset = 0
+        retried_stale = False
         while True:
             resp = self.client.list_folder_items(dir_cid, offset=offset, limit=200)
             if not resp.get("success"):
+                # 列目录失败且 cid 来自缓存：可能是陈旧 cid（目录被删/重建），失效重解析一次
+                if offset == 0 and had_cached_dir and not retried_stale:
+                    retried_stale = True
+                    self._invalidate_dir_cid(parent)
+                    dir_cid2 = self.resolve_dir_cid(parent)
+                    if dir_cid2 and dir_cid2 != dir_cid:
+                        logger.info("[PlayProxy] %s 目录 cid 已更新 %s -> %s，重列目录: %s",
+                                    self.name, dir_cid, dir_cid2, parent)
+                        dir_cid = dir_cid2
+                        continue
                 return None
             items = [i for i in (resp.get("items") or []) if not i.get("is_dir")]
             for it in items:
@@ -621,6 +794,7 @@ class PlayAccount115:
         if resp.get("success") and resp.get("cid"):
             cid = str(resp["cid"])
             self._dir_cid_cache.set(self.play_copy_dir.lower(), cid, 3600)
+            self._persist_dir_cid(self.play_copy_dir.lower(), cid)
             return cid
         # ensure_folder_path 失败：打印具体原因（限流/风控/目录被删/创建失败等），避免「播放目录不可用」静默吞错
         logger.warning("[PlayProxy] %s 播放目录 %s 创建/解析失败: %s（error=%s code=%s errno=%s）",
@@ -1574,10 +1748,12 @@ class PlayProxyManager:
             self._accounts = {}
             self._url_cache.clear()
             self._item_path_cache.clear()
+            # 目录 cid 磁盘缓存：账号重建（reload/重启）后仍可复用，冷启动免逐级列目录
+            self._dir_store = _DirCidStore()
             for conf in self.config.get("accounts_115") or []:
                 name = str(conf.get("name") or "").strip()
                 if name:
-                    self._accounts[name] = PlayAccount115(name, conf)
+                    self._accounts[name] = PlayAccount115(name, conf, dir_store=self._dir_store)
             for conf in self.config.get("accounts_123") or []:
                 name = str(conf.get("name") or "").strip()
                 if name:

@@ -1432,3 +1432,86 @@ class TestFuzzyEmojiMarks:
         """日漫假名不能被剥掉。"""
         n = play_proxy._normalize_video_stem("からかい上手の高木さん.S01E01")
         assert "からかい" in n and "さん" in n
+
+
+class TestDirCidPersist:
+    """115 目录路径 -> cid 映射的磁盘持久化（容器重启后冷启动免逐级列目录）。"""
+
+    def _make_store(self, tmp_path):
+        from app.play_proxy import _DirCidStore
+        return _DirCidStore(path=str(tmp_path / "dir_cid.json"))
+
+    def _make_account(self, store=None):
+        from app.play_proxy import PlayAccount115
+        return PlayAccount115("主号", {"cookie": "x"}, dir_store=store)
+
+    class _BoomClient:
+        def list_folder_items(self, *a, **k):
+            raise AssertionError("缓存命中时不应发起列目录")
+
+    def test_loads_persisted_entries_on_init(self, tmp_path):
+        store = self._make_store(tmp_path)
+        store.set("主号", "av/剧集", "cid999", ttl=3600)
+        acc = self._make_account(store)
+        acc.client = self._BoomClient()
+        assert acc.resolve_dir_cid("av/剧集") == "cid999"
+        assert acc.resolve_dir_cid("AV/剧集") == "cid999"  # 大小写不敏感
+
+    def test_expired_entries_skipped_and_cleaned(self, tmp_path):
+        store = self._make_store(tmp_path)
+        store.set("主号", "old", "cid1", ttl=60)
+        store._data["主号"]["old"]["exp"] = time.time() - 10
+        assert store.get("主号", "old") is None
+        loaded = store.load_account("主号")
+        assert loaded == {}
+        assert "old" not in (store._data.get("主号") or {})
+
+    def test_memory_miss_falls_back_to_disk(self, tmp_path):
+        store = self._make_store(tmp_path)
+        store.set("主号", "电影", "cid7", ttl=3600)
+        acc = self._make_account(store)
+        acc._dir_cid_cache.clear()  # 模拟内存 TTL 过期
+        acc.client = self._BoomClient()
+        assert acc.resolve_dir_cid("电影") == "cid7"
+        assert acc._dir_cid_cache.get("电影") == "cid7"  # 回填内存
+
+    def test_resolve_persists_to_disk_and_survives_reload(self, tmp_path):
+        store = self._make_store(tmp_path)
+        acc = self._make_account(store)
+
+        class FakeClient:
+            def list_folder_items(self, cid, offset=0, limit=200):
+                return {"success": True, "items": [{"is_dir": True, "name": "电影", "id": "555"}]}
+
+        acc.client = FakeClient()
+        assert acc.resolve_dir_cid("电影") == "555"
+        ent = store.get("主号", "电影")
+        assert ent and ent[0] == "555"
+        # 模拟重启：新 store + 新账号对象，直接命中、不列目录
+        acc2 = self._make_account(self._make_store(tmp_path))
+        acc2.client = self._BoomClient()
+        assert acc2.resolve_dir_cid("电影") == "555"
+
+    def test_stale_dir_cid_invalidated_and_retried(self, tmp_path):
+        """目录被删/重建后旧 cid 失效：locate_file 清缓存重解析一次，命中新 cid。"""
+        store = self._make_store(tmp_path)
+        store.set("主号", "剧", "old-cid", ttl=3600)
+        acc = self._make_account(store)
+
+        class FakeClient:
+            def list_folder_items(self, cid, offset=0, limit=200):
+                if cid == "old-cid":
+                    return {"success": True, "items": []}  # 旧 cid 已失效（空）
+                if cid == "0":
+                    return {"success": True, "items": [{"is_dir": True, "name": "剧", "id": "new-cid"}]}
+                if cid == "new-cid":
+                    return {"success": True, "items": [{
+                        "is_dir": False, "name": "a.mkv", "id": "f1",
+                        "sha1": "S1", "size": 1, "pickcode": "p1",
+                    }]}
+                return {"success": True, "items": []}
+
+        acc.client = FakeClient()
+        meta = acc.locate_file("剧/a.mkv")
+        assert meta and meta["pickcode"] == "p1"
+        assert store.get("主号", "剧")[0] == "new-cid"  # 缓存已刷新为新 cid

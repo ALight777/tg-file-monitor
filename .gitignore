@@ -67,6 +67,7 @@ config/download_risk_stats.json
 config/download_queue_stats.json
 config/bot_monitor.lock
 config/huangguo_short_drama_state.json
+config/play_dir_cid_cache.json
 
 # Downloads
 app/download/
@@ -123,3 +124,6 @@ config/emby_poster_save.lock
 docs/ui-preview/
 config/115_offline_quota_state.json
 config/bot_session_secondary.session*
+
+# 历史产出归档（本地快照，不参与同步）
+_archive_old/
