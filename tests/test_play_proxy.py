@@ -983,14 +983,15 @@ class TestGuangyaSpeedProbe:
         mgr._accounts["小号"] = small
         with mock.patch.object(mgr, "_probe_guangya_speed", side_effect=[100.0, 5000.0]) as probe:
             meta = {}
-            url = mgr._resolve_account_url(["大号", "小号"], [], "a.mkv", meta=meta)
+            # thresholds 非空禁用随机打乱，保证按「大号 → 小号」顺序探测（大号限速切小号）
+            url = mgr._resolve_account_url(["大号", "小号"], [], "a.mkv", meta=meta, thresholds=[None, None])
             assert url == "https://cdn/small"
             assert meta["account"] == "小号(光鸭)"
             assert probe.call_count == 2
         # 大号已标记限速：后续请求直接跳过，不再出链/探测
         big_client.get_download_url.reset_mock()
         with mock.patch.object(mgr, "_probe_guangya_speed", return_value=5000.0) as probe2:
-            url2 = mgr._resolve_account_url(["大号", "小号"], [], "a.mkv")
+            url2 = mgr._resolve_account_url(["大号", "小号"], [], "a.mkv", thresholds=[None, None])
             assert url2 == "https://cdn/small"
             big_client.get_download_url.assert_not_called()
             probe2.assert_not_called()  # 小号链接走缓存，无需探测

@@ -12,6 +12,7 @@
 import json
 import logging
 import os
+import queue
 import random
 import re
 import threading
@@ -40,6 +41,8 @@ _PLAY_ACCESS_DEDUP_SECONDS = 300
 
 # 活跃播放登记（用于账号并发阈值路由）：条目 TTL（秒），防止 Emby 会话无法反查时脏数据累积
 _ACTIVE_PLAY_TTL = 4 * 3600
+# 活跃登记落盘节流间隔（秒）：1s 内多次登记只落盘一次，且放后台线程，避免拖慢 302 起播
+_ACTIVE_PLAYS_SAVE_INTERVAL = 1.0
 # Emby /Sessions 拉取缓存（秒）
 _EMBY_SESSIONS_TTL = 10
 # 活跃播放登记落盘文件（重启后恢复，重启前开始的播放仍可被会话匹配续上）
@@ -1541,6 +1544,13 @@ class PlayProxyManager:
         self._active_plays_file = ACTIVE_PLAYS_FILE
         self._sessions_cache = {}   # host -> {"ts": float, "sessions": list|None}
         self._load_active_plays()
+        # 后台异步执行器：访问记录落盘 / 活跃登记落盘等非关键路径操作不阻塞 302 起播
+        self._bg_queue = queue.Queue()
+        self._bg_thread = threading.Thread(target=self._bg_worker, name="play-proxy-bg", daemon=True)
+        self._bg_thread.start()
+        # 活跃登记落盘节流状态
+        self._active_plays_save_lock = threading.Lock()
+        self._last_active_plays_save = 0.0
 
     # ---------- 配置 ----------
     def reload(self):
@@ -2082,12 +2092,70 @@ class PlayProxyManager:
         # 全部超阈值：兜底走最后一个（不限阈值的账号）
         return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
 
+    # ---------- 后台异步执行器 ----------
+    def _run_async(self, fn, *args, **kwargs):
+        """把非关键路径操作丢后台线程，不阻塞当前请求（如 302 起播）。
+
+        后台执行器缺失（如测试直接 __new__ 构造、未走 __init__）或队列异常时，
+        同步兜底执行，保证功能不丢。
+        """
+        q = getattr(self, "_bg_queue", None)
+        if q is None:
+            try:
+                fn(*args, **kwargs)
+            except Exception:
+                logger.debug("[PlayProxy] 后台任务同步兜底失败", exc_info=True)
+            return
+        try:
+            q.put((fn, args, kwargs))
+        except Exception:
+            try:
+                fn(*args, **kwargs)
+            except Exception:
+                logger.debug("[PlayProxy] 后台任务同步兜底失败", exc_info=True)
+
+    def _bg_worker(self):
+        """后台单线程消费者：串行执行访问记录落盘、活跃登记落盘等非关键任务。"""
+        while True:
+            item = self._bg_queue.get()
+            if item is None:
+                break
+            fn, args, kwargs = item
+            try:
+                fn(*args, **kwargs)
+            except Exception:
+                logger.debug("[PlayProxy] 后台任务执行异常", exc_info=True)
+
+    def _flush_bg(self, timeout: float = 2.0):
+        """关停前尽量消费完后台队列（超时放弃，避免卡关停）。"""
+        try:
+            self._bg_queue.put(None)
+            self._bg_thread.join(timeout)
+        except Exception:
+            pass
+
+    def _schedule_active_plays_save(self):
+        """活跃登记落盘节流：1s 内多次登记只落盘一次，且放后台线程执行。
+
+        无节流状态（测试直接 __new__ 构造）时直接同步落盘。
+        """
+        lock = getattr(self, "_active_plays_save_lock", None)
+        if lock is None:
+            self._save_active_plays()
+            return
+        now = time.monotonic()
+        with lock:
+            if now - self._last_active_plays_save < _ACTIVE_PLAYS_SAVE_INTERVAL:
+                return
+            self._last_active_plays_save = now
+        self._run_async(self._save_active_plays)
+
     # ---------- 并发统计（账号并发阈值路由） ----------
     def register_active_play(self, device_id: str, item_id: str, account: str, server_name: str):
         """登记一次出链：记录该设备/该 item 当前由哪个账号出链，用于并发计数。
 
         只登记 115 账号（123 / HTTP 映射 / strm 直链不参与 115 并发路由）。
-        登记同步落盘，代理重启后仍在播的会话可恢复匹配。
+        内存更新同步（并发计数立即生效）；落盘节流 + 后台执行，不阻塞 302 起播。
         """
         if not item_id or not account:
             return
@@ -2097,7 +2165,7 @@ class PlayProxyManager:
         key = (str(device_id or ""), str(item_id))
         with self._active_plays_lock:
             self._active_plays[key] = {"account": str(account), "server": str(server_name), "ts": time.time()}
-        self._save_active_plays()
+        self._schedule_active_plays_save()
 
     def _save_active_plays(self):
         """活跃播放登记落盘（快照，键序列化为 "device|item"）。"""
@@ -2376,6 +2444,12 @@ class PlayProxyManager:
     def shutdown(self):
         self._stop_event.set()
         self.stop_servers()
+        # 关停前补一次活跃登记落盘（兜底节流吞掉的最后一次），并尽量消费后台队列
+        try:
+            self._save_active_plays()
+        except Exception:
+            pass
+        self._flush_bg()
 
 
 def _rewrite_location(location: str, upstream_host: str, public_base: str) -> str:
@@ -2521,7 +2595,8 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             manager.register_active_play(device_id, match.group("item"), account,
                                          str(server_conf.get("name") or ""))
             logger.info("[PlayProxy] 302 直链: %s %s -> %s", method, path, url)
-            _record_access("302直链", account)
+            # 访问记录（含 Emby 用户/条目反查 + 落盘）非起播关键路径，异步执行，避免阻塞 302
+            manager._run_async(_record_access, "302直链", account)
             return {"type": "redirect", "url": url}
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:
