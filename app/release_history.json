@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.02",
+    "date": "2026-12-04",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.02",
+    "changes": [
+      "播放代理 302 直链起播提速：访问记录（含 Emby 用户/条目名反查 + 落盘）与活跃播放登记落盘从 302 返回关键路径移出，改为后台异步执行；直链缓存命中时起播同步开销几乎归零，缓存过期时不再被串行 Emby 反查拖慢",
+      "活跃播放登记落盘加 1 秒节流并支持关停前兜底写盘、消费后台队列，代理重启后仍在播会话的账号并发计数可正常恢复"
+    ]
+  },
+  {
     "version": "0.13.01",
     "date": "2026-12-04",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.01",
