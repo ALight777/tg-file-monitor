@@ -173,6 +173,36 @@ class TestResolve115Url:
         url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
         assert url == "http://dl.115.com/x?pc=pc-src-1"  # 回退主号直链
 
+    def test_transfer_fail_cooldown_skips_retry(self):
+        mgr = _make_manager()
+        mgr._transfer_fail_cache = _TTLCache()  # 启用负缓存（__new__ 构造默认缺失）
+        src = _FakeAccount("主号", meta=_META)
+        dst = _FakeAccount("小号")
+        dst.second_transfer_from = lambda *a, **k: None
+        mgr._accounts = {"主号": src, "小号": dst}
+        # 第一次：秒传失败，回退主号直链，并记入负缓存
+        assert mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv") == "http://dl.115.com/x?pc=pc-src-1"
+        # 第二次（冷却期内）：跳过秒传，直接回退主号，不再调用 second_transfer_from
+        calls = []
+        dst.second_transfer_from = lambda *a, **k: calls.append(1) or None
+        assert mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv") == "http://dl.115.com/x?pc=pc-src-1"
+        assert calls == []
+
+    def test_transfer_fail_cooldown_expires_then_retry(self):
+        mgr = _make_manager()
+        mgr._transfer_fail_cache = _TTLCache()
+        src = _FakeAccount("主号", meta=_META)
+        dst = _FakeAccount("小号", url="http://dl.115.com/small")
+        dst.second_transfer_from = lambda *a, **k: None
+        mgr._accounts = {"主号": src, "小号": dst}
+        mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")  # 失败，入负缓存
+        # 推进 31s 使负缓存过期，秒传恢复成功
+        with mock.patch("time.monotonic", return_value=time.monotonic() + 31):
+            dst.second_transfer_from = lambda source, meta, play_cid: {
+                "pickcode": "pc-copy-1", "file_id": "fid-copy-1", "name": meta["name"], "reused": False}
+            url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
+        assert url == "http://dl.115.com/small?pc=pc-copy-1"
+
     def test_multi_target_second_transfer_first_success(self):
         mgr = _make_manager()
         src = _FakeAccount("主号", meta=_META)

@@ -43,6 +43,9 @@ _PLAY_ACCESS_DEDUP_SECONDS = 300
 _ACTIVE_PLAY_TTL = 4 * 3600
 # 活跃登记落盘节流间隔（秒）：1s 内多次登记只落盘一次，且放后台线程，避免拖慢 302 起播
 _ACTIVE_PLAYS_SAVE_INTERVAL = 1.0
+# 跨号秒传失败冷却（秒）：同一 播放账号+资源路径 秒传失败后，该时间窗内跳过重试、直接回退主号出链，
+# 避免播放器起播的多次 range 请求反复刷 115 秒传 API（列目录/秒传校验）而拖慢起播
+_TRANSFER_FAIL_COOLDOWN_SECONDS = 30
 # Emby /Sessions 拉取缓存（秒）
 _EMBY_SESSIONS_TTL = 10
 # 活跃播放登记落盘文件（重启后恢复，重启前开始的播放仍可被会话匹配续上）
@@ -610,12 +613,20 @@ class PlayAccount115:
 
     def _create_play_copy_dir(self):
         if not self.available:
+            init_err = getattr(self.client, "p115_client_init_error", "") if self.client else "未配置 Cookie"
+            logger.warning("[PlayProxy] %s 账号不可用，无法创建/解析播放目录 %s（init_error=%s）",
+                           self.name, self.play_copy_dir, init_err or "无")
             return None
         resp = self.client.ensure_folder_path("0", [self.play_copy_dir])
         if resp.get("success") and resp.get("cid"):
             cid = str(resp["cid"])
             self._dir_cid_cache.set(self.play_copy_dir.lower(), cid, 3600)
             return cid
+        # ensure_folder_path 失败：打印具体原因（限流/风控/目录被删/创建失败等），避免「播放目录不可用」静默吞错
+        logger.warning("[PlayProxy] %s 播放目录 %s 创建/解析失败: %s（error=%s code=%s errno=%s）",
+                       self.name, self.play_copy_dir,
+                       resp.get("message") or "无", resp.get("error") or "无",
+                       resp.get("error_code"), resp.get("errno"))
         # ensure_folder_path 失败时兜底再查一次（可能并发已建）
         return self.resolve_dir_cid(self.play_copy_dir)
 
@@ -1551,6 +1562,8 @@ class PlayProxyManager:
         # 活跃登记落盘节流状态
         self._active_plays_save_lock = threading.Lock()
         self._last_active_plays_save = 0.0
+        # 跨号秒传失败负缓存：(play.name, rel_path.lower()) -> 失败时间戳标记，冷却期内跳过重试
+        self._transfer_fail_cache = _TTLCache()
 
     # ---------- 配置 ----------
     def reload(self):
@@ -2320,9 +2333,16 @@ class PlayProxyManager:
         """由 src 定位到的文件出直链；若配置了播放账号则随机逐个秒传副本，成功即用副本出链。"""
         pickcode = meta.get("pickcode")
         account_for_url = src
+        # 负缓存：测试用 __new__ 构造时无此字段，缺失则跳过冷却（等价旧行为）
+        fail_cache = getattr(self, "_transfer_fail_cache", None)
 
         for play in play_candidates:
             if play is src or not play.available:
+                continue
+            fail_key = (play.name, rel_path.lower())
+            if fail_cache is not None and fail_cache.get(fail_key):
+                logger.info("[PlayProxy] %s 秒传冷却中，跳过（上次失败，%.0fs 内直接回退主号）: %s",
+                            play.name, _TRANSFER_FAIL_COOLDOWN_SECONDS, rel_path)
                 continue
             # 跨号秒传播放：把资源秒传到播放账号
             logger.info("[PlayProxy] 跨号秒传播放: %s -> %s，文件 %s（%.1fMB）",
@@ -2330,9 +2350,13 @@ class PlayProxyManager:
             play_cid = play.ensure_play_copy_cid()
             if not play_cid:
                 logger.warning("[PlayProxy] %s 播放目录不可用，尝试下一个播放账号", play.name)
+                if fail_cache is not None:
+                    fail_cache.set(fail_key, True, _TRANSFER_FAIL_COOLDOWN_SECONDS)
                 continue
             copied = play.second_transfer_from(src, meta, play_cid)
             if copied:
+                if fail_cache is not None:
+                    fail_cache.delete(fail_key)
                 pickcode = copied["pickcode"]
                 account_for_url = play
                 if copied.get("reused"):
@@ -2342,6 +2366,8 @@ class PlayProxyManager:
                     logger.info("[PlayProxy] 秒传成功: %s 已复制到 %s 播放目录", meta["name"], play.name)
                 break
             logger.warning("[PlayProxy] 跨号秒传失败 %s，尝试下一个播放账号", play.name)
+            if fail_cache is not None:
+                fail_cache.set(fail_key, True, _TRANSFER_FAIL_COOLDOWN_SECONDS)
 
         if not pickcode:
             logger.warning("[PlayProxy] %s 文件缺少 pickcode，无法出直链: %s", src.name, rel_path)
