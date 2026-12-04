@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.03",
+    "date": "2026-12-05",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.03",
+    "changes": [
+      "跨号秒传失败加 30 秒负缓存：同一「播放账号+资源路径」秒传失败（播放目录不可用或秒传校验失败）后，冷却期内直接回退主号直链、跳过重复秒传，避免播放器起播的多次 range 请求反复刷 115 秒传 API（列目录/秒传校验）拖慢起播；秒传成功自动清除负缓存",
+      "播放目录失败补详细日志：播放目录创建/解析失败时打印 ensure_folder_path 的具体 message/error/error_code/errno，账号不可用时打印 p115 初始化错误，消除「播放目录不可用」静默吞错、难以区分限流/风控/目录被删的问题"
+    ]
+  },
+  {
     "version": "0.13.02",
     "date": "2026-12-04",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.02",
