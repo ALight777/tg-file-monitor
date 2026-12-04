@@ -344,6 +344,31 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
         self.assertEqual(episodes[1].url, "https://example.test/video/12/ep-2/")
         self.assertEqual(episodes[1].title, "神瞳觉醒 第2集")
 
+    def test_detail_parser_accepts_ep_id_before_href_attribute_order(self):
+        # 2026-12 site markup: <a class="hg-web-play__ep" data-ep-id="2" href="...">
+        series = HuangguoSeries("9870", "黄豆高中", "https://example.test/detail/9870/")
+        body = '''
+        <a class="hg-web-play__ep is-active" data-ep-id="1" href="/video/9870/">1</a>
+        <a class="hg-web-play__ep" data-ep-id="2" href="/video/9870/ep-2/">2</a>
+        <a class="hg-web-play__ep" data-ep-id="3" href="/video/9870/ep-3/">3</a>
+        '''
+        episodes = parse_detail_episodes(body, series.detail_url, series)
+        self.assertEqual([episode.episode_number for episode in episodes], [1, 2, 3])
+        self.assertEqual(episodes[2].url, "https://example.test/video/9870/ep-3/")
+
+    def test_category_parser_reads_episode_badge_without_data_ep_base(self):
+        # 2026-12 site markup: badge text only, no data-ep-base attribute.
+        body = '''
+        <div class="hg-drama-card" data-track-id="9870" data-track-title="黄豆高中">
+          <span class="hg-drama-card__episode">更新至8集</span>
+        </div>
+        <div class="hg-drama-card" data-track-id="8813" data-track-title="别有用心的姐夫">
+          <span class="hg-drama-card__episode">全21集</span>
+        </div>
+        '''
+        entries = parse_category_page(body, "https://example.test/ai-duanju/")
+        self.assertEqual([item.latest_episode for item in entries], [8, 21])
+
     def test_detail_parser_treats_ai_huanlian_video_as_single_episode(self):
         series = HuangguoSeries(
             "3564",

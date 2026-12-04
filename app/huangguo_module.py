@@ -36,11 +36,14 @@ _CARD_RE = re.compile(
     re.IGNORECASE,
 )
 _DETAIL_RE = re.compile(r"/detail/(?P<id>\d+)/?", re.IGNORECASE)
-_EPISODE_RE = re.compile(
-    r'href=["\'](?P<href>[^"\']*/video/\d+(?:/ep-\d+)?/?)["\']'
-    r'[^>]*data-ep-id=["\'](?P<episode>\d+)["\']',
+# Episode anchors are matched per-tag so attribute order (href before or
+# after data-ep-id) does not matter; the site switched the order in 2026-12.
+_EPISODE_TAG_RE = re.compile(r"<a\b[^>]*>", re.IGNORECASE)
+_EPISODE_HREF_RE = re.compile(
+    r'href=["\'](?P<href>[^"\']*/video/\d+(?:/ep-\d+)?/?)["\']',
     re.IGNORECASE,
 )
+_EPISODE_ID_RE = re.compile(r'data-ep-id=["\'](?P<episode>\d+)["\']', re.IGNORECASE)
 _VIDEO_RE = re.compile(
     r'href=["\'](?P<href>[^"\']*/video/(?P<id>\d+)/?[^"\']*)["\']',
     re.IGNORECASE,
@@ -53,7 +56,8 @@ _NEXT_RE = re.compile(
 # ``data-ep-base="更新至7集"`` (ongoing) or ``data-ep-base="全21集"`` (complete).
 # Single-clip AI categories carry no such badge.
 _CARD_EPISODE_RE = re.compile(
-    r'data-ep-base=["\'](?:更新至|全|共)\s*(?P<number>\d+)\s*集["\']',
+    r'(?:data-ep-base=["\']|hg-drama-card__episode["\'][^>]*>)'
+    r'\s*(?:更新至|全|共)\s*(?P<number>\d+)\s*集',
     re.IGNORECASE,
 )
 _TITLE_RE = re.compile(
@@ -227,9 +231,14 @@ def parse_detail_episodes(
     title_match = _TITLE_RE.search(source)
     page_title = html.unescape(title_match.group("title") or "").strip() if title_match else ""
     series_title = series.title or page_title or f"黄果短剧 {series.series_id}"
-    for match in _EPISODE_RE.finditer(source):
-        number = int(match.group("episode"))
-        href = _absolute(detail_url, match.group("href"))
+    for tag in _EPISODE_TAG_RE.finditer(source):
+        text_tag = tag.group(0)
+        href_match = _EPISODE_HREF_RE.search(text_tag)
+        id_match = _EPISODE_ID_RE.search(text_tag)
+        if not href_match or not id_match:
+            continue
+        number = int(id_match.group("episode"))
+        href = _absolute(detail_url, href_match.group("href"))
         key = (number, href)
         if key in seen:
             continue
