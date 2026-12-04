@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.05",
+    "date": "2026-12-05",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.05",
+    "changes": [
+      "115 目录 cid 缓存持久化：目录路径到 cid 的映射落盘 config/play_dir_cid_cache.json（24 小时有效），容器重启后冷起播直接命中磁盘缓存，省去逐级列目录的 115 API 调用（实测冷起播列目录约 3.7 秒），重启后看已缓存资源起播从约 7 秒降到约 3 秒",
+      "陈旧 cid 自动自愈：115 上目录被删除/重建后，按旧 cid 列目录失败时自动清空缓存重新逐级解析、新 cid 变了自动重找文件并更新缓存，无需人工干预；仅首次访问多花一两次 API"
+    ]
+  },
+  {
     "version": "0.13.03",
     "date": "2026-12-05",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.03",
