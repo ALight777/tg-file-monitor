@@ -511,3 +511,39 @@ def test_stage_metadata_cache_is_thread_safe_under_concurrent_writes(tmp_path):
     assert fm._atomic_stage_cached_metadata(
         str(stage), "b.mp4", str(source), str(target)
     ) == {"size": 11, "sha1": "ZZ"}
+
+
+def test_merge_replaced_directory_keeps_earlier_episodes(tmp_path):
+    from file_monitor import _merge_replaced_directory_into_final
+
+    backup = tmp_path / "backup"
+    final = tmp_path / "final"
+    (backup / "sub").mkdir(parents=True)
+    final.mkdir()
+    # Old batch: episodes 1-2 + poster; new build only has episodes 3-4 + poster.
+    for name in ("剧 - 第01集.mp4", "剧 - 第02集.mp4"):
+        (backup / name).write_bytes(b"old-" + name.encode())
+    (backup / "sub" / "extra.txt").write_text("extra")
+    (backup / "poster.jpg").write_bytes(b"old-poster")
+    for name in ("剧 - 第03集.mp4", "剧 - 第04集.mp4"):
+        (final / name).write_bytes(b"new-" + name.encode())
+    (final / "poster.jpg").write_bytes(b"new-poster")
+
+    _merge_replaced_directory_into_final(str(backup), str(final), "剧")
+
+    assert (final / "剧 - 第01集.mp4").read_bytes() == b"old-" + "剧 - 第01集.mp4".encode()
+    assert (final / "剧 - 第02集.mp4").exists()
+    assert (final / "sub" / "extra.txt").read_text() == "extra"
+    # Duplicates are not overwritten by the merge.
+    assert (final / "poster.jpg").read_bytes() == b"new-poster"
+    # Merged files are moved, not copied.
+    assert not (backup / "剧 - 第01集.mp4").exists()
+    assert (backup / "poster.jpg").exists()
+
+
+def test_merge_replaced_directory_noop_when_backup_missing(tmp_path):
+    from file_monitor import _merge_replaced_directory_into_final
+
+    final = tmp_path / "final"
+    final.mkdir()
+    _merge_replaced_directory_into_final(str(tmp_path / "nope"), str(final), "x")

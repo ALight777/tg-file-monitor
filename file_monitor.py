@@ -1529,6 +1529,38 @@ def _wait_for_cloudfs_staging_persistence(
         time.sleep(min(poll, remaining))
 
 
+def _merge_replaced_directory_into_final(backup_path, final_path, display_name=""):
+    """Move files unique to a replaced destination directory into the new one.
+
+    An incremental Huangguo batch republishes a series directory that only
+    contains the latest episodes.  Without this merge the overwrite policy
+    would delete every episode published by earlier batches (they end up in
+    the 115 recycle bin via the CloudFS mount).  Files already present in the
+    new build (poster/NFO refreshed by the latest batch) stay in the backup
+    and are discarded with it.
+    """
+    if not os.path.isdir(backup_path) or not os.path.isdir(final_path):
+        return
+    merged = 0
+    for root, dirs, files in os.walk(backup_path, topdown=False):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in sorted(files):
+            if name.startswith("."):
+                continue
+            source_path = os.path.join(root, name)
+            relative = os.path.relpath(source_path, backup_path)
+            target_path = os.path.join(final_path, relative)
+            if os.path.exists(target_path):
+                continue
+            _ensure_parent_dir(target_path)
+            os.rename(source_path, target_path)
+            merged += 1
+    if merged:
+        log_message(
+            f"🔀 已将上一批旧目录中的 {merged} 个文件合并回新剧目录: {display_name or os.path.basename(final_path)}"
+        )
+
+
 def _atomic_publish_directory(
     source_dir,
     filename,
@@ -1767,10 +1799,25 @@ def _atomic_publish_directory(
                 "source_removed": source_removed,
             }
         if backup_path:
-            if os.path.isdir(backup_path):
-                shutil.rmtree(backup_path)
-            elif os.path.exists(backup_path):
-                os.remove(backup_path)
+            # Overwrite publish must not destroy episodes from earlier
+            # batches: the local source only carries the newly downloaded
+            # files, so the replaced destination is the sole copy of every
+            # previously published episode.  Merge anything the new build
+            # lacks back into the final directory (same-mount rename, no
+            # re-upload) and only discard true duplicates afterwards.
+            try:
+                _merge_replaced_directory_into_final(backup_path, final_path, filename)
+            except OSError as exc:
+                log_message(
+                    f"⚠️ 合并旧剧目录失败，已保留备份目录待人工处理: {backup_path}: {exc}",
+                    level="ERROR",
+                )
+                backup_path = ""
+            if backup_path:
+                if os.path.isdir(backup_path):
+                    shutil.rmtree(backup_path)
+                elif os.path.exists(backup_path):
+                    os.remove(backup_path)
         source_removed = False
         if remove_source:
             # Remove only files that were copied and verified.  Filtered
