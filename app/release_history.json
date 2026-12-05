@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.08",
+    "date": "2026-12-05",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.08",
+    "changes": [
+      "修复黄果短剧等整剧同步在 overwrite 策略下误删往期集数：增量批次本地只带新集，旧目标目录发布时被整体删除（经 CloudFS 落入 115 回收站），现改为发布成功后把旧目录中而新目录缺失的文件合并回新目录，重复文件才丢弃",
+      "覆盖发布合并失败时保留旧目录备份并告警，不再强制删除，避免任何数据丢失路径"
+    ]
+  },
+  {
     "version": "0.13.06",
     "date": "2026-12-05",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.06",
