@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.06",
+    "date": "2026-12-05",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.06",
+    "changes": [
+      "修复 strm 库起播回归：目录 cid 失效重试误把「.strm 在云端只有同名 .mkv」当成「目录被删」，导致每个 strm 起播都白白清缓存并逐级重列目录（约 3-4 秒），起播明显变慢；现区分「API 调用失败（目录 cid 失效）」与「翻页未找到文件」，仅前者触发重解析",
+      "陈旧 cid 自愈判定更精确：只有列目录 API 报错才判定目录可能失效，文件不存在（如 .strm）不再触发无效的逐级重解析"
+    ]
+  },
+  {
     "version": "0.13.05",
     "date": "2026-12-05",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.05",
