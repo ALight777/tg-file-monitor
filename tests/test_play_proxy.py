@@ -1493,7 +1493,7 @@ class TestDirCidPersist:
         assert acc2.resolve_dir_cid("电影") == "555"
 
     def test_stale_dir_cid_invalidated_and_retried(self, tmp_path):
-        """目录被删/重建后旧 cid 失效：locate_file 清缓存重解析一次，命中新 cid。"""
+        """目录被删/重建后旧 cid 失效（API 报错）：locate_file 清缓存重解析一次，命中新 cid。"""
         store = self._make_store(tmp_path)
         store.set("主号", "剧", "old-cid", ttl=3600)
         acc = self._make_account(store)
@@ -1501,7 +1501,7 @@ class TestDirCidPersist:
         class FakeClient:
             def list_folder_items(self, cid, offset=0, limit=200):
                 if cid == "old-cid":
-                    return {"success": True, "items": []}  # 旧 cid 已失效（空）
+                    return {"success": False, "message": "目录不存在"}  # 旧 cid 已失效（API 报错）
                 if cid == "0":
                     return {"success": True, "items": [{"is_dir": True, "name": "剧", "id": "new-cid"}]}
                 if cid == "new-cid":
@@ -1515,3 +1515,26 @@ class TestDirCidPersist:
         meta = acc.locate_file("剧/a.mkv")
         assert meta and meta["pickcode"] == "p1"
         assert store.get("主号", "剧")[0] == "new-cid"  # 缓存已刷新为新 cid
+
+    def test_strm_fallback_does_not_trigger_stale_retry(self, tmp_path):
+        """.strm 在云端只有同名 .mkv：找 .strm 失败（目录有效）不应误触发逐级重解析。"""
+        store = self._make_store(tmp_path)
+        store.set("主号", "剧", "dir1", ttl=3600)
+        acc = self._make_account(store)
+        calls = []
+
+        class FakeClient:
+            def list_folder_items(self, cid, offset=0, limit=200):
+                calls.append(cid)
+                if cid == "dir1":
+                    return {"success": True, "items": [{
+                        "is_dir": False, "name": "foo.mkv", "id": "f1",
+                        "sha1": "S1", "size": 1, "pickcode": "p1",
+                    }]}
+                return {"success": True, "items": []}
+
+        acc.client = FakeClient()
+        meta = acc.locate_file("剧/foo.strm")
+        assert meta and meta["name"] == "foo.mkv"
+        # 磁盘缓存命中时，不应因 .strm 找不到而清缓存重新逐级列目录（否则会去列根目录 "0"）
+        assert "0" not in calls

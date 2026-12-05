@@ -544,12 +544,20 @@ class PlayAccount115:
         }
 
     # ---------- 目录 / 文件定位 ----------
-    def _find_child(self, parent_cid: str, name: str, want_dir: bool):
+    def _find_child(self, parent_cid: str, name: str, want_dir: bool, _state=None):
+        """在 parent_cid 下找 name（want_dir 区分目录/文件），找不到返回 None。
+
+        若传入 _state dict，则仅当 API 调用失败时置 _state["dir_invalid"]=True——
+        用于区分「目录有效但文件不存在」（如 .strm 在云端只有同名 .mkv）和「目录
+        cid 已失效」（API 报错），避免把前者误判为后者而触发昂贵的逐级重解析。
+        """
         offset = 0
         name_l = name.lower()
         while True:
             resp = self.client.list_folder_items(parent_cid, offset=offset, limit=200)
             if not resp.get("success"):
+                if _state is not None:
+                    _state["dir_invalid"] = True
                 return None
             items = resp.get("items") or []
             for item in items:
@@ -607,17 +615,18 @@ class PlayAccount115:
         if dir_cid is None:
             self._file_meta_cache.set(cache_key, False, 60)
             return None
-        item = self._find_child(dir_cid, parts[-1], want_dir=False)
-        if not item and had_cached_dir:
-            # 目录 cid 可能陈旧（目录被删/重建，持久化把陈旧窗口从 600s 拉到 24h 后必须兜底）：
-            # 清缓存重新逐级解析，cid 变了才值得重找一次（cid 没变说明文件确实不存在）
+        state = {}
+        item = self._find_child(dir_cid, parts[-1], want_dir=False, _state=state)
+        if not item and had_cached_dir and state.get("dir_invalid"):
+            # 仅当 API 调用失败（目录 cid 可能陈旧，被删/重建）才兜底重解析；文件翻页
+            # 没找到（如 .strm 云端只有同名 .mkv）不在此列，否则每次 strm 起播都白付逐级列目录
             self._invalidate_dir_cid(parent)
             dir_cid2 = self.resolve_dir_cid(parent)
             if dir_cid2 and dir_cid2 != dir_cid:
                 logger.info("[PlayProxy] %s 目录 cid 已更新 %s -> %s，重找文件: %s",
                             self.name, dir_cid, dir_cid2, rel_path)
                 dir_cid = dir_cid2
-                item = self._find_child(dir_cid, parts[-1], want_dir=False)
+                item = self._find_child(dir_cid, parts[-1], want_dir=False, _state=state)
         if not item and parts[-1].lower().endswith(".strm"):
             # Emby 的 .strm 在云端对应同名真实视频文件
             stem = parts[-1][:-5].lower()
