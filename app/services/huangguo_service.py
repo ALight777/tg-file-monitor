@@ -586,17 +586,34 @@ def run_huangguo_short_drama_once(
         refresh_state_if_newer()
         emby_presence = app_mod._huangguo_emby_presence(emby_inventory, episode)
         if emby_presence == "present":
-            successful_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
-            skipped += 1
-            emby_skipped += 1
+            # A stale Emby episode row survives after the file was removed from
+            # the 115 mount (e.g. by the overwrite-publish bug or by manual
+            # deletion).  If a prior download record points at a path that no
+            # longer exists on disk, the episode is genuinely missing and must
+            # be re-downloaded instead of being skipped as "already in Emby".
+            recorded = downloaded.get(getattr(episode, "url", ""))
+            recorded_path = str((recorded or {}).get("path") or "")
+            recorded_missing = bool(recorded_path and not os.path.exists(recorded_path))
+            if not recorded_missing:
+                successful_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
+                skipped += 1
+                emby_skipped += 1
+                app_mod._append_huangguo_short_drama_log(
+                    "INFO",
+                    f"{task_label}条目已跳过",
+                    file_path=log_file,
+                    title=getattr(episode, "title", ""),
+                    reason="Emby 库已存在",
+                )
+                continue
             app_mod._append_huangguo_short_drama_log(
                 "INFO",
-                f"{task_label}条目已跳过",
+                f"{task_label}记录待补齐",
                 file_path=log_file,
                 title=getattr(episode, "title", ""),
-                reason="Emby 库已存在",
+                reason="Emby 条目残留但本地文件已缺失，重新下载",
+                path=recorded_path,
             )
-            continue
 
         runtime_cfg, path_signature = app_mod._refresh_huangguo_runtime_paths(
             runtime_cfg,
@@ -795,7 +812,13 @@ def run_huangguo_short_drama_once(
             record = downloaded.get(episode.url)
             emby_presence = app_mod._huangguo_emby_presence(emby_inventory, episode)
 
-        if emby_presence == "present":
+        # Same stale-row guard as the comparison loop: a recorded path that no
+        # longer exists must re-download even if Emby still reports the episode
+        # as present.
+        recorded_path = str((record or {}).get("path") or "")
+        recorded_missing = bool(recorded_path and not os.path.exists(recorded_path))
+
+        if emby_presence == "present" and not recorded_missing:
             with work_lock:
                 skipped += 1
                 emby_skipped += 1

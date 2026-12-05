@@ -276,12 +276,41 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
             self.assertEqual(result["downloaded"], 1)
             download_mock.assert_called_once()
 
+        # Emby reports the episode as present, but the recorded local path no
+        # longer exists (e.g. the file was removed from the 115 mount).  The
+        # missing file must win over the stale Emby row and trigger a re-download.
         with tempfile.TemporaryDirectory() as tmpdir, \
              patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
              patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
              patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory_present), \
              patch.object(downloader_module.Downloader, "download_video") as download_mock:
+            def _fake_download(*args, **kwargs):
+                out = Path(tmpdir) / "retry.mp4"
+                out.write_bytes(b"ok")
+                return str(out)
+            download_mock.side_effect = _fake_download
+            Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
+                episode.url: {"path": str(Path(tmpdir) / "old.mp4")}
+            }}), encoding="utf-8")
+            result = app_module._run_huangguo_short_drama_once(config)
+            self.assertEqual(result["downloaded"], 1)
+            self.assertEqual(result["skipped"], 0)
+            download_mock.assert_called_once()
+
+        # When the recorded path still exists, Emby remains authoritative and
+        # the episode is skipped without re-downloading.
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
+             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
+             patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory_present), \
+             patch.object(downloader_module.Downloader, "download_video") as download_mock:
+            existing = Path(tmpdir) / "still-there.mp4"
+            existing.write_bytes(b"present")
+            Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
+                episode.url: {"path": str(existing)}
+            }}), encoding="utf-8")
             result = app_module._run_huangguo_short_drama_once(config)
             self.assertEqual(result["downloaded"], 0)
             self.assertEqual(result["skipped"], 1)
