@@ -3,11 +3,71 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
+
+# Episode URLs embed the site's host, and the site rotates throwaway hosts
+# regularly (19 distinct hosts seen in one state file).  The download-state
+# keys must therefore ignore the host entirely, otherwise every host change
+# turns into a full re-download of episodes that were already fetched.
+_VIDEO_PATH_RE = re.compile(r"/video/\d+(?:/ep-\d+)?/?", re.IGNORECASE)
+
+
+def _huangguo_download_key(url) -> str:
+    """Host-independent identity for a Huangguo episode URL.
+
+    Returns the ``/video/<id>[/ep-N]/`` path (lowercased) when the URL is a
+    video page; otherwise the raw URL as a last-resort fallback.
+    """
+    raw = str(url or "").strip()
+    match = _VIDEO_PATH_RE.search(raw)
+    if match:
+        return match.group(0).strip("/").lower()
+    return raw
+
+
+def _normalize_downloaded_keys(downloaded: dict) -> tuple:
+    """Merge legacy host-qualified keys into host-independent ones.
+
+    Returns (normalized_dict, changed).  When two legacy keys collapse into
+    the same identity the record whose path exists on disk wins; otherwise
+    the newer ``finished_at`` timestamp wins.
+    """
+    normalized = {}
+    changed = False
+    for raw_key, record in (downloaded or {}).items():
+        key = _huangguo_download_key(raw_key)
+        if key != raw_key:
+            changed = True
+        existing = normalized.get(key)
+        if existing is None:
+            normalized[key] = record
+            continue
+        changed = True
+        keep_old = _record_prefer(existing, record)
+        normalized[key] = keep_old
+    return normalized, changed
+
+
+def _record_prefer(a, b):
+    """Pick the better of two records sharing a normalized key."""
+    def _exists(rec):
+        try:
+            path = str((rec or {}).get("path") or "")
+            return bool(path) and os.path.exists(path)
+        except (OSError, TypeError):
+            return False
+
+    a_ok, b_ok = _exists(a), _exists(b)
+    if a_ok != b_ok:
+        return a if a_ok else b
+    a_ts = str((a or {}).get("finished_at") or "")
+    b_ts = str((b or {}).get("finished_at") or "")
+    return a if a_ts >= b_ts else b
 
 
 def _parse_int_default(value, default: int) -> int:
@@ -472,6 +532,25 @@ def run_huangguo_short_drama_once(
     target_state_file = state_file or app_mod.HUANGGUO_SHORT_DRAMA_STATE_FILE
     state = app_mod._load_huangguo_short_drama_state(state_file=target_state_file)
     downloaded = state.setdefault("downloaded", {})
+    # One-shot migration: older releases keyed records by the full URL,
+    # which broke every time the site rotated hosts.
+    downloaded, migrated = _normalize_downloaded_keys(downloaded)
+    state["downloaded"] = downloaded
+    if migrated:
+        try:
+            state["generation"] = max(0, _parse_int_default(state.get("generation"), 0)) + 1
+        except Exception:
+            state["generation"] = 1
+        try:
+            app_mod._save_huangguo_short_drama_state(state, state_file=target_state_file)
+            app_mod._append_huangguo_short_drama_log(
+                "INFO",
+                f"{task_label}下载记录域名归一化迁移完成",
+                file_path=log_file,
+                entries=len(downloaded),
+            )
+        except Exception:
+            pass
     state_generation = max(0, _parse_int_default(state.get("generation"), 0))
 
     def refresh_state_if_newer() -> bool:
@@ -591,7 +670,7 @@ def run_huangguo_short_drama_once(
             # deletion).  If a prior download record points at a path that no
             # longer exists on disk, the episode is genuinely missing and must
             # be re-downloaded instead of being skipped as "already in Emby".
-            recorded = downloaded.get(getattr(episode, "url", ""))
+            recorded = downloaded.get(_huangguo_download_key(getattr(episode, "url", "")))
             recorded_path = str((recorded or {}).get("path") or "")
             recorded_missing = bool(recorded_path and not os.path.exists(recorded_path))
             if not recorded_missing:
@@ -665,7 +744,7 @@ def run_huangguo_short_drama_once(
                     "WARN", f"{task_label}海报下载失败", file_path=log_file, series_id=series_id, err=cover_result
                 )
 
-        record = downloaded.get(episode.url)
+        record = downloaded.get(_huangguo_download_key(episode.url))
         if isinstance(record, dict) and record.get("path"):
             episode_category_key = app_mod._huangguo_category_key(getattr(episode, "category_url", ""))
             if episode_category_key:
@@ -809,7 +888,7 @@ def run_huangguo_short_drama_once(
 
         with work_lock:
             refresh_state_if_newer()
-            record = downloaded.get(episode.url)
+            record = downloaded.get(_huangguo_download_key(episode.url))
             emby_presence = app_mod._huangguo_emby_presence(emby_inventory, episode)
 
         # Same stale-row guard as the comparison loop: a recorded path that no
@@ -1048,7 +1127,8 @@ def run_huangguo_short_drama_once(
             except OSError:
                 pass
             with work_lock:
-                downloaded[episode.url] = {
+                downloaded[_huangguo_download_key(episode.url)] = {
+                    "url": episode.url,
                     "path": os.path.abspath(result_path),
                     "title": episode.title,
                     "series_id": episode.series_id,

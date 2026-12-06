@@ -837,7 +837,8 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertFalse((Path(tmpdir) / "神瞳觉醒" / ".huangguo-downloading.part").exists())
             self.assertFalse(stale_marker.exists())
             saved = json.loads(Path(tmpdir, "state.json").read_text(encoding="utf-8"))
-            self.assertIn(episode.url, saved["downloaded"])
+            self.assertIn("video/12", saved["downloaded"])
+            self.assertEqual(saved["downloaded"]["video/12"]["url"], episode.url)
 
             second = app_module._run_huangguo_short_drama_once(config)
             self.assertEqual(second["downloaded"], 0)
@@ -972,7 +973,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             target = Path(tmpdir) / "神瞳觉醒" / "神瞳觉醒 - 第03集.mp4"
             self.assertTrue(target.exists())
             saved = json.loads(Path(tmpdir, "state.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["downloaded"][episode.url]["path"], str(target))
+            self.assertEqual(saved["downloaded"]["video/12/ep-3"]["path"], str(target))
             download_mock.assert_not_called()
 
     def test_incremental_only_retries_recorded_episode_when_file_is_missing(self):
@@ -997,7 +998,38 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertEqual(result["skipped"], 0)
             download_mock.assert_called_once()
             saved = json.loads(Path(tmpdir, "state.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["downloaded"][episode.url]["path"], str(Path(tmpdir) / "retry.mp4"))
+            self.assertEqual(saved["downloaded"]["video/12/ep-4"]["path"], str(Path(tmpdir) / "retry.mp4"))
+
+    def test_downloaded_records_migrate_to_host_independent_keys(self):
+        episode = type("Episode", (), {
+            "series_id": "12", "series_title": "神瞳觉醒", "episode_number": 4,
+            "url": "https://new-host.example/video/12/ep-4/", "title": "神瞳觉醒 第4集",
+        })()
+        config = {"huangguo_short_drama": {"enabled": True, "max_episodes": 20, "incremental_only": True}}
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
+             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
+             patch.object(downloader_module.Downloader, "download_video") as download_mock:
+            existing_path = Path(tmpdir) / "神瞳觉醒" / "神瞳觉醒 - 第04集.mp4"
+            existing_path.parent.mkdir(parents=True, exist_ok=True)
+            existing_path.write_bytes(b"ok")
+            Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
+                "https://old-host-a.example/video/12/ep-4/": {
+                    "path": "/gone/missing.mp4", "finished_at": "2026-08-31 12:00:00"
+                },
+                "https://old-host-b.example/video/12/ep-4/": {
+                    "path": str(existing_path), "finished_at": "2026-08-30 12:00:00"
+                },
+            }}), encoding="utf-8")
+            result = app_module._run_huangguo_short_drama_once(config)
+
+            self.assertEqual(result["downloaded"], 0)
+            self.assertEqual(result["skipped"], 1)
+            download_mock.assert_not_called()
+            saved = json.loads(Path(tmpdir, "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(saved["downloaded"].keys()), ["video/12/ep-4"])
+            self.assertEqual(saved["downloaded"]["video/12/ep-4"]["path"], str(existing_path))
 
     def test_huangguo_log_is_available_from_the_unified_log_center(self):
         log_path = Path(self._log_tmpdir.name) / "huangguo_short_drama.log"
