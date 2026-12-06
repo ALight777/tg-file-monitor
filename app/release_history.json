@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.11",
+    "date": "2026-12-06",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.11",
+    "changes": [
+      "修复黄果短剧详情抓取批量失败：站点栏目页翻页与内嵌详情链接指向别名域名 huangguodrama.io（解析到更慢的 Cloudflare 边缘、部分网络 DNS 间歇失败），翻页后所有派生详情/剧集/封面 URL 随之继承该域名；现统一改写回 canonical huangguoai.io，详情抓取恢复稳定"
+    ]
+  },
+  {
     "version": "0.13.10",
     "date": "2026-12-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.10",
