@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.10",
+    "date": "2026-12-06",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.10",
+    "changes": [
+      "修复黄果内容在 Emby 已入库后仍每轮重复下载：文件监控发布入库（.strm）后清理下载目录属正常流转，但旧的补齐逻辑把「下载记录文件缺失」误判为内容丢失；现 Emby 比对时同步收集每集库文件路径，仅当 Emby 库文件本身也不存在才重新下载",
+      "补齐 0.13.09 版本号常量对齐疏漏，版本自检恢复一致"
+    ]
+  },
+  {
     "version": "0.13.09",
     "date": "2026-12-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.09",
