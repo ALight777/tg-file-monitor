@@ -46,6 +46,12 @@ _ACTIVE_PLAYS_SAVE_INTERVAL = 1.0
 # 跨号秒传失败冷却（秒）：同一 播放账号+资源路径 秒传失败后，该时间窗内跳过重试、直接回退主号出链，
 # 避免播放器起播的多次 range 请求反复刷 115 秒传 API（列目录/秒传校验）而拖慢起播
 _TRANSFER_FAIL_COOLDOWN_SECONDS = 30
+# 跨号秒传总超时（秒）：秒传环节（含 115 反作弊 sign_check 二次校验的 Range 读源文件）整体耗时上限。
+# 超过该值仍未返回（115 限流/风控导致的"拖慢不报错"）即放弃小号秒传、直接用主号直链兜底起播，
+# 后台线程继续把秒传跑完（副本落盘供下次复用）。可被环境变量覆盖。
+_SECOND_TRANSFER_TIMEOUT_SECONDS = max(
+    3, int(os.environ.get("SECOND_TRANSFER_TIMEOUT_SECONDS", "8") or "8")
+)
 # Emby /Sessions 拉取缓存（秒）
 _EMBY_SESSIONS_TTL = 10
 # 活跃播放登记落盘文件（重启后恢复，重启前开始的播放仍可被会话匹配续上）
@@ -2538,7 +2544,7 @@ class PlayProxyManager:
                 if fail_cache is not None:
                     fail_cache.set(fail_key, True, _TRANSFER_FAIL_COOLDOWN_SECONDS)
                 continue
-            copied = play.second_transfer_from(src, meta, play_cid)
+            copied = self._second_transfer_with_timeout(play, src, meta, play_cid)
             if copied:
                 if fail_cache is not None:
                     fail_cache.delete(fail_key)
@@ -2572,6 +2578,36 @@ class PlayProxyManager:
             if out_meta is not None:
                 out_meta["account"] = account_for_url.name
         return url
+
+    def _second_transfer_with_timeout(self, play, src, meta, play_cid):
+        """带总超时预算的跨号秒传：超时未返回即放弃、交由上层回退主号直链。
+
+        115 秒传偶发限流/风控时表现为「拖慢但不报错」（upload_init / sign_check 二次校验的
+        Range 读源文件等环节慢而不超时），单次 API 超时（30s）兜不住整体时长，导致首播被卡数分钟。
+        这里用后台线程执行秒传并 join 一个较短的预算：预算内返回则正常用副本出链；超时则主线程
+        立即返回 None（回退主号直链起播），后台线程继续跑完秒传，副本落盘供下次复用（幂等无害）。
+        """
+        result = {}
+        done = threading.Event()
+
+        def _run():
+            try:
+                result["copied"] = play.second_transfer_from(src, meta, play_cid)
+            except Exception as exc:
+                logger.warning("[PlayProxy] 秒传异常: %s -> %s（%s）", src.name, play.name, exc)
+                result["copied"] = None
+            finally:
+                done.set()
+
+        t = threading.Thread(target=_run, name="second-transfer", daemon=True)
+        t.start()
+        if not done.wait(timeout=_SECOND_TRANSFER_TIMEOUT_SECONDS):
+            logger.warning(
+                "[PlayProxy] 秒传超时（>%ds）未返回，回退主号直链: %s -> %s，文件 %s",
+                _SECOND_TRANSFER_TIMEOUT_SECONDS, src.name, play.name, meta.get("name"),
+            )
+            return None
+        return result.get("copied")
 
     # ---------- 代理端口 ----------
     def start_servers(self):

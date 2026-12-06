@@ -173,6 +173,32 @@ class TestResolve115Url:
         url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
         assert url == "http://dl.115.com/x?pc=pc-src-1"  # 回退主号直链
 
+    def test_transfer_timeout_fallback_to_source(self):
+        mgr = _make_manager()
+        src = _FakeAccount("主号", meta=_META)
+        dst = _FakeAccount("小号", url="http://dl.115.com/small")
+
+        def _block(*a, **k):
+            time.sleep(5)
+            return {"pickcode": "pc-copy-1", "file_id": "fid-copy-1", "name": _META["name"], "reused": False}
+
+        dst.second_transfer_from = _block
+        mgr._accounts = {"主号": src, "小号": dst}
+        with mock.patch.object(play_proxy, "_SECOND_TRANSFER_TIMEOUT_SECONDS", 0.2):
+            url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
+        # 秒传超时（阻塞 5s > 0.2s 预算）→ 回退主号直链
+        assert url == "http://dl.115.com/x?pc=pc-src-1"
+
+    def test_transfer_within_timeout_uses_copy(self):
+        mgr = _make_manager()
+        src = _FakeAccount("主号", meta=_META)
+        dst = _FakeAccount("小号", url="http://dl.115.com/small")
+        mgr._accounts = {"主号": src, "小号": dst}
+        with mock.patch.object(play_proxy, "_SECOND_TRANSFER_TIMEOUT_SECONDS", 5):
+            url = mgr._resolve_115_url("主号", "小号", "movies/Movie.mkv")
+        # 秒传在预算内返回 → 用小号副本出链
+        assert url == "http://dl.115.com/small?pc=pc-copy-1"
+
     def test_transfer_fail_cooldown_skips_retry(self):
         mgr = _make_manager()
         mgr._transfer_fail_cache = _TTLCache()  # 启用负缓存（__new__ 构造默认缺失）
