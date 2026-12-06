@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.09",
+    "date": "2026-12-06",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.09",
+    "changes": [
+      "修复黄果内容每轮全量重复下载：站点频繁轮换域名（生产记录已分散在 19 个域名下），旧逻辑用含域名的完整 URL 做下载记录 key，域名一变历史记录全部失效；现改用与域名无关的 /video/<id>[/ep-N] 路径作为记录身份，域名怎么换都能命中跳过",
+      "存量下载记录启动时自动一次性归一化迁移，同一集的多域名记录合并冲突时优先保留磁盘文件仍存在的记录，避免误重下"
+    ]
+  },
+  {
     "version": "0.13.08",
     "date": "2026-12-05",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.08",
