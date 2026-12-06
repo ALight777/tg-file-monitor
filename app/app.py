@@ -191,7 +191,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.13.08"
+VERSION = "0.13.09"
 
 
 def _load_release_history() -> tuple:
@@ -28354,6 +28354,8 @@ def _huangguo_fetch_emby_inventory(
                 exact_rows.append(row)
 
         present_episodes = set()
+        episode_paths = {}
+        movie_path = ""
         has_movie = False
         matched_series_ids = set()
         for row in exact_rows:
@@ -28364,6 +28366,8 @@ def _huangguo_fetch_emby_inventory(
                     matched_series_ids.add(series_id)
             elif item_type in {"movie", "video"}:
                 has_movie = True
+                if not movie_path:
+                    movie_path = str(row.get("Path") or "")
             elif item_type == "episode":
                 series_name_key = _normalize_title_for_match(row.get("SeriesName") or "")
                 if series_name_key == title_key and not _huangguo_emby_item_is_missing(row):
@@ -28372,6 +28376,8 @@ def _huangguo_fetch_emby_inventory(
                         number = _extract_episode_index_from_name(str(row.get("Name") or ""))
                     if number:
                         present_episodes.add(number)
+                        if number not in episode_paths or not episode_paths.get(number):
+                            episode_paths[number] = str(row.get("Path") or "")
 
         episode_errors = []
         for series_id in sorted(matched_series_ids):
@@ -28389,6 +28395,8 @@ def _huangguo_fetch_emby_inventory(
                     number = _extract_episode_index_from_name(str(row.get("Name") or ""))
                 if number:
                     present_episodes.add(number)
+                    if number not in episode_paths or not episode_paths.get(number):
+                        episode_paths[number] = str(row.get("Path") or "")
 
         if episode_errors:
             # We found the Series row but could not prove which episodes are
@@ -28403,6 +28411,8 @@ def _huangguo_fetch_emby_inventory(
         return title_key, {
             "status": "present" if (present_episodes or has_movie) else "missing",
             "episodes": present_episodes,
+            "episode_paths": episode_paths,
+            "movie_path": movie_path,
             "movie": has_movie,
             "error": "; ".join(query_errors[:2]),
         }
@@ -28559,11 +28569,11 @@ def _huangguo_fetch_full_emby_inventory(
             return "", {}
         entry = inventory["titles"].setdefault(
             title_key,
-            {"status": "present", "episodes": set(), "movie": False, "error": ""},
+            {"status": "present", "episodes": set(), "episode_paths": {}, "movie_path": "", "movie": False, "error": ""},
         )
         return title_key, entry
 
-    def add_movie_like_title(raw_title: str, *, episode_number: int = 0) -> None:
+    def add_movie_like_title(raw_title: str, *, episode_number: int = 0, path: str = "") -> None:
         """Index a movie/video title, including our readable episode suffix."""
         text = str(raw_title or "").strip()
         if not text:
@@ -28586,14 +28596,23 @@ def _huangguo_fetch_full_emby_inventory(
                 _title_key, entry = title_entry(base_title)
                 if entry:
                     entry["movie"] = True
+                    if path and not entry.get("movie_path"):
+                        entry["movie_path"] = path
                     if number:
                         entry["episodes"].add(number)
+                        if path and not entry["episode_paths"].get(number):
+                            entry["episode_paths"][number] = path
                 return
         _title_key, entry = title_entry(text)
         if entry:
             entry["movie"] = True
+            if path and not entry.get("movie_path"):
+                entry["movie_path"] = path
             if episode_number:
-                entry["episodes"].add(max(1, int(episode_number)))
+                number = max(1, int(episode_number))
+                entry["episodes"].add(number)
+                if path and not entry["episode_paths"].get(number):
+                    entry["episode_paths"][number] = path
 
     for library_id, rows, err in library_results:
         if err:
@@ -28608,19 +28627,22 @@ def _huangguo_fetch_full_emby_inventory(
                 number = _coerce_episode_int(row.get("IndexNumber"))
                 if not number:
                     number = _extract_episode_index_from_name(str(row.get("Name") or ""))
+                row_path = str(row.get("Path") or "")
                 if series_entry and number:
                     series_entry["episodes"].add(number)
+                    if row_path and not series_entry["episode_paths"].get(number):
+                        series_entry["episode_paths"][number] = row_path
                 if not series_key:
-                    add_movie_like_title(row.get("Name"), episode_number=number)
+                    add_movie_like_title(row.get("Name"), episode_number=number, path=row_path)
                 # An AI clip can be classified as an Episode whose own Name
                 # is the Huangguo item title, so index that exact title too.
                 for own_title in (row.get("Name"), row.get("OriginalTitle")):
                     own_key = _normalize_title_for_match(str(own_title or ""))
                     if own_key and own_key != series_key:
-                        add_movie_like_title(own_title, episode_number=number)
+                        add_movie_like_title(own_title, episode_number=number, path=row_path)
             elif item_type in {"movie", "video"}:
                 for raw_title in (row.get("Name"), row.get("OriginalTitle")):
-                    add_movie_like_title(raw_title)
+                    add_movie_like_title(raw_title, path=str(row.get("Path") or ""))
                 # Some Emby metadata providers expose only Path after a file
                 # was renamed by the monitor.  A readable parent folder still
                 # carries the original series title and episode suffix.
@@ -28637,8 +28659,12 @@ def _huangguo_fetch_full_emby_inventory(
                         _parent_key, parent_entry = title_entry(parent_name)
                         if parent_entry:
                             parent_entry["movie"] = True
+                            if path_text and not parent_entry.get("movie_path"):
+                                parent_entry["movie_path"] = path_text
                             if path_number:
                                 parent_entry["episodes"].add(path_number)
+                                if path_text and not parent_entry["episode_paths"].get(path_number):
+                                    parent_entry["episode_paths"][path_number] = path_text
 
     inventory["complete"] = not errors
     inventory["available"] = True
