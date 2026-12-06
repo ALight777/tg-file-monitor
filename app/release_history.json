@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.12",
+    "date": "2026-12-06",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.12",
+    "changes": [
+      "修复跨号秒传偶发限流导致首播长时间卡住：115 对播放小号偶发限流时秒传接口表现为「拖慢但不报错」，单次 API 超时兜不住整体时长，新剧首次点播被卡数分钟且播放器反复重试；现给跨号秒传加总超时预算（默认 8 秒，可用 SECOND_TRANSFER_TIMEOUT_SECONDS 覆盖），超时立即回退主号直链起播，秒传改后台继续跑完、副本落盘供下次复用",
+      "超时回退后沿用既有 30 秒失败冷却，同一文件冷却期内直接走主号直链、不再反复刷 115 秒传接口，避免加重限流"
+    ]
+  },
+  {
     "version": "0.13.11",
     "date": "2026-12-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.11",
