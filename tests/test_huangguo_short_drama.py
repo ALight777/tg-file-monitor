@@ -1031,6 +1031,70 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertEqual(list(saved["downloaded"].keys()), ["video/12/ep-4"])
             self.assertEqual(saved["downloaded"]["video/12/ep-4"]["path"], str(existing_path))
 
+    def _emby_inventory_with_path(self, title: str, number: int, path: str):
+        return {
+            "enabled": True, "available": True, "complete": True,
+            "titles": {
+                app_module._normalize_title_for_match(title): {
+                    "status": "present", "episodes": {number},
+                    "episode_paths": {number: path}, "movie": False, "movie_path": "",
+                    "error": "",
+                }
+            },
+        }
+
+    def test_emby_present_with_library_file_on_disk_skips_redownload(self):
+        episode = type("Episode", (), {
+            "series_id": "12", "series_title": "神瞳觉醒", "episode_number": 1,
+            "url": "https://example.test/video/12/", "title": "神瞳觉醒 第1集",
+            "cover_url": "", "category_url": "",
+        })()
+        config = {"huangguo_short_drama": {"enabled": True, "max_episodes": 20, "retry_count": 0}}
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
+             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
+             patch.object(downloader_module.Downloader, "download_video") as download_mock:
+            library_file = Path(tmpdir) / "emby-lib" / "神瞳觉醒 - 第01集.strm"
+            library_file.parent.mkdir(parents=True, exist_ok=True)
+            library_file.write_text("stream", encoding="utf-8")
+            staging_file = Path(tmpdir) / "staging.mp4"
+            Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
+                episode.url: {"path": str(staging_file), "finished_at": "2026-08-31 12:00:00"}
+            }}), encoding="utf-8")
+            inventory = self._emby_inventory_with_path("神瞳觉醒", 1, str(library_file))
+            with patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory):
+                result = app_module._run_huangguo_short_drama_once(config)
+
+            self.assertEqual(result["downloaded"], 0)
+            self.assertEqual(result["skipped"], 1)
+            download_mock.assert_not_called()
+
+    def test_emby_present_with_library_file_gone_redownloads(self):
+        episode = type("Episode", (), {
+            "series_id": "12", "series_title": "神瞳觉醒", "episode_number": 1,
+            "url": "https://example.test/video/12/", "title": "神瞳觉醒 第1集",
+            "cover_url": "", "category_url": "",
+        })()
+        config = {"huangguo_short_drama": {"enabled": True, "max_episodes": 20, "retry_count": 0}}
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(Path(tmpdir) / "state.json")), \
+             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
+             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
+             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")) as download_mock:
+            Path(tmpdir, "video.mp4").write_bytes(b"ok")
+            staging_file = Path(tmpdir) / "staging.mp4"
+            Path(tmpdir, "state.json").write_text(json.dumps({"downloaded": {
+                episode.url: {"path": str(staging_file), "finished_at": "2026-08-31 12:00:00"}
+            }}), encoding="utf-8")
+            gone_path = str(Path(tmpdir) / "emby-lib" / "神瞳觉醒 - 第01集.strm")
+            inventory = self._emby_inventory_with_path("神瞳觉醒", 1, gone_path)
+            with patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value=inventory):
+                result = app_module._run_huangguo_short_drama_once(config)
+
+            self.assertEqual(result["downloaded"], 1)
+            download_mock.assert_called_once()
+
     def test_huangguo_log_is_available_from_the_unified_log_center(self):
         log_path = Path(self._log_tmpdir.name) / "huangguo_short_drama.log"
         log_path.write_text(

@@ -70,6 +70,37 @@ def _record_prefer(a, b):
     return a if a_ts >= b_ts else b
 
 
+def _emby_episode_file_state(app_mod, emby_inventory: dict, episode) -> tuple:
+    """Check whether the Emby library file for an episode actually exists.
+
+    Returns ("exists", path) / ("gone", path) / ("unknown", "").
+    "unknown" means the inventory carries no path for this episode.
+    """
+    if not isinstance(emby_inventory, dict):
+        return "unknown", ""
+    title = str(getattr(episode, "series_title", "") or getattr(episode, "title", "") or "").strip()
+    title_key = app_mod._normalize_title_for_match(title) if title else ""
+    entry = (emby_inventory.get("titles") or {}).get(title_key) if title_key else None
+    if not isinstance(entry, dict):
+        return "unknown", ""
+    try:
+        number = max(1, int(getattr(episode, "episode_number", 0) or 0))
+    except (TypeError, ValueError):
+        number = 1
+    path = ""
+    paths = entry.get("episode_paths")
+    if isinstance(paths, dict):
+        path = str(paths.get(number) or "")
+    if not path:
+        path = str(entry.get("movie_path") or "")
+    if not path:
+        return "unknown", ""
+    try:
+        return ("exists" if os.path.exists(path) else "gone"), path
+    except OSError:
+        return "unknown", ""
+
+
 def _parse_int_default(value, default: int) -> int:
     try:
         return int(value if value is not None else default)
@@ -673,7 +704,28 @@ def run_huangguo_short_drama_once(
             recorded = downloaded.get(_huangguo_download_key(getattr(episode, "url", "")))
             recorded_path = str((recorded or {}).get("path") or "")
             recorded_missing = bool(recorded_path and not os.path.exists(recorded_path))
-            if not recorded_missing:
+            if recorded_missing:
+                # A missing recorded path is expected after the file monitor
+                # publishes the episode into the Emby library and removes the
+                # staging copy.  Trust the Emby entry's own file: only when
+                # that file is gone too is the episode genuinely lost.
+                emby_file_state, emby_file_path = _emby_episode_file_state(
+                    app_mod, emby_inventory, episode
+                )
+                if emby_file_state == "exists":
+                    successful_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
+                    skipped += 1
+                    emby_skipped += 1
+                    app_mod._append_huangguo_short_drama_log(
+                        "INFO",
+                        f"{task_label}条目已跳过",
+                        file_path=log_file,
+                        title=getattr(episode, "title", ""),
+                        reason="Emby 库文件在位（本地记录文件已流转清理）",
+                        path=emby_file_path,
+                    )
+                    continue
+            else:
                 successful_series_ids.add(str(getattr(episode, "series_id", "") or "").strip())
                 skipped += 1
                 emby_skipped += 1
@@ -690,7 +742,7 @@ def run_huangguo_short_drama_once(
                 f"{task_label}记录待补齐",
                 file_path=log_file,
                 title=getattr(episode, "title", ""),
-                reason="Emby 条目残留但本地文件已缺失，重新下载",
+                reason="Emby 条目残留但库文件已缺失，重新下载",
                 path=recorded_path,
             )
 
@@ -893,9 +945,18 @@ def run_huangguo_short_drama_once(
 
         # Same stale-row guard as the comparison loop: a recorded path that no
         # longer exists must re-download even if Emby still reports the episode
-        # as present.
+        # as present — unless the Emby entry's own library file is still on
+        # disk (normal after the monitor publishes and cleans the staging copy).
         recorded_path = str((record or {}).get("path") or "")
         recorded_missing = bool(recorded_path and not os.path.exists(recorded_path))
+        emby_skip_reason = "Emby 库已存在"
+        if emby_presence == "present" and recorded_missing:
+            emby_file_state, emby_file_path = _emby_episode_file_state(
+                app_mod, emby_inventory, episode
+            )
+            if emby_file_state == "exists":
+                recorded_missing = False
+                emby_skip_reason = "Emby 库文件在位（本地记录文件已流转清理）"
 
         if emby_presence == "present" and not recorded_missing:
             with work_lock:
@@ -914,7 +975,7 @@ def run_huangguo_short_drama_once(
                 f"{task_label}条目已跳过",
                 file_path=log_file,
                 title=getattr(episode, "title", ""),
-                reason="Emby 库已存在",
+                reason=emby_skip_reason,
             )
             app_mod._set_huangguo_progress(
                 config_key,
