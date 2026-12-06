@@ -25,6 +25,10 @@ HUANGGUO_LEGACY_HOSTS = {
     "283.dsqqahhno.cc": "huangguoai.io",
     "cab3f.nt17g20k.cc": "huangguoai.io",
     "26d.gitiecgad.cc": "huangguoai.io",
+    # Alias the site still links to from its own category pages.  It resolves
+    # to a slower Cloudflare edge and intermittently fails DNS inside some
+    # networks, so rewrite it to the canonical host before requesting.
+    "huangguodrama.io": "huangguoai.io",
 }
 # The site's crypto-worker decrypts image responses with these values before
 # handing the resulting JPEG/PNG bytes to the browser.
@@ -99,7 +103,17 @@ def normalize_category_url(value: str) -> str:
 
 
 def _absolute(base_url: str, href: str) -> str:
-    return urljoin(base_url, html.unescape(str(href or "")).replace("\\/", "/"))
+    joined = urljoin(base_url, html.unescape(str(href or "")).replace("\\/", "/"))
+    # Rewrite legacy/alias hosts to the canonical one so detail, episode and
+    # cover URLs all request the stable, fast edge.  A URL joining a legacy
+    # base would otherwise inherit that host and hit its slow/flaky DNS.
+    parts = urlsplit(joined)
+    host = (parts.netloc or "").lower()
+    replacement = HUANGGUO_LEGACY_HOSTS.get(host)
+    if replacement:
+        parts = parts._replace(netloc=replacement)
+        joined = urlunsplit(parts)
+    return joined
 
 
 def _page_number_url(category_url: str, page: int) -> str:

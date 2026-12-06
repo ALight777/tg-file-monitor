@@ -13,6 +13,7 @@ from app.huangguo_module import (
     parse_category_page,
     parse_detail_cover_url,
     parse_detail_episodes,
+    parse_next_page,
     decrypt_cover_bytes,
 )
 
@@ -429,6 +430,24 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
     def test_invalid_category_url_is_rejected(self):
         with self.assertRaises(ValueError):
             normalize_category_url("ftp://example.test/ai-duanju/")
+
+    def test_alias_host_links_are_rewritten_to_canonical(self):
+        # The site's own category pages link details/pagination through an
+        # alias host (huangguodrama.io) that resolves to a slower edge and
+        # intermittently fails DNS.  Every URL derived via _absolute must be
+        # rewritten to the canonical host.
+        self.assertEqual(
+            parse_next_page(
+                '<link rel="next" href="https://huangguodrama.io/ai-duanju/2/"/>',
+                "https://huangguoai.io/ai-duanju/",
+            ),
+            "https://huangguoai.io/ai-duanju/2/",
+        )
+        cards = parse_category_page(
+            '<a data-track-id="5931" data-track-title="示例剧"></a>',
+            "https://huangguodrama.io/ai-duanju/2/",
+        )
+        self.assertEqual(cards[0].detail_url, "https://huangguoai.io/detail/5931/")
 
     def test_decrypt_cover_bytes_handles_plain_and_cdn_encrypted_jpeg(self):
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
