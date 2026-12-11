@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.13.15",
+    "date": "2026-12-11",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.15",
+    "changes": [
+      "播放代理 115 起播与换集大幅提速：.strm 起播改为单次列目录同时匹配同名视频并自动缓存整季兄弟集数（API 请求减半、同季换集 0 次列目录）；多级父目录前缀 CID 持久化缓存支持换剧从最深父目录续查；跨号秒传改为独立播放副本缓存，不再清空全账号元数据缓存",
+      "并发与传输链路全栈提速：引入共享 HTTP 连接池（keep-alive）复用 Emby/AList/反代 TCP 与 TLS 连接；resolve_play_url 加入 Singleflight 合并播放器并发 HEAD/GET 请求避免重复打上游与 115 限流；热路径写盘与访问记录全部异步化，流式转发块大小提升至 256 KB",
+      "新增追剧下一集后台预热：115 出链后后台自动识别同目录 ep+1 并提前完成下一集跨号秒传副本与直链签名缓存（去重不级联，支持 PLAY_PROXY_PREWARM_NEXT_EPISODE=0 关闭）"
+    ]
+  },
+  {
     "version": "0.13.13",
     "date": "2026-12-11",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.13",
