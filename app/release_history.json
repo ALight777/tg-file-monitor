@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.23",
+    "date": "2026-12-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.23",
+    "changes": [
+      "115 播放账号新增「允许外网地区」硬白名单（allowed_regions，留空=不限，支持逗号分隔填省或市如「江苏」「无锡,苏州」）：外网公网 IP 命中非白名单地区或归属地查询失败时 Fail-Closed 强制跳过该账号并自动分流至不受限小号（绝不泄露受限号或主号 302）；内网与本地白名单 IP 始终 0ms 直通放行，冷启动缓存未命中时自动同步快查一次并写入 24h 缓存"
+    ]
+  },
+  {
     "version": "0.13.22",
     "date": "2026-12-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.22",

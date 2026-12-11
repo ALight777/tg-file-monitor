@@ -337,6 +337,14 @@
                 <button class="btn btn-sm btn-outline-danger acc-remove" title="删除账号"><i class="bi bi-trash"></i></button>
             </div>
         </div>
+        <div class="row g-2 align-items-center mt-1">
+            <div class="col-12">
+                <div class="input-group input-group-sm">
+                    <span class="input-group-text text-muted"><i class="bi bi-geo-alt me-1"></i>允许外网地区</span>
+                    <input type="text" class="form-control acc-regions" placeholder="留空不限；填省或市（逗号分隔，如：江苏 或 无锡,苏州），非白名单外网地区强制跳过此号">
+                </div>
+            </div>
+        </div>
     </div>
 </template>
 
@@ -509,6 +517,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.acc-del-hour', item).value = data?.auto_delete_hour ?? 3;
         $('.acc-del-minute', item).value = data?.auto_delete_minute ?? 30;
         $('.acc-autodel', item).checked = data?.auto_delete !== false;
+        $('.acc-regions', item).value = data?.allowed_regions || '';
         if (data?.cookie_masked) $('.acc-cookie-hint', item).textContent = `(已保存 ${data.cookie_masked})`;
         $('.acc-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); });
         $('#accountsList').appendChild(node);
@@ -576,6 +585,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 auto_delete: $('.acc-autodel', item).checked,
                 auto_delete_hour: parseInt($('.acc-del-hour', item).value, 10) || 0,
                 auto_delete_minute: parseInt($('.acc-del-minute', item).value, 10) || 0,
+                allowed_regions: $('.acc-regions', item).value.trim(),
             })).filter(a => a.name),
             accounts_123: $$('.account123-item').map(item => ({
                 name: $('.acc123-name', item).value.trim(),

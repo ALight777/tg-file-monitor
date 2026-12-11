@@ -481,6 +481,48 @@ def get_cached_ip_city(ip: str, warmup: bool = True) -> str:
     return ""
 
 
+def _parse_allowed_regions(raw: str) -> tuple:
+    """解析账号级允许外网地区白名单（逗号/分号/顿号分隔），归一化为小写关键词元组。"""
+    tokens = []
+    for part in re.split(r"[,，;；、\n]+", str(raw or "")):
+        s = part.strip()
+        if not s:
+            continue
+        norm = (_normalize_city_key(s) or s).strip().lower()
+        if norm and norm not in tokens:
+            tokens.append(norm)
+    return tuple(tokens)
+
+
+def _region_matches_allowed(raw_region: str, allowed_tokens: tuple) -> bool:
+    """判定 IP 归属地文本是否命中账号允许地区白名单（Fail-Closed：空归属地返回 False）。"""
+    if not allowed_tokens:
+        return True
+    raw = str(raw_region or "").strip()
+    if not raw:
+        return False
+    city_key = _normalize_city_key(raw).lower()
+    compact = re.sub(r"\s+", "", raw).lower()
+    return any((tok in city_key) or (tok in compact) for tok in allowed_tokens)
+
+
+def get_ip_region_sync(ip: str) -> str:
+    """读取 IP 原始归属地文本：优先命中 24h 内存缓存（0ms），仅在未命中时同步快查一次并写入缓存。"""
+    norm_ip = _normalize_client_ip(ip)
+    if not norm_ip or _is_local_or_whitelisted_ip(norm_ip):
+        return ""
+    now = time.time()
+    with _ip_geo_lock:
+        hit = _ip_geo_cache.get(norm_ip)
+        if hit and hit[0] > now:
+            return str((hit[1] or {}).get("region") or "")
+    try:
+        geo = (resolve_ip_geo([norm_ip]) or {}).get(norm_ip) or {}
+        return str(geo.get("region") or "")
+    except Exception:
+        return ""
+
+
 # strm 指向云端真实视频时的候选扩展名
 _VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".m2ts", ".rmvb", ".webm", ".mpg", ".vob")
 
@@ -852,6 +894,8 @@ class PlayAccount115:
         self.auto_delete_hour = int(conf.get("auto_delete_hour", 3))
         self.auto_delete_minute = int(conf.get("auto_delete_minute", 30))
         self.play_copy_dir = str(conf.get("play_copy_dir") or "RediaPlay").strip().strip("/") or "RediaPlay"
+        self.allowed_regions = str(conf.get("allowed_regions") or "").strip()
+        self._allowed_region_tokens = _parse_allowed_regions(self.allowed_regions)
         self.client = Client115(self.cookie) if self.cookie else None
         self._dir_cid_cache = _TTLCache()     # 目录路径 -> cid
         self._file_meta_cache = _TTLCache()   # 文件相对路径 -> meta
@@ -2467,6 +2511,35 @@ class PlayProxyManager:
             return set()
         return {str(acc) for c, acc in sticky.items() if c and c != city and acc}
 
+    def _is_account_allowed_for_remote_ip(self, acct, client_ip: str) -> bool:
+        """校验账号级外网地域白名单（Fail-Closed）。
+
+        - 账号未配置 allowed_regions：直接放行（0ms，不查归属地）；
+        - 内网 / 本地白名单 IP：直接放行（0ms）；
+        - 外网公网 IP：优先读 24h 内存缓存，冷启动未命中时同步快查一次，不匹配或查询失败一律拒绝。
+        """
+        if acct is None:
+            return False
+        tokens = getattr(acct, "_allowed_region_tokens", None)
+        if tokens is None:
+            tokens = _parse_allowed_regions(getattr(acct, "allowed_regions", ""))
+        if not tokens:
+            return True
+        norm_ip = _normalize_client_ip(client_ip)
+        if not norm_ip or not self._is_remote_client_ip(norm_ip):
+            return True
+        raw_region = get_ip_region_sync(norm_ip)
+        allowed = _region_matches_allowed(raw_region, tokens)
+        if not allowed:
+            logger.info(
+                "[PlayProxy] 账号 %s 地域白名单(%s)拦截异地 IP %s（归属地: %s）",
+                getattr(acct, "name", "?"),
+                getattr(acct, "allowed_regions", ",".join(tokens)),
+                norm_ip,
+                raw_region or "未知",
+            )
+        return allowed
+
     def _account_active_remote_ips(self, server_conf: dict = None) -> dict:
         """返回各 115 账号当前活跃的异地公网 IP 集合：{account_name: set(ip)}。"""
         # 先借 _account_concurrency 清理过期与已停播会话
@@ -2513,6 +2586,8 @@ class PlayProxyManager:
                     "[PlayProxy] %s 处于账号级风控熔断期（剩余 %.0fs），跳过分配（client_ip=%s）",
                     acct.name, acct.risk_cooldown_remaining(), norm_ip or "-",
                 )
+                continue
+            if not self._is_account_allowed_for_remote_ip(acct, norm_ip):
                 continue
             acct_ips = remote_ip_map.get(acct.name, set())
             already_on = bool(norm_ip and norm_ip in acct_ips)
@@ -2840,6 +2915,8 @@ class PlayProxyManager:
         if not acct.available:
             logger.warning("[PlayProxy] 光鸭劫持 115 账号不可用: %s", fb_name)
             return None
+        if not self._is_account_allowed_for_remote_ip(acct, client_ip):
+            return None
         fmeta = acct.locate_file_fuzzy(rel_path)
         if not fmeta:
             logger.info("[PlayProxy] 光鸭劫持115未命中，回退光鸭原链路: %s", rel_path)
@@ -3032,6 +3109,10 @@ class PlayProxyManager:
             if not src.available:
                 logger.warning("[PlayProxy] 源账号不可用: %s", src.name)
                 return None
+            if not self._is_account_allowed_for_remote_ip(src, client_ip):
+                if out_meta is not None:
+                    out_meta["remote_blocked"] = True
+                return None
             meta = src.locate_file(rel_path)
             if not meta:
                 logger.warning("[PlayProxy] %s 中未找到文件: %s", src.name, rel_path)
@@ -3057,8 +3138,8 @@ class PlayProxyManager:
             ordered = self._order_115_candidates_for_remote_ip(
                 candidates, client_ip, server_conf=server_conf, counts=counts,
             )
-            if not ordered and self._get_remote_max_ips_per_account() > 0:
-                logger.warning("[PlayProxy] 异地 IP %s 所有候选 115 账号均达异地 IP 上限或熔断: %s",
+            if not ordered:
+                logger.warning("[PlayProxy] 异地 IP %s 所有候选 115 账号均被地域白名单/IP上限/熔断拦截: %s",
                                _normalize_client_ip(client_ip), rel_path)
                 if out_meta is not None:
                     out_meta["remote_blocked"] = True
@@ -3086,6 +3167,10 @@ class PlayProxyManager:
             url = self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
             if url:
                 return url
+        if not self._is_account_allowed_for_remote_ip(holder, client_ip):
+            if out_meta is not None:
+                out_meta["remote_blocked"] = True
+            return None
         return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
 
     def _resolve_priority_select(self, candidates, thresholds, rel_path: str, user_agent: str,
@@ -3179,6 +3264,8 @@ class PlayProxyManager:
         for src in fallback_tier:
             if not src.available:
                 continue
+            if is_remote and not self._is_account_allowed_for_remote_ip(src, client_ip):
+                continue
             if src is holder:
                 url = self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
                 if url:
@@ -3194,7 +3281,11 @@ class PlayProxyManager:
             url = self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
             if url:
                 return url
-        # 全部超阈值且允许兜底：走有文件的账号
+        # 全部超阈值且允许兜底：走有文件的账号（仍受地域白名单硬保护）
+        if is_remote and not self._is_account_allowed_for_remote_ip(holder, client_ip):
+            if out_meta is not None:
+                out_meta["remote_blocked"] = True
+            return None
         return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
 
     # ---------- 后台异步执行器 ----------
@@ -3447,6 +3538,8 @@ class PlayProxyManager:
         for play in play_candidates:
             if play is src or not play.available:
                 continue
+            if norm_ip and not self._is_account_allowed_for_remote_ip(play, norm_ip):
+                continue
             if callable(getattr(play, "is_risk_cooled_down", None)) and play.is_risk_cooled_down():
                 logger.info(
                     "[PlayProxy] %s 处于账号级风控熔断期（剩余 %.0fs），跳过秒传并优先回退其他账号: %s",
@@ -3489,6 +3582,11 @@ class PlayProxyManager:
                 "[PlayProxy] 异地 IP %s 播放小号均不可用/秒传失败，已禁止回退主号 %s 302: %s",
                 norm_ip or "-", src.name, rel_path,
             )
+            if out_meta is not None:
+                out_meta["remote_blocked"] = True
+            return None
+
+        if norm_ip and not self._is_account_allowed_for_remote_ip(account_for_url, norm_ip):
             if out_meta is not None:
                 out_meta["remote_blocked"] = True
             return None

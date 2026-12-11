@@ -100,6 +100,7 @@ def _parse_accounts_115(raw_list, old_accounts: dict) -> list[dict]:
                 "auto_delete": bool(raw.get("auto_delete", True)),
                 "auto_delete_hour": max(0, min(23, hour)),
                 "auto_delete_minute": max(0, min(59, minute)),
+                "allowed_regions": str(raw.get("allowed_regions") or "").strip(),
             }
         )
     return accounts
