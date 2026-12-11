@@ -578,3 +578,370 @@
         max-width: 170px;
     }
 }
+
+/* ---------- 可视化路由流程图编辑器 (v0.13.26+) ---------- */
+#ppApp .pp-flow-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    flex-wrap: wrap;
+    margin-bottom: .4rem;
+}
+
+#ppApp .pp-flow-list {
+    display: flex;
+    flex-direction: column;
+    gap: .45rem;
+}
+
+#ppApp .pp-flow-rule {
+    background: var(--ui-surface, #ffffff);
+    border: 1px solid var(--ui-border, #dee2e6);
+    border-radius: var(--ui-radius-md, .65rem);
+    padding: .5rem .65rem;
+    transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-rule {
+    background: rgba(255, 255, 255, .03);
+}
+
+#ppApp .pp-flow-rule:hover {
+    border-color: var(--ui-primary-line, rgba(139, 92, 246, .4));
+}
+
+#ppApp .pp-flow-rule-bar {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    flex-wrap: wrap;
+    margin-bottom: .45rem;
+}
+
+#ppApp .pp-flow-idx {
+    font-size: .7rem;
+    font-weight: 700;
+    padding: .12rem .42rem;
+    border-radius: 999px;
+    background: var(--ui-primary-soft, rgba(139, 92, 246, .14));
+    color: var(--ui-primary-strong, #7c3aed);
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-idx {
+    color: #c4b5fd;
+}
+
+#ppApp .pp-flow-path-box {
+    flex: 1 1 190px;
+    min-width: 150px;
+    max-width: 300px;
+}
+
+#ppApp .pp-flow-mode-select {
+    width: auto;
+    min-width: 148px;
+    font-weight: 600;
+}
+
+#ppApp .pp-flow-canvas {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .4rem;
+    padding: .5rem .55rem;
+    border-radius: .55rem;
+    background: var(--ui-surface-soft, #f8f9fc);
+    border: 1px dashed var(--ui-border-strong, #d0d7de);
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-canvas {
+    background: rgba(0, 0, 0, .2);
+    border-color: rgba(255, 255, 255, .12);
+}
+
+#ppApp .pp-flow-start {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .32rem .55rem;
+    border-radius: .5rem;
+    background: rgba(59, 130, 246, .1);
+    border: 1px solid rgba(59, 130, 246, .28);
+    color: #1d4ed8;
+    font-size: .76rem;
+    font-weight: 600;
+    max-width: 210px;
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-start {
+    color: #93c5fd;
+    background: rgba(59, 130, 246, .16);
+}
+
+#ppApp .pp-flow-start-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#ppApp .pp-flow-arrow {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: var(--ui-muted, #6c757d);
+    padding: 0 .12rem;
+    user-select: none;
+}
+
+#ppApp .pp-flow-arrow-label {
+    font-size: .64rem;
+    line-height: 1.1;
+    white-space: nowrap;
+    padding: .05rem .3rem;
+    border-radius: 999px;
+    background: var(--ui-surface, #fff);
+    border: 1px solid var(--ui-border, #e2e8f0);
+    margin-bottom: 1px;
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-arrow-label {
+    background: rgba(255, 255, 255, .06);
+    border-color: rgba(255, 255, 255, .12);
+}
+
+#ppApp .pp-flow-arrow-icon {
+    font-size: .85rem;
+    line-height: 1;
+    color: var(--ui-primary, #8b5cf6);
+}
+
+#ppApp .pp-flow-node {
+    display: flex;
+    flex-direction: column;
+    gap: .28rem;
+    min-width: 158px;
+    max-width: 225px;
+    padding: .38rem .5rem;
+    border-radius: .6rem;
+    background: var(--ui-surface, #fff);
+    border: 1.5px solid var(--ui-primary-line, rgba(139, 92, 246, .35));
+    box-shadow: 0 1px 3px rgba(15, 23, 42, .06);
+    cursor: grab;
+    transition: transform .12s ease, border-color .15s ease, box-shadow .15s ease, opacity .15s ease;
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-node {
+    background: rgba(30, 32, 44, .92);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+}
+
+#ppApp .pp-flow-node:active {
+    cursor: grabbing;
+}
+
+#ppApp .pp-flow-node.is-dragging {
+    opacity: .42;
+    transform: scale(.97);
+}
+
+#ppApp .pp-flow-node.is-dragover {
+    border-color: var(--ui-primary, #8b5cf6);
+    box-shadow: 0 0 0 3px rgba(139, 92, 246, .25);
+    transform: translateY(-1px);
+}
+
+#ppApp .pp-flow-node.is-source {
+    border-color: rgba(14, 165, 233, .5);
+    cursor: default;
+}
+
+#ppApp .pp-flow-node.is-fallback {
+    border-style: dashed;
+    border-color: rgba(245, 158, 11, .6);
+}
+
+#ppApp .pp-flow-node.is-cloud {
+    border-color: rgba(16, 185, 129, .45);
+    cursor: default;
+}
+
+#ppApp .pp-flow-node-top {
+    display: flex;
+    align-items: center;
+    gap: .25rem;
+}
+
+#ppApp .pp-flow-grip {
+    color: var(--ui-muted, #94a3b8);
+    font-size: .85rem;
+    cursor: grab;
+    line-height: 1;
+}
+
+#ppApp .pp-flow-step {
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: var(--ui-primary, #8b5cf6);
+    color: #fff;
+    font-size: .66rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+#ppApp .pp-flow-node.is-fallback .pp-flow-step {
+    background: #d97706;
+}
+
+#ppApp .pp-flow-node.is-source .pp-flow-step {
+    background: #0284c7;
+}
+
+#ppApp .pp-flow-node-select {
+    flex: 1 1 auto;
+    min-width: 72px;
+    font-weight: 600;
+    font-size: .78rem;
+    padding: .14rem 1.4rem .14rem .35rem;
+}
+
+#ppApp .pp-flow-mini-btn {
+    border: none;
+    background: transparent;
+    color: var(--ui-muted, #6c757d);
+    padding: 0 2px;
+    font-size: .76rem;
+    line-height: 1;
+    border-radius: 4px;
+}
+
+#ppApp .pp-flow-mini-btn:hover {
+    color: var(--ui-primary, #8b5cf6);
+    background: rgba(139, 92, 246, .1);
+}
+
+#ppApp .pp-flow-mini-btn.btn-del:hover {
+    color: #dc3545;
+    background: rgba(220, 53, 69, .1);
+}
+
+#ppApp .pp-flow-node-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .3rem;
+    flex-wrap: wrap;
+}
+
+#ppApp .pp-flow-thr-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: .2rem;
+    font-size: .7rem;
+    color: var(--ui-muted, #6c757d);
+}
+
+#ppApp .pp-flow-thr-input {
+    width: 48px;
+    padding: .08rem .25rem;
+    font-size: .72rem;
+    text-align: center;
+}
+
+#ppApp .pp-flow-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .16rem;
+    font-size: .66rem;
+    font-weight: 600;
+    padding: .08rem .38rem;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+#ppApp .pp-flow-badge.is-geo {
+    background: rgba(16, 185, 129, .14);
+    color: #047857;
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-badge.is-geo {
+    color: #6ee7b7;
+}
+
+#ppApp .pp-flow-badge.is-any {
+    background: rgba(100, 116, 139, .12);
+    color: var(--ui-muted, #64748b);
+}
+
+#ppApp .pp-flow-badge.is-fb {
+    background: rgba(245, 158, 11, .16);
+    color: #b45309;
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-badge.is-fb {
+    color: #fcd34d;
+}
+
+#ppApp .pp-flow-add-node {
+    border-style: dashed;
+    font-size: .74rem;
+    padding: .28rem .55rem;
+    border-radius: .55rem;
+}
+
+#ppApp .pp-flow-explain {
+    margin-top: .38rem;
+    font-size: .74rem;
+    line-height: 1.45;
+    color: var(--ui-muted, #5c6773);
+    background: rgba(139, 92, 246, .06);
+    border-left: 3px solid var(--ui-primary, #8b5cf6);
+    border-radius: 0 .35rem .35rem 0;
+    padding: .25rem .5rem;
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-explain {
+    background: rgba(139, 92, 246, .12);
+    color: #cbd5e1;
+}
+
+#ppApp .pp-flow-explain strong {
+    color: var(--bs-body-color, #1e293b);
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-explain strong {
+    color: #f8fafc;
+}
+
+#ppApp .pp-flow-end-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: .22rem;
+    padding: .26rem .5rem;
+    border-radius: 999px;
+    font-size: .72rem;
+    font-weight: 600;
+    background: rgba(16, 185, 129, .12);
+    color: #047857;
+    border: 1px solid rgba(16, 185, 129, .28);
+}
+
+:root[data-theme="dark"] #ppApp .pp-flow-end-pill {
+    color: #6ee7b7;
+}
+
+@media (max-width: 767.98px) {
+    #ppApp .pp-flow-node {
+        min-width: 145px;
+        max-width: 100%;
+        flex: 1 1 145px;
+    }
+    #ppApp .pp-flow-path-box {
+        max-width: 100%;
+    }
+}

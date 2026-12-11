@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.26",
+    "date": "2026-12-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.26",
+    "changes": [
+      "播放代理入口新增「可视化拖曳路由流程图」编辑器：将原本生硬的 filepath_mapping 符号语法升级为从左到右的图形化流水线，支持电脑端拖曳排序与手机端左右微调、下拉点选 115/123/光鸭账号、实时展示各账号地域白名单徽章（如「仅江苏」）与并发上限，并在每条路由下方自动生成大白话「执行效果」说明；保留「流程图 / 源码」一键切换，与既有文本格式 100% 双向无损兼容"
+    ]
+  },
+  {
     "version": "0.13.25",
     "date": "2026-12-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.25",

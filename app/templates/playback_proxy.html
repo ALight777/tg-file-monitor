@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/playback_proxy.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/playback_proxy.css') }}?v=0.13.26">
 <div class="container-fluid py-2 px-2 px-md-3" id="ppApp">
 
     <!-- 顶部精简命令栏：标题 + 总开关 + 保存并重载 -->
@@ -432,13 +432,38 @@
                 <button class="btn btn-sm btn-outline-danger srv-remove" title="删除入口"><i class="bi bi-trash"></i></button>
             </div>
             <div class="col-12">
-                <label class="form-label text-nowrap">路径映射（每行一条）</label>
-                <textarea class="form-control form-control-sm font-monospace srv-mapping" rows="2"
-                    placeholder="/CloudNAS/115open/ => 小号@5 > 主号"></textarea>
+                <div class="pp-flow-head">
+                    <div class="d-flex align-items-center gap-2">
+                        <label class="form-label text-nowrap mb-0"><i class="bi bi-diagram-3 text-primary me-1"></i>路径路由流程图</label>
+                        <span class="badge bg-secondary-subtle text-secondary srv-flow-count" style="font-size:.66rem">0 条</span>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 srv-flow-add" style="font-size:.74rem">
+                            <i class="bi bi-plus-lg me-1"></i>添加路由
+                        </button>
+                        <div class="btn-group btn-group-sm" role="group">
+                            <button type="button" class="btn btn-outline-secondary py-0 px-2 active srv-mode-visual" style="font-size:.72rem" title="可视化拖曳流程图">
+                                <i class="bi bi-diagram-2 me-1"></i>流程图
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary py-0 px-2 srv-mode-raw" style="font-size:.72rem" title="查看或编辑原始映射文本">
+                                <i class="bi bi-code-slash me-1"></i>源码
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <div class="pp-flow-list srv-flow-list"></div>
+                <textarea class="form-control form-control-sm font-monospace srv-mapping d-none mt-1" rows="3"
+                    placeholder="/CloudNAS/115open/ => 小号@5 > 大猫丸@5 > 主号"></textarea>
             </div>
         </div>
     </div>
 </template>
+<datalist id="ppPathPresets">
+    <option value="/CloudNAS/115open/"></option>
+    <option value="/CloudNAS/123云盘/"></option>
+    <option value="/CloudNAS/光鸭云盘/"></option>
+    <option value="/media/"></option>
+</datalist>
 {% endblock %}
 
 {% block extra_head %}
@@ -519,9 +544,12 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.acc-autodel', item).checked = data?.auto_delete !== false;
         $('.acc-regions', item).value = data?.allowed_regions || '';
         if (data?.cookie_masked) $('.acc-cookie-hint', item).textContent = `(已保存 ${data.cookie_masked})`;
-        $('.acc-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); });
+        $('.acc-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); refreshAllFlowBuilders(); });
+        $('.acc-name', item).addEventListener('input', refreshAllFlowBuilders);
+        $('.acc-regions', item).addEventListener('input', refreshAllFlowBuilders);
         $('#accountsList').appendChild(node);
         refreshTabCounts();
+        refreshAllFlowBuilders();
     }
 
     function addAccount123(data) {
@@ -532,9 +560,11 @@ document.addEventListener('DOMContentLoaded', function () {
         if (data?.password_masked) $('.acc123-password-hint', item).textContent = '(已保存)';
         $('.acc123-clientid', item).value = data?.client_id || '';
         if (data?.client_secret_masked) $('.acc123-secret-hint', item).textContent = '(已保存)';
-        $('.acc123-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); });
+        $('.acc123-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); refreshAllFlowBuilders(); });
+        $('.acc123-name', item).addEventListener('input', refreshAllFlowBuilders);
         $('#accounts123List').appendChild(node);
         refreshTabCounts();
+        refreshAllFlowBuilders();
     }
 
     function addAccountGuangya(data) {
@@ -543,9 +573,589 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.accgy-name', item).value = data?.name || '';
         if (data?.access_token_masked) $('.accgy-token-hint', item).textContent = '(已保存)';
         if (data?.refresh_token_masked) $('.accgy-refresh-hint', item).textContent = '(已保存)';
-        $('.accgy-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); });
+        $('.accgy-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); refreshAllFlowBuilders(); });
+        $('.accgy-name', item).addEventListener('input', refreshAllFlowBuilders);
         $('#accountsGuangyaList').appendChild(node);
         refreshTabCounts();
+        refreshAllFlowBuilders();
+    }
+
+    // ---------- 可视化路由流程图引擎（双向无损同步 filepath_mapping） ----------
+    function getKnownAccounts() {
+        const a115 = $$('.account-item').map(el => ({
+            name: $('.acc-name', el).value.trim(),
+            regions: ($('.acc-regions', el)?.value || '').trim(),
+        })).filter(a => a.name);
+        const a123 = $$('.account123-item').map(el => $('.acc123-name', el).value.trim()).filter(Boolean);
+        const agy = $$('.account-guangya-item').map(el => $('.accgy-name', el).value.trim()).filter(Boolean);
+        const regionMap = {};
+        a115.forEach(a => { regionMap[a.name] = a.regions; });
+        return { a115, a123, agy, regionMap };
+    }
+
+    function parseMappingTextToFlow(text) {
+        const known = getKnownAccounts();
+        const set123 = new Set(known.a123);
+        const setGy = new Set(known.agy);
+        const rules = [];
+        const comments = [];
+        for (const rawLine of String(text || '').split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            if (line.startsWith('#') || !line.includes('=>')) {
+                comments.push(rawLine);
+                continue;
+            }
+            const idx = line.indexOf('=>');
+            const prefix = line.slice(0, idx).trim();
+            let target = line.slice(idx + 2).trim();
+            if (!prefix || !target) continue;
+
+            let relay = false;
+            if (/^proxy\s+/i.test(target)) {
+                relay = true;
+                target = target.replace(/^proxy\s+/i, '').trim();
+            }
+            if (/^https?:\/\//i.test(target)) {
+                rules.push({ prefix, mode: 'http', url: target, relay });
+                continue;
+            }
+            if (target.includes('>>')) {
+                const [srcRaw, dstRaw] = target.split('>>', 2);
+                const src = srcRaw.trim().replace(/^\/+|\/+$/g, '');
+                const dsts = dstRaw.split(/[,，]/).map(s => s.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean);
+                rules.push({
+                    prefix,
+                    mode: 'copy',
+                    source: src,
+                    nodes: dsts.map(name => ({ name, threshold: '' })),
+                });
+                continue;
+            }
+            if (target.includes('>')) {
+                const nodes = target.split('>').map(p => {
+                    const clean = p.trim().replace(/^\/+|\/+$/g, '');
+                    if (!clean) return null;
+                    if (clean.includes('@')) {
+                        const [n, t] = clean.split('@', 2);
+                        const tn = t.trim();
+                        return { name: n.trim().replace(/^\/+|\/+$/g, ''), threshold: /^\d+$/.test(tn) ? tn : '' };
+                    }
+                    return { name: clean, threshold: '' };
+                }).filter(n => n && n.name);
+                rules.push({ prefix, mode: 'priority', nodes });
+                continue;
+            }
+            const parts = target.split(/[,，]/).map(s => s.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean);
+            if (parts.length === 1 && set123.has(parts[0])) {
+                rules.push({ prefix, mode: 'c123', account: parts[0] });
+            } else if (parts.length === 1 && setGy.has(parts[0])) {
+                rules.push({ prefix, mode: 'guangya', account: parts[0] });
+            } else if (parts.length === 1) {
+                rules.push({ prefix, mode: 'priority', nodes: [{ name: parts[0], threshold: '' }] });
+            } else {
+                rules.push({ prefix, mode: 'pool', nodes: parts.map(name => ({ name, threshold: '' })) });
+            }
+        }
+        return { rules, comments };
+    }
+
+    function serializeFlowToMappingText(state) {
+        const lines = [];
+        for (const r of (state.rules || [])) {
+            const prefix = (r.prefix || '').trim();
+            if (!prefix) continue;
+            if (r.mode === 'http') {
+                const url = (r.url || '').trim();
+                if (!url) continue;
+                lines.push(`${prefix} => ${r.relay ? 'proxy ' : ''}${url}`);
+            } else if (r.mode === 'c123') {
+                const acc = (r.account || '').trim();
+                if (!acc) continue;
+                lines.push(`${prefix} => ${acc}/`);
+            } else if (r.mode === 'guangya') {
+                const acc = (r.account || '').trim();
+                if (!acc) continue;
+                lines.push(`${prefix} => ${acc}`);
+            } else if (r.mode === 'copy') {
+                const src = (r.source || '').trim();
+                const dsts = (r.nodes || []).map(n => (n.name || '').trim()).filter(Boolean);
+                if (!src || !dsts.length) continue;
+                lines.push(`${prefix} => ${src} >> ${dsts.join(',')}`);
+            } else if (r.mode === 'pool') {
+                const names = (r.nodes || []).map(n => (n.name || '').trim()).filter(Boolean);
+                if (!names.length) continue;
+                lines.push(`${prefix} => ${names.join(',')}`);
+            } else {
+                const parts = (r.nodes || []).map(n => {
+                    const nm = (n.name || '').trim();
+                    if (!nm) return '';
+                    const thr = String(n.threshold ?? '').trim();
+                    return /^\d+$/.test(thr) && Number(thr) > 0 ? `${nm}@${Number(thr)}` : nm;
+                }).filter(Boolean);
+                if (!parts.length) continue;
+                lines.push(`${prefix} => ${parts.join(' > ')}`);
+            }
+        }
+        for (const c of (state.comments || [])) {
+            if (String(c).trim()) lines.push(c);
+        }
+        return lines.join('\n');
+    }
+
+    function explainFlowRule(rule, known) {
+        const p = esc(rule.prefix || '(未填路径)');
+        const blockPrimary = $('#ppRemoteBlockPrimary')?.checked !== false;
+        const cityAffinity = !!$('#ppRemoteCityAffinity')?.checked;
+        const geoTag = (name) => {
+            const reg = known.regionMap[name];
+            return reg ? `<span class="text-success">·仅${esc(reg)}</span>` : '';
+        };
+        if (rule.mode === 'c123') {
+            return `匹配 <strong>${p}</strong> → 由 123 账号 <strong>${esc(rule.account || '未选')}</strong> 直接生成 302 播放直链`;
+        }
+        if (rule.mode === 'guangya') {
+            return `匹配 <strong>${p}</strong> → 由光鸭账号 <strong>${esc(rule.account || '未选')}</strong> 原生 API 直接出链`;
+        }
+        if (rule.mode === 'http') {
+            const act = rule.relay ? '服务端代拉流转发（relay）' : '服务端代拉 302 跳转';
+            return `匹配 <strong>${p}</strong> → ${act}至 <code>${esc(rule.url || '未填地址')}</code>`;
+        }
+        if (rule.mode === 'copy') {
+            const dsts = (rule.nodes || []).filter(n => n.name);
+            const namesHtml = dsts.map(n => `<strong>${esc(n.name)}</strong>${geoTag(n.name)}`).join(' / ') || '未选小号';
+            const sched = dsts.length > 1
+                ? (cityAffinity ? '（同 IP 粘性 + 同城亲和自动分流）' : '（多号均衡分流）')
+                : '';
+            const fb = blockPrimary ? '；外网失败严禁回退源号' : '；全部失败回退源号';
+            return `匹配 <strong>${p}</strong> → 由 <strong>${esc(rule.source || '未选源号')}</strong> 定位并秒传到 ${namesHtml} 出链${sched}${fb}`;
+        }
+        if (rule.mode === 'pool') {
+            const ns = (rule.nodes || []).filter(n => n.name);
+            const namesHtml = ns.map(n => `<strong>${esc(n.name)}</strong>${geoTag(n.name)}`).join(' ⇄ ') || '未选账号';
+            const sched = ns.length > 1
+                ? (cityAffinity ? '按同 IP 粘性与同城亲和自动聚拢/隔离' : '按同 IP 粘性与最少异地 IP 自动均衡')
+                : '单账号直出';
+            return `匹配 <strong>${p}</strong> → 平级池（${namesHtml}）${sched}，缺文件自动跨号秒传兜底`;
+        }
+        // priority
+        const ns = (rule.nodes || []).filter(n => n.name);
+        if (!ns.length) return `匹配 <strong>${p}</strong> → 请至少添加一个 115 账号节点`;
+        if (ns.length === 1) {
+            const n0 = ns[0];
+            return `匹配 <strong>${p}</strong> → 直接使用 <strong>${esc(n0.name)}</strong>${geoTag(n0.name)} 出 302 直链`;
+        }
+        const frontline = ns.filter(n => /^\d+$/.test(String(n.threshold || '').trim()) && Number(n.threshold) > 0);
+        const fallback = ns.filter(n => !(/^\d+$/.test(String(n.threshold || '').trim()) && Number(n.threshold) > 0));
+        const chainParts = ns.map((n, i) => {
+            const thr = String(n.threshold || '').trim();
+            const hasThr = /^\d+$/.test(thr) && Number(thr) > 0;
+            const desc = hasThr ? `限${thr}并发` : (frontline.length ? '不限·兜底' : '不限');
+            const prefixTxt = i === 0 ? '永远优先 ' : (hasThr ? '满载/熔断/拦截切 ' : (blockPrimary && frontline.length ? '仅内网兜底 ' : '兜底切 '));
+            return `${prefixTxt}<strong>${esc(n.name)}</strong>（${desc}${geoTag(n.name)}）`;
+        });
+        const extra = (blockPrimary && frontline.length && fallback.length) ? '；外网严禁回退尾部兜底号' : '';
+        return `匹配 <strong>${p}</strong> → ${chainParts.join(' → ')}${extra}`;
+    }
+
+    function buildAccountSelectHtml(options, selected, extraCls) {
+        const list = [...options];
+        if (selected && !list.includes(selected)) list.unshift(selected);
+        if (!list.length) list.push('');
+        return `<select class="form-select form-select-sm ${extraCls || 'pp-flow-node-select'}">${list.map(name =>
+            `<option value="${esc(name)}" ${name === selected ? 'selected' : ''}>${esc(name || '（请先添加账号）')}</option>`
+        ).join('')}</select>`;
+    }
+
+    function mountFlowBuilder(serverItem) {
+        const ta = $('.srv-mapping', serverItem);
+        const listEl = $('.srv-flow-list', serverItem);
+        const countEl = $('.srv-flow-count', serverItem);
+        const btnVisual = $('.srv-mode-visual', serverItem);
+        const btnRaw = $('.srv-mode-raw', serverItem);
+        const btnAdd = $('.srv-flow-add', serverItem);
+
+        let state = parseMappingTextToFlow(ta.value);
+        let rawMode = false;
+
+        function syncToTextarea() {
+            ta.value = serializeFlowToMappingText(state);
+        }
+
+        function render() {
+            const known = getKnownAccounts();
+            const names115 = known.a115.map(a => a.name);
+            const names123 = known.a123;
+            const namesGy = known.agy;
+            const blockPrimary = $('#ppRemoteBlockPrimary')?.checked !== false;
+            countEl.textContent = `${state.rules.length} 条`;
+
+            if (!state.rules.length) {
+                listEl.innerHTML = `<div class="pp-empty-box py-2">暂无路由规则，点右上角「+ 添加路由」开始拖曳配置</div>`;
+                return;
+            }
+
+            listEl.innerHTML = state.rules.map((rule, rIdx) => {
+                const startChip = `<div class="pp-flow-start" title="${esc(rule.prefix)}"><i class="bi bi-folder2-open"></i><span class="pp-flow-start-text">${esc(rule.prefix || '路径前缀')}</span></div>`;
+                const startArrow = `<div class="pp-flow-arrow"><span class="pp-flow-arrow-icon"><i class="bi bi-arrow-right"></i></span></div>`;
+                let canvasHtml = '';
+
+                if (rule.mode === 'c123') {
+                    canvasHtml = `
+                        ${startChip}${startArrow}
+                        <div class="pp-flow-node is-cloud">
+                            <div class="pp-flow-node-top">
+                                <span class="pp-flow-step" style="background:#0ea5e9"><i class="bi bi-cloud"></i></span>
+                                ${buildAccountSelectHtml(names123, rule.account, 'pp-flow-node-select flow-single-acct')}
+                            </div>
+                            <div class="pp-flow-node-meta"><span class="pp-flow-badge is-any">123 原生直出</span></div>
+                        </div>
+                        ${startArrow}<span class="pp-flow-end-pill"><i class="bi bi-lightning-charge-fill"></i>302 直链</span>`;
+                } else if (rule.mode === 'guangya') {
+                    canvasHtml = `
+                        ${startChip}${startArrow}
+                        <div class="pp-flow-node is-cloud">
+                            <div class="pp-flow-node-top">
+                                <span class="pp-flow-step" style="background:#f59e0b"><i class="bi bi-feather"></i></span>
+                                ${buildAccountSelectHtml(namesGy, rule.account, 'pp-flow-node-select flow-single-acct')}
+                            </div>
+                            <div class="pp-flow-node-meta"><span class="pp-flow-badge is-any">光鸭原生 API</span></div>
+                        </div>
+                        ${startArrow}<span class="pp-flow-end-pill"><i class="bi bi-lightning-charge-fill"></i>302 直链</span>`;
+                } else if (rule.mode === 'http') {
+                    canvasHtml = `
+                        ${startChip}${startArrow}
+                        <div class="d-flex align-items-center gap-2 flex-wrap flex-grow-1">
+                            <input type="text" class="form-control form-control-sm flow-http-url" style="max-width:340px"
+                                value="${esc(rule.url || '')}" placeholder="http://192.168.5.7:5244/d/网盘/">
+                            <div class="form-check form-switch m-0">
+                                <input class="form-check-input flow-http-relay" type="checkbox" ${rule.relay ? 'checked' : ''}>
+                                <label class="form-check-label small text-nowrap">流转发 (relay)</label>
+                            </div>
+                        </div>
+                        <span class="pp-flow-end-pill"><i class="bi bi-globe"></i>${rule.relay ? '服务端转发' : '代拉 302'}</span>`;
+                } else {
+                    const nodes = rule.nodes || [];
+                    const hasFrontline = rule.mode === 'priority' && nodes.some(n => /^\d+$/.test(String(n.threshold || '').trim()) && Number(n.threshold) > 0);
+                    const sourceHtml = rule.mode === 'copy' ? `
+                        <div class="pp-flow-node is-source">
+                            <div class="pp-flow-node-top">
+                                <span class="pp-flow-step">源</span>
+                                ${buildAccountSelectHtml(names115, rule.source, 'pp-flow-node-select flow-copy-src')}
+                            </div>
+                            <div class="pp-flow-node-meta"><span class="pp-flow-badge is-any">定位资源</span></div>
+                        </div>
+                        <div class="pp-flow-arrow"><span class="pp-flow-arrow-label">秒传副本</span><span class="pp-flow-arrow-icon"><i class="bi bi-arrow-right"></i></span></div>` : '';
+
+                    const nodesHtml = nodes.map((nd, nIdx) => {
+                        const reg = known.regionMap[nd.name];
+                        const thr = String(nd.threshold ?? '').trim();
+                        const hasThr = /^\d+$/.test(thr) && Number(thr) > 0;
+                        const isFallback = rule.mode === 'priority' && hasFrontline && !hasThr;
+                        const geoBadge = reg
+                            ? `<span class="pp-flow-badge is-geo" title="地域白名单：仅放行 ${esc(reg)}"><i class="bi bi-geo-alt-fill"></i>仅${esc(reg)}</span>`
+                            : `<span class="pp-flow-badge is-any"><i class="bi bi-globe2"></i>不限地区</span>`;
+                        const fbBadge = isFallback
+                            ? `<span class="pp-flow-badge is-fb" title="${blockPrimary ? '外网禁止回退，仅内网兜底' : '兜底账号'}"><i class="bi bi-shield-lock"></i>${blockPrimary ? '内网兜底' : '兜底'}</span>`
+                            : '';
+
+                        let arrowHtml = '';
+                        if (nIdx > 0) {
+                            let label = '或';
+                            let icon = 'bi-arrow-left-right';
+                            if (rule.mode === 'priority') {
+                                const prev = nodes[nIdx - 1];
+                                const pThr = String(prev.threshold ?? '').trim();
+                                const prevReg = known.regionMap[prev.name];
+                                if (isFallback && blockPrimary) {
+                                    label = '仅内网兜底';
+                                } else if (/^\d+$/.test(pThr) && Number(pThr) > 0) {
+                                    label = prevReg ? `满${pThr}/非${prevReg}` : `满${pThr}/熔断`;
+                                } else {
+                                    label = prevReg ? `非${prevReg}/不可用` : '降级';
+                                }
+                                icon = 'bi-arrow-right';
+                            } else if (rule.mode === 'pool') {
+                                label = $('#ppRemoteCityAffinity')?.checked ? '同城分流' : '平级均衡';
+                                icon = 'bi-arrow-left-right';
+                            } else if (rule.mode === 'copy') {
+                                label = $('#ppRemoteCityAffinity')?.checked ? '同城分流' : '多号秒传';
+                                icon = 'bi-arrow-left-right';
+                            }
+                            arrowHtml = `<div class="pp-flow-arrow"><span class="pp-flow-arrow-label">${esc(label)}</span><span class="pp-flow-arrow-icon"><i class="bi ${icon}"></i></span></div>`;
+                        }
+
+                        const thrRow = rule.mode === 'priority' ? `
+                            <span class="pp-flow-thr-wrap">
+                                限<input type="number" min="0" class="form-control form-control-sm pp-flow-thr-input flow-node-thr"
+                                    value="${esc(thr)}" placeholder="不限" title="并发上限（留空=不限/兜底）">并发
+                            </span>` : '';
+
+                        return `${arrowHtml}
+                        <div class="pp-flow-node ${isFallback ? 'is-fallback' : ''}" draggable="true" data-ridx="${rIdx}" data-nidx="${nIdx}">
+                            <div class="pp-flow-node-top">
+                                <span class="pp-flow-grip" title="按住拖曳调整顺序"><i class="bi bi-grip-vertical"></i></span>
+                                <span class="pp-flow-step">${nIdx + 1}</span>
+                                ${buildAccountSelectHtml(names115, nd.name, 'pp-flow-node-select flow-node-acct')}
+                                ${nIdx > 0 ? `<button type="button" class="pp-flow-mini-btn flow-node-left" title="左移一位"><i class="bi bi-chevron-left"></i></button>` : ''}
+                                ${nIdx < nodes.length - 1 ? `<button type="button" class="pp-flow-mini-btn flow-node-right" title="右移一位"><i class="bi bi-chevron-right"></i></button>` : ''}
+                                ${nodes.length > 1 ? `<button type="button" class="pp-flow-mini-btn btn-del flow-node-del" title="移除此节点"><i class="bi bi-x-lg"></i></button>` : ''}
+                            </div>
+                            <div class="pp-flow-node-meta">
+                                ${thrRow}
+                                ${geoBadge}
+                                ${fbBadge}
+                            </div>
+                        </div>`;
+                    }).join('');
+
+                    const addBtnLabel = rule.mode === 'copy' ? '加目标小号' : '加账号节点';
+                    canvasHtml = `
+                        ${startChip}${startArrow}${sourceHtml}${nodesHtml}
+                        <button type="button" class="btn btn-sm btn-outline-primary pp-flow-add-node flow-node-add" data-ridx="${rIdx}">
+                            <i class="bi bi-plus-circle me-1"></i>${addBtnLabel}
+                        </button>`;
+                }
+
+                return `
+                <div class="pp-flow-rule" data-ridx="${rIdx}">
+                    <div class="pp-flow-rule-bar">
+                        <span class="pp-flow-idx">#${rIdx + 1}</span>
+                        <div class="input-group input-group-sm pp-flow-path-box">
+                            <span class="input-group-text text-muted"><i class="bi bi-folder2"></i></span>
+                            <input type="text" class="form-control flow-prefix" list="ppPathPresets" value="${esc(rule.prefix || '')}" placeholder="/CloudNAS/115open/">
+                        </div>
+                        <select class="form-select form-select-sm pp-flow-mode-select flow-mode">
+                            <option value="priority" ${rule.mode === 'priority' ? 'selected' : ''}>115 顺序降级 (&gt;)</option>
+                            <option value="pool" ${rule.mode === 'pool' ? 'selected' : ''}>115 平级分流 (,)</option>
+                            <option value="copy" ${rule.mode === 'copy' ? 'selected' : ''}>115 跨号秒传 (&gt;&gt;)</option>
+                            <option value="c123" ${rule.mode === 'c123' ? 'selected' : ''}>123 网盘直出</option>
+                            <option value="guangya" ${rule.mode === 'guangya' ? 'selected' : ''}>光鸭原生直出</option>
+                            <option value="http" ${rule.mode === 'http' ? 'selected' : ''}>HTTP 代拉 / 转发</option>
+                        </select>
+                        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 ms-auto flow-rule-del" title="删除此条路由">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </div>
+                    <div class="pp-flow-canvas">${canvasHtml}</div>
+                    <div class="pp-flow-explain"><i class="bi bi-lightbulb text-warning me-1"></i>${explainFlowRule(rule, known)}</div>
+                </div>`;
+            }).join('');
+
+            bindEvents();
+        }
+
+        function bindEvents() {
+            const known = getKnownAccounts();
+            const first115 = known.a115[0]?.name || '';
+            const second115 = known.a115[1]?.name || first115;
+
+            $$('.pp-flow-rule', listEl).forEach(ruleEl => {
+                const rIdx = Number(ruleEl.dataset.ridx);
+                const rule = state.rules[rIdx];
+                if (!rule) return;
+
+                $('.flow-prefix', ruleEl)?.addEventListener('input', e => {
+                    rule.prefix = e.target.value;
+                    syncToTextarea();
+                    const chip = $('.pp-flow-start-text', ruleEl);
+                    if (chip) chip.textContent = rule.prefix || '路径前缀';
+                    const exp = $('.pp-flow-explain', ruleEl);
+                    if (exp) exp.innerHTML = `<i class="bi bi-lightbulb text-warning me-1"></i>${explainFlowRule(rule, getKnownAccounts())}`;
+                });
+
+                $('.flow-mode', ruleEl)?.addEventListener('change', e => {
+                    const m = e.target.value;
+                    const existingNames = (rule.nodes || []).map(n => n.name).filter(Boolean);
+                    rule.mode = m;
+                    if (m === 'c123') {
+                        rule.account = known.a123[0] || rule.account || '123';
+                    } else if (m === 'guangya') {
+                        rule.account = known.agy[0] || rule.account || '';
+                    } else if (m === 'http') {
+                        rule.url = rule.url || 'http://192.168.5.7:5244/d/';
+                        rule.relay = !!rule.relay;
+                    } else if (m === 'copy') {
+                        rule.source = rule.source || first115;
+                        const dsts = existingNames.filter(n => n !== rule.source);
+                        rule.nodes = (dsts.length ? dsts : [second115]).filter(Boolean).map(name => ({ name, threshold: '' }));
+                        if (!rule.nodes.length) rule.nodes = [{ name: first115, threshold: '' }];
+                    } else if (m === 'pool') {
+                        const poolNames = existingNames.length ? existingNames : [first115, second115].filter(Boolean);
+                        rule.nodes = poolNames.map(name => ({ name, threshold: '' }));
+                    } else {
+                        const priNames = existingNames.length ? existingNames : [first115].filter(Boolean);
+                        rule.nodes = priNames.map((name, i) => ({ name, threshold: i < priNames.length - 1 ? '5' : '' }));
+                    }
+                    syncToTextarea();
+                    render();
+                });
+
+                $('.flow-rule-del', ruleEl)?.addEventListener('click', () => {
+                    state.rules.splice(rIdx, 1);
+                    syncToTextarea();
+                    render();
+                });
+
+                $('.flow-single-acct', ruleEl)?.addEventListener('change', e => {
+                    rule.account = e.target.value;
+                    syncToTextarea();
+                    render();
+                });
+
+                $('.flow-copy-src', ruleEl)?.addEventListener('change', e => {
+                    rule.source = e.target.value;
+                    syncToTextarea();
+                    render();
+                });
+
+                $('.flow-http-url', ruleEl)?.addEventListener('input', e => {
+                    rule.url = e.target.value;
+                    syncToTextarea();
+                    const exp = $('.pp-flow-explain', ruleEl);
+                    if (exp) exp.innerHTML = `<i class="bi bi-lightbulb text-warning me-1"></i>${explainFlowRule(rule, getKnownAccounts())}`;
+                });
+
+                $('.flow-http-relay', ruleEl)?.addEventListener('change', e => {
+                    rule.relay = e.target.checked;
+                    syncToTextarea();
+                    render();
+                });
+
+                $('.flow-node-add', ruleEl)?.addEventListener('click', () => {
+                    const kNow = getKnownAccounts();
+                    const used = new Set((rule.nodes || []).map(n => n.name));
+                    if (rule.mode === 'copy' && rule.source) used.add(rule.source);
+                    const nextName = (kNow.a115.find(a => !used.has(a.name)) || kNow.a115[0])?.name || '';
+                    rule.nodes = rule.nodes || [];
+                    rule.nodes.push({ name: nextName, threshold: '' });
+                    syncToTextarea();
+                    render();
+                });
+
+                // 节点编辑 & 拖曳排序
+                let dragSrcIdx = null;
+                $$('.pp-flow-node[data-nidx]', ruleEl).forEach(nodeEl => {
+                    const nIdx = Number(nodeEl.dataset.nidx);
+                    const nd = rule.nodes[nIdx];
+                    if (!nd) return;
+
+                    $('.flow-node-acct', nodeEl)?.addEventListener('change', e => {
+                        nd.name = e.target.value;
+                        syncToTextarea();
+                        render();
+                    });
+                    $('.flow-node-thr', nodeEl)?.addEventListener('change', e => {
+                        const v = e.target.value.trim();
+                        nd.threshold = (/^\d+$/.test(v) && Number(v) > 0) ? String(Number(v)) : '';
+                        syncToTextarea();
+                        render();
+                    });
+                    $('.flow-node-left', nodeEl)?.addEventListener('click', () => {
+                        if (nIdx <= 0) return;
+                        [rule.nodes[nIdx - 1], rule.nodes[nIdx]] = [rule.nodes[nIdx], rule.nodes[nIdx - 1]];
+                        syncToTextarea();
+                        render();
+                    });
+                    $('.flow-node-right', nodeEl)?.addEventListener('click', () => {
+                        if (nIdx >= rule.nodes.length - 1) return;
+                        [rule.nodes[nIdx + 1], rule.nodes[nIdx]] = [rule.nodes[nIdx], rule.nodes[nIdx + 1]];
+                        syncToTextarea();
+                        render();
+                    });
+                    $('.flow-node-del', nodeEl)?.addEventListener('click', () => {
+                        rule.nodes.splice(nIdx, 1);
+                        syncToTextarea();
+                        render();
+                    });
+
+                    nodeEl.addEventListener('dragstart', e => {
+                        dragSrcIdx = nIdx;
+                        nodeEl.classList.add('is-dragging');
+                        e.dataTransfer.effectAllowed = 'move';
+                        try { e.dataTransfer.setData('text/plain', `${rIdx}:${nIdx}`); } catch (_) {}
+                    });
+                    nodeEl.addEventListener('dragend', () => {
+                        dragSrcIdx = null;
+                        nodeEl.classList.remove('is-dragging');
+                        $$('.pp-flow-node.is-dragover', ruleEl).forEach(el => el.classList.remove('is-dragover'));
+                    });
+                    nodeEl.addEventListener('dragover', e => {
+                        if (dragSrcIdx === null || dragSrcIdx === nIdx) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        nodeEl.classList.add('is-dragover');
+                    });
+                    nodeEl.addEventListener('dragleave', () => {
+                        nodeEl.classList.remove('is-dragover');
+                    });
+                    nodeEl.addEventListener('drop', e => {
+                        e.preventDefault();
+                        nodeEl.classList.remove('is-dragover');
+                        if (dragSrcIdx === null || dragSrcIdx === nIdx) return;
+                        const [moved] = rule.nodes.splice(dragSrcIdx, 1);
+                        rule.nodes.splice(nIdx, 0, moved);
+                        dragSrcIdx = null;
+                        syncToTextarea();
+                        render();
+                    });
+                });
+            });
+        }
+
+        btnAdd.addEventListener('click', () => {
+            const kNow = getKnownAccounts();
+            const first = kNow.a115[0]?.name || '';
+            state.rules.push({
+                prefix: '/CloudNAS/115open/',
+                mode: 'priority',
+                nodes: [{ name: first, threshold: '' }],
+            });
+            syncToTextarea();
+            if (rawMode) {
+                rawMode = false;
+                listEl.classList.remove('d-none');
+                ta.classList.add('d-none');
+                btnVisual.classList.add('active');
+                btnRaw.classList.remove('active');
+            }
+            render();
+        });
+
+        btnVisual.addEventListener('click', () => {
+            if (!rawMode) return;
+            state = parseMappingTextToFlow(ta.value);
+            rawMode = false;
+            listEl.classList.remove('d-none');
+            ta.classList.add('d-none');
+            btnVisual.classList.add('active');
+            btnRaw.classList.remove('active');
+            render();
+        });
+
+        btnRaw.addEventListener('click', () => {
+            if (rawMode) return;
+            syncToTextarea();
+            rawMode = true;
+            listEl.classList.add('d-none');
+            ta.classList.remove('d-none');
+            btnRaw.classList.add('active');
+            btnVisual.classList.remove('active');
+        });
+
+        serverItem._refreshFlow = () => {
+            if (rawMode) return;
+            state = parseMappingTextToFlow(ta.value);
+            render();
+        };
+
+        render();
+    }
+
+    function refreshAllFlowBuilders() {
+        $$('.server-item').forEach(el => {
+            if (typeof el._refreshFlow === 'function') el._refreshFlow();
+        });
     }
 
     function addServer(data) {
@@ -561,6 +1171,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.srv-remove', item).addEventListener('click', () => { item.remove(); refreshTestServerOptions(); refreshTabCounts(); });
         $('.srv-name', item).addEventListener('input', refreshTestServerOptions);
         $('#serversList').appendChild(node);
+        mountFlowBuilder(item);
         refreshTestServerOptions();
         refreshTabCounts();
     }
@@ -640,6 +1251,8 @@ document.addEventListener('DOMContentLoaded', function () {
         (cfg.emby_servers || []).forEach(addServer);
         refreshTestServerOptions();
         refreshTabCounts();
+        $('#ppRemoteBlockPrimary')?.addEventListener('change', refreshAllFlowBuilders);
+        $('#ppRemoteCityAffinity')?.addEventListener('change', refreshAllFlowBuilders);
     }
 
     function donutSVG(pct, color) {
