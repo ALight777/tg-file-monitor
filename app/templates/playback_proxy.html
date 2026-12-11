@@ -1,247 +1,317 @@
 {% extends "base.html" %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='pages/playback_proxy.css') }}">
-<div class="container-fluid py-3" id="ppApp">
-    <div class="d-flex justify-content-between align-items-center mb-2">
-        <h5 class="mb-0 fw-bold"><i class="bi bi-play-btn me-2 text-primary"></i>播放代理</h5>
-        <span class="text-muted small d-none d-md-inline">115 直链 · 跨号秒传 · 123 / 光鸭直出</span>
+<div class="container-fluid py-2 px-2 px-md-3" id="ppApp">
+
+    <!-- 顶部精简命令栏：标题 + 总开关 + 保存并重载 -->
+    <div class="pp-topbar">
+        <div class="pp-brand">
+            <span class="pp-title-icon"><i class="bi bi-play-btn-fill"></i></span>
+            <div class="min-w-0">
+                <div class="pp-title-text">播放代理</div>
+                <div class="pp-subtitle text-truncate">115 直链 · 跨号秒传 · 异地 302 防风控 · 123 / 光鸭</div>
+            </div>
+        </div>
+        <div class="pp-topbar-actions">
+            <div class="pp-master-switch form-check form-switch m-0">
+                <input class="form-check-input ms-0" type="checkbox" id="ppEnabled">
+                <label class="form-check-label" for="ppEnabled">启用代理</label>
+            </div>
+            <button class="btn btn-sm btn-outline-secondary" id="btnRefreshStatus" title="刷新运行状态">
+                <i class="bi bi-arrow-clockwise"></i><span class="d-none d-sm-inline ms-1">刷新</span>
+            </button>
+            <button class="btn btn-sm btn-primary px-3" id="btnSave">
+                <i class="bi bi-save me-1"></i>保存并重载
+            </button>
+        </div>
     </div>
 
-    <!-- 运行状态 Dashboard（置顶） -->
-    <div class="card mb-2 shadow-sm border-0">
-        <div class="card-body p-3">
-            <div class="d-flex align-items-center justify-content-between mb-2">
-                <span class="fw-bold small text-uppercase text-muted"><i class="bi bi-activity me-1"></i>运行状态</span>
-                <div class="d-flex align-items-center gap-2">
-                    <span id="statusLastUpdated" class="text-muted small"></span>
-                    <button class="btn btn-sm btn-outline-secondary py-0" id="btnRefreshStatus" title="刷新"><i class="bi bi-arrow-clockwise"></i></button>
+    <!-- 顶部双栏紧凑概览：左=运行总览与实时状态条，右=近 24 小时出流趋势 -->
+    <div class="row g-2 mb-2">
+        <div class="col-lg-5">
+            <div class="pp-card h-100">
+                <div class="pp-card-head">
+                    <span class="pp-card-title"><i class="bi bi-activity"></i>运行总览</span>
+                    <span id="statusLastUpdated" class="text-muted" style="font-size:.72rem"></span>
+                </div>
+                <div class="pp-card-body">
+                    <div class="pp-overview-grid">
+                        <div class="pp-donuts">
+                            <div class="pp-donut-box">
+                                <div id="donutAccounts"></div>
+                                <div class="pp-donut-label">账号可用</div>
+                            </div>
+                            <div class="pp-donut-box">
+                                <div id="donutServers"></div>
+                                <div class="pp-donut-label">入口运行</div>
+                            </div>
+                        </div>
+                        <div id="kpiRow"></div>
+                    </div>
+                    <div id="statusStrip"></div>
                 </div>
             </div>
-            <div class="row g-3 align-items-center pp-dash-row">
-                <div class="col-auto">
-                    <div class="d-flex gap-3 pp-donuts">
-                        <div class="text-center">
-                            <div id="donutAccounts"></div>
-                            <div class="small text-muted mt-1">账号可用</div>
+        </div>
+
+        <div class="col-lg-7">
+            <div class="pp-card h-100">
+                <div class="pp-card-head">
+                    <span class="pp-card-title"><i class="bi bi-bar-chart-line"></i>近 24 小时出流趋势</span>
+                    <span id="trendLegend" class="d-inline-flex align-items-center flex-wrap gap-2" style="font-size:.74rem"></span>
+                </div>
+                <div class="pp-card-body">
+                    <div id="accessTrend" style="display:none">
+                        <div id="accessTrendBars" class="pp-trend-bars"></div>
+                        <div id="accessTrendLabels" class="pp-trend-labels"></div>
+                    </div>
+                    <div id="accessTrendEmpty" class="pp-trend-empty">近 24 小时暂无播放出流数据</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 播放访问记录 -->
+    <div class="pp-card mb-2">
+        <div class="pp-card-head">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span class="pp-card-title"><i class="bi bi-people"></i>播放访问记录</span>
+                <span class="text-muted d-none d-md-inline" style="font-size:.72rem">30 分钟内同人同片合并计数</span>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+                <span id="accessLastUpdated" class="text-muted" style="font-size:.72rem"></span>
+                <button class="btn btn-sm btn-outline-secondary py-0 px-2" id="btnRefreshAccess" title="刷新"><i class="bi bi-arrow-clockwise"></i></button>
+                <button class="btn btn-sm btn-outline-danger py-0 px-2" id="btnClearAccess" title="清空记录"><i class="bi bi-trash"></i></button>
+            </div>
+        </div>
+        <div class="pp-table-wrap">
+            <table class="table table-sm table-hover align-middle pp-access-table">
+                <thead>
+                    <tr>
+                        <th class="text-nowrap">时间</th>
+                        <th class="text-nowrap">用户</th>
+                        <th class="text-nowrap">入口</th>
+                        <th>内容</th>
+                        <th class="text-nowrap">出流 / 账号</th>
+                        <th class="text-nowrap">设备</th>
+                        <th class="text-nowrap">来源 IP / 归属地</th>
+                        <th class="text-nowrap text-end">次数</th>
+                    </tr>
+                </thead>
+                <tbody id="accessBody">
+                    <tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- 全局策略与风控：三列紧凑卡片网格 -->
+    <div class="row g-2 mb-2">
+        <!-- 卡片 1：基础缓存与路由速查 -->
+        <div class="col-md-4">
+            <div class="pp-policy-card">
+                <div class="pp-policy-head">
+                    <span class="pp-policy-title"><i class="bi bi-lightning-charge text-primary"></i>基础缓存与路由</span>
+                    <span class="text-muted" style="font-size:.7rem">302 热路径</span>
+                </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppUrlCacheExpire">直链缓存时长</label>
+                    <div class="input-group input-group-sm" style="width:128px">
+                        <input type="number" class="form-control" id="ppUrlCacheExpire" min="60">
+                        <span class="input-group-text">秒</span>
+                    </div>
+                </div>
+                <div class="pp-syntax-chips">
+                    <span class="pp-syntax-chip">入口 <code>/playproxy/名</code></span>
+                    <span class="pp-syntax-chip"><code>=&gt;</code> 账号</span>
+                    <span class="pp-syntax-chip"><code>&gt;&gt;</code> 跨号秒传</span>
+                    <span class="pp-syntax-chip"><code>@5 &gt;</code> 并发切号</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 卡片 2：115 异地 302 防风控 -->
+        <div class="col-md-4">
+            <div class="pp-policy-card">
+                <div class="pp-policy-head">
+                    <span class="pp-policy-title"><i class="bi bi-shield-check text-success"></i>115 异地 302 防风控</span>
+                    <span class="text-muted" style="font-size:.7rem" title="115 直链缓存已自动按客户端 IP 隔离，多小号自动同 IP 粘性均衡">IP 隔离已启用</span>
+                </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppRemoteBlockPrimary">
+                        异地禁止回退主号 302
+                        <i class="bi bi-question-circle text-muted ms-1" title="开启后，外网异地 IP 仅允许走播放小号；当小号满员、熔断或秒传失败时直接 503 拦截，绝不把主号 302 暴露给异地。内网与本地白名单 IP 不受影响"></i>
+                    </label>
+                    <div class="form-check form-switch m-0">
+                        <input class="form-check-input" type="checkbox" id="ppRemoteBlockPrimary" checked>
+                    </div>
+                </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppRemoteMaxIps">
+                        单小号最大异地 IP
+                        <i class="bi bi-question-circle text-muted ms-1" title="0 表示不限制；设为 1 或 2 时，单 115 小号最多同时服务 N 个不同异地公网 IP，超出自动分流到其他小号（同 IP 多设备/连播不占新名额）"></i>
+                    </label>
+                    <div class="input-group input-group-sm" style="width:128px">
+                        <input type="number" class="form-control" id="ppRemoteMaxIps" min="0" placeholder="0">
+                        <span class="input-group-text">0=不限</span>
+                    </div>
+                </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppRemoteLocalCidrs">
+                        本地白名单
+                        <i class="bi bi-question-circle text-muted ms-1" title="局域网与回环地址默认放行；可额外填入 Tailscale/WireGuard 网段或自家固定公网 IP（逗号分隔）"></i>
+                    </label>
+                    <input type="text" class="form-control form-control-sm" id="ppRemoteLocalCidrs" placeholder="100.64.0.0/10, 1.2.3.4" style="max-width:195px">
+                </div>
+            </div>
+        </div>
+
+        <!-- 卡片 3：光鸭限速应对 -->
+        <div class="col-md-4">
+            <div class="pp-policy-card">
+                <div class="pp-policy-head">
+                    <span class="pp-policy-title"><i class="bi bi-speedometer2 text-warning"></i>光鸭限速应对</span>
+                    <div class="form-check form-switch m-0 d-inline-flex align-items-center gap-1">
+                        <input class="form-check-input m-0" type="checkbox" id="ppGySpeedProbe">
+                        <label class="form-check-label text-muted" for="ppGySpeedProbe" style="font-size:.72rem">限速探测</label>
+                    </div>
+                </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppGyFallback115">
+                        光鸭劫持 115
+                        <i class="bi bi-question-circle text-muted ms-1" title="限速应急：光鸭路径先用该 115 账号按集号/文件名模糊匹配出 115 直链，未命中回退光鸭"></i>
+                    </label>
+                    <input type="text" class="form-control form-control-sm" id="ppGyFallback115" list="ppGyFallback115List" placeholder="留空=关闭" style="max-width:160px">
+                    <datalist id="ppGyFallback115List"></datalist>
+                </div>
+                <div class="row g-1 mt-1">
+                    <div class="col-4">
+                        <div class="input-group input-group-sm" title="探测下载字节数 (KB)">
+                            <input type="number" class="form-control px-1 text-center" id="ppGyProbeBytes" min="64">
+                            <span class="input-group-text px-1" style="font-size:.7rem">KB</span>
                         </div>
-                        <div class="text-center">
-                            <div id="donutServers"></div>
-                            <div class="small text-muted mt-1">入口运行</div>
+                    </div>
+                    <div class="col-4">
+                        <div class="input-group input-group-sm" title="最低速度阈值 (KB/s)">
+                            <input type="number" class="form-control px-1 text-center" id="ppGyProbeMinKbps" min="1">
+                            <span class="input-group-text px-1" style="font-size:.7rem">KB/s</span>
+                        </div>
+                    </div>
+                    <div class="col-4">
+                        <div class="input-group input-group-sm" title="探测总超时 (秒)">
+                            <input type="number" class="form-control px-1 text-center" id="ppGyProbeTimeout" min="3">
+                            <span class="input-group-text px-1" style="font-size:.7rem">秒</span>
                         </div>
                     </div>
                 </div>
-                <div class="col">
-                    <div class="d-flex flex-wrap gap-2" id="kpiRow"></div>
-                    <div class="d-flex flex-wrap gap-2 mt-2" id="statusStrip"></div>
-                </div>
             </div>
         </div>
     </div>
 
-    <!-- 播放访问记录：谁在用哪个入口 -->
-    <div class="card mb-2 shadow-sm border-0">
-        <div class="card-body p-3">
-            <div class="d-flex align-items-center justify-content-between mb-2">
-                <span class="fw-bold small text-uppercase text-muted"><i class="bi bi-people me-1"></i>播放访问记录</span>
-                <div class="d-flex align-items-center gap-2">
-                    <span id="accessLastUpdated" class="text-muted small"></span>
-                    <button class="btn btn-sm btn-outline-secondary py-0" id="btnRefreshAccess" title="刷新"><i class="bi bi-arrow-clockwise"></i></button>
-                    <button class="btn btn-sm btn-outline-danger py-0" id="btnClearAccess" title="清空记录"><i class="bi bi-trash"></i></button>
-                </div>
-            </div>
-            <div id="accessTrend" class="mb-2" style="display:none">
-                <div class="d-flex align-items-center flex-wrap gap-3 mb-1" style="font-size:0.82rem">
-                    <span class="text-muted fw-semibold">近 24 小时出流趋势（按账号分色）</span>
-                    <span id="trendLegend" class="d-inline-flex align-items-center flex-wrap gap-3"></span>
-                </div>
-                <div id="accessTrendBars" class="d-flex align-items-end gap-1" style="height:84px"></div>
-                <div id="accessTrendLabels" class="d-flex gap-1 text-muted" style="font-size:0.75rem"></div>
-            </div>
-            <div class="table-responsive" style="max-height:320px;overflow-y:auto;">
-                <table class="table table-sm table-hover align-middle mb-0">
-                    <thead class="table-light">
-                        <tr>
-                            <th class="text-nowrap">时间</th>
-                            <th class="text-nowrap">用户</th>
-                            <th class="text-nowrap">入口</th>
-                            <th>内容</th>
-                            <th class="text-nowrap">出流</th>
-                            <th class="text-nowrap">设备</th>
-                            <th class="text-nowrap">来源 IP</th>
-                            <th class="text-nowrap text-end">次数</th>
-                        </tr>
-                    </thead>
-                    <tbody id="accessBody">
-                        <tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录</td></tr>
-                    </tbody>
-                </table>
-            </div>
-            <div class="text-muted small mt-1"><i class="bi bi-info-circle me-1"></i>仅记录播放请求（30 分钟内同人同片合并计数）；用户名为客户端登录的 Emby 账号。</div>
-        </div>
-    </div>
-
-    <!-- 全局设置 + 总开关（紧凑一行） -->
-    <div class="card mb-2">
-        <div class="card-body py-2 px-3 d-flex align-items-center gap-4 flex-wrap">
-            <div class="form-check form-switch m-0">
-                <input class="form-check-input" type="checkbox" id="ppEnabled">
-                <label class="form-check-label fw-semibold" for="ppEnabled">启用播放代理</label>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <label class="text-muted small mb-0 text-nowrap">直链缓存</label>
-                <input type="number" class="form-control form-control-sm" id="ppUrlCacheExpire" min="60" style="width:100px">
-                <span class="text-muted small">秒</span>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <label class="text-muted small mb-0 text-nowrap">光鸭劫持115</label>
-                <input type="text" class="form-control form-control-sm" id="ppGyFallback115" list="ppGyFallback115List" placeholder="留空=关闭" style="width:120px">
-                <datalist id="ppGyFallback115List"></datalist>
-                <span class="text-muted small" title="限速应急：光鸭路径先用该 115 账号按集号/文件名模糊匹配出 115 直链，未命中回退光鸭"><i class="bi bi-question-circle"></i></span>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <div class="form-check form-switch mb-0">
-                    <input class="form-check-input" type="checkbox" id="ppGySpeedProbe">
-                    <label class="form-check-label text-muted small" for="ppGySpeedProbe">光鸭限速探测</label>
-                </div>
-                <span class="text-muted small" title="出链后下载首段实测速度，低于阈值按映射顺序切换下一个光鸭账号（大号限速 → 镜像小号接管）。strm 路径不变，大小号需保持相同目录结构"><i class="bi bi-question-circle"></i></span>
-                <input type="number" class="form-control form-control-sm" id="ppGyProbeBytes" min="64" style="width:80px" title="探测字节数(KB)">
-                <span class="text-muted small">KB探测</span>
-                <input type="number" class="form-control form-control-sm" id="ppGyProbeMinKbps" min="1" style="width:80px" title="最低速度阈值(KB/s)">
-                <span class="text-muted small">KB/s阈值</span>
-                <input type="number" class="form-control form-control-sm" id="ppGyProbeTimeout" min="3" style="width:60px" title="探测超时(秒)">
-                <span class="text-muted small">秒</span>
-            </div>
-            <span class="text-muted small d-none d-xl-inline"><i class="bi bi-info-circle me-1"></i>客户端填 <code>/playproxy/&lt;入口名&gt;</code>，映射 <code>/前缀/ =&gt; 账号</code>（<code>&gt;&gt;</code> 跨号秒传，<code>http://</code> 拼 URL）</span>
-        </div>
-        <div class="card-body py-2 px-3 border-top d-flex align-items-center gap-4 flex-wrap">
-            <div class="d-flex align-items-center gap-2">
-                <div class="form-check form-switch mb-0">
-                    <input class="form-check-input" type="checkbox" id="ppRemoteBlockPrimary" checked>
-                    <label class="form-check-label text-muted small fw-semibold" for="ppRemoteBlockPrimary">异地禁止回退主号 302</label>
-                </div>
-                <span class="text-muted small" title="开启后，外网异地 IP 仅允许走播放小号；当小号满员、触发风控冷却或秒传失败时直接拦截，绝不把主号 302 暴露给异地。内网与本地白名单 IP 不受影响"><i class="bi bi-question-circle"></i></span>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <label class="text-muted small mb-0 text-nowrap" for="ppRemoteMaxIps">单小号最大异地 IP</label>
-                <input type="number" class="form-control form-control-sm" id="ppRemoteMaxIps" min="0" style="width:76px" placeholder="0=不限" title="0 表示不限制；设为 1 或 2 时，单 115 小号最多同时服务 N 个不同异地公网 IP，超出自动分流到其他小号（同 IP 多设备/连播不占新名额）">
-                <span class="text-muted small" title="0 表示不限制；多小号时系统会自动按同 IP 粘性+最少异地 IP 均匀分摊，无需额外改代码"><i class="bi bi-question-circle"></i></span>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <label class="text-muted small mb-0 text-nowrap" for="ppRemoteLocalCidrs">本地白名单网段</label>
-                <input type="text" class="form-control form-control-sm" id="ppRemoteLocalCidrs" placeholder="可选，如 100.64.0.0/10, 1.2.3.4" style="width:230px">
-                <span class="text-muted small" title="局域网与回环地址已自动放行；可额外填入 Tailscale/WireGuard 网段或自家固定公网 IP（逗号分隔），白名单内视为本地"><i class="bi bi-question-circle"></i></span>
-            </div>
-            <span class="text-muted small d-none d-xl-inline"><i class="bi bi-shield-check me-1 text-success"></i>115 直链缓存已自动按客户端 IP 隔离，多小号自动同 IP 粘性均衡</span>
-        </div>
-    </div>
-
-    <!-- 配置区：手风琴 -->
-    <div class="accordion mb-2" id="ppAccordion">
-        <div class="accordion-item">
-            <h2 class="accordion-header d-flex align-items-center">
-                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBody115">
-                    <i class="bi bi-cloud me-2 text-primary"></i>115 播放账号
-                </button>
-                <button class="btn btn-sm btn-outline-primary me-2 flex-shrink-0" id="btnAddAccount" title="添加账号"><i class="bi bi-plus-lg"></i></button>
-            </h2>
-            <div id="ppBody115" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
-                <div class="accordion-body py-2" id="accountsList">
-                    <div class="text-muted small" id="accountsEmpty">尚未配置播放账号</div>
-                </div>
+    <!-- 配置区：清爽胶囊标签页（替代冗长手风琴） -->
+    <div class="pp-card mb-3">
+        <div class="pp-tabs-bar">
+            <ul class="nav nav-pills pp-nav-pills" id="ppConfigTabs" role="tablist">
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link active" id="tabBtnServer" data-bs-toggle="pill" data-bs-target="#paneServer" type="button" role="tab">
+                        <i class="bi bi-collection-play text-success"></i>Emby 入口<span class="pp-tab-count" id="cntServers">0</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tabBtn115" data-bs-toggle="pill" data-bs-target="#pane115" type="button" role="tab">
+                        <i class="bi bi-cloud text-primary"></i>115 账号<span class="pp-tab-count" id="cntAcc115">0</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tabBtn123" data-bs-toggle="pill" data-bs-target="#pane123" type="button" role="tab">
+                        <i class="bi bi-cloud text-info"></i>123 账号<span class="pp-tab-count" id="cntAcc123">0</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tabBtnGuangya" data-bs-toggle="pill" data-bs-target="#paneGuangya" type="button" role="tab">
+                        <i class="bi bi-cloud text-warning"></i>光鸭账号<span class="pp-tab-count" id="cntAccGy">0</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="tabBtnTest" data-bs-toggle="pill" data-bs-target="#paneTest" type="button" role="tab">
+                        <i class="bi bi-bug text-warning"></i>试解析测试
+                    </button>
+                </li>
+            </ul>
+            <div class="d-flex align-items-center gap-1 flex-wrap">
+                <button class="btn btn-sm btn-outline-success py-0 px-2" id="btnAddServer" title="添加 Emby 入口"><i class="bi bi-plus-lg me-1"></i>入口</button>
+                <button class="btn btn-sm btn-outline-primary py-0 px-2" id="btnAddAccount" title="添加 115 账号"><i class="bi bi-plus-lg me-1"></i>115</button>
+                <button class="btn btn-sm btn-outline-info py-0 px-2" id="btnAddAccount123" title="添加 123 账号"><i class="bi bi-plus-lg me-1"></i>123</button>
+                <button class="btn btn-sm btn-outline-warning py-0 px-2" id="btnAddAccountGuangya" title="添加光鸭账号"><i class="bi bi-plus-lg me-1"></i>光鸭</button>
             </div>
         </div>
 
-        <div class="accordion-item">
-            <h2 class="accordion-header d-flex align-items-center">
-                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBody123">
-                    <i class="bi bi-cloud me-2 text-info"></i>123 播放账号
-                </button>
-                <button class="btn btn-sm btn-outline-info me-2 flex-shrink-0" id="btnAddAccount123" title="添加账号"><i class="bi bi-plus-lg"></i></button>
-            </h2>
-            <div id="ppBody123" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
-                <div class="accordion-body py-2" id="accounts123List">
-                    <div class="text-muted small" id="accounts123Empty">尚未配置 123 账号</div>
+        <div class="pp-card-body tab-content">
+            <!-- Emby 播放入口 -->
+            <div class="tab-pane fade show active" id="paneServer" role="tabpanel">
+                <div id="serversList">
+                    <div class="pp-empty-box" id="serversEmpty">尚未配置 Emby 入口，点击右上角「+ 入口」添加</div>
                 </div>
             </div>
-        </div>
 
-        <div class="accordion-item">
-            <h2 class="accordion-header d-flex align-items-center">
-                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBodyGuangya">
-                    <i class="bi bi-cloud me-2 text-warning"></i>光鸭播放账号
-                </button>
-                <button class="btn btn-sm btn-outline-warning me-2 flex-shrink-0" id="btnAddAccountGuangya" title="添加账号"><i class="bi bi-plus-lg"></i></button>
-            </h2>
-            <div id="ppBodyGuangya" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
-                <div class="accordion-body py-2" id="accountsGuangyaList">
-                    <div class="text-muted small" id="accountsGuangyaEmpty">尚未配置光鸭账号</div>
+            <!-- 115 播放账号 -->
+            <div class="tab-pane fade" id="pane115" role="tabpanel">
+                <div id="accountsList">
+                    <div class="pp-empty-box" id="accountsEmpty">尚未配置 115 播放账号，点击右上角「+ 115」添加</div>
                 </div>
             </div>
-        </div>
 
-        <div class="accordion-item">
-            <h2 class="accordion-header d-flex align-items-center">
-                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBodyServer">
-                    <i class="bi bi-collection-play me-2 text-success"></i>Emby 播放入口
-                </button>
-                <button class="btn btn-sm btn-outline-success me-2 flex-shrink-0" id="btnAddServer" title="添加入口"><i class="bi bi-plus-lg"></i></button>
-            </h2>
-            <div id="ppBodyServer" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
-                <div class="accordion-body py-2" id="serversList">
-                    <div class="text-muted small" id="serversEmpty">尚未配置 Emby 入口</div>
+            <!-- 123 播放账号 -->
+            <div class="tab-pane fade" id="pane123" role="tabpanel">
+                <div id="accounts123List">
+                    <div class="pp-empty-box" id="accounts123Empty">尚未配置 123 账号，点击右上角「+ 123」添加</div>
                 </div>
             </div>
-        </div>
 
-        <div class="accordion-item">
-            <h2 class="accordion-header">
-                <button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#ppBodyTest">
-                    <i class="bi bi-bug me-2 text-warning"></i>试解析测试
-                </button>
-            </h2>
-            <div id="ppBodyTest" class="accordion-collapse collapse" data-bs-parent="#ppAccordion">
-                <div class="accordion-body py-2">
-                    <div class="row g-2 align-items-end">
-                        <div class="col-md-4">
-                            <label class="form-label small mb-1">Emby 入口</label>
-                            <select class="form-select form-select-sm" id="testServer"></select>
-                        </div>
-                        <div class="col-md-5">
-                            <label class="form-label small mb-1">Emby Item ID</label>
-                            <input type="text" class="form-control form-control-sm" id="testItemId" placeholder="详情页地址里的 id，如 .../item?id=993348">
-                        </div>
-                        <div class="col-md-3">
-                            <button class="btn btn-warning btn-sm w-100" id="btnTest"><i class="bi bi-play me-1"></i>解析直链</button>
-                        </div>
+            <!-- 光鸭播放账号 -->
+            <div class="tab-pane fade" id="paneGuangya" role="tabpanel">
+                <div id="accountsGuangyaList">
+                    <div class="pp-empty-box" id="accountsGuangyaEmpty">尚未配置光鸭账号，点击右上角「+ 光鸭」添加</div>
+                </div>
+            </div>
+
+            <!-- 试解析测试 -->
+            <div class="tab-pane fade" id="paneTest" role="tabpanel">
+                <div class="row g-2 align-items-end">
+                    <div class="col-md-4">
+                        <label class="form-label small mb-1 text-muted">Emby 入口</label>
+                        <select class="form-select form-select-sm" id="testServer"></select>
                     </div>
-                    <div id="testResult" class="mt-2 small"></div>
+                    <div class="col-md-5">
+                        <label class="form-label small mb-1 text-muted">Emby Item ID</label>
+                        <input type="text" class="form-control form-control-sm" id="testItemId" placeholder="详情页地址里的 id，如 .../item?id=993348">
+                    </div>
+                    <div class="col-md-3">
+                        <button class="btn btn-warning btn-sm w-100" id="btnTest"><i class="bi bi-play-fill me-1"></i>解析直链</button>
+                    </div>
                 </div>
+                <div id="testResult" class="mt-2 small"></div>
             </div>
         </div>
-    </div>
-
-    <div class="sticky-bottom py-2 d-flex justify-content-end gap-2">
-        <button class="btn btn-primary" id="btnSave"><i class="bi bi-save me-1"></i>保存并重载代理</button>
     </div>
 </div>
 
 <template id="tplAccount">
-    <div class="border rounded p-2 mb-2 account-item">
+    <div class="pp-item-card account-item">
         <div class="row g-2 align-items-end">
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">账号名</label>
+                <label class="form-label text-nowrap">账号名</label>
                 <input type="text" class="form-control form-control-sm acc-name" placeholder="如：主号 / 小号">
             </div>
             <div class="col-md-4">
-                <label class="form-label small mb-1 text-nowrap">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
+                <label class="form-label text-nowrap">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
                 <input type="password" class="form-control form-control-sm acc-cookie" placeholder="留空保持不变" autocomplete="new-password">
             </div>
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">副本目录</label>
+                <label class="form-label text-nowrap">副本目录</label>
                 <input type="text" class="form-control form-control-sm acc-copydir" value="RediaPlay">
             </div>
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">清理时间</label>
+                <label class="form-label text-nowrap">清理时间</label>
                 <div class="input-group input-group-sm flex-nowrap">
                     <input type="number" class="form-control acc-del-hour" min="0" max="23" value="3">
                     <span class="input-group-text px-1">:</span>
@@ -249,105 +319,105 @@
                 </div>
             </div>
             <div class="col-md-1">
-                <div class="form-check form-switch">
+                <div class="form-check form-switch mb-1">
                     <input class="form-check-input acc-autodel" type="checkbox" checked>
-                    <label class="form-check-label small text-nowrap">自动清理</label>
+                    <label class="form-check-label small text-nowrap">清理</label>
                 </div>
             </div>
             <div class="col-md-1 text-end">
-                <button class="btn btn-sm btn-outline-danger acc-remove"><i class="bi bi-trash"></i></button>
+                <button class="btn btn-sm btn-outline-danger acc-remove" title="删除账号"><i class="bi bi-trash"></i></button>
             </div>
         </div>
     </div>
 </template>
 
 <template id="tplAccount123">
-    <div class="border rounded p-2 mb-2 account123-item">
+    <div class="pp-item-card account123-item">
         <div class="row g-2 align-items-end">
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">账号名</label>
+                <label class="form-label text-nowrap">账号名</label>
                 <input type="text" class="form-control form-control-sm acc123-name" placeholder="如：123">
             </div>
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">登录账号</label>
+                <label class="form-label text-nowrap">登录账号</label>
                 <input type="text" class="form-control form-control-sm acc123-username" placeholder="手机号/邮箱（推荐）">
             </div>
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">登录密码 <span class="text-muted acc123-password-hint"></span></label>
+                <label class="form-label text-nowrap">登录密码 <span class="text-muted acc123-password-hint"></span></label>
                 <input type="password" class="form-control form-control-sm acc123-password" placeholder="留空保持不变" autocomplete="new-password">
             </div>
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">clientID（备用）</label>
-                <input type="text" class="form-control form-control-sm acc123-clientid" placeholder="开放平台，需开发者权益包">
+                <label class="form-label text-nowrap">clientID（备用）</label>
+                <input type="text" class="form-control form-control-sm acc123-clientid" placeholder="开放平台">
             </div>
             <div class="col-md-3">
-                <label class="form-label small mb-1 text-nowrap">clientSecret（备用） <span class="text-muted acc123-secret-hint"></span></label>
+                <label class="form-label text-nowrap">clientSecret（备用） <span class="text-muted acc123-secret-hint"></span></label>
                 <input type="password" class="form-control form-control-sm acc123-secret" placeholder="留空保持不变" autocomplete="new-password">
             </div>
             <div class="col-md-1 text-end">
-                <button class="btn btn-sm btn-outline-danger acc123-remove"><i class="bi bi-trash"></i></button>
+                <button class="btn btn-sm btn-outline-danger acc123-remove" title="删除账号"><i class="bi bi-trash"></i></button>
             </div>
         </div>
-        <div class="form-text small mb-0">填「登录账号+密码」走 123 网页版接口（与 Redia 同链路，无需开发者权益包）；只填 clientID/clientSecret 时走 OpenAPI（列目录/出链需开发者权益包）。</div>
+        <div class="form-text small mb-0 mt-1">填「登录账号+密码」走 123 网页版接口（无需开发者权益包）；只填 clientID/clientSecret 时走 OpenAPI。</div>
     </div>
 </template>
 
 <template id="tplAccountGuangya">
-    <div class="border rounded p-2 mb-2 account-guangya-item">
+    <div class="pp-item-card account-guangya-item">
         <div class="row g-2 align-items-end">
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">账号名</label>
+                <label class="form-label text-nowrap">账号名</label>
                 <input type="text" class="form-control form-control-sm accgy-name" placeholder="如：光鸭">
             </div>
             <div class="col-md-5">
-                <label class="form-label small mb-1 text-nowrap">Access Token <span class="text-muted accgy-token-hint"></span></label>
+                <label class="form-label text-nowrap">Access Token <span class="text-muted accgy-token-hint"></span></label>
                 <input type="password" class="form-control form-control-sm accgy-token" placeholder="留空保持不变" autocomplete="new-password">
             </div>
             <div class="col-md-4">
-                <label class="form-label small mb-1 text-nowrap">Refresh Token（推荐） <span class="text-muted accgy-refresh-hint"></span></label>
+                <label class="form-label text-nowrap">Refresh Token（推荐） <span class="text-muted accgy-refresh-hint"></span></label>
                 <input type="password" class="form-control form-control-sm accgy-refresh" placeholder="留空保持不变" autocomplete="new-password">
             </div>
             <div class="col-md-1 text-end">
-                <button class="btn btn-sm btn-outline-danger accgy-remove"><i class="bi bi-trash"></i></button>
+                <button class="btn btn-sm btn-outline-danger accgy-remove" title="删除账号"><i class="bi bi-trash"></i></button>
             </div>
         </div>
-        <div class="form-text small mb-0">原生 API 直出 signedURL，不经过 AList。Token 与监控版块的光鸭配置同源（浏览器登录光鸭网页版后从 LocalStorage / AList 配置里取）；填了 Refresh Token 后 Access Token 失效会自动续期。</div>
+        <div class="form-text small mb-0 mt-1">原生 API 直出 signedURL，不经过 AList；填写 Refresh Token 后 Access Token 失效会自动续期。</div>
     </div>
 </template>
 
 <template id="tplServer">
-    <div class="border rounded p-2 mb-2 server-item">
+    <div class="pp-item-card server-item">
         <div class="row g-2">
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">入口名</label>
+                <label class="form-label text-nowrap">入口名</label>
                 <input type="text" class="form-control form-control-sm srv-name" placeholder="如：emby-小号">
             </div>
             <div class="col-md-3">
-                <label class="form-label small mb-1 text-nowrap">Emby 地址</label>
+                <label class="form-label text-nowrap">Emby 地址</label>
                 <input type="text" class="form-control form-control-sm srv-host" placeholder="http://192.168.5.7:8096">
             </div>
             <div class="col-md-3">
-                <label class="form-label small mb-1 text-nowrap">Emby API Key</label>
+                <label class="form-label text-nowrap">Emby API Key</label>
                 <input type="text" class="form-control form-control-sm srv-apikey">
             </div>
             <div class="col-md-1">
-                <label class="form-label small mb-1 text-nowrap">端口</label>
-                <input type="number" class="form-control form-control-sm srv-port" placeholder="留空=路径" title="代理端口（可选），留空用内置路径模式">
+                <label class="form-label text-nowrap">端口</label>
+                <input type="number" class="form-control form-control-sm srv-port" placeholder="路径" title="代理端口（可选），留空用内置路径模式">
             </div>
             <div class="col-md-2">
-                <label class="form-label small mb-1 text-nowrap">Token</label>
+                <label class="form-label text-nowrap">Token</label>
                 <input type="text" class="form-control form-control-sm srv-token" placeholder="留空=不校验" title="访问 Token（可选）">
             </div>
             <div class="col-md-1 d-flex align-items-end justify-content-end gap-2 pb-1">
                 <div class="form-check form-switch mb-0">
-                    <input class="form-check-input srv-switch" type="checkbox" checked title="启用">
+                    <input class="form-check-input srv-switch" type="checkbox" checked title="启用入口">
                 </div>
-                <button class="btn btn-sm btn-outline-danger srv-remove"><i class="bi bi-trash"></i></button>
+                <button class="btn btn-sm btn-outline-danger srv-remove" title="删除入口"><i class="bi bi-trash"></i></button>
             </div>
             <div class="col-12">
-                <label class="form-label small mb-1 text-nowrap">路径映射（每行一条）</label>
+                <label class="form-label text-nowrap">路径映射（每行一条）</label>
                 <textarea class="form-control form-control-sm font-monospace srv-mapping" rows="2"
-                    placeholder="/CloudNAS/115open/ => 主号 >> 小号"></textarea>
+                    placeholder="/CloudNAS/115open/ => 小号@5 > 主号"></textarea>
             </div>
         </div>
     </div>
@@ -360,6 +430,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const $ = (sel, root) => (root || document).querySelector(sel);
     const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
+    function esc(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
     function toast(msg, ok) {
         const el = document.createElement('div');
         el.className = 'alert alert-' + (ok === false ? 'danger' : 'success') + ' position-fixed top-0 start-50 translate-middle-x mt-3 shadow';
@@ -367,6 +441,31 @@ document.addEventListener('DOMContentLoaded', function () {
         el.textContent = msg;
         document.body.appendChild(el);
         setTimeout(() => el.remove(), 3500);
+    }
+
+    function activateTab(tabBtnId) {
+        const btn = $('#' + tabBtnId);
+        if (!btn) return;
+        if (window.bootstrap && bootstrap.Tab) {
+            bootstrap.Tab.getOrCreateInstance(btn).show();
+        } else {
+            btn.click();
+        }
+    }
+
+    function refreshTabCounts() {
+        const nSrv = $$('.server-item').length;
+        const n115 = $$('.account-item').length;
+        const n123 = $$('.account123-item').length;
+        const nGy = $$('.account-guangya-item').length;
+        $('#cntServers').textContent = nSrv;
+        $('#cntAcc115').textContent = n115;
+        $('#cntAcc123').textContent = n123;
+        $('#cntAccGy').textContent = nGy;
+        $('#serversEmpty').style.display = nSrv ? 'none' : '';
+        $('#accountsEmpty').style.display = n115 ? 'none' : '';
+        $('#accounts123Empty').style.display = n123 ? 'none' : '';
+        $('#accountsGuangyaEmpty').style.display = nGy ? 'none' : '';
     }
 
     function refreshTestServerOptions() {
@@ -386,7 +485,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!count) {
             const opt = document.createElement('option');
             opt.value = '';
-            opt.textContent = '（先在上方添加并保存 Emby 入口）';
+            opt.textContent = '（先在「Emby 入口」中添加并保存）';
             sel.appendChild(opt);
         } else if (current) {
             sel.value = current;
@@ -402,9 +501,9 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.acc-del-minute', item).value = data?.auto_delete_minute ?? 30;
         $('.acc-autodel', item).checked = data?.auto_delete !== false;
         if (data?.cookie_masked) $('.acc-cookie-hint', item).textContent = `(已保存 ${data.cookie_masked})`;
-        $('.acc-remove', item).addEventListener('click', () => item.remove());
-        $('#accountsEmpty').style.display = 'none';
+        $('.acc-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); });
         $('#accountsList').appendChild(node);
+        refreshTabCounts();
     }
 
     function addAccount123(data) {
@@ -415,9 +514,9 @@ document.addEventListener('DOMContentLoaded', function () {
         if (data?.password_masked) $('.acc123-password-hint', item).textContent = '(已保存)';
         $('.acc123-clientid', item).value = data?.client_id || '';
         if (data?.client_secret_masked) $('.acc123-secret-hint', item).textContent = '(已保存)';
-        $('.acc123-remove', item).addEventListener('click', () => item.remove());
-        $('#accounts123Empty').style.display = 'none';
+        $('.acc123-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); });
         $('#accounts123List').appendChild(node);
+        refreshTabCounts();
     }
 
     function addAccountGuangya(data) {
@@ -426,9 +525,9 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.accgy-name', item).value = data?.name || '';
         if (data?.access_token_masked) $('.accgy-token-hint', item).textContent = '(已保存)';
         if (data?.refresh_token_masked) $('.accgy-refresh-hint', item).textContent = '(已保存)';
-        $('.accgy-remove', item).addEventListener('click', () => item.remove());
-        $('#accountsGuangyaEmpty').style.display = 'none';
+        $('.accgy-remove', item).addEventListener('click', () => { item.remove(); refreshTabCounts(); });
         $('#accountsGuangyaList').appendChild(node);
+        refreshTabCounts();
     }
 
     function addServer(data) {
@@ -441,11 +540,11 @@ document.addEventListener('DOMContentLoaded', function () {
         $('.srv-token', item).value = data?.token || '';
         $('.srv-mapping', item).value = data?.filepath_mapping || '';
         $('.srv-switch', item).checked = data?.switch !== false;
-        $('.srv-remove', item).addEventListener('click', () => { item.remove(); refreshTestServerOptions(); });
+        $('.srv-remove', item).addEventListener('click', () => { item.remove(); refreshTestServerOptions(); refreshTabCounts(); });
         $('.srv-name', item).addEventListener('input', refreshTestServerOptions);
-        $('#serversEmpty').style.display = 'none';
         $('#serversList').appendChild(node);
         refreshTestServerOptions();
+        refreshTabCounts();
     }
 
     function collectConfig() {
@@ -495,7 +594,7 @@ document.addEventListener('DOMContentLoaded', function () {
     function refreshGyFallback115Options(accounts) {
         const dl = $('#ppGyFallback115List');
         if (!dl) return;
-        dl.innerHTML = (accounts || []).map(a => `<option value="${a.name || ''}"></option>`).join('');
+        dl.innerHTML = (accounts || []).map(a => `<option value="${esc(a.name || '')}"></option>`).join('');
     }
 
     async function loadConfig() {
@@ -519,16 +618,17 @@ document.addEventListener('DOMContentLoaded', function () {
         (cfg.accounts_guangya || []).forEach(addAccountGuangya);
         (cfg.emby_servers || []).forEach(addServer);
         refreshTestServerOptions();
+        refreshTabCounts();
     }
 
     function donutSVG(pct, color) {
-        const size = 64, r = 26, c = 2 * Math.PI * r;
+        const size = 56, r = 22, c = 2 * Math.PI * r;
         const off = c * (1 - Math.max(0, Math.min(1, pct)));
         return `<svg class="donut-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img">
-            <circle cx="32" cy="32" r="${r}" fill="none" stroke="var(--bs-border-color,#dee2e6)" stroke-width="8"/>
-            <circle cx="32" cy="32" r="${r}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round"
-                stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 32 32)"/>
-            <text x="32" y="33" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="700" fill="currentColor">${Math.round(pct * 100)}%</text>
+            <circle cx="28" cy="28" r="${r}" fill="none" stroke="var(--ui-border-strong,#dee2e6)" stroke-width="6.5"/>
+            <circle cx="28" cy="28" r="${r}" fill="none" stroke="${color}" stroke-width="6.5" stroke-linecap="round"
+                stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 28 28)"/>
+            <text x="28" y="29" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="700" fill="currentColor">${Math.round(pct * 100)}%</text>
         </svg>`;
     }
 
@@ -539,42 +639,37 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!data.success) throw new Error(data.message);
             const st = data.status;
 
-            // 环形图
             const totalAcc = st.accounts.length;
             const okAcc = st.accounts.filter(a => a.available).length;
             const accPct = totalAcc ? okAcc / totalAcc : 0;
             const totalSrv = st.servers.length;
             const okSrv = st.servers.filter(s => s.proxy_port ? s.running : s.switch).length;
             const srvPct = totalSrv ? okSrv / totalSrv : 0;
-            $('#donutAccounts').innerHTML = donutSVG(accPct, okAcc === totalAcc && totalAcc ? 'var(--bs-success,#198754)' : (okAcc ? '#f59e0b' : 'var(--bs-danger,#dc3545)'));
-            $('#donutServers').innerHTML = donutSVG(srvPct, okSrv === totalSrv && totalSrv ? 'var(--bs-success,#198754)' : (okSrv ? '#f59e0b' : 'var(--bs-danger,#dc3545)'));
+            $('#donutAccounts').innerHTML = donutSVG(accPct, okAcc === totalAcc && totalAcc ? 'var(--ui-success,#198754)' : (okAcc ? '#f59e0b' : 'var(--ui-error,#dc3545)'));
+            $('#donutServers').innerHTML = donutSVG(srvPct, okSrv === totalSrv && totalSrv ? 'var(--ui-success,#198754)' : (okSrv ? '#f59e0b' : 'var(--ui-error,#dc3545)'));
 
-            // KPI
-            const kpi = (k, v, cls) =>
-                `<div class="kpi ${cls || ''}"><div class="v">${v}</div><div class="k">${k}</div></div>`;
-            const kpis = [];
-            kpis.push(kpi('总开关', st.enabled ? '<span class="text-success">已启用</span>' : '<span class="text-secondary">已停用</span>'));
-            kpis.push(kpi('活跃入口', `<span class="text-primary">${okSrv}</span><span class="text-secondary">/${totalSrv}</span>`));
-            kpis.push(kpi('可用账号', `<span class="text-primary">${okAcc}</span><span class="text-secondary">/${totalAcc}</span>`));
-            kpis.push(kpi('缓存命中', `<span class="text-primary">${st.url_cache.alive}</span><span class="text-secondary">/${st.url_cache.entries}</span>`));
-            kpis.push(kpi('待清理副本', `<span class="${st.play_copies.length ? 'text-warning' : 'text-secondary'}">${st.play_copies.length}</span>`));
+            const kpi = (k, v) => `<div class="kpi"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+            const kpis = [
+                kpi('活跃入口', `<span class="text-primary">${okSrv}</span><span class="text-muted">/${totalSrv}</span>`),
+                kpi('可用账号', `<span class="text-primary">${okAcc}</span><span class="text-muted">/${totalAcc}</span>`),
+                kpi('直链缓存', `<span class="text-primary">${st.url_cache.alive}</span><span class="text-muted">/${st.url_cache.entries}</span>`),
+                kpi('待清理副本', `<span class="${st.play_copies.length ? 'text-warning' : 'text-muted'}">${st.play_copies.length}</span>`),
+            ];
             $('#kpiRow').innerHTML = kpis.join('');
 
-            // 状态条：入口 / 账号 分组展示，可读性优先
-            const dot = ok => `<span class="dot me-1" style="background:${ok ? 'var(--bs-success,#198754)' : 'var(--bs-danger,#dc3545)'}"></span>`;
+            const dot = ok => `<span class="dot" style="background:${ok ? 'var(--ui-success,#198754)' : 'var(--ui-error,#dc3545)'}"></span>`;
             const groups = [];
             if (st.servers.length) {
                 const chips = st.servers.map(s => {
                     const ok = s.proxy_port ? s.running : s.switch;
                     const t = s.proxy_port
-                        ? `<span class="chip-sub">:${s.proxy_port}</span> ${s.running ? '运行' : '未运行'}`
-                        : '内置路径';
-                    return `<span class="status-chip chip-entry" title="${s.mounted_path}">${dot(ok)}<b>${s.name}</b> ${t}</span>`;
+                        ? `<span class="chip-sub">:${s.proxy_port}</span>`
+                        : `<span class="chip-sub">路径</span>`;
+                    return `<span class="status-chip chip-entry" title="${esc(s.mounted_path)}">${dot(ok)}<b>${esc(s.name)}</b>${t}</span>`;
                 }).join('');
                 groups.push(`<div class="chip-group"><span class="chip-group-label">入口</span>${chips}</div>`);
             }
             if (st.accounts.length) {
-                // 正在播放的账号排最上面，并标出当前活跃播放数（绿色徽章）
                 const sorted = [...st.accounts].sort((x, y) => (y.active_plays || 0) - (x.active_plays || 0));
                 const chips = sorted.map(a => {
                     const playing = a.active_plays > 0
@@ -584,47 +679,50 @@ document.addEventListener('DOMContentLoaded', function () {
                         ? `<span class="badge bg-warning text-dark ms-1" title="${esc(a.risk_reason || '风控冷却')}">冷却 ${Math.ceil(a.risk_cooldown_remaining)}s</span>`
                         : '';
                     const tipParts = [a.init_error, a.risk_reason ? '风控冷却: ' + a.risk_reason : '', a.active_remote_ips > 0 ? '当前活跃异地 IP: ' + a.active_remote_ips : ''].filter(Boolean);
-                    return `<span class="status-chip chip-account${a.active_plays > 0 ? ' chip-playing' : ''}" title="${esc(tipParts.join(' | '))}">${dot(a.available)}<b>${esc(a.name)}</b> <span class="chip-sub">${esc(a.cloud || '115')}</span>${playing}${cooldown}</span>`;
+                    return `<span class="status-chip chip-account${a.active_plays > 0 ? ' chip-playing' : ''}" title="${esc(tipParts.join(' | '))}">${dot(a.available)}<b>${esc(a.name)}</b><span class="chip-sub">${esc(a.cloud || '115')}</span>${playing}${cooldown}</span>`;
                 }).join('');
                 groups.push(`<div class="chip-group"><span class="chip-group-label">账号</span>${chips}</div>`);
             }
             if (st.play_copies.length) {
-                groups.push(`<div class="chip-group"><span class="status-chip bg-warning-subtle" title="${st.play_copies.slice(0,20).map(r => '[' + r.account + '] ' + r.name).join('\n')}"><i class="bi bi-trash me-1"></i>待清理 ${st.play_copies.length}</span></div>`);
+                groups.push(`<div class="chip-group"><span class="status-chip bg-warning-subtle" title="${esc(st.play_copies.slice(0,20).map(r => '[' + r.account + '] ' + r.name).join('\n'))}"><i class="bi bi-trash me-1"></i>待清理 ${st.play_copies.length}</span></div>`);
             }
             $('#statusStrip').innerHTML = groups.join('') || '<span class="text-muted small">暂无入口 / 账号</span>';
             $('#statusLastUpdated').textContent = new Date().toLocaleTimeString();
         } catch (e) {
-            $('#kpiRow').innerHTML = `<div class="text-danger small">状态加载失败: ${e.message}</div>`;
+            $('#kpiRow').innerHTML = `<div class="text-danger small">状态加载失败: ${esc(e.message)}</div>`;
         }
     }
 
-    $('#btnAddAccount').addEventListener('click', () => addAccount());
-    $('#btnAddAccount123').addEventListener('click', () => addAccount123());
-    $('#btnAddAccountGuangya').addEventListener('click', () => addAccountGuangya());
-    $('#btnAddServer').addEventListener('click', () => addServer());
+    $('#btnAddAccount').addEventListener('click', () => { activateTab('tabBtn115'); addAccount(); });
+    $('#btnAddAccount123').addEventListener('click', () => { activateTab('tabBtn123'); addAccount123(); });
+    $('#btnAddAccountGuangya').addEventListener('click', () => { activateTab('tabBtnGuangya'); addAccountGuangya(); });
+    $('#btnAddServer').addEventListener('click', () => { activateTab('tabBtnServer'); addServer(); });
     $('#btnRefreshStatus').addEventListener('click', loadStatus);
 
-    // ---------- 播放访问记录 ----------
-    function esc(s) {
-        return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    }
+    // ---------- 播放访问记录 & 近 24 小时出流趋势 ----------
     function shortUA(ua) {
         if (!ua) return '';
-        // Emby 客户端 UA 里取最有辨识度的一段
         const m = ua.match(/^([^\s/(]+)/);
-        return m ? m[1] : ua.slice(0, 24);
+        return m ? m[1] : ua.slice(0, 20);
     }
-    // 近 24 小时出流趋势柱状图（按出链账号分色堆叠，其他出流灰色）
-    const TREND_COLORS = ['#0d6efd', '#198754', '#6f42c1', '#fd7e14', '#20c997', '#d63384', '#ffc107', '#0dcaf0'];
+
+    const TREND_COLORS = ['#8b5cf6', '#38bd6b', '#2aa8e0', '#fd7e14', '#20c997', '#d63384', '#e3a52c', '#0d6efd'];
     function renderAccessTrend(trend) {
         const box = $('#accessTrend');
+        const emptyBox = $('#accessTrendEmpty');
         const buckets = trend && trend.buckets || [];
         const totals = trend && trend.account_totals || {};
         const otherTotal = trend && trend.total_other || 0;
         const acctNames = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
         const grand = Object.values(totals).reduce((s, n) => s + n, 0) + otherTotal;
-        if (!buckets.length || !grand) { box.style.display = 'none'; return; }
+        if (!buckets.length || !grand) {
+            box.style.display = 'none';
+            if (emptyBox) emptyBox.style.display = 'flex';
+            $('#trendLegend').innerHTML = '';
+            return;
+        }
         box.style.display = '';
+        if (emptyBox) emptyBox.style.display = 'none';
         const colorOf = {};
         acctNames.forEach((n, i) => colorOf[n] = TREND_COLORS[i % TREND_COLORS.length]);
         const series = [...acctNames, '其他'];
@@ -634,36 +732,34 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#accessTrendBars').innerHTML = buckets.map(b => {
             const sum = bucketSum(b);
             if (!sum) return `<div class="flex-fill" style="height:100%"></div>`;
-            const hAll = Math.max(3, Math.round(sum / peak * 100));
+            const hAll = Math.max(4, Math.round(sum / peak * 100));
             const tipParts = series.filter(n => segOf(b, n)).map(n => `${n} ${segOf(b, n)} 次`);
             const tip = `${b.label}\n${tipParts.join('\n')}`;
             let segs = '';
-            series.forEach((n, i) => {
+            series.forEach(n => {
                 const v = segOf(b, n);
                 if (!v) return;
-                const h = Math.max(2, Math.round(v / sum * hAll));
+                const h = Math.max(3, Math.round(v / sum * hAll));
                 const isFirst = !segs;
                 const color = n === '其他' ? '#adb5bd' : colorOf[n];
-                segs += `<div style="height:${h}%;background:${color};${isFirst ? 'border-radius:2px 2px 0 0' : ''}" title="${esc(tip)}"></div>`;
+                segs += `<div style="height:${h}%;background:${color};${isFirst ? 'border-radius:3px 3px 0 0' : ''}" title="${esc(tip)}"></div>`;
             });
             return `<div class="flex-fill d-flex flex-column justify-content-end" style="height:100%">${segs}</div>`;
         }).join('');
-        // 每 3 小时一个刻度
         $('#accessTrendLabels').innerHTML = buckets.map((b, i) =>
             `<div class="flex-fill text-center">${i % 3 === 0 ? esc(b.label) : ''}</div>`).join('');
-        // 图例：每个账号一块颜色 + 24h 总次数
         const legend = acctNames.map(n =>
-            `<span class="text-body"><span class="d-inline-block rounded-1 me-1" style="width:10px;height:10px;background:${colorOf[n]}"></span>${esc(n)} <b>${totals[n]}</b></span>`);
+            `<span class="text-body"><span class="d-inline-block rounded-1 me-1" style="width:9px;height:9px;background:${colorOf[n]}"></span>${esc(n)} <b>${totals[n]}</b></span>`);
         if (otherTotal) legend.push(
             `<span class="text-muted"><span class="d-inline-block rounded-1 me-1 pp-swatch-other"></span>其他 <b>${otherTotal}</b></span>`);
         $('#trendLegend').innerHTML = legend.join('');
     }
+
     async function loadAccess() {
         try {
             const resp = await fetch('/api/playback_proxy/access?limit=100');
             const data = await resp.json();
             if (!data.success) throw new Error(data.message);
-            // 正在播放的记录排最上面，并标「播放中」绿色徽章
             const rows = (data.access || []).slice().sort((a, b) => {
                 if (!!a.playing !== !!b.playing) return a.playing ? -1 : 1;
                 return (b.ts || 0) - (a.ts || 0);
@@ -671,20 +767,20 @@ document.addEventListener('DOMContentLoaded', function () {
                 const t = r.ts ? new Date(r.ts * 1000) : null;
                 const timeStr = t ? t.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) : '';
                 const live = r.playing ? `<span class="pp-live-badge"><i class="bi bi-broadcast me-1"></i>播放中</span>` : '';
-                const user = (r.user || '<span class="text-muted">未识别</span>');
+                const user = r.user ? esc(r.user) : '<span class="text-muted">未识别</span>';
                 const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
-                const geoStr = geoParts.length ? `<br><span style="font-size:0.85em" class="text-body-secondary fw-semibold">${esc(geoParts.join(' · '))}</span>` : '';
-                const acctStr = r.account ? `<br><span style="font-size:0.85em" class="text-body fw-semibold"><i class="bi bi-hdd-network me-1"></i>${esc(r.account)}</span>` : '';
-                const actionCls = r.action === '302直链' ? 'text-success' : (r.action === '异地拦截' ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
+                const geoStr = geoParts.length ? `<span class="pp-cell-sub">${esc(geoParts.join(' · '))}</span>` : '';
+                const acctStr = r.account ? `<span class="pp-cell-sub text-body"><i class="bi bi-hdd-network me-1"></i>${esc(r.account)}</span>` : '';
+                const actionCls = r.action === '302直链' ? 'text-success fw-semibold' : (r.action === '异地拦截' ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
                 return `<tr${r.playing ? ' class="row-playing"' : ''}>
                     <td class="text-nowrap text-muted">${timeStr}</td>
                     <td class="text-nowrap fw-semibold">${live}${user}</td>
                     <td class="text-nowrap">${esc(r.entry)}</td>
-                    <td class="text-truncate" style="max-width:340px" title="${esc(r.item_name || r.item_id)}">${esc(r.item_name || r.item_id || '-')}</td>
-                    <td class="text-nowrap ${actionCls}">${esc(r.action)}${acctStr}</td>
+                    <td><div class="pp-cell-title" title="${esc(r.item_name || r.item_id)}">${esc(r.item_name || r.item_id || '-')}</div></td>
+                    <td class="text-nowrap"><span class="${actionCls}">${esc(r.action)}</span>${acctStr}</td>
                     <td class="text-nowrap text-muted" title="${esc(r.ua)}">${esc(shortUA(r.ua))}</td>
                     <td class="text-nowrap text-muted">${esc(r.ip)}${geoStr}</td>
-                    <td class="text-end">${r.count > 1 ? esc(r.count) : ''}</td>
+                    <td class="text-end fw-semibold">${r.count > 1 ? esc(r.count) : ''}</td>
                 </tr>`;
             });
             $('#accessBody').innerHTML = rows.join('') || '<tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录（有人通过代理入口播放后会出现）</td></tr>';
@@ -725,13 +821,13 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         const data = await resp.json();
         if (data.success) {
-            box.innerHTML = `<div class="alert alert-success py-1 mb-0">直链：<a href="${data.url}" target="_blank" rel="noopener" class="text-break">${data.url}</a></div>`;
+            box.innerHTML = `<div class="alert alert-success py-1 mb-0">直链：<a href="${esc(data.url)}" target="_blank" rel="noopener" class="text-break">${esc(data.url)}</a>${data.message ? '<div class="small mt-1">' + esc(data.message) + '</div>' : ''}</div>`;
         } else {
             let extra = '';
             if (data.recent_logs && data.recent_logs.length) {
-                extra = '<pre class="mt-1 mb-0 small text-muted" style="white-space:pre-wrap;">' + data.recent_logs.join('\n') + '</pre>';
+                extra = '<pre class="mt-1 mb-0 small text-muted" style="white-space:pre-wrap;">' + esc(data.recent_logs.join('\n')) + '</pre>';
             }
-            box.innerHTML = `<div class="alert alert-danger py-1 mb-0">${data.message}${extra}</div>`;
+            box.innerHTML = `<div class="alert alert-danger py-1 mb-0">${esc(data.message)}${extra}</div>`;
         }
     });
 

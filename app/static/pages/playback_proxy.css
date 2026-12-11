@@ -1,45 +1,580 @@
-/* playback_proxy.html 页面样式（2026-10-29 三期重构：自模板 <style> 块原样提取，位置等价） */
+/* playback_proxy.html 页面样式（紧凑现代卡片网格 + 标签页布局，全面复用 ui-tokens.css） */
 
-    #ppApp .donut-svg { display:block; }
-    #ppApp .kpi { border:1px solid var(--bs-border-color, #dee2e6); border-radius:10px; padding:8px 12px; min-width:110px; }
-    #ppApp .kpi .v { font-size:1.25rem; font-weight:700; line-height:1.1; }
-    #ppApp .kpi .k { font-size:.72rem; color:var(--bs-secondary-color, #6c757d); }
-    #ppApp .dot { display:inline-block; width:9px; height:9px; border-radius:50%; }
-    /* 状态条：入口/账号分组，胶囊加大加清晰 */
-    #ppApp .chip-group { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; padding:3px 8px 3px 4px; border:1px dashed var(--bs-border-color,#dee2e6); border-radius:12px; }
-    #ppApp .chip-group-label { font-size:.7rem; font-weight:700; letter-spacing:.08em; color:var(--bs-secondary-color,#6c757d); padding:0 4px 0 6px; border-right:1px solid var(--bs-border-color,#dee2e6); margin-right:2px; }
-    #ppApp .status-chip { display:inline-flex; align-items:center; border:1px solid var(--bs-border-color, #dee2e6); border-radius:999px; padding:3px 12px; font-size:.85rem; line-height:1.3; background:var(--bs-body-bg,#fff); }
-    #ppApp .status-chip b { font-weight:600; }
-    #ppApp .status-chip .chip-sub { color:var(--bs-secondary-color,#6c757d); font-size:.8em; margin-left:2px; }
-    #ppApp .chip-entry { border-color:rgba(13,110,253,.35); background:rgba(13,110,253,.06); }
-    #ppApp .chip-account { border-color:rgba(25,135,84,.35); background:rgba(25,135,84,.06); }
-    :root[data-theme="dark"] #ppApp .chip-entry { background:rgba(13,110,253,.16); }
-    :root[data-theme="dark"] #ppApp .chip-account { background:rgba(25,135,84,.16); }
-    /* 正在播放的账号：绿色高亮 + 实底，醒目置顶 */
-    #ppApp .chip-playing { border-color:rgba(25,135,84,.75); background:rgba(25,135,84,.18); box-shadow:0 0 0 1px rgba(25,135,84,.2); }
-    :root[data-theme="dark"] #ppApp .chip-playing { background:rgba(25,135,84,.32); }
-    /* 活跃播放数徽章：绿色实底白字，一眼看到谁在扛量 */
-    #ppApp .pp-playing-badge { display:inline-flex; align-items:center; gap:2px; margin-left:6px; padding:1px 7px; border-radius:999px; background:#198754; color:#fff; font-size:.78rem; font-weight:700; line-height:1.4; }
-    #ppApp .pp-playing-badge i { font-size:.7rem; }
-    /* 访问记录「播放中」徽章 + 行高亮 */
-    #ppApp .pp-live-badge { display:inline-flex; align-items:center; margin-right:4px; padding:1px 6px; border-radius:999px; background:#198754; color:#fff; font-size:.72rem; font-weight:700; line-height:1.4; white-space:nowrap; }
-    #ppApp .pp-live-badge i { font-size:.65rem; animation:pp-live-pulse 1.2s ease-in-out infinite; }
-    #ppApp .row-playing td { background:rgba(25,135,84,.07); }
-    :root[data-theme="dark"] #ppApp .row-playing td { background:rgba(25,135,84,.16); }
-    @keyframes pp-live-pulse { 0%,100% { opacity:1; } 50% { opacity:.35; } }
-    #ppApp .accordion-button:not(.collapsed){ background:transparent; box-shadow:none; }
-    #ppApp .accordion-button{ padding:.5rem .9rem; font-size:.9rem; width:auto; flex:1 1 auto; }
-    #ppApp .accordion-body{ padding:.6rem .9rem; }
-    /* 访问记录表头吸附：sticky 须落在 th 上且背景不透明，否则行内容透出叠字 */
-    #ppApp .table-responsive thead th { position:sticky; top:0; z-index:3; background:var(--ui-surface-soft,#f8f9fc) !important; box-shadow:0 1px 0 var(--ui-border,#dee2e6); }
-    /* 移动端：圆环与 KPI 上下堆叠，KPI 两列网格，不再横排挤压 */
-    #ppApp .kpi { flex:1 1 auto; }
-    @media (max-width: 575.98px) {
-        #ppApp .pp-dash-row { flex-direction:column !important; align-items:stretch !important; }
-        #ppApp .pp-dash-row > .col-auto,
-        #ppApp .pp-dash-row > .col { width:100%; }
-        #ppApp .pp-donuts { justify-content:center; }
-        #ppApp #kpiRow { display:grid !important; grid-template-columns:repeat(2, minmax(0,1fr)); gap:.5rem; }
-        #ppApp #kpiRow .kpi { min-width:0; }
+#ppApp {
+    max-width: 1480px;
+    margin: 0 auto;
+}
+
+/* ---------- 顶部吸顶命令栏 ---------- */
+#ppApp .pp-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    flex-wrap: wrap;
+    padding: .55rem .9rem;
+    margin-bottom: .75rem;
+    border-radius: var(--ui-radius-lg, 1rem);
+    background: var(--ui-surface, var(--bs-body-bg, #fff));
+    border: 1px solid var(--ui-border, var(--bs-border-color, #dee2e6));
+    box-shadow: var(--ui-shadow-xs, 0 1px 2px rgba(0, 0, 0, .04));
+}
+
+#ppApp .pp-brand {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+    min-width: 0;
+}
+
+#ppApp .pp-title-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--ui-primary-gradient, linear-gradient(135deg, #9a71f8 0%, #7c4de8 100%));
+    color: #fff;
+    font-size: 1.05rem;
+    box-shadow: 0 4px 12px -4px rgba(139, 92, 246, .55);
+    flex-shrink: 0;
+}
+
+#ppApp .pp-title-text {
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--ui-ink, var(--bs-body-color));
+}
+
+#ppApp .pp-subtitle {
+    font-size: .74rem;
+    color: var(--ui-muted, var(--bs-secondary-color, #6c757d));
+    line-height: 1.2;
+}
+
+#ppApp .pp-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    flex-wrap: wrap;
+}
+
+#ppApp .pp-master-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .28rem .7rem .28rem .55rem;
+    border-radius: 999px;
+    background: var(--ui-surface-soft, #f8f9fc);
+    border: 1px solid var(--ui-border-strong, var(--bs-border-color, #dee2e6));
+}
+
+#ppApp .pp-master-switch .form-check-input {
+    margin-top: 0;
+    cursor: pointer;
+}
+
+#ppApp .pp-master-switch label {
+    font-size: .82rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+}
+
+/* ---------- 通用卡片容器 ---------- */
+#ppApp .pp-card {
+    background: var(--ui-surface, var(--bs-body-bg, #fff));
+    border: 1px solid var(--ui-border, var(--bs-border-color, #dee2e6));
+    border-radius: var(--ui-radius-lg, 1rem);
+    box-shadow: var(--ui-shadow-xs, 0 1px 2px rgba(0, 0, 0, .04));
+    overflow: hidden;
+}
+
+#ppApp .pp-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .5rem .85rem;
+    border-bottom: 1px solid var(--ui-border-hairline, var(--bs-border-color, rgba(0, 0, 0, .06)));
+    background: var(--ui-surface-soft, rgba(139, 92, 246, .025));
+}
+
+#ppApp .pp-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    font-size: .8rem;
+    font-weight: 700;
+    letter-spacing: .02em;
+    color: var(--ui-ink-soft, var(--bs-secondary-color, #6c757d));
+}
+
+#ppApp .pp-card-title i {
+    color: var(--ui-primary, #8b5cf6);
+}
+
+#ppApp .pp-card-body {
+    padding: .7rem .85rem;
+}
+
+/* ---------- 顶部双栏：运行总览 + 24h 趋势 ---------- */
+#ppApp .pp-overview-grid {
+    display: flex;
+    align-items: center;
+    gap: .85rem;
+}
+
+#ppApp .pp-donuts {
+    display: flex;
+    gap: .75rem;
+    flex-shrink: 0;
+}
+
+#ppApp .pp-donut-box {
+    text-align: center;
+}
+
+#ppApp .pp-donut-box .pp-donut-label {
+    font-size: .7rem;
+    color: var(--ui-muted, var(--bs-secondary-color, #6c757d));
+    margin-top: 2px;
+}
+
+#ppApp .donut-svg {
+    display: block;
+    margin: 0 auto;
+}
+
+#ppApp #kpiRow {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .45rem;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#ppApp .kpi {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .35rem;
+    border: 1px solid var(--ui-border, var(--bs-border-color, #dee2e6));
+    background: var(--ui-surface-soft, #f8f9fc);
+    border-radius: var(--ui-radius-sm, .5rem);
+    padding: .38rem .6rem;
+    min-width: 0;
+}
+
+#ppApp .kpi .k {
+    font-size: .72rem;
+    color: var(--ui-muted, var(--bs-secondary-color, #6c757d));
+    white-space: nowrap;
+}
+
+#ppApp .kpi .v {
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+#ppApp .dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+/* 状态条：紧凑胶囊，去虚线框 */
+#ppApp #statusStrip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem;
+    margin-top: .6rem;
+    padding-top: .55rem;
+    border-top: 1px solid var(--ui-border-hairline, rgba(0, 0, 0, .06));
+}
+
+#ppApp .chip-group {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 2px 6px 2px 3px;
+    background: var(--ui-surface-soft, #f8f9fc);
+    border: 1px solid var(--ui-border, #dee2e6);
+    border-radius: 999px;
+}
+
+#ppApp .chip-group-label {
+    font-size: .68rem;
+    font-weight: 700;
+    color: var(--ui-muted, #6c757d);
+    padding: 0 5px 0 6px;
+    border-right: 1px solid var(--ui-border-strong, #dee2e6);
+    margin-right: 1px;
+}
+
+#ppApp .status-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 1px solid var(--ui-border, #dee2e6);
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: .76rem;
+    line-height: 1.45;
+    background: var(--ui-surface, #fff);
+}
+
+#ppApp .status-chip b {
+    font-weight: 600;
+}
+
+#ppApp .status-chip .chip-sub {
+    color: var(--ui-muted, #6c757d);
+    font-size: .82em;
+}
+
+#ppApp .chip-entry {
+    border-color: var(--ui-info-line, rgba(13, 110, 253, .3));
+    background: var(--ui-info-soft, rgba(13, 110, 253, .06));
+}
+
+#ppApp .chip-account {
+    border-color: var(--ui-success-line, rgba(25, 135, 84, .3));
+    background: var(--ui-success-soft, rgba(25, 135, 84, .06));
+}
+
+:root[data-theme="dark"] #ppApp .chip-entry {
+    background: rgba(42, 168, 224, .16);
+}
+
+:root[data-theme="dark"] #ppApp .chip-account {
+    background: rgba(56, 189, 107, .15);
+}
+
+#ppApp .chip-playing {
+    border-color: rgba(25, 135, 84, .75);
+    background: rgba(25, 135, 84, .18);
+    box-shadow: 0 0 0 1px rgba(25, 135, 84, .18);
+}
+
+:root[data-theme="dark"] #ppApp .chip-playing {
+    background: rgba(25, 135, 84, .32);
+}
+
+#ppApp .pp-playing-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 3px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: #198754;
+    color: #fff;
+    font-size: .7rem;
+    font-weight: 700;
+    line-height: 1.45;
+}
+
+#ppApp .pp-playing-badge i {
+    font-size: .65rem;
+}
+
+/* 24 小时趋势图 */
+#ppApp .pp-trend-bars {
+    height: 92px;
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    padding: 4px 2px 0;
+}
+
+#ppApp .pp-trend-labels {
+    display: flex;
+    gap: 3px;
+    font-size: .7rem;
+    color: var(--ui-muted, #6c757d);
+    margin-top: 3px;
+}
+
+#ppApp .pp-trend-empty {
+    height: 108px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ui-muted, #6c757d);
+    font-size: .8rem;
+}
+
+#ppApp .pp-swatch-other {
+    width: 9px;
+    height: 9px;
+    background: var(--bs-gray-500, #adb5bd);
+}
+
+/* ---------- 播放访问记录表格（紧凑无多余横向滚动） ---------- */
+#ppApp .pp-table-wrap {
+    max-height: 290px;
+    overflow-y: auto;
+    overflow-x: auto;
+}
+
+#ppApp .pp-access-table {
+    font-size: .8rem;
+    margin-bottom: 0;
+}
+
+#ppApp .pp-access-table th,
+#ppApp .pp-access-table td {
+    padding: .38rem .55rem;
+    vertical-align: middle;
+}
+
+#ppApp .pp-table-wrap thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    font-size: .74rem;
+    font-weight: 600;
+    color: var(--ui-muted, #6c757d);
+    background: var(--ui-surface-soft, #f8f9fc) !important;
+    box-shadow: 0 1px 0 var(--ui-border, #dee2e6);
+}
+
+#ppApp .pp-live-badge {
+    display: inline-flex;
+    align-items: center;
+    margin-right: 4px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #198754;
+    color: #fff;
+    font-size: .68rem;
+    font-weight: 700;
+    line-height: 1.45;
+    white-space: nowrap;
+}
+
+#ppApp .pp-live-badge i {
+    font-size: .62rem;
+    animation: pp-live-pulse 1.2s ease-in-out infinite;
+}
+
+#ppApp .row-playing td {
+    background: rgba(25, 135, 84, .065);
+}
+
+:root[data-theme="dark"] #ppApp .row-playing td {
+    background: rgba(25, 135, 84, .16);
+}
+
+@keyframes pp-live-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .35; }
+}
+
+#ppApp .pp-cell-sub {
+    display: block;
+    font-size: .72rem;
+    line-height: 1.25;
+    color: var(--ui-muted, #6c757d);
+}
+
+#ppApp .pp-cell-title {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ---------- 全局策略三列卡片网格 ---------- */
+#ppApp .pp-policy-card {
+    height: 100%;
+    background: var(--ui-surface, var(--bs-body-bg, #fff));
+    border: 1px solid var(--ui-border, var(--bs-border-color, #dee2e6));
+    border-radius: var(--ui-radius-md, .75rem);
+    padding: .65rem .8rem;
+    box-shadow: var(--ui-shadow-xs, 0 1px 2px rgba(0, 0, 0, .03));
+}
+
+#ppApp .pp-policy-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+    margin-bottom: .5rem;
+    padding-bottom: .38rem;
+    border-bottom: 1px solid var(--ui-border-hairline, rgba(0, 0, 0, .06));
+}
+
+#ppApp .pp-policy-title {
+    display: inline-flex;
+    align-items: center;
+    gap: .38rem;
+    font-size: .79rem;
+    font-weight: 700;
+    color: var(--ui-ink, var(--bs-body-color));
+}
+
+#ppApp .pp-field-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    margin-bottom: .42rem;
+}
+
+#ppApp .pp-field-row:last-child {
+    margin-bottom: 0;
+}
+
+#ppApp .pp-field-label {
+    font-size: .77rem;
+    color: var(--ui-ink-soft, var(--bs-secondary-color, #57545f));
+    white-space: nowrap;
+    margin-bottom: 0;
+}
+
+#ppApp .pp-syntax-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .3rem;
+    margin-top: .45rem;
+}
+
+#ppApp .pp-syntax-chip {
+    font-size: .7rem;
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: var(--ui-surface-soft, #f8f9fc);
+    border: 1px solid var(--ui-border, #dee2e6);
+    color: var(--ui-muted, #6c757d);
+}
+
+#ppApp .pp-syntax-chip code {
+    color: var(--ui-primary-strong, #7c3aed);
+    font-size: .72rem;
+}
+
+/* ---------- 底部配置区：清爽胶囊标签页 ---------- */
+#ppApp .pp-tabs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    flex-wrap: wrap;
+    padding: .48rem .75rem;
+    border-bottom: 1px solid var(--ui-border-hairline, rgba(0, 0, 0, .06));
+    background: var(--ui-surface-soft, #f8f9fc);
+}
+
+#ppApp .pp-nav-pills {
+    gap: .3rem;
+}
+
+#ppApp .pp-nav-pills .nav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .3rem .72rem;
+    font-size: .8rem;
+    font-weight: 600;
+    border-radius: 999px;
+    color: var(--ui-ink-soft, #57545f);
+    background: transparent;
+    border: 1px solid transparent;
+    transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+#ppApp .pp-nav-pills .nav-link:hover {
+    background: var(--ui-primary-softer, rgba(139, 92, 246, .07));
+    color: var(--ui-ink, #2b2933);
+}
+
+#ppApp .pp-nav-pills .nav-link.active {
+    background: var(--ui-primary-soft, rgba(139, 92, 246, .14));
+    border-color: var(--ui-primary-line, rgba(139, 92, 246, .35));
+    color: var(--ui-primary-strong, #7c3aed);
+}
+
+:root[data-theme="dark"] #ppApp .pp-nav-pills .nav-link.active {
+    color: #c4b5fd;
+}
+
+#ppApp .pp-tab-count {
+    font-size: .68rem;
+    font-weight: 700;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--ui-surface-sunken, rgba(0, 0, 0, .07));
+    color: var(--ui-muted, #6c757d);
+    line-height: 1.5;
+}
+
+#ppApp .pp-nav-pills .nav-link.active .pp-tab-count {
+    background: var(--ui-primary, #8b5cf6);
+    color: #fff;
+}
+
+#ppApp .pp-tab-pane-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    margin-bottom: .55rem;
+}
+
+#ppApp .pp-item-card {
+    background: var(--ui-surface-soft, #f8f9fc);
+    border: 1px solid var(--ui-border, var(--bs-border-color, #dee2e6));
+    border-radius: var(--ui-radius-md, .75rem);
+    padding: .55rem .7rem;
+    margin-bottom: .5rem;
+    transition: border-color .15s ease;
+}
+
+#ppApp .pp-item-card:last-child {
+    margin-bottom: 0;
+}
+
+#ppApp .pp-item-card:hover {
+    border-color: var(--ui-primary-line, rgba(139, 92, 246, .35));
+}
+
+#ppApp .pp-item-card .form-label {
+    font-size: .73rem;
+    color: var(--ui-muted, #6c757d);
+    margin-bottom: 2px;
+}
+
+#ppApp .pp-empty-box {
+    text-align: center;
+    padding: 1.25rem .75rem;
+    border: 1px dashed var(--ui-border-strong, #dee2e6);
+    border-radius: var(--ui-radius-md, .75rem);
+    color: var(--ui-muted, #6c757d);
+    font-size: .82rem;
+}
+
+/* ---------- 移动端适配 ---------- */
+@media (max-width: 767.98px) {
+    #ppApp .pp-overview-grid {
+        flex-direction: column;
+        align-items: stretch;
     }
-    #ppApp .pp-swatch-other { width:10px; height:10px; background:var(--bs-gray-500, #adb5bd); }
+    #ppApp .pp-donuts {
+        justify-content: center;
+    }
+    #ppApp .pp-topbar {
+        padding: .55rem .7rem;
+    }
+    #ppApp .pp-cell-title {
+        max-width: 170px;
+    }
+}
