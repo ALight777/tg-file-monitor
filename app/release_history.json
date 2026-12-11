@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.20",
+    "date": "2026-12-11",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.20",
+    "changes": [
+      "播放访问记录运营商中文化：将 ip-api.com 返回的冗长英文运营商名（如 China Mobile communications corporation 等）自动映射为「中国移动 / 中国联通 / 中国电信 / 中国广电 / 教育网」及主流云厂商简明中文，完整保留省市归属地并消除长串英文占宽问题",
+      "IP 归属地查询稳定性加固：新增百度国内直连接口（opendata.baidu.com）作为海外 ip-api.com 失败时的自动兜底，并将失败空结果的缓存时长由 24 小时缩短为 60 秒，避免网络偶发抖动导致公网 IP 归属地长时间空白"
+    ]
+  },
+  {
     "version": "0.13.19",
     "date": "2026-12-11",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.19",

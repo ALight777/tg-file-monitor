@@ -162,6 +162,7 @@ _IP_STICKY_TTL = 6 * 3600
 
 # IP 归属地/运营商查询（ip-api.com 免费批量接口），结果缓存 24h
 _IP_GEO_TTL = 24 * 3600
+_IP_GEO_FAIL_TTL = 60
 _IP_GEO_MAX_ITEMS = 2048
 _ip_geo_cache: dict = {}  # ip -> (expire_ts, {"region": str, "isp": str})
 _ip_geo_lock = threading.Lock()
@@ -247,11 +248,64 @@ def _is_local_or_whitelisted_ip(ip: str, extra_cidrs: str = "") -> bool:
         return True
 
 
-def resolve_ip_geo(ips) -> dict:
-    """批量查询 IP 归属地与运营商。
+_ISP_CN_RULES = (
+    (("china mobile", "cmcc", "cmnet", "中国移动", "移动"), "中国移动"),
+    (("china unicom", "china169", "cncgroup", "unicom", "中国联通", "联通"), "中国联通"),
+    (("chinanet", "china telecom", "chinatelecom", "ctnet", "cn2", "中国电信", "电信"), "中国电信"),
+    (("china broadcast", "cbn", "gdcatv", "topway", "中国广电", "广电"), "中国广电"),
+    (("cernet", "china education", "教育网"), "教育网"),
+    (("cstnet", "科技网"), "科技网"),
+    (("china tietong", "railcom", "铁通"), "中国铁通"),
+    (("great wall", "dr.peng", "pengboshi", "长城宽带", "鹏博士"), "长城宽带"),
+    (("alibaba", "aliyun", "阿里云"), "阿里云"),
+    (("tencent", "腾讯云"), "腾讯云"),
+    (("huawei", "华为云"), "华为云"),
+    (("cloudflare",), "Cloudflare"),
+    (("amazon", "aws"), "AWS"),
+    (("google",), "Google"),
+    (("microsoft", "azure"), "微软云"),
+    (("netcup",), "Netcup"),
+)
 
-    返回 {ip: {"region": "浙江 杭州", "isp": "电信"}}；局域网/失败返回空串。
-    查询结果缓存 24h，一次请求最多批量查 100 个。
+
+def _normalize_isp_cn(isp: str) -> str:
+    """将 ip-api / 兜底接口返回的冗长英文或简写运营商名统一映射为简明中文。"""
+    raw = str(isp or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    for keywords, cn in _ISP_CN_RULES:
+        if any(k in low for k in keywords):
+            return cn
+    return raw
+
+
+def _resolve_ip_geo_baidu(ip: str) -> dict:
+    """国内直连兜底：百度 opendata 返回如「江苏省无锡市 移动」。"""
+    try:
+        r = requests.get(
+            "https://opendata.baidu.com/api.php",
+            params={"query": ip, "co": "", "resource_id": "6006", "oe": "utf8"},
+            timeout=4,
+        )
+        if r.status_code == 200:
+            data = (r.json() or {}).get("data") or []
+            loc = str((data[0] or {}).get("location") or "").strip() if data else ""
+            if loc:
+                parts = loc.split()
+                if len(parts) >= 2:
+                    return {"region": " ".join(parts[:-1]), "isp": _normalize_isp_cn(parts[-1])}
+                return {"region": loc, "isp": ""}
+    except Exception:
+        pass
+    return {}
+
+
+def resolve_ip_geo(ips) -> dict:
+    """批量查询 IP 归属地与运营商（主查 ip-api.com，失败走百度国内直连兜底）。
+
+    返回 {ip: {"region": "江苏 苏州市", "isp": "中国移动"}}；局域网返回「局域网」。
+    成功结果缓存 24h，失败结果仅缓存 60s 避免长时间空白。
     """
     result = {}
     if not ips:
@@ -281,20 +335,29 @@ def resolve_ip_geo(ips) -> dict:
                 if item.get("status") != "success":
                     continue
                 parts = [p for p in (item.get("regionName"), item.get("city")) if p]
-                # 去重（直辖市 region==city）
                 dedup = list(dict.fromkeys(parts))
-                geo = {"region": " ".join(dedup), "isp": str(item.get("isp") or "")}
+                geo = {"region": " ".join(dedup), "isp": _normalize_isp_cn(item.get("isp") or "")}
                 resolved[item.get("query") or ""] = geo
     except Exception as exc:
-        logger.debug("[PlayProxy] IP 归属地查询失败: %s", exc)
+        logger.debug("[PlayProxy] ip-api 归属地查询失败，回退国内接口: %s", exc)
+    # 未命中的 IP 走百度国内直连兜底（单次最多补查 20 个，避免阻塞页面）
+    fallback_count = 0
+    for ip in pending:
+        if ip not in resolved and fallback_count < 20:
+            fallback_count += 1
+            fb = _resolve_ip_geo_baidu(ip)
+            if fb:
+                resolved[ip] = fb
     with _ip_geo_lock:
         expired_ips = [k for k, (exp, _) in _ip_geo_cache.items() if exp <= now]
         for k in expired_ips:
             _ip_geo_cache.pop(k, None)
         for ip in pending:
-            geo = resolved.get(ip) or {"region": "", "isp": ""}
+            hit_geo = resolved.get(ip)
+            geo = hit_geo or {"region": "", "isp": ""}
+            ttl = _IP_GEO_TTL if hit_geo else _IP_GEO_FAIL_TTL
             _ip_geo_cache.pop(ip, None)
-            _ip_geo_cache[ip] = (now + _IP_GEO_TTL, geo)
+            _ip_geo_cache[ip] = (now + ttl, geo)
             result[ip] = geo
         while len(_ip_geo_cache) > _IP_GEO_MAX_ITEMS:
             _ip_geo_cache.pop(next(iter(_ip_geo_cache)))
