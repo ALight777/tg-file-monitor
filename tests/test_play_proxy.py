@@ -1721,7 +1721,7 @@ class TestPlayProxySpeedOptimizations:
         src.get_download_url = lambda pc, user_agent="": dl_calls.append(pc) or f"https://cdn.example/{pc}"
 
         mgr = PlayProxyManager()
-        mgr.config = {"url_cache_expire": 1800, "prewarm_next_episode": True}
+        mgr.config = {"url_cache_expire": 1800, "prewarm_next_episode": True, "prewarm_delay_seconds": 0}
         mgr._accounts = {"主号": src}
         out_meta = {}
         u1 = mgr._resolve_115_url(["主号"], [], "剧/S1/Demo.S01E01.strm", user_agent="Infuse", out_meta=out_meta)
@@ -1739,3 +1739,119 @@ class TestPlayProxySpeedOptimizations:
         s2 = play_proxy._get_http_session()
         assert s1 is s2
         assert "https://" in s1.adapters and "http://" in s1.adapters
+
+
+class TestPlayProxyRiskControl:
+    """115 与播放代理 5 项风控机制回归测试。"""
+
+    def test_account_circuit_breaker_escalates_and_skips_play_account(self):
+        from app.play_proxy import PlayAccount115
+        src = PlayAccount115("主号", {"cookie": "a"})
+        play = PlayAccount115("小号", {"cookie": "b"})
+        src.client = mock.Mock(p115_client=object())
+        play.client = mock.Mock(p115_client=object())
+        src.get_download_url = lambda pc, user_agent="": f"https://cdn/src/{pc}"
+
+        # 触发严重风控（405）-> 退避阶梯 120 -> 300 -> 900
+        assert play.mark_risk_event("download_url 405", severe=True) == 120.0
+        assert play.is_risk_cooled_down()
+        assert play.mark_risk_event("download_url 405", severe=True) == 300.0
+        assert play.mark_risk_event("download_url 405", severe=True) == 900.0
+
+        # 熔断期内 _emit_115_url 直接跳过小号、不调用秒传，回退主号出链
+        called = []
+        play.ensure_play_copy_cid = lambda: called.append(1) or "cid"
+        mgr = PlayProxyManager()
+        mgr.config = {"url_cache_expire": 1800, "prewarm_next_episode": False}
+        out_meta = {}
+        u = mgr._emit_115_url(src, [play], {"name": "m.mkv", "pickcode": "pc1", "sha1": "S", "size": 10}, "m.mkv", "Infuse", out_meta)
+        mgr.shutdown()
+        assert u == "https://cdn/src/pc1"
+        assert out_meta["account"] == "主号"
+        assert called == []
+
+    def test_soft_timeout_trips_circuit_breaker_after_threshold(self):
+        from app.play_proxy import PlayAccount115
+        acc = PlayAccount115("小号", {"cookie": "b"})
+        # 1 次软超时不立刻熔断，避免偶发抖动误伤
+        assert acc.mark_risk_event("timeout", severe=False) == 0.0
+        assert not acc.is_risk_cooled_down()
+        # 连续 2 次软超时触发 120s 账号级熔断
+        assert acc.mark_risk_event("timeout", severe=False) == 120.0
+        assert acc.is_risk_cooled_down()
+
+    def test_prewarm_guardrails_respect_cooldown_and_rate_limit(self, tmp_path):
+        from app.play_proxy import PlayAccount115, _DirCidStore
+        store = _DirCidStore(path=str(tmp_path / "dir_cid.json"))
+        store.set("主号", "剧/S1", "s1cid", ttl=3600)
+        src = PlayAccount115("主号", {"cookie": "x"}, dir_store=store)
+        src.client = mock.Mock(p115_client=object())
+        src._dir_videos_cache.set("剧/s1", ["Demo.S01E01.mkv", "Demo.S01E02.mkv", "Demo.S01E03.mkv", "Demo.S01E04.mkv"], 300)
+
+        mgr = PlayProxyManager()
+        mgr.config = {"prewarm_next_episode": True, "prewarm_delay_seconds": 0}
+        scheduled = []
+        mgr._run_async = lambda fn, *a, **k: scheduled.append(a[2])
+
+        # 账号处于风控期 -> 完全禁止预热
+        src.mark_risk_event("405", severe=True)
+        mgr._schedule_next_episode_prewarm(src, [], "剧/S1/Demo.S01E01.mkv", "Infuse")
+        assert scheduled == []
+
+        # 恢复正常后：每分钟最多预热 2 次（第 3 次触发限频被跳过）
+        src._risk_cooldown_until = 0.0
+        mgr._schedule_next_episode_prewarm(src, [], "剧/S1/Demo.S01E01.mkv", "Infuse")
+        mgr._schedule_next_episode_prewarm(src, [], "剧/S1/Demo.S01E02.mkv", "Infuse")
+        mgr._schedule_next_episode_prewarm(src, [], "剧/S1/Demo.S01E03.mkv", "Infuse")
+        mgr.shutdown()
+        assert len(scheduled) == 2
+
+    def test_account_pacing_enforces_min_interval(self, monkeypatch):
+        from app.play_proxy import PlayAccount115
+        acc = PlayAccount115("主号", {"cookie": "x"})
+        monkeypatch.setattr(play_proxy, "_P115_API_MIN_INTERVAL_SECONDS", 0.05)
+        t0 = time.monotonic()
+        acc._pace_api()
+        acc._pace_api()
+        elapsed = time.monotonic() - t0
+        assert elapsed >= 0.045
+
+    def test_client_burst_detector_warns_once_per_window(self, monkeypatch):
+        monkeypatch.setattr(play_proxy, "_CLIENT_BURST_WARN_ITEMS", 3)
+        mgr = PlayProxyManager()
+        assert mgr._check_client_burst("9.9.9.9", "item1", "emby") is False
+        assert mgr._check_client_burst("9.9.9.9", "item2", "emby") is False
+        # 第 3 部不同影片触发一次告警
+        assert mgr._check_client_burst("9.9.9.9", "item3", "emby") is True
+        # 同窗口内第 4 部不重复刷屏告警
+        assert mgr._check_client_burst("9.9.9.9", "item4", "emby") is False
+        mgr.shutdown()
+
+    def test_clean_play_copies_batches_and_preserves_failed_batches(self, tmp_path, monkeypatch):
+        from app.play_proxy import PlayAccount115, PlayCopyRegistry
+        monkeypatch.setattr(play_proxy, "_CLEAN_BATCH_SIZE", 2)
+        monkeypatch.setattr(play_proxy, "_CLEAN_BATCH_SLEEP_SECONDS", 0.0)
+        mgr = PlayProxyManager()
+        mgr.registry = PlayCopyRegistry(path=str(tmp_path / "copies.json"))
+        for i in range(5):
+            mgr.registry.add("小号", f"fid{i}", f"ep{i}.mkv")
+
+        acc = PlayAccount115("小号", {"cookie": "x"})
+        batches_seen = []
+
+        class FakeClient:
+            def delete_items(self, ids):
+                batches_seen.append(list(ids))
+                if len(batches_seen) == 2:
+                    return {"success": False, "message": "rate limited"}
+                return {"success": True}
+
+        acc.client = FakeClient()
+        res = mgr.clean_play_copies(acc)
+        mgr.shutdown()
+
+        # 第 1 批删 2 个成功，第 2 批失败停止；第 2+3 批共 3 条保留在 registry
+        assert res["deleted"] == 2
+        assert batches_seen == [["fid0", "fid1"], ["fid2", "fid3"]]
+        remaining_ids = [r["file_id"] for r in mgr.registry.all()]
+        assert remaining_ids == ["fid2", "fid3", "fid4"]

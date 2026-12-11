@@ -75,8 +75,50 @@ _PREWARM_NEXT_EPISODE_DEFAULT = (
     not in ("0", "false", "no", "off")
 )
 _PREWARM_TTL_SECONDS = 600
+# 下一集预热防刷护栏：延迟触发（秒）与每账号每分钟最大预热次数
+_PREWARM_DELAY_SECONDS = max(
+    0.0, float(os.environ.get("PLAY_PROXY_PREWARM_DELAY_SECONDS", "15") or "15")
+)
+_PREWARM_MAX_PER_ACCOUNT_PER_MIN = max(
+    1, int(os.environ.get("PLAY_PROXY_PREWARM_MAX_PER_MIN", "2") or "2")
+)
+# 115 单账号风控熔断退避阶梯（秒）：2 分钟 -> 5 分钟 -> 15 分钟
+_RISK_COOLDOWN_LADDER = (120, 300, 900)
+_RISK_SOFT_STRIKE_THRESHOLD = 2  # 软失败（如秒传超时）连续达到该次数触发账号级熔断
+# 115 单账号 API 温和节流最小间隔（秒），降低高峰期并发触发 405 的概率
+_P115_API_MIN_INTERVAL_SECONDS = max(
+    0.0, float(os.environ.get("PLAY_PROXY_115_MIN_INTERVAL", "0.18") or "0.18")
+)
+# 异常客户端刷流风控告警阈值（5 分钟内请求不同影片数）
+_CLIENT_BURST_WINDOW_SECONDS = 300
+_CLIENT_BURST_WARN_ITEMS = max(
+    3, int(os.environ.get("PLAY_PROXY_BURST_WARN_ITEMS", "15") or "15")
+)
+# 播放副本定时分批删除（降低单次大批量删文件触发 115 风控风险）
+_CLEAN_BATCH_SIZE = max(
+    1, int(os.environ.get("PLAY_PROXY_CLEAN_BATCH_SIZE", "50") or "50")
+)
+_CLEAN_BATCH_SLEEP_SECONDS = max(
+    0.0, float(os.environ.get("PLAY_PROXY_CLEAN_BATCH_SLEEP", "2.0") or "2.0")
+)
 # 流式转发块大小（256KB：降低 4K 高码率场景 syscall 与 Python 循环开销）
 _STREAM_CHUNK_SIZE = 256 * 1024
+
+
+def _looks_like_115_risk_error(err) -> bool:
+    """判断异常或返回消息是否像 115 405 / 频控 / 风控信号。"""
+    text = str(err or "").lower()
+    if not text:
+        return False
+    return (
+        "405" in text
+        or "method not allowed" in text
+        or "风控" in text
+        or "限流" in text
+        or "频繁" in text
+        or "too many" in text
+        or "429" in text
+    )
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CONFIG_DIR_ENV = os.environ.get("TG_CONFIG_DIR") or os.environ.get("CONFIG_DIR")
@@ -87,8 +129,9 @@ PLAY_PROXY_LOG_FILE = os.path.join(CONFIG_DIR, "logs", "play_proxy.log")
 # 播放访问记录（谁/哪个入口/放了什么），落盘环形缓冲
 PLAY_ACCESS_FILE = os.path.join(CONFIG_DIR, "play_proxy_access.json")
 _PLAY_ACCESS_MAX = 300
-# 同一 入口+用户+item 在该时间窗内合并为一条（更新时间与次数）
-_PLAY_ACCESS_DEDUP_SECONDS = 300
+# 同一 入口+用户+item 在该时间窗内合并为一条（更新时间与次数）；
+# 30 分钟窗口可覆盖 SenPlayer/Infuse 等播放器播片期间每 7~10 分钟续连请求，避免同一集拆成多条
+_PLAY_ACCESS_DEDUP_SECONDS = 1800
 
 # 活跃播放登记（用于账号并发阈值路由）：条目 TTL（秒），防止 Emby 会话无法反查时脏数据累积
 _ACTIVE_PLAY_TTL = 4 * 3600
@@ -547,7 +590,100 @@ class PlayAccount115:
         self._dir_videos_cache = _TTLCache()  # 目录路径 -> [视频文件名...]（下一集预热用）
         self._play_copy_cache = _TTLCache()   # (play_cid, name_l, size) -> 副本 meta
         self._dir_store = dir_store           # _DirCidStore 或 None（测试构造时无持久化）
+        # 账号级风控熔断器状态
+        self._risk_lock = threading.Lock()
+        self._risk_cooldown_until = 0.0
+        self._risk_strikes = 0
+        self._risk_soft_strikes = 0
+        self._risk_reason = ""
+        self._risk_last_event_mono = 0.0
+        # 单账号 API 温和节流锁
+        self._pace_lock = threading.Lock()
+        self._last_api_mono = 0.0
         self._load_persisted_dir_cache()
+
+    def _pace_api(self):
+        """单账号温和节流：两次实际 115 API 调用至少间隔 _P115_API_MIN_INTERVAL_SECONDS。"""
+        interval = _P115_API_MIN_INTERVAL_SECONDS
+        if interval <= 0:
+            return
+        pace_lock = getattr(self, "_pace_lock", None)
+        if pace_lock is None:
+            return
+        with pace_lock:
+            now = time.monotonic()
+            last = float(getattr(self, "_last_api_mono", 0.0) or 0.0)
+            wait = interval - (now - last)
+            if wait > 0:
+                time.sleep(wait + random.uniform(0.0, 0.03))
+            self._last_api_mono = time.monotonic()
+
+    def is_risk_cooled_down(self) -> bool:
+        """账号是否处于 115 风控熔断静默期（含底层 fs_files 405 冷却）。"""
+        now = time.monotonic()
+        if now < float(getattr(self, "_risk_cooldown_until", 0.0) or 0.0):
+            return True
+        client = getattr(self, "client", None)
+        if client is not None and callable(getattr(client, "is_fs_files_rate_limited", None)):
+            try:
+                if client.is_fs_files_rate_limited() is True:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def risk_cooldown_remaining(self) -> float:
+        now = time.monotonic()
+        rem = max(0.0, float(getattr(self, "_risk_cooldown_until", 0.0) or 0.0) - now)
+        if rem > 0:
+            return rem
+        client = getattr(self, "client", None)
+        if client is not None and callable(getattr(client, "is_fs_files_rate_limited", None)):
+            try:
+                if client.is_fs_files_rate_limited() is True:
+                    return max(1.0, float(getattr(client, "_fs_files_405_until", 0.0) or 0.0) - now)
+            except Exception:
+                pass
+        return 0.0
+
+    def mark_risk_event(self, reason: str, *, severe: bool = False) -> float:
+        """记录 115 风控/限流事件；达到阈值后触发账号级指数退避静默（2m -> 5m -> 15m）。"""
+        lock = getattr(self, "_risk_lock", None)
+        if lock is None:
+            return 0.0
+        now = time.monotonic()
+        with lock:
+            if now - float(getattr(self, "_risk_last_event_mono", 0.0) or 0.0) > 1800:
+                self._risk_strikes = 0
+                self._risk_soft_strikes = 0
+            self._risk_last_event_mono = now
+            if not severe:
+                self._risk_soft_strikes = int(getattr(self, "_risk_soft_strikes", 0) or 0) + 1
+                if self._risk_soft_strikes < _RISK_SOFT_STRIKE_THRESHOLD:
+                    return 0.0
+                self._risk_soft_strikes = 0
+            self._risk_strikes = int(getattr(self, "_risk_strikes", 0) or 0) + 1
+            idx = min(self._risk_strikes - 1, len(_RISK_COOLDOWN_LADDER) - 1)
+            cooldown = float(_RISK_COOLDOWN_LADDER[idx])
+            self._risk_cooldown_until = max(float(getattr(self, "_risk_cooldown_until", 0.0) or 0.0), now + cooldown)
+            self._risk_reason = str(reason or "115 风控限流")
+            logger.warning(
+                "[PlayProxy][风控熔断] 账号 %s 触发账号级静默 %.0fs（第 %d 次，原因：%s），期间优先跳过该账号",
+                self.name, cooldown, self._risk_strikes, self._risk_reason,
+            )
+            return cooldown
+
+    def mark_risk_healthy(self) -> None:
+        """正常出链或秒传成功后清零软计数；若熔断已结束则重置阶梯。"""
+        lock = getattr(self, "_risk_lock", None)
+        if lock is None:
+            return
+        now = time.monotonic()
+        with lock:
+            self._risk_soft_strikes = 0
+            if now >= float(getattr(self, "_risk_cooldown_until", 0.0) or 0.0):
+                self._risk_strikes = 0
+                self._risk_reason = ""
 
     def _load_persisted_dir_cache(self):
         """启动时把磁盘上未过期的 目录->cid 回填进内存缓存，冷启动免逐级列目录。"""
@@ -603,6 +739,8 @@ class PlayAccount115:
             "configured": bool(self.cookie),
             "available": self.available,
             "init_error": getattr(self.client, "p115_client_init_error", "") if self.client else "未配置 Cookie",
+            "risk_cooldown_remaining": round(self.risk_cooldown_remaining(), 1),
+            "risk_reason": str(getattr(self, "_risk_reason", "") or ""),
         }
 
     # ---------- 目录 / 文件定位 ----------
@@ -616,6 +754,7 @@ class PlayAccount115:
         offset = 0
         name_l = name.lower()
         while True:
+            self._pace_api()
             resp = self.client.list_folder_items(parent_cid, offset=offset, limit=200)
             if not resp.get("success"):
                 if _state is not None:
@@ -711,6 +850,7 @@ class PlayAccount115:
         offset = 0
 
         while True:
+            self._pace_api()
             resp = self.client.list_folder_items(dir_cid, offset=offset, limit=200)
             if not resp.get("success"):
                 if _state is not None:
@@ -827,6 +967,7 @@ class PlayAccount115:
         offset = 0
         retried_stale = False
         while True:
+            self._pace_api()
             resp = self.client.list_folder_items(dir_cid, offset=offset, limit=200)
             if not resp.get("success"):
                 # 列目录失败且 cid 来自缓存：可能是陈旧 cid（目录被删/重建），失效重解析一次
@@ -911,12 +1052,17 @@ class PlayAccount115:
         if not self.available:
             return None
         try:
+            self._pace_api()
             download = self.client.p115_client.download_url(
                 str(pickcode), strict=True, user_agent=user_agent or None)
             url = str(download)
+            if url:
+                self.mark_risk_healthy()
             return url or None
         except Exception as exc:
             logger.warning("[PlayProxy] %s 获取直链失败: %s", self.name, exc)
+            if _looks_like_115_risk_error(exc):
+                self.mark_risk_event(f"download_url 限流/405: {exc}", severe=True)
             return None
 
     # ---------- 播放副本 ----------
@@ -955,6 +1101,7 @@ class PlayAccount115:
         offset = 0
         matched = None
         while True:
+            self._pace_api()
             resp = self.client.list_folder_items(play_cid, offset=offset, limit=200)
             if not resp.get("success"):
                 return None
@@ -993,13 +1140,18 @@ class PlayAccount115:
             src_pickcode = meta["pickcode"]
             range_reader = lambda sign_check: src_client.read_remote_range(src_pickcode, sign_check)
 
+        self._pace_api()
         check = self.client.check_file_exists(
             meta["sha1"], int(meta["size"]), meta["name"],
             target=f"U_1_{play_cid}", file_path=None, range_reader=range_reader,
         )
         if not (check.get("success") and check.get("can_transfer")):
-            logger.warning("[PlayProxy] 秒传到 %s 失败: %s", self.name, check.get("message"))
+            msg = check.get("message")
+            logger.warning("[PlayProxy] 秒传到 %s 失败: %s", self.name, msg)
+            if _looks_like_115_risk_error(msg) or check.get("http_status") == 405:
+                self.mark_risk_event(f"upload_init 限流/405: {msg}", severe=True)
             return None
+        self.mark_risk_healthy()
 
         pickcode = str(check.get("pickcode") or "")
         file_id = str(check.get("file_id") or "")
@@ -1674,9 +1826,13 @@ class PlayAccessLog:
                     if old.get("entry") == entry and old.get("token") == token \
                             and not old.get("user"):
                         old["user"] = user
-            # 时间窗内同 入口+token+item+IP 合并（IP 区分同令牌/无令牌的不同客户端）
+            # 时间窗内同 入口+(token或已识别用户)+item+IP 合并（IP 区分同令牌/无令牌的不同客户端）
             for rec in self._records:
-                if (rec.get("entry") == entry and rec.get("token") == token
+                same_actor = (
+                    rec.get("token") == token
+                    or (bool(user) and str(rec.get("user") or "").strip().lower() == user.strip().lower())
+                )
+                if (rec.get("entry") == entry and same_actor
                         and rec.get("item_id") == item_id and rec.get("ip") == ip
                         and now - float(rec.get("ts") or 0) <= _PLAY_ACCESS_DEDUP_SECONDS):
                     rec["ts"] = now
@@ -1900,8 +2056,14 @@ class PlayProxyManager:
         # 同片并发起播合并（Singleflight）：防止播放器瞬间并发 HEAD+GET 重复跑上游 API 与秒传
         self._inflight_lock = threading.Lock()
         self._inflight_resolves = {}
-        # 下一集后台预热去重缓存
+        # 下一集后台预热去重缓存与每账号限频窗口
         self._prewarm_cache = _TTLCache()
+        self._prewarm_rate_lock = threading.Lock()
+        self._prewarm_timestamps = {}  # account_name -> [monotonic_ts...]
+        # 客户端异常高频刷流检测（5 分钟不同影片数告警，仅日志不拦截正常观影）
+        self._client_burst_lock = threading.Lock()
+        self._client_cold_items = {}   # actor_key -> [(ts, item_id)...]
+        self._client_burst_warned = {} # actor_key -> last_warn_ts
 
     # ---------- 配置 ----------
     def reload(self):
@@ -2719,6 +2881,12 @@ class PlayProxyManager:
         for play in play_candidates:
             if play is src or not play.available:
                 continue
+            if callable(getattr(play, "is_risk_cooled_down", None)) and play.is_risk_cooled_down():
+                logger.info(
+                    "[PlayProxy] %s 处于账号级风控熔断期（剩余 %.0fs），跳过秒传并优先回退其他账号: %s",
+                    play.name, play.risk_cooldown_remaining(), rel_path,
+                )
+                continue
             fail_key = (play.name, rel_path.lower())
             if fail_cache is not None and fail_cache.get(fail_key):
                 logger.info("[PlayProxy] %s 秒传冷却中，跳过（上次失败，%.0fs 内直接回退主号）: %s",
@@ -2817,11 +2985,20 @@ class PlayProxyManager:
         return fallback
 
     def _schedule_next_episode_prewarm(self, src, play_candidates, rel_path: str, user_agent: str):
-        """播放 S01E01 返回 302 后，后台异步预热同目录下一集（秒传副本 + 直链签名）。"""
+        """播放 S01E01 返回 302 后，经延迟与频控护栏后后台异步预热同目录下一集。"""
         cfg = getattr(self, "config", None) or {}
         if not cfg.get("prewarm_next_episode", _PREWARM_NEXT_EPISODE_DEFAULT):
             return
         if not rel_path or not getattr(src, "available", False):
+            return
+        # 账号处于风控冷却期时暂停预热，避免雪上加霜
+        if callable(getattr(src, "is_risk_cooled_down", None)) and src.is_risk_cooled_down():
+            return
+        play_snapshot = [
+            p for p in (play_candidates or [])
+            if not (callable(getattr(p, "is_risk_cooled_down", None)) and p.is_risk_cooled_down())
+        ]
+        if play_candidates and not play_snapshot:
             return
         dir_videos_cache = getattr(src, "_dir_videos_cache", None)
         if dir_videos_cache is None:
@@ -2841,30 +3018,101 @@ class PlayProxyManager:
         prewarm_cache = getattr(self, "_prewarm_cache", None)
         prewarm_key = (
             src.name,
-            tuple(p.name for p in (play_candidates or [])),
+            tuple(p.name for p in play_snapshot),
             next_rel_path.lower(),
             user_agent or "",
         )
         if prewarm_cache is not None:
             if prewarm_cache.get(prewarm_key):
                 return
+        # 每账号每分钟预热限流，防止快速划集/试播放大 115 API 请求
+        rate_lock = getattr(self, "_prewarm_rate_lock", None)
+        rate_map = getattr(self, "_prewarm_timestamps", None)
+        if rate_lock is not None and rate_map is not None:
+            now_m = time.monotonic()
+            with rate_lock:
+                recent = [t for t in (rate_map.get(src.name) or []) if now_m - t < 60.0]
+                if len(recent) >= _PREWARM_MAX_PER_ACCOUNT_PER_MIN:
+                    logger.debug("[PlayProxy] %s 下一集预热触发每分钟限频（%d/min），跳过: %s",
+                                 src.name, _PREWARM_MAX_PER_ACCOUNT_PER_MIN, next_name)
+                    return
+                recent.append(now_m)
+                rate_map[src.name] = recent
+        if prewarm_cache is not None:
             prewarm_cache.set(prewarm_key, True, _PREWARM_TTL_SECONDS)
-        play_snapshot = list(play_candidates or [])
-        self._run_async(self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent)
+
+        raw_delay = cfg.get("prewarm_delay_seconds", _PREWARM_DELAY_SECONDS)
+        try:
+            delay = max(0.0, float(raw_delay))
+        except (TypeError, ValueError):
+            delay = _PREWARM_DELAY_SECONDS
+        if delay <= 0:
+            self._run_async(self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent)
+        else:
+            def _fire():
+                stop_ev = getattr(self, "_stop_event", None)
+                if stop_ev is not None and stop_ev.is_set():
+                    return
+                self._run_async(self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent)
+            timer = threading.Timer(delay, _fire)
+            timer.daemon = True
+            timer.name = "play-proxy-prewarm-timer"
+            timer.start()
 
     def _prewarm_next_episode_worker(self, src, play_candidates, next_rel_path: str, user_agent: str):
         stop_ev = getattr(self, "_stop_event", None)
         if stop_ev is not None and stop_ev.is_set():
             return
+        if callable(getattr(src, "is_risk_cooled_down", None)) and src.is_risk_cooled_down():
+            return
+        healthy_plays = [
+            p for p in (play_candidates or [])
+            if not (callable(getattr(p, "is_risk_cooled_down", None)) and p.is_risk_cooled_down())
+        ]
+        if play_candidates and not healthy_plays:
+            return
         try:
             next_meta = src.locate_file(next_rel_path)
             if not next_meta:
                 return
-            url = self._emit_115_url(src, play_candidates, next_meta, next_rel_path, user_agent, None)
+            url = self._emit_115_url(src, healthy_plays, next_meta, next_rel_path, user_agent, None)
             if url:
                 logger.info("[PlayProxy] 下一集后台预热完成: %s -> %s", src.name, next_meta.get("name"))
         except Exception as exc:
             logger.debug("[PlayProxy] 下一集后台预热跳过(%s): %s", next_rel_path, exc)
+
+    def _check_client_burst(self, actor_key: str, item_id: str, server_name: str = "") -> bool:
+        """检测单 IP/单用户 5 分钟内高频请求大量不同影片，仅写风控告警日志，不拦截正常观影。"""
+        actor = str(actor_key or "").strip()
+        item = str(item_id or "").strip()
+        if not actor or not item:
+            return False
+        lock = getattr(self, "_client_burst_lock", None)
+        store = getattr(self, "_client_cold_items", None)
+        warned = getattr(self, "_client_burst_warned", None)
+        if lock is None or store is None or warned is None:
+            return False
+        now = time.monotonic()
+        with lock:
+            entries = [(ts, it) for ts, it in (store.get(actor) or []) if now - ts <= _CLIENT_BURST_WINDOW_SECONDS]
+            entries.append((now, item))
+            # 防止单客户端异常刷爆内存
+            if len(entries) > 500:
+                entries = entries[-500:]
+            store[actor] = entries
+            unique_items = {it for _, it in entries}
+            if len(unique_items) < _CLIENT_BURST_WARN_ITEMS:
+                return False
+            last_warn = float(warned.get(actor) or 0.0)
+            if now - last_warn < _CLIENT_BURST_WINDOW_SECONDS:
+                return False
+            warned[actor] = now
+            count_unique = len(unique_items)
+        logger.warning(
+            "[PlayProxy][风控告警] 客户端 %s 在 %ds 内请求了 %d 部不同影片（入口=%s），疑似异常刷流或账号共享",
+            actor, _CLIENT_BURST_WINDOW_SECONDS, count_unique, server_name or "-",
+        )
+        return True
 
     def _second_transfer_with_timeout(self, play, src, meta, play_cid):
         """带总超时预算的跨号秒传：超时未返回即放弃、交由上层回退主号直链。
@@ -2893,6 +3141,8 @@ class PlayProxyManager:
                 "[PlayProxy] 秒传超时（>%ds）未返回，回退主号直链: %s -> %s，文件 %s",
                 _SECOND_TRANSFER_TIMEOUT_SECONDS, src.name, play.name, meta.get("name"),
             )
+            if callable(getattr(play, "mark_risk_event", None)):
+                play.mark_risk_event(f"跨号秒传超时(>{_SECOND_TRANSFER_TIMEOUT_SECONDS}s)", severe=False)
             return None
         return result.get("copied")
 
@@ -2961,21 +3211,40 @@ class PlayProxyManager:
         records = self.registry.take_account_records(account.name)
         if not records:
             return {"deleted": 0}
-        ids = [r["file_id"] for r in records if r.get("file_id")]
+        valid_records = [r for r in records if r.get("file_id")]
         deleted = 0
-        if ids and account.client:
-            resp = account.client.delete_items(ids)
-            if resp.get("success"):
-                deleted = len(ids)
-                copy_cache = getattr(account, "_play_copy_cache", None)
-                if copy_cache is not None:
-                    copy_cache.clear()
-                logger.info("[PlayProxy] 已清理 %s 的 %d 个播放副本", account.name, deleted)
-            else:
-                # 删失败重新登记回去
-                for r in records:
-                    self.registry.add(account.name, r.get("file_id") or "", r.get("name") or "")
-                logger.warning("[PlayProxy] 删除 %s 播放副本失败: %s", account.name, resp.get("message"))
+        if valid_records and account.client:
+            batch_size = max(1, int(_CLEAN_BATCH_SIZE))
+            sleep_sec = max(0.0, float(_CLEAN_BATCH_SLEEP_SECONDS))
+            total_batches = (len(valid_records) + batch_size - 1) // batch_size
+            for batch_idx in range(total_batches):
+                batch = valid_records[batch_idx * batch_size : (batch_idx + 1) * batch_size]
+                batch_ids = [r["file_id"] for r in batch]
+                resp = account.client.delete_items(batch_ids)
+                if resp.get("success"):
+                    deleted += len(batch_ids)
+                    copy_cache = getattr(account, "_play_copy_cache", None)
+                    if copy_cache is not None:
+                        copy_cache.clear()
+                else:
+                    # 删失败：把本批及剩余未处理批次重新登记回去，避免丢失清理记录
+                    for r in valid_records[batch_idx * batch_size:]:
+                        self.registry.add(account.name, r.get("file_id") or "", r.get("name") or "")
+                    logger.warning("[PlayProxy] 删除 %s 播放副本失败（第 %d/%d 批）: %s",
+                                   account.name, batch_idx + 1, total_batches, resp.get("message"))
+                    break
+                if batch_idx + 1 < total_batches and sleep_sec > 0:
+                    stop_ev = getattr(self, "_stop_event", None)
+                    if stop_ev is not None:
+                        if stop_ev.wait(timeout=sleep_sec):
+                            for r in valid_records[(batch_idx + 1) * batch_size:]:
+                                self.registry.add(account.name, r.get("file_id") or "", r.get("name") or "")
+                            break
+                    else:
+                        time.sleep(sleep_sec)
+            if deleted:
+                logger.info("[PlayProxy] 已分批清理 %s 的 %d 个播放副本（共 %d 批）",
+                            account.name, deleted, total_batches)
         return {"deleted": deleted}
 
     def shutdown(self):
@@ -3132,8 +3401,11 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             manager.register_active_play(device_id, match.group("item"), account,
                                          str(server_conf.get("name") or ""))
             logger.info("[PlayProxy] 302 直链: %s %s -> %s", method, path, url)
-            # 访问记录（含 Emby 用户/条目反查 + 落盘）非起播关键路径，异步执行，避免阻塞 302
+            # 访问记录与高频异常检测均非起播关键路径，异步执行，避免阻塞 302
             manager._run_async(_record_access, "302直链", account)
+            if client_ip:
+                manager._run_async(manager._check_client_burst, client_ip, match.group("item"),
+                                   str(server_conf.get("name") or ""))
             return {"type": "redirect", "url": url}
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:

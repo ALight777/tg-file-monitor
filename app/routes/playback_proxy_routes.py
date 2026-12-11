@@ -11,7 +11,7 @@ from flask import Response, jsonify, redirect, render_template, request, send_fi
 def _play_access_trend(records, hours: int = 24) -> dict:
     """把访问记录按小时分桶，给「直链调用曲线」用。
 
-    302 直链按出链账号分开计数（记录本身是 5 分钟合并的，次数用 count 字段），
+    302 直链按出链账号分开计数（记录本身是 30 分钟窗口内合并的，次数用 count 字段），
     其余出流方式合并进 other。账号集合动态收集，前端按账号分色堆叠。
     """
     now = time.time()
@@ -322,15 +322,33 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         records = manager.access_log.recent(limit)
         playing_sessions = manager.playing_sessions()
         geo = play_proxy.resolve_ip_geo([r.get("ip") for r in records])
+        seen_playing_keys = set()
         for r in records:
             r["geo"] = geo.get(r.get("ip") or "", {"region": "", "isp": ""})
             rec_item = r.get("item_id") or ""
             rec_user = str(r.get("user") or "").strip().lower()
-            r["playing"] = any(
-                p["item_id"] == rec_item
-                and (not p["user"] or not rec_user or p["user"].strip().lower() == rec_user)
-                for p in playing_sessions
+            matched_session = next(
+                (
+                    p
+                    for p in playing_sessions
+                    if p["item_id"] == rec_item
+                    and (not p["user"] or not rec_user or p["user"].strip().lower() == rec_user)
+                ),
+                None,
             )
+            if matched_session is not None:
+                # 同一用户同一片仅把最新那 1 条标为「播放中」，避免历史重复行全部亮绿标刷屏
+                dedup_key = (
+                    rec_item,
+                    rec_user or str(matched_session.get("user") or "").strip().lower(),
+                )
+                if dedup_key not in seen_playing_keys:
+                    seen_playing_keys.add(dedup_key)
+                    r["playing"] = True
+                else:
+                    r["playing"] = False
+            else:
+                r["playing"] = False
         return jsonify({"success": True, "access": records, "trend": _play_access_trend(records)})
 
     @flask_app.route("/api/playback_proxy/access/clear", methods=["POST"])

@@ -3,6 +3,7 @@
 
 import time
 
+from app import play_proxy
 from app.play_proxy import (
     PlayAccessLog,
     _extract_emby_token,
@@ -159,9 +160,20 @@ def test_access_log_dedup_expired_creates_new(tmp_path):
     log = PlayAccessLog(str(tmp_path / "access.json"))
     log.record("e", "tok", "u", "ua", "ip", "item1", "n", "302直链")
     # 手工把上一条时间戳改到窗口之外
-    log._records[0]["ts"] = time.time() - 400
+    log._records[0]["ts"] = time.time() - (play_proxy._PLAY_ACCESS_DEDUP_SECONDS + 100)
     log.record("e", "tok", "u", "ua", "ip", "item1", "n", "302直链")
     assert len(log.recent()) == 2
+
+
+def test_access_log_dedup_merges_senplayer_9min_reconnect(tmp_path):
+    """SenPlayer 等播放器每 7~9 分钟重连续播，30 分钟合并窗内应保持单条记录。"""
+    log = PlayAccessLog(str(tmp_path / "access.json"))
+    log.record("emby小号", "tok1", "zhuangmiao", "SenPlayer", "1.2.3.4", "item15", "美人余 S01E15", "302直链", "小号")
+    log._records[0]["ts"] = time.time() - 540  # 9 分钟前
+    log.record("emby小号", "tok1", "zhuangmiao", "SenPlayer", "1.2.3.4", "item15", "美人余 S01E15", "302直链", "小号")
+    rec = log.recent()
+    assert len(rec) == 1
+    assert rec[0]["count"] == 2
 
 
 def test_access_log_persists_across_instances(tmp_path):
@@ -199,4 +211,43 @@ def test_access_log_backfills_user_for_same_token(tmp_path):
     by_item = {r["item_id"]: r for r in rec}
     assert by_item["itemA"]["user"] == "王五"
     assert by_item["itemB"]["user"] == "王五"
+
+
+def test_api_playback_proxy_access_marks_only_newest_row_playing(monkeypatch):
+    """同一用户同一集有多条历史记录时，仅最新 1 条亮「播放中」徽章，历史旧行不再全部亮绿灯。"""
+    import app.app as app_module
+
+    fake_records = [
+        {"ts": 2000.0, "entry": "emby小号", "user": "zhuangmiao", "ip": "1.1.1.1", "item_id": "ep15", "item_name": "美人余 S01E15", "action": "302直链", "account": "小号", "count": 1},
+        {"ts": 1500.0, "entry": "emby小号", "user": "zhuangmiao", "ip": "1.1.1.1", "item_id": "ep15", "item_name": "美人余 S01E15", "action": "302直链", "account": "小号", "count": 1},
+        {"ts": 1000.0, "entry": "emby小号", "user": "zhuangmiao", "ip": "1.1.1.1", "item_id": "ep15", "item_name": "美人余 S01E15", "action": "302直链", "account": "小号", "count": 1},
+        {"ts": 1900.0, "entry": "emby小号", "user": "alice", "ip": "2.2.2.2", "item_id": "ep15", "item_name": "美人余 S01E15", "action": "302直链", "account": "小号", "count": 1},
+    ]
+
+    class FakeMgr:
+        class access_log:
+            @staticmethod
+            def recent(limit=100):
+                return [dict(r) for r in fake_records]
+
+        @staticmethod
+        def playing_sessions():
+            return [
+                {"item_id": "ep15", "user": "zhuangmiao"},
+                {"item_id": "ep15", "user": "alice"},
+            ]
+
+    monkeypatch.setattr(play_proxy, "get_manager", lambda: FakeMgr())
+    monkeypatch.setattr(play_proxy, "resolve_ip_geo", lambda ips: {})
+
+    client = app_module.app.test_client()
+    with client.session_transaction() as sess:
+        sess["logged_in"] = True
+    resp = client.get("/api/playback_proxy/access")
+    assert resp.status_code == 200
+    rows = resp.get_json()["access"]
+    zm_playing = [r["playing"] for r in rows if r["user"] == "zhuangmiao"]
+    alice_playing = [r["playing"] for r in rows if r["user"] == "alice"]
+    assert zm_playing == [True, False, False]
+    assert alice_playing == [True]
 
