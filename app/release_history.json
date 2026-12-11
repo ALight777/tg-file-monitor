@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.13.13",
+    "date": "2026-12-11",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.13",
+    "changes": [
+      "核心架构保兼容模块化瘦身：将 app/app.py 中 Relay Bridge、HDHive OpenAPI / Symedia Bridge、追剧日历、转存日志及 Emby 入库通知/海报预览/重复扫描共 7 大高内聚业务模块拆出至 app/services/ 独立文件，原位置保留完整 re-export 兼容层，主文件精简 8,546 行；同步拆解黄果短剧下载、文件监控主循环、Emby 查漏补缺 3 个超长核心函数",
+      "稳定性与可靠性加固：AVdb 子进程从 fork 切换为 spawn 并增加 0.5 秒轮询存活检测，消除多线程死锁隐患并避免子进程异常退出时阻塞 15 分钟；补齐本地入口漏启动的 Emby 海报定时任务，为播放代理与调度/状态持久化 11 处关键静默异常补充日志",
+      "安全与工程测试优化：Web 响应补充 X-Content-Type-Options / X-Frame-Options / Referrer-Policy 基础安全头并补齐回归单测；限定 pytest.ini 扫描范围避免误扫归档目录，修复两处测试 sys.path 遮蔽隐患，清理冗余工作区文件"
+    ]
+  },
+  {
     "version": "0.13.12",
     "date": "2026-12-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.12",
