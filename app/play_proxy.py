@@ -166,6 +166,7 @@ _IP_GEO_FAIL_TTL = 60
 _IP_GEO_MAX_ITEMS = 2048
 _ip_geo_cache: dict = {}  # ip -> (expire_ts, {"region": str, "isp": str})
 _ip_geo_lock = threading.Lock()
+_ip_geo_inflight: set = set()  # 后台异步预热去重集合，避免重复并发查同一 IP
 
 
 def _normalize_client_ip(ip: str) -> str:
@@ -411,6 +412,75 @@ def resolve_ip_geo(ips) -> dict:
     return result
 
 
+_MUNICIPALITIES = ("北京", "上海", "天津", "重庆", "香港", "澳门")
+_AUTONOMOUS_REGION_RE = re.compile(r"(?:壮族|回族|维吾尔)?自治区")
+
+
+def _normalize_city_key(region: str) -> str:
+    """将 IP 归属地文本归一为城市级键（用于同城亲和分流）。
+
+    示例：
+    - 上海市浦东新区 / 上海市徐汇区 / 上海 上海 -> 上海
+    - 江苏省无锡市 / 江苏省无锡市江阴市 / 江苏 无锡 -> 江苏无锡
+    - 广西壮族自治区南宁市 -> 广西南宁
+    - 局域网 / 空字符串 -> ""
+    """
+    s = str(region or "").strip()
+    if not s or s == "局域网":
+        return ""
+    compact = re.sub(r"\s+", "", s)
+    if compact.startswith("中国") and len(compact) > 2:
+        compact = compact[2:]
+    for m in _MUNICIPALITIES:
+        if compact.startswith(m):
+            return m
+    s_clean = _AUTONOMOUS_REGION_RE.sub("省", compact)
+    m = re.match(r"^([\u4e00-\u9fff]{2,3}?)省([\u4e00-\u9fff]{2,8}?)(?:市|地区|自治州|盟)", s_clean)
+    if m:
+        return f"{m.group(1)}{m.group(2)}"
+    parts = [p.strip() for p in re.split(r"\s+", s) if p.strip()]
+    if len(parts) >= 2 and all(re.search(r"[\u4e00-\u9fff]", p) for p in parts[:2]):
+        p0 = _AUTONOMOUS_REGION_RE.sub("", parts[0]).rstrip("省市")
+        p1 = re.sub(r"(?:市|地区|自治州|盟)$", "", parts[1])
+        if p0 in _MUNICIPALITIES:
+            return p0
+        if p0 and p1:
+            return p0 if p0 == p1 else f"{p0}{p1}"
+    if re.fullmatch(r"[\u4e00-\u9fff]{2,12}", compact):
+        return re.sub(r"(?:省|市|特别行政区)$", "", compact)
+    return s
+
+
+def get_cached_ip_city(ip: str, warmup: bool = True) -> str:
+    """非阻塞读取 IP 的缓存归属城市键（0ms 不拖慢 302 起播）。
+
+    未命中缓存时立即返回空串，并在 warmup=True 时后台异步触发 resolve_ip_geo 预热。
+    """
+    norm_ip = _normalize_client_ip(ip)
+    if not norm_ip or _is_local_or_whitelisted_ip(norm_ip):
+        return ""
+    now = time.time()
+    need_warmup = False
+    with _ip_geo_lock:
+        hit = _ip_geo_cache.get(norm_ip)
+        if hit and hit[0] > now:
+            return _normalize_city_key((hit[1] or {}).get("region") or "")
+        if warmup and norm_ip not in _ip_geo_inflight:
+            _ip_geo_inflight.add(norm_ip)
+            need_warmup = True
+    if need_warmup:
+        def _bg_warmup(target_ip: str):
+            try:
+                resolve_ip_geo([target_ip])
+            except Exception:
+                pass
+            finally:
+                with _ip_geo_lock:
+                    _ip_geo_inflight.discard(target_ip)
+        threading.Thread(target=_bg_warmup, args=(norm_ip,), daemon=True, name=f"ip-geo-{norm_ip}").start()
+    return ""
+
+
 # strm 指向云端真实视频时的候选扩展名
 _VIDEO_EXTS = (".mkv", ".mp4", ".ts", ".avi", ".mov", ".wmv", ".flv", ".iso", ".m2ts", ".rmvb", ".webm", ".mpg", ".vob")
 
@@ -503,6 +573,7 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "remote_block_primary_fallback": True,
     "remote_max_ips_per_account": 0,
     "remote_local_cidrs": "",
+    "remote_city_affinity": False,
     # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
     "log_level": "INFO",
 }
@@ -664,6 +735,14 @@ class _TTLCache:
                     self._data.pop(k, None)
                 while len(self._data) > self._max_items:
                     self._data.pop(next(iter(self._data)))
+
+    def items(self):
+        now = time.monotonic()
+        with self._lock:
+            expired = [k for k, (_, exp) in self._data.items() if exp < now]
+            for k in expired:
+                self._data.pop(k, None)
+            return [(k, v) for k, (v, _) in self._data.items()]
 
     def clear(self):
         with self._lock:
@@ -2255,6 +2334,8 @@ class PlayProxyManager:
         self._client_burst_warned = {} # actor_key -> last_warn_ts
         # 异地公网 IP -> 最近使用的 115 播放小号粘性映射（同 IP 连播优先粘同一小号）
         self._ip_account_sticky = _TTLCache()
+        # 异地公网 IP 归属城市 -> 最近使用的 115 播放小号粘性映射（开启同城亲和分流时生效）
+        self._city_account_sticky = _TTLCache()
 
     # ---------- 配置 ----------
     def reload(self):
@@ -2341,6 +2422,12 @@ class PlayProxyManager:
             return bool(DEFAULT_PLAYBACK_PROXY_CONFIG.get("remote_block_primary_fallback", True))
         return bool(cfg.get("remote_block_primary_fallback"))
 
+    def _is_remote_city_affinity_enabled(self) -> bool:
+        cfg = getattr(self, "config", None) or {}
+        if "remote_city_affinity" not in cfg:
+            return bool(DEFAULT_PLAYBACK_PROXY_CONFIG.get("remote_city_affinity", False))
+        return bool(cfg.get("remote_city_affinity"))
+
     def _record_ip_sticky(self, client_ip: str, account_name: str):
         norm_ip = _normalize_client_ip(client_ip)
         if not norm_ip or not account_name or not self._is_remote_client_ip(norm_ip):
@@ -2351,6 +2438,11 @@ class PlayProxyManager:
         sticky = getattr(self, "_ip_account_sticky", None)
         if sticky is not None:
             sticky.set(norm_ip, str(account_name), _IP_STICKY_TTL)
+        if self._is_remote_city_affinity_enabled():
+            city = get_cached_ip_city(norm_ip, warmup=True)
+            city_sticky = getattr(self, "_city_account_sticky", None)
+            if city and city_sticky is not None:
+                city_sticky.set(city, str(account_name), _IP_STICKY_TTL)
 
     def _get_ip_sticky(self, client_ip: str) -> str:
         norm_ip = _normalize_client_ip(client_ip)
@@ -2360,6 +2452,20 @@ class PlayProxyManager:
         if sticky is None:
             return ""
         return str(sticky.get(norm_ip) or "")
+
+    def _get_city_sticky(self, city: str) -> str:
+        if not city:
+            return ""
+        sticky = getattr(self, "_city_account_sticky", None)
+        if sticky is None:
+            return ""
+        return str(sticky.get(city) or "")
+
+    def _accounts_sticky_to_other_cities(self, city: str) -> set:
+        sticky = getattr(self, "_city_account_sticky", None)
+        if sticky is None or not city:
+            return set()
+        return {str(acc) for c, acc in sticky.items() if c and c != city and acc}
 
     def _account_active_remote_ips(self, server_conf: dict = None) -> dict:
         """返回各 115 账号当前活跃的异地公网 IP 集合：{account_name: set(ip)}。"""
@@ -2394,6 +2500,10 @@ class PlayProxyManager:
         remote_ip_map = self._account_active_remote_ips(server_conf)
         max_ips = self._get_remote_max_ips_per_account()
         sticky_acc = self._get_ip_sticky(norm_ip)
+        city_affinity = self._is_remote_city_affinity_enabled()
+        client_city = get_cached_ip_city(norm_ip, warmup=True) if city_affinity else ""
+        city_sticky_acc = self._get_city_sticky(client_city) if client_city else ""
+        other_city_sticky_accts = self._accounts_sticky_to_other_cities(client_city) if client_city else set()
         scored = []
         for idx, acct in enumerate(candidates):
             if not getattr(acct, "available", False):
@@ -2412,11 +2522,30 @@ class PlayProxyManager:
                     acct.name, len(acct_ips), max_ips, norm_ip or "-",
                 )
                 continue
-            sticky_rank = 0 if (already_on or (sticky_acc and sticky_acc == acct.name)) else 1
             ip_count = len(acct_ips)
             play_count = (counts or {}).get(acct.name, 0)
             tie = idx if preserve_order_on_tie else random.random()
-            scored.append(((sticky_rank, ip_count, play_count, tie), acct))
+            if client_city:
+                acct_cities = {get_cached_ip_city(ip, warmup=True) for ip in acct_ips}
+                same_city_active = client_city in acct_cities
+                other_cities_count = len({c for c in acct_cities if c and c != client_city})
+                other_sticky_penalty = 1 if acct.name in other_city_sticky_accts else 0
+                if already_on or (sticky_acc and sticky_acc == acct.name):
+                    tier = 0
+                elif (same_city_active and other_cities_count == 0) or (
+                    city_sticky_acc and city_sticky_acc == acct.name and ip_count == 0
+                ):
+                    tier = 1
+                elif ip_count == 0:
+                    tier = 2
+                elif same_city_active:
+                    tier = 3
+                else:
+                    tier = 4
+                scored.append(((tier, other_cities_count, other_sticky_penalty, ip_count, play_count, tie), acct))
+            else:
+                sticky_rank = 0 if (already_on or (sticky_acc and sticky_acc == acct.name)) else 1
+                scored.append(((sticky_rank, ip_count, play_count, tie), acct))
         scored.sort(key=lambda item: item[0])
         return [acct for _, acct in scored]
 

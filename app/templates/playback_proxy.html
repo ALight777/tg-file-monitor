@@ -162,6 +162,15 @@
                     </label>
                     <input type="text" class="form-control form-control-sm" id="ppRemoteLocalCidrs" placeholder="100.64.0.0/10, 1.2.3.4" style="max-width:195px">
                 </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppRemoteCityAffinity">
+                        同城亲和分流
+                        <i class="bi bi-question-circle text-muted ms-1" title="开启后，同一城市的多个异地公网 IP（如家里宽带换 IP 或同城手机流量）会优先聚到同一 115 小号，跨省/跨市用户优先分配干净小号，进一步降低 115 异地多城串号风控。仅读本地 24h 归属地缓存并后台异步预热，不拖慢起播"></i>
+                    </label>
+                    <div class="form-check form-switch m-0">
+                        <input class="form-check-input" type="checkbox" id="ppRemoteCityAffinity">
+                    </div>
+                </div>
             </div>
         </div>
 
@@ -559,6 +568,7 @@ document.addEventListener('DOMContentLoaded', function () {
             remote_block_primary_fallback: $('#ppRemoteBlockPrimary').checked,
             remote_max_ips_per_account: Math.max(0, parseInt($('#ppRemoteMaxIps').value, 10) || 0),
             remote_local_cidrs: $('#ppRemoteLocalCidrs').value.trim(),
+            remote_city_affinity: $('#ppRemoteCityAffinity').checked,
             accounts_115: $$('.account-item').map(item => ({
                 name: $('.acc-name', item).value.trim(),
                 cookie: $('.acc-cookie', item).value.trim(),
@@ -612,6 +622,7 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#ppRemoteBlockPrimary').checked = cfg.remote_block_primary_fallback !== false;
         $('#ppRemoteMaxIps').value = Number.isFinite(Number(cfg.remote_max_ips_per_account)) ? Number(cfg.remote_max_ips_per_account) : 0;
         $('#ppRemoteLocalCidrs').value = cfg.remote_local_cidrs || '';
+        $('#ppRemoteCityAffinity').checked = !!cfg.remote_city_affinity;
         refreshGyFallback115Options(cfg.accounts_115 || []);
         (cfg.accounts_115 || []).forEach(addAccount);
         (cfg.accounts_123 || []).forEach(addAccount123);

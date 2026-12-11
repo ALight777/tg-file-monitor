@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.22",
+    "date": "2026-12-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.22",
+    "changes": [
+      "115 异地 302 防风控新增「同城亲和分流」可选开关（remote_city_affinity，默认关闭）：开启后结合国内高精度城市级归属地缓存，同城多 IP（如动态公网 IP 切换或同城 4G/5G 流量）优先聚到同一 115 播放小号，跨省/跨市用户优先分配干净小号，进一步降低异地多城串号触发 115 风控的概率；仅非阻塞读取 24h 本地缓存并在未命中时后台异步预热，对 302 起播零延迟，且与现有「单小号最大异地 IP」硬上限完全兼容"
+    ]
+  },
+  {
     "version": "0.13.21",
     "date": "2026-12-11",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.21",

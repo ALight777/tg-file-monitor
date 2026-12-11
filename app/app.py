@@ -191,7 +191,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.13.21"
+VERSION = "0.13.22"
 
 
 def _load_release_history() -> tuple:
@@ -907,6 +907,7 @@ def _default_playback_proxy_config() -> dict:
         "remote_block_primary_fallback": True,
         "remote_max_ips_per_account": 0,
         "remote_local_cidrs": "",
+        "remote_city_affinity": False,
     }
 
 
