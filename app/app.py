@@ -903,6 +903,10 @@ def _default_playback_proxy_config() -> dict:
         "guangya_speed_probe_min_kbps": 1024,
         "guangya_speed_probe_timeout": 15,
         "guangya_slow_cache_seconds": 300,
+        # 115 异地 302 防风控（方案 C）
+        "remote_block_primary_fallback": True,
+        "remote_max_ips_per_account": 0,
+        "remote_local_cidrs": "",
     }
 
 

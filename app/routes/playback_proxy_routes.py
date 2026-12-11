@@ -200,8 +200,11 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
     async def api_playback_proxy_config():
         if request.method == "GET":
             config = app_mod.load_config()
-            block = config.get("playback_proxy") or app_mod._default_playback_proxy_config()
-            return jsonify({"success": True, "config": _mask_playback_proxy_config(block)})
+            merged = app_mod._default_playback_proxy_config()
+            raw_block = config.get("playback_proxy")
+            if isinstance(raw_block, dict):
+                merged.update(raw_block)
+            return jsonify({"success": True, "config": _mask_playback_proxy_config(merged)})
 
         payload = request.get_json(silent=True) or {}
         if not isinstance(payload, dict):
@@ -232,6 +235,13 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
             new_block["guangya_slow_cache_seconds"] = max(30, int(block.get("guangya_slow_cache_seconds") or 300))
         except (TypeError, ValueError):
             new_block["guangya_slow_cache_seconds"] = 300
+        if "remote_block_primary_fallback" in block:
+            new_block["remote_block_primary_fallback"] = bool(block.get("remote_block_primary_fallback"))
+        try:
+            new_block["remote_max_ips_per_account"] = max(0, int(block.get("remote_max_ips_per_account") or 0))
+        except (TypeError, ValueError):
+            new_block["remote_max_ips_per_account"] = 0
+        new_block["remote_local_cidrs"] = str(block.get("remote_local_cidrs") or "").strip()
 
         config = app_mod.load_config()
         existing = config.get("playback_proxy") or {}

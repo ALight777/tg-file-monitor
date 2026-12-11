@@ -157,6 +157,9 @@ PLAY_DIR_CID_FILE = os.path.join(CONFIG_DIR, "play_dir_cid_cache.json")
 # 陈旧 cid（目录被删/重建）由 locate 路径的失效重试兜底
 _DIR_CID_PERSIST_TTL = 24 * 3600
 
+# 异地公网 IP 与播放小号的粘性时长（秒）：同 IP 连续追剧优先粘在同一小号，避免多号串 IP
+_IP_STICKY_TTL = 6 * 3600
+
 # IP 归属地/运营商查询（ip-api.com 免费批量接口），结果缓存 24h
 _IP_GEO_TTL = 24 * 3600
 _IP_GEO_MAX_ITEMS = 2048
@@ -164,15 +167,84 @@ _ip_geo_cache: dict = {}  # ip -> (expire_ts, {"region": str, "isp": str})
 _ip_geo_lock = threading.Lock()
 
 
+def _normalize_client_ip(ip: str) -> str:
+    """规范化客户端 IP 字符串（兼容 ::ffff:a.b.c.d 映射地址）。"""
+    raw = str(ip or "").strip()
+    if not raw:
+        return ""
+    try:
+        import ipaddress
+        addr = ipaddress.ip_address(raw)
+        if getattr(addr, "ipv4_mapped", None) is not None:
+            addr = addr.ipv4_mapped
+        return str(addr)
+    except Exception:
+        return raw
+
+
 def _is_private_ip(ip: str) -> bool:
-    if not ip:
+    norm = _normalize_client_ip(ip)
+    if not norm:
         return False
     try:
         import ipaddress
-        addr = ipaddress.ip_address(ip)
+        addr = ipaddress.ip_address(norm)
         return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
     except Exception:
         return False
+
+
+_BUILTIN_LOCAL_NETWORKS = None
+
+
+def _get_builtin_local_networks():
+    global _BUILTIN_LOCAL_NETWORKS
+    if _BUILTIN_LOCAL_NETWORKS is None:
+        import ipaddress
+        _BUILTIN_LOCAL_NETWORKS = tuple(
+            ipaddress.ip_network(cidr)
+            for cidr in (
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "127.0.0.0/8",
+                "169.254.0.0/16",
+                "::1/128",
+                "fc00::/7",
+                "fe80::/10",
+            )
+        )
+    return _BUILTIN_LOCAL_NETWORKS
+
+
+def _is_local_or_whitelisted_ip(ip: str, extra_cidrs: str = "") -> bool:
+    """判断客户端 IP 是否属于本地/内网或配置的白名单网段。
+
+    空 IP（如管理页试解析、内部调用）视为本地，不触发异地拦截。
+    内置放行 RFC1918 内网、回环与链路本地地址；Tailscale(100.64.0.0/10) 等可通过 extra_cidrs 放行。
+    """
+    norm = _normalize_client_ip(ip)
+    if not norm:
+        return True
+    try:
+        import ipaddress
+        addr = ipaddress.ip_address(norm)
+        for net in _get_builtin_local_networks():
+            if addr.version == net.version and addr in net:
+                return True
+        for raw_token in re.split(r"[,，;\s]+", str(extra_cidrs or "")):
+            token = raw_token.strip()
+            if not token:
+                continue
+            try:
+                net = ipaddress.ip_network(token, strict=False)
+                if addr.version == net.version and addr in net:
+                    return True
+            except Exception:
+                continue
+        return False
+    except Exception:
+        return True
 
 
 def resolve_ip_geo(ips) -> dict:
@@ -314,6 +386,13 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "guangya_speed_probe_min_kbps": 1024,    # 最低速度阈值 KB/s（约 1MB/s）
     "guangya_speed_probe_timeout": 15,       # 探测总超时（秒）
     "guangya_slow_cache_seconds": 300,       # 限速账号判定缓存（期间直接跳过该账号）
+    # 115 异地 302 防风控策略（方案 C）：
+    # - remote_block_primary_fallback: 公网异地 IP 在配置了播放小号时，小号满载/熔断/秒传失败禁止回退主号 302
+    # - remote_max_ips_per_account: 单 115 小号同时服务的不同异地公网 IP 上限（0 = 不限）
+    # - remote_local_cidrs: 额外视为本地白名单的 IP/CIDR（逗号分隔，如 Tailscale 网段或自家固定公网 IP）
+    "remote_block_primary_fallback": True,
+    "remote_max_ips_per_account": 0,
+    "remote_local_cidrs": "",
     # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
     "log_level": "INFO",
 }
@@ -2064,6 +2143,8 @@ class PlayProxyManager:
         self._client_burst_lock = threading.Lock()
         self._client_cold_items = {}   # actor_key -> [(ts, item_id)...]
         self._client_burst_warned = {} # actor_key -> last_warn_ts
+        # 异地公网 IP -> 最近使用的 115 播放小号粘性映射（同 IP 连播优先粘同一小号）
+        self._ip_account_sticky = _TTLCache()
 
     # ---------- 配置 ----------
     def reload(self):
@@ -2110,9 +2191,11 @@ class PlayProxyManager:
                 (c for c in (self.config.get("emby_servers") or [])
                  if c.get("switch") and c.get("host") and c.get("api_key")), None)
             concurrency = self._account_concurrency(stats_server)
+            remote_ips = self._account_active_remote_ips(stats_server)
             for a in self._accounts.values():
                 s = a.status()
                 s["active_plays"] = concurrency.get(a.name, 0)
+                s["active_remote_ips"] = len(remote_ips.get(a.name, ()))
                 accounts.append(s)
             return {
                 "enabled": bool(self.config.get("enabled")),
@@ -2128,44 +2211,153 @@ class PlayProxyManager:
                 return conf
         return None
 
+    # ---------- 异地 302 策略辅助 ----------
+    def _is_remote_client_ip(self, client_ip: str) -> bool:
+        """判断请求是否来自外网异地公网 IP（非内网/回环/本地白名单）。"""
+        cfg = getattr(self, "config", None) or {}
+        extra_cidrs = str(cfg.get("remote_local_cidrs") or "")
+        return not _is_local_or_whitelisted_ip(client_ip, extra_cidrs=extra_cidrs)
+
+    def _get_remote_max_ips_per_account(self) -> int:
+        cfg = getattr(self, "config", None) or {}
+        try:
+            return max(0, int(cfg.get("remote_max_ips_per_account") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def _is_remote_primary_fallback_blocked(self) -> bool:
+        cfg = getattr(self, "config", None) or {}
+        if "remote_block_primary_fallback" not in cfg:
+            return bool(DEFAULT_PLAYBACK_PROXY_CONFIG.get("remote_block_primary_fallback", True))
+        return bool(cfg.get("remote_block_primary_fallback"))
+
+    def _record_ip_sticky(self, client_ip: str, account_name: str):
+        norm_ip = _normalize_client_ip(client_ip)
+        if not norm_ip or not account_name or not self._is_remote_client_ip(norm_ip):
+            return
+        acct = getattr(self, "_accounts", {}).get(str(account_name))
+        if acct is not None and getattr(acct, "cloud", "115") != "115":
+            return
+        sticky = getattr(self, "_ip_account_sticky", None)
+        if sticky is not None:
+            sticky.set(norm_ip, str(account_name), _IP_STICKY_TTL)
+
+    def _get_ip_sticky(self, client_ip: str) -> str:
+        norm_ip = _normalize_client_ip(client_ip)
+        if not norm_ip:
+            return ""
+        sticky = getattr(self, "_ip_account_sticky", None)
+        if sticky is None:
+            return ""
+        return str(sticky.get(norm_ip) or "")
+
+    def _account_active_remote_ips(self, server_conf: dict = None) -> dict:
+        """返回各 115 账号当前活跃的异地公网 IP 集合：{account_name: set(ip)}。"""
+        # 先借 _account_concurrency 清理过期与已停播会话
+        if getattr(self, "_active_plays_lock", None) is None or getattr(self, "_active_plays", None) is None:
+            return {}
+        try:
+            self._account_concurrency(server_conf)
+        except Exception:
+            pass
+        result: dict = {}
+        with self._active_plays_lock:
+            for rec in self._active_plays.values():
+                acc = rec.get("account") or ""
+                ip = _normalize_client_ip(rec.get("ip") or "")
+                if not acc or not ip:
+                    continue
+                if self._is_remote_client_ip(ip):
+                    result.setdefault(acc, set()).add(ip)
+        return result
+
+    def _order_115_candidates_for_remote_ip(self, candidates, client_ip: str, server_conf: dict = None,
+                                            counts: dict = None, preserve_order_on_tie: bool = False):
+        """按异地防风控策略筛选并排序候选 115 账号。
+
+        规则：
+        1. 跳过不可用与处于风控冷却期的账号；
+        2. 若配置了 remote_max_ips_per_account > 0，且该账号当前异地 IP 已达上限（且不含当前 IP），则跳过；
+        3. 排序优先级：当前 IP 粘性匹配 > 当前活跃异地 IP 数最少 > 当前并发数最少 > 原序/随机。
+        """
+        norm_ip = _normalize_client_ip(client_ip)
+        remote_ip_map = self._account_active_remote_ips(server_conf)
+        max_ips = self._get_remote_max_ips_per_account()
+        sticky_acc = self._get_ip_sticky(norm_ip)
+        scored = []
+        for idx, acct in enumerate(candidates):
+            if not getattr(acct, "available", False):
+                continue
+            if callable(getattr(acct, "is_risk_cooled_down", None)) and acct.is_risk_cooled_down():
+                logger.info(
+                    "[PlayProxy] %s 处于账号级风控熔断期（剩余 %.0fs），跳过分配（client_ip=%s）",
+                    acct.name, acct.risk_cooldown_remaining(), norm_ip or "-",
+                )
+                continue
+            acct_ips = remote_ip_map.get(acct.name, set())
+            already_on = bool(norm_ip and norm_ip in acct_ips)
+            if max_ips > 0 and not already_on and len(acct_ips) >= max_ips:
+                logger.info(
+                    "[PlayProxy] 账号 %s 当前异地 IP 数 %d >= 上限 %d，跳过（client_ip=%s）",
+                    acct.name, len(acct_ips), max_ips, norm_ip or "-",
+                )
+                continue
+            sticky_rank = 0 if (already_on or (sticky_acc and sticky_acc == acct.name)) else 1
+            ip_count = len(acct_ips)
+            play_count = (counts or {}).get(acct.name, 0)
+            tie = idx if preserve_order_on_tie else random.random()
+            scored.append(((sticky_rank, ip_count, play_count, tie), acct))
+        scored.sort(key=lambda item: item[0])
+        return [acct for _, acct in scored]
+
     # ---------- 解析主流程 ----------
     def resolve_play_url(self, server_conf: dict, item_id: str, user_agent: str = "",
-                         meta: dict = None, media_source_id: str = ""):
+                         meta: dict = None, media_source_id: str = "", client_ip: str = ""):
         """根据 Emby item id 解析出最终播放 URL；失败返回 None（调用方应回退反代）。
 
         user_agent: 播放器 UA，115 CDN 直链签名与 UA 绑定，必须用播放器自己的 UA 生成。
         meta: 可选字典，命中时回填 {"account": 实际出链账号名/来源描述}，用于访问记录展示。
         media_source_id: Emby 播放请求里的 MediaSourceId（多版本选择），空则取默认源。
+        client_ip: 客户端来源 IP，用于 115 直链 IP 级缓存隔离与异地防风控策略。
         """
         host = str(server_conf.get("host") or "").rstrip("/")
+        norm_ip = _normalize_client_ip(client_ip)
         inflight_lock = getattr(self, "_inflight_lock", None)
         inflight_map = getattr(self, "_inflight_resolves", None)
+        extra_kwargs = {"client_ip": norm_ip} if norm_ip else {}
         if inflight_lock is None or inflight_map is None:
             return self._resolve_play_url_uncached_flight(
-                server_conf, item_id, user_agent=user_agent, meta=meta, media_source_id=media_source_id
+                server_conf, item_id, user_agent=user_agent, meta=meta,
+                media_source_id=media_source_id, **extra_kwargs,
             )
 
-        flight_key = (host, str(item_id), str(media_source_id or ""), str(user_agent or ""))
+        # flight_key 纳入 client_ip：不同外网 IP 并发点播同一影片时不共享同一条 115 签名直链
+        flight_key = (host, str(item_id), str(media_source_id or ""), str(user_agent or ""), norm_ip)
         leader = False
         with inflight_lock:
             flight = inflight_map.get(flight_key)
             if flight is None:
-                flight = {"event": threading.Event(), "url": None, "account": ""}
+                flight = {"event": threading.Event(), "url": None, "account": "", "remote_blocked": False}
                 inflight_map[flight_key] = flight
                 leader = True
         if not leader:
             flight["event"].wait(timeout=30)
-            if meta is not None and flight.get("account"):
-                meta["account"] = flight["account"]
+            if meta is not None:
+                if flight.get("account"):
+                    meta["account"] = flight["account"]
+                if flight.get("remote_blocked"):
+                    meta["remote_blocked"] = True
             return flight.get("url")
 
         local_meta = {}
         try:
             url = self._resolve_play_url_uncached_flight(
-                server_conf, item_id, user_agent=user_agent, meta=local_meta, media_source_id=media_source_id
+                server_conf, item_id, user_agent=user_agent, meta=local_meta,
+                media_source_id=media_source_id, **extra_kwargs,
             )
             flight["url"] = url
             flight["account"] = str(local_meta.get("account") or "")
+            flight["remote_blocked"] = bool(local_meta.get("remote_blocked"))
             if meta is not None and local_meta:
                 meta.update(local_meta)
             return url
@@ -2176,7 +2368,7 @@ class PlayProxyManager:
                     inflight_map.pop(flight_key, None)
 
     def _resolve_play_url_uncached_flight(self, server_conf: dict, item_id: str, user_agent: str = "",
-                                          meta: dict = None, media_source_id: str = ""):
+                                          meta: dict = None, media_source_id: str = "", client_ip: str = ""):
         server_name = server_conf.get("name") or "?"
         host = str(server_conf.get("host") or "").rstrip("/")
         api_key = str(server_conf.get("api_key") or "")
@@ -2229,7 +2421,8 @@ class PlayProxyManager:
                              server_name, prefix, ",".join(src_names),
                              f" >> {','.join(play_names)}" if play_names else "", remainder)
             url = self._resolve_account_url(src_names, play_names, remainder, user_agent, meta,
-                                            thresholds=thresholds, server_conf=server_conf)
+                                            thresholds=thresholds, server_conf=server_conf,
+                                            client_ip=client_ip)
             if url:
                 return url
             logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
@@ -2311,7 +2504,8 @@ class PlayProxyManager:
         return final
 
     def _resolve_account_url(self, src_name, play_name, rel_path: str, user_agent: str = "",
-                             meta: dict = None, thresholds=None, server_conf: dict = None):
+                             meta: dict = None, thresholds=None, server_conf: dict = None,
+                             client_ip: str = ""):
         """按账号类型分发：123 走开放平台出链，115 走原逻辑。
 
         src_name / play_name 可为单个账号名或账号名列表（多号随机打乱尝试）。
@@ -2344,7 +2538,7 @@ class PlayProxyManager:
             if getattr(acct, "cloud", "115") == "guangya":
                 if play_list:
                     logger.warning("[PlayProxy] 光鸭账号不支持跨号秒传，忽略播放账号 %s", ",".join(play_list))
-                url = self._try_guangya_fallback_115(acct, rel_path, user_agent, meta)
+                url = self._try_guangya_fallback_115(acct, rel_path, user_agent, meta, client_ip=client_ip)
                 if url:
                     return url
                 # 限速判定缓存：命中直接跳过该账号，避免反复探测拖慢起播
@@ -2368,7 +2562,8 @@ class PlayProxyManager:
             # 全是 123/光鸭源且都失败了：不再落入 115 逻辑刷「无可用 115 源账号」噪音
             return None
         return self._resolve_115_url(src_list, play_list, rel_path, user_agent, meta,
-                                     thresholds=thresholds, server_conf=server_conf)
+                                     thresholds=thresholds, server_conf=server_conf,
+                                     client_ip=client_ip)
 
     def _resolve_123_url(self, account: "PlayAccount123", rel_path: str, user_agent: str = ""):
         if not account.available:
@@ -2389,7 +2584,8 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 出链成功: 账号=%s(123) 文件=%s 缓存 %ds", account.name, meta["name"], ttl)
         return url
 
-    def _try_guangya_fallback_115(self, gy_account, rel_path: str, user_agent: str, meta: dict = None):
+    def _try_guangya_fallback_115(self, gy_account, rel_path: str, user_agent: str,
+                                  meta: dict = None, client_ip: str = ""):
         """光鸭限速应急劫持：先用配置的 115 账号按同相对路径模糊定位出 115 直链。
 
         配置 playback_proxy.guangya_fallback_115_account（115 账号名）非空时启用。
@@ -2413,7 +2609,8 @@ class PlayProxyManager:
         if not pickcode:
             logger.warning("[PlayProxy] 光鸭劫持命中但缺 pickcode: %s", fmeta.get("name"))
             return None
-        cache_key = f"url:{acct.name}:{pickcode}:{user_agent}"
+        norm_ip = _normalize_client_ip(client_ip)
+        cache_key = f"url:{acct.name}:{pickcode}:{user_agent}:{norm_ip}" if norm_ip else f"url:{acct.name}:{pickcode}:{user_agent}"
         url = self._url_cache.get(cache_key)
         if not url:
             url = acct.get_download_url(pickcode, user_agent=user_agent)
@@ -2511,7 +2708,8 @@ class PlayProxyManager:
         return True
 
     def _resolve_115_url(self, src_name, play_name, rel_path: str, user_agent: str = "",
-                         out_meta: dict = None, thresholds=None, server_conf: dict = None):
+                         out_meta: dict = None, thresholds=None, server_conf: dict = None,
+                         client_ip: str = ""):
         src_list = _as_list(src_name)
         play_list = _as_list(play_name)
 
@@ -2525,8 +2723,11 @@ class PlayProxyManager:
                 src_candidates.append(acct)
 
         if thresholds:
-            # 优先级链：按序 + 并发阈值，不随机
-            return self._resolve_priority_select(src_candidates, thresholds, rel_path, user_agent, out_meta, server_conf)
+            # 优先级链：按序 + 并发阈值（异地 IP 叠加粘性与均衡），不随机
+            return self._resolve_priority_select(
+                src_candidates, thresholds, rel_path, user_agent, out_meta,
+                server_conf=server_conf, client_ip=client_ip,
+            )
 
         random.shuffle(src_candidates)
         if not src_candidates:
@@ -2544,7 +2745,20 @@ class PlayProxyManager:
 
         if not play_candidates:
             # 直出 / 随机选择（多源、无播放账号）：随机挑一个出链，缺文件自动秒传副本兜底
-            return self._resolve_random_select(src_candidates, rel_path, user_agent, out_meta)
+            return self._resolve_random_select(
+                src_candidates, rel_path, user_agent, out_meta,
+                client_ip=client_ip, server_conf=server_conf,
+            )
+
+        is_remote = self._is_remote_client_ip(client_ip)
+        allow_src_fallback = not (is_remote and self._is_remote_primary_fallback_blocked())
+        if is_remote:
+            counts = self._account_concurrency(server_conf)
+            ordered_plays = self._order_115_candidates_for_remote_ip(
+                play_candidates, client_ip, server_conf=server_conf, counts=counts,
+            )
+        else:
+            ordered_plays = list(play_candidates)
 
         for src in src_candidates:
             if not src.available:
@@ -2554,15 +2768,23 @@ class PlayProxyManager:
             if not meta:
                 logger.warning("[PlayProxy] %s 中未找到文件: %s", src.name, rel_path)
                 continue
-            url = self._emit_115_url(src, play_candidates, meta, rel_path, user_agent, out_meta)
+            url = self._emit_115_url(
+                src, ordered_plays, meta, rel_path, user_agent, out_meta,
+                client_ip=client_ip, allow_src_fallback=allow_src_fallback,
+                require_play_account=True,
+            )
             if url:
                 return url
+            if out_meta is not None and out_meta.get("remote_blocked"):
+                return None
         return None
 
-    def _resolve_random_select(self, candidates, rel_path: str, user_agent: str, out_meta):
+    def _resolve_random_select(self, candidates, rel_path: str, user_agent: str, out_meta,
+                               client_ip: str = "", server_conf: dict = None):
         """随机选择（`=> 主号,小号` 等）：随机挑一个账号出链；缺文件时从有文件的账号秒传副本兜底。
 
         candidates 已随机打乱。单账号退化为普通直出（不秒传兜底）。
+        异地公网 IP 在多号场景下优先遵循同 IP 粘性与最少异地 IP 均衡。
         """
         if not candidates:
             return None
@@ -2575,7 +2797,7 @@ class PlayProxyManager:
             if not meta:
                 logger.warning("[PlayProxy] %s 中未找到文件: %s", src.name, rel_path)
                 return None
-            return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta)
+            return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta, client_ip=client_ip)
 
         # 找一个有文件的账号作为秒传源
         holder = holder_meta = None
@@ -2590,25 +2812,50 @@ class PlayProxyManager:
             logger.warning("[PlayProxy] 所有账号均未找到文件: %s", rel_path)
             return None
 
-        # 随机挑第一个可用账号出链（缺文件则秒传兜底）
-        for src in candidates:
+        is_remote = self._is_remote_client_ip(client_ip)
+        if is_remote:
+            counts = self._account_concurrency(server_conf)
+            ordered = self._order_115_candidates_for_remote_ip(
+                candidates, client_ip, server_conf=server_conf, counts=counts,
+            )
+            if not ordered and self._get_remote_max_ips_per_account() > 0:
+                logger.warning("[PlayProxy] 异地 IP %s 所有候选 115 账号均达异地 IP 上限或熔断: %s",
+                               _normalize_client_ip(client_ip), rel_path)
+                if out_meta is not None:
+                    out_meta["remote_blocked"] = True
+                return None
+        else:
+            ordered = [c for c in candidates if c.available]
+
+        # 逐个尝试可用账号出链（缺文件则秒传兜底）
+        for src in ordered:
             if not src.available:
                 continue
             if src is holder:
-                return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+                url = self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+                if url:
+                    return url
+                continue
             meta = src.locate_file(rel_path)
             if meta:
-                return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta)
+                url = self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+                if url:
+                    return url
+                continue
             # 该账号缺文件：从 holder 秒传副本后再出链
             logger.info("[PlayProxy] 随机选择秒传兜底: %s 缺文件，从 %s 秒传副本", src.name, holder.name)
-            return self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta)
-        return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+            url = self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+            if url:
+                return url
+        return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
 
     def _resolve_priority_select(self, candidates, thresholds, rel_path: str, user_agent: str,
-                                 out_meta, server_conf: dict = None):
+                                 out_meta, server_conf: dict = None, client_ip: str = ""):
         """优先级链（`=> 小号@5 > 大号@5 > 主号`）：按序选账号，并发超阈值跳过，缺文件秒传兜底。
 
         candidates / thresholds 平行有序（不随机）。并发数来自代理登记 + Emby Sessions 过滤。
+        异地公网 IP 时，前排带阈值的小号按「同 IP 粘性 > 最少异地 IP > 并发最少 > 原序」调度，
+        且在开启「异地禁止回退主号」时，小号全部满载/熔断/秒传失败不再回退尾部无阈值主号。
         """
         if not candidates:
             return None
@@ -2628,24 +2875,88 @@ class PlayProxyManager:
             logger.warning("[PlayProxy] 所有账号均未找到文件: %s", rel_path)
             return None
 
-        # 按优先级 + 并发阈值选账号
-        for src, thr in zip(candidates, thresholds):
+        frontline_pairs = [(src, thr) for src, thr in zip(candidates, thresholds) if thr is not None]
+        fallback_tier = [src for src, thr in zip(candidates, thresholds) if thr is None]
+        is_remote = self._is_remote_client_ip(client_ip)
+        block_primary = bool(is_remote and frontline_pairs and self._is_remote_primary_fallback_blocked())
+
+        eligible_frontline = []
+        for src, thr in frontline_pairs:
             if not src.available:
                 continue
+            if callable(getattr(src, "is_risk_cooled_down", None)) and src.is_risk_cooled_down():
+                logger.info(
+                    "[PlayProxy] 账号 %s 处于风控熔断期（剩余 %.0fs），跳过",
+                    src.name, src.risk_cooldown_remaining(),
+                )
+                continue
             cur = counts.get(src.name, 0)
-            if thr is not None and cur >= thr:
+            if cur >= thr:
                 logger.info("[PlayProxy] 账号 %s 并发 %d >= %d，跳过", src.name, cur, thr)
                 continue
+            eligible_frontline.append(src)
+
+        if is_remote and eligible_frontline:
+            ordered_frontline = self._order_115_candidates_for_remote_ip(
+                eligible_frontline, client_ip, server_conf=server_conf,
+                counts=counts, preserve_order_on_tie=True,
+            )
+        else:
+            ordered_frontline = eligible_frontline
+
+        # 优先尝试前排播放小号（秒传失败时先切下一小号，不立即回退主号）
+        for src in ordered_frontline:
             if src is holder:
-                return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+                url = self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+                if url:
+                    return url
+                continue
             meta = src.locate_file(rel_path)
             if meta:
-                return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta)
-            # 该账号缺文件：从 holder 秒传副本后再出链
+                url = self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+                if url:
+                    return url
+                continue
             logger.info("[PlayProxy] 优先级链秒传兜底: %s 缺文件，从 %s 秒传副本", src.name, holder.name)
-            return self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta)
-        # 全部超阈值：兜底走最后一个（不限阈值的账号）
-        return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta)
+            url = self._emit_115_url(
+                holder, [src], holder_meta, rel_path, user_agent, out_meta,
+                client_ip=client_ip, allow_src_fallback=False, require_play_account=True,
+            )
+            if url:
+                return url
+            if out_meta is not None:
+                out_meta.pop("remote_blocked", None)
+
+        if block_primary:
+            logger.warning(
+                "[PlayProxy] 异地 IP %s 所有播放小号均满载/熔断/秒传失败，已禁止回退主号 302: %s",
+                _normalize_client_ip(client_ip), rel_path,
+            )
+            if out_meta is not None:
+                out_meta["remote_blocked"] = True
+            return None
+
+        # 内网/白名单或允许回退主号：尝试尾部无阈值兜底账号
+        for src in fallback_tier:
+            if not src.available:
+                continue
+            if src is holder:
+                url = self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+                if url:
+                    return url
+                continue
+            meta = src.locate_file(rel_path)
+            if meta:
+                url = self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+                if url:
+                    return url
+                continue
+            logger.info("[PlayProxy] 优先级链秒传兜底: %s 缺文件，从 %s 秒传副本", src.name, holder.name)
+            url = self._emit_115_url(holder, [src], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
+            if url:
+                return url
+        # 全部超阈值且允许兜底：走有文件的账号
+        return self._emit_115_url(holder, [], holder_meta, rel_path, user_agent, out_meta, client_ip=client_ip)
 
     # ---------- 后台异步执行器 ----------
     def _run_async(self, fn, *args, **kwargs):
@@ -2706,8 +3017,9 @@ class PlayProxyManager:
         self._run_async(self._save_active_plays)
 
     # ---------- 并发统计（账号并发阈值路由） ----------
-    def register_active_play(self, device_id: str, item_id: str, account: str, server_name: str):
-        """登记一次出链：记录该设备/该 item 当前由哪个账号出链，用于并发计数。
+    def register_active_play(self, device_id: str, item_id: str, account: str,
+                             server_name: str, client_ip: str = ""):
+        """登记一次出链：记录该设备/该 item 当前由哪个账号出链，用于并发计数与异地 IP 统计。
 
         只登记 115 账号（123 / HTTP 映射 / strm 直链不参与 115 并发路由）。
         内存更新同步（并发计数立即生效）；落盘节流 + 后台执行，不阻塞 302 起播。
@@ -2717,9 +3029,15 @@ class PlayProxyManager:
         acct = self._accounts.get(str(account))
         if acct is None or getattr(acct, "cloud", "115") != "115":
             return
+        norm_ip = _normalize_client_ip(client_ip)
         key = (str(device_id or ""), str(item_id))
+        rec = {"account": str(account), "server": str(server_name), "ts": time.time()}
+        if norm_ip:
+            rec["ip"] = norm_ip
         with self._active_plays_lock:
-            self._active_plays[key] = {"account": str(account), "server": str(server_name), "ts": time.time()}
+            self._active_plays[key] = rec
+        if norm_ip:
+            self._record_ip_sticky(norm_ip, str(account))
         self._schedule_active_plays_save()
 
     def _save_active_plays(self):
@@ -2871,10 +3189,19 @@ class PlayProxyManager:
             self._schedule_active_plays_save()
         return counts
 
-    def _emit_115_url(self, src, play_candidates, meta, rel_path: str, user_agent: str, out_meta):
-        """由 src 定位到的文件出直链；若配置了播放账号则随机逐个秒传副本，成功即用副本出链。"""
+    def _emit_115_url(self, src, play_candidates, meta, rel_path: str, user_agent: str, out_meta,
+                      client_ip: str = "", allow_src_fallback: bool = True,
+                      require_play_account: bool = False):
+        """由 src 定位到的文件出直链；若配置了播放账号则逐个秒传副本，成功即用副本出链。
+
+        client_ip: 非空时纳入 115 直链缓存 key，防止不同地区客户端共用同一条签名直链。
+        allow_src_fallback: False 时若播放小号全部不可用/秒传失败，禁止回退 src 主号出 302。
+        require_play_account: True 表示原本配置了播放小号（即便候选在入口被过滤为空也不可回退主号）。
+        """
         pickcode = meta.get("pickcode")
         account_for_url = src
+        used_play_account = False
+        norm_ip = _normalize_client_ip(client_ip)
         # 负缓存：测试用 __new__ 构造时无此字段，缺失则跳过冷却（等价旧行为）
         fail_cache = getattr(self, "_transfer_fail_cache", None)
 
@@ -2889,7 +3216,7 @@ class PlayProxyManager:
                 continue
             fail_key = (play.name, rel_path.lower())
             if fail_cache is not None and fail_cache.get(fail_key):
-                logger.info("[PlayProxy] %s 秒传冷却中，跳过（上次失败，%.0fs 内直接回退主号）: %s",
+                logger.info("[PlayProxy] %s 秒传冷却中，跳过（上次失败，%.0fs 内跳过重试）: %s",
                             play.name, _TRANSFER_FAIL_COOLDOWN_SECONDS, rel_path)
                 continue
             # 跨号秒传播放：把资源秒传到播放账号
@@ -2907,6 +3234,7 @@ class PlayProxyManager:
                     fail_cache.delete(fail_key)
                 pickcode = copied["pickcode"]
                 account_for_url = play
+                used_play_account = True
                 if copied.get("reused"):
                     logger.info("[PlayProxy] %s 播放目录已有副本，直接复用: %s", play.name, meta["name"])
                 else:
@@ -2917,16 +3245,35 @@ class PlayProxyManager:
             if fail_cache is not None:
                 fail_cache.set(fail_key, True, _TRANSFER_FAIL_COOLDOWN_SECONDS)
 
+        if (play_candidates or require_play_account) and not used_play_account and not allow_src_fallback:
+            logger.warning(
+                "[PlayProxy] 异地 IP %s 播放小号均不可用/秒传失败，已禁止回退主号 %s 302: %s",
+                norm_ip or "-", src.name, rel_path,
+            )
+            if out_meta is not None:
+                out_meta["remote_blocked"] = True
+            return None
+
         if not pickcode:
             logger.warning("[PlayProxy] %s 文件缺少 pickcode，无法出直链: %s", src.name, rel_path)
             return None
-        cache_key = f"url:{account_for_url.name}:{pickcode}:{user_agent}"
+        cache_key = (
+            f"url:{account_for_url.name}:{pickcode}:{user_agent}:{norm_ip}"
+            if norm_ip
+            else f"url:{account_for_url.name}:{pickcode}:{user_agent}"
+        )
         url = self._url_cache.get(cache_key)
         if url:
             logger.debug("[PlayProxy] 直链缓存命中: %s / %s", account_for_url.name, meta["name"])
             if out_meta is not None:
                 out_meta["account"] = account_for_url.name
-                self._schedule_next_episode_prewarm(src, play_candidates, rel_path, user_agent)
+                self._schedule_next_episode_prewarm(
+                    src, play_candidates, rel_path, user_agent,
+                    client_ip=norm_ip, allow_src_fallback=allow_src_fallback,
+                    require_play_account=require_play_account,
+                )
+            if norm_ip:
+                self._record_ip_sticky(norm_ip, account_for_url.name)
             return url
         url = account_for_url.get_download_url(pickcode, user_agent=user_agent)
         if url:
@@ -2935,9 +3282,15 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 出链成功: 账号=%s 文件=%s 缓存 %ds", account_for_url.name, meta["name"], ttl)
             if out_meta is not None:
                 out_meta["account"] = account_for_url.name
+            if norm_ip:
+                self._record_ip_sticky(norm_ip, account_for_url.name)
         if url and out_meta is not None:
             # 仅在真实播放路径（out_meta 非 None）触发下一集后台预热，预热自身传 out_meta=None 防止级联
-            self._schedule_next_episode_prewarm(src, play_candidates, rel_path, user_agent)
+            self._schedule_next_episode_prewarm(
+                src, play_candidates, rel_path, user_agent,
+                client_ip=norm_ip, allow_src_fallback=allow_src_fallback,
+                require_play_account=require_play_account,
+            )
         return url
 
     @staticmethod
@@ -2984,7 +3337,9 @@ class PlayProxyManager:
                 fallback = cand
         return fallback
 
-    def _schedule_next_episode_prewarm(self, src, play_candidates, rel_path: str, user_agent: str):
+    def _schedule_next_episode_prewarm(self, src, play_candidates, rel_path: str, user_agent: str,
+                                       client_ip: str = "", allow_src_fallback: bool = True,
+                                       require_play_account: bool = False):
         """播放 S01E01 返回 302 后，经延迟与频控护栏后后台异步预热同目录下一集。"""
         cfg = getattr(self, "config", None) or {}
         if not cfg.get("prewarm_next_episode", _PREWARM_NEXT_EPISODE_DEFAULT):
@@ -3015,12 +3370,14 @@ class PlayProxyManager:
         if not next_name:
             return
         next_rel_path = f"{parent}/{next_name}" if parent else next_name
+        norm_ip = _normalize_client_ip(client_ip)
         prewarm_cache = getattr(self, "_prewarm_cache", None)
         prewarm_key = (
             src.name,
             tuple(p.name for p in play_snapshot),
             next_rel_path.lower(),
             user_agent or "",
+            norm_ip,
         )
         if prewarm_cache is not None:
             if prewarm_cache.get(prewarm_key):
@@ -3047,19 +3404,27 @@ class PlayProxyManager:
         except (TypeError, ValueError):
             delay = _PREWARM_DELAY_SECONDS
         if delay <= 0:
-            self._run_async(self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent)
+            self._run_async(
+                self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent,
+                norm_ip, allow_src_fallback, require_play_account,
+            )
         else:
             def _fire():
                 stop_ev = getattr(self, "_stop_event", None)
                 if stop_ev is not None and stop_ev.is_set():
                     return
-                self._run_async(self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent)
+                self._run_async(
+                    self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent,
+                    norm_ip, allow_src_fallback, require_play_account,
+                )
             timer = threading.Timer(delay, _fire)
             timer.daemon = True
             timer.name = "play-proxy-prewarm-timer"
             timer.start()
 
-    def _prewarm_next_episode_worker(self, src, play_candidates, next_rel_path: str, user_agent: str):
+    def _prewarm_next_episode_worker(self, src, play_candidates, next_rel_path: str, user_agent: str,
+                                     client_ip: str = "", allow_src_fallback: bool = True,
+                                     require_play_account: bool = False):
         stop_ev = getattr(self, "_stop_event", None)
         if stop_ev is not None and stop_ev.is_set():
             return
@@ -3075,7 +3440,11 @@ class PlayProxyManager:
             next_meta = src.locate_file(next_rel_path)
             if not next_meta:
                 return
-            url = self._emit_115_url(src, healthy_plays, next_meta, next_rel_path, user_agent, None)
+            url = self._emit_115_url(
+                src, healthy_plays, next_meta, next_rel_path, user_agent, None,
+                client_ip=client_ip, allow_src_fallback=allow_src_fallback,
+                require_play_account=require_play_account,
+            )
             if url:
                 logger.info("[PlayProxy] 下一集后台预热完成: %s -> %s", src.name, next_meta.get("name"))
         except Exception as exc:
@@ -3391,7 +3760,8 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
                         match.group("item"), media_source_id or "-",
                         urlsplit(full_path).query[:300])
             url = manager.resolve_play_url(server_conf, match.group("item"), user_agent=ua,
-                                           meta=_resolve_meta, media_source_id=media_source_id)
+                                           meta=_resolve_meta, media_source_id=media_source_id,
+                                           client_ip=client_ip)
         except Exception as exc:
             logger.warning("[PlayProxy] 解析播放地址异常: %s", exc, exc_info=True)
             url = None
@@ -3399,7 +3769,8 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             account = str(_resolve_meta.get("account") or "")
             device_id = _extract_emby_device_id(full_path, headers)
             manager.register_active_play(device_id, match.group("item"), account,
-                                         str(server_conf.get("name") or ""))
+                                         str(server_conf.get("name") or ""),
+                                         client_ip=client_ip)
             logger.info("[PlayProxy] 302 直链: %s %s -> %s", method, path, url)
             # 访问记录与高频异常检测均非起播关键路径，异步执行，避免阻塞 302
             manager._run_async(_record_access, "302直链", account)
@@ -3407,6 +3778,16 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
                 manager._run_async(manager._check_client_burst, client_ip, match.group("item"),
                                    str(server_conf.get("name") or ""))
             return {"type": "redirect", "url": url}
+        if _resolve_meta.get("remote_blocked"):
+            # 异地风控拦截：禁止回退主号 302，同时也不落回 Emby 反代以免挤占服务器上行带宽
+            logger.warning("[PlayProxy] 异地风控拦截（不回退主号/反代）: ip=%s item=%s",
+                           client_ip or "-", match.group("item"))
+            manager._run_async(_record_access, "异地拦截", str(_resolve_meta.get("account") or ""))
+            return {
+                "type": "error",
+                "status": 503,
+                "message": "115 playback sub-accounts busy or cooling down; primary fallback blocked for remote IP",
+            }
         # relay 代拉流：内网 HTTP 源（AList 等）由服务端拉取转发，播放器始终直连本代理
         try:
             relay_url = manager.resolve_play_relay(server_conf, match.group("item"), media_source_id)

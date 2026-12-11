@@ -113,6 +113,26 @@
             </div>
             <span class="text-muted small d-none d-xl-inline"><i class="bi bi-info-circle me-1"></i>客户端填 <code>/playproxy/&lt;入口名&gt;</code>，映射 <code>/前缀/ =&gt; 账号</code>（<code>&gt;&gt;</code> 跨号秒传，<code>http://</code> 拼 URL）</span>
         </div>
+        <div class="card-body py-2 px-3 border-top d-flex align-items-center gap-4 flex-wrap">
+            <div class="d-flex align-items-center gap-2">
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" id="ppRemoteBlockPrimary" checked>
+                    <label class="form-check-label text-muted small fw-semibold" for="ppRemoteBlockPrimary">异地禁止回退主号 302</label>
+                </div>
+                <span class="text-muted small" title="开启后，外网异地 IP 仅允许走播放小号；当小号满员、触发风控冷却或秒传失败时直接拦截，绝不把主号 302 暴露给异地。内网与本地白名单 IP 不受影响"><i class="bi bi-question-circle"></i></span>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+                <label class="text-muted small mb-0 text-nowrap" for="ppRemoteMaxIps">单小号最大异地 IP</label>
+                <input type="number" class="form-control form-control-sm" id="ppRemoteMaxIps" min="0" style="width:76px" placeholder="0=不限" title="0 表示不限制；设为 1 或 2 时，单 115 小号最多同时服务 N 个不同异地公网 IP，超出自动分流到其他小号（同 IP 多设备/连播不占新名额）">
+                <span class="text-muted small" title="0 表示不限制；多小号时系统会自动按同 IP 粘性+最少异地 IP 均匀分摊，无需额外改代码"><i class="bi bi-question-circle"></i></span>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+                <label class="text-muted small mb-0 text-nowrap" for="ppRemoteLocalCidrs">本地白名单网段</label>
+                <input type="text" class="form-control form-control-sm" id="ppRemoteLocalCidrs" placeholder="可选，如 100.64.0.0/10, 1.2.3.4" style="width:230px">
+                <span class="text-muted small" title="局域网与回环地址已自动放行；可额外填入 Tailscale/WireGuard 网段或自家固定公网 IP（逗号分隔），白名单内视为本地"><i class="bi bi-question-circle"></i></span>
+            </div>
+            <span class="text-muted small d-none d-xl-inline"><i class="bi bi-shield-check me-1 text-success"></i>115 直链缓存已自动按客户端 IP 隔离，多小号自动同 IP 粘性均衡</span>
+        </div>
     </div>
 
     <!-- 配置区：手风琴 -->
@@ -437,6 +457,9 @@ document.addEventListener('DOMContentLoaded', function () {
             guangya_speed_probe_bytes: (parseInt($('#ppGyProbeBytes').value, 10) || 512) * 1024,
             guangya_speed_probe_min_kbps: parseInt($('#ppGyProbeMinKbps').value, 10) || 1024,
             guangya_speed_probe_timeout: parseInt($('#ppGyProbeTimeout').value, 10) || 15,
+            remote_block_primary_fallback: $('#ppRemoteBlockPrimary').checked,
+            remote_max_ips_per_account: Math.max(0, parseInt($('#ppRemoteMaxIps').value, 10) || 0),
+            remote_local_cidrs: $('#ppRemoteLocalCidrs').value.trim(),
             accounts_115: $$('.account-item').map(item => ({
                 name: $('.acc-name', item).value.trim(),
                 cookie: $('.acc-cookie', item).value.trim(),
@@ -487,6 +510,9 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#ppGyProbeBytes').value = Math.round((cfg.guangya_speed_probe_bytes || 524288) / 1024);
         $('#ppGyProbeMinKbps').value = cfg.guangya_speed_probe_min_kbps || 1024;
         $('#ppGyProbeTimeout').value = cfg.guangya_speed_probe_timeout || 15;
+        $('#ppRemoteBlockPrimary').checked = cfg.remote_block_primary_fallback !== false;
+        $('#ppRemoteMaxIps').value = Number.isFinite(Number(cfg.remote_max_ips_per_account)) ? Number(cfg.remote_max_ips_per_account) : 0;
+        $('#ppRemoteLocalCidrs').value = cfg.remote_local_cidrs || '';
         refreshGyFallback115Options(cfg.accounts_115 || []);
         (cfg.accounts_115 || []).forEach(addAccount);
         (cfg.accounts_123 || []).forEach(addAccount123);
@@ -552,9 +578,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 const sorted = [...st.accounts].sort((x, y) => (y.active_plays || 0) - (x.active_plays || 0));
                 const chips = sorted.map(a => {
                     const playing = a.active_plays > 0
-                        ? `<span class="pp-playing-badge" title="正在播放 ${a.active_plays} 路"><i class="bi bi-play-fill"></i>${a.active_plays}</span>`
+                        ? `<span class="pp-playing-badge" title="正在播放 ${a.active_plays} 路${a.active_remote_ips > 0 ? '（异地 IP ' + a.active_remote_ips + ' 个）' : ''}"><i class="bi bi-play-fill"></i>${a.active_plays}${a.active_remote_ips > 0 ? ' · ' + a.active_remote_ips + 'IP' : ''}</span>`
                         : '';
-                    return `<span class="status-chip chip-account${a.active_plays > 0 ? ' chip-playing' : ''}" title="${a.init_error || ''}">${dot(a.available)}<b>${a.name}</b> <span class="chip-sub">${a.cloud || '115'}</span>${playing}</span>`;
+                    const cooldown = a.risk_cooldown_remaining > 0
+                        ? `<span class="badge bg-warning text-dark ms-1" title="${esc(a.risk_reason || '风控冷却')}">冷却 ${Math.ceil(a.risk_cooldown_remaining)}s</span>`
+                        : '';
+                    const tipParts = [a.init_error, a.risk_reason ? '风控冷却: ' + a.risk_reason : '', a.active_remote_ips > 0 ? '当前活跃异地 IP: ' + a.active_remote_ips : ''].filter(Boolean);
+                    return `<span class="status-chip chip-account${a.active_plays > 0 ? ' chip-playing' : ''}" title="${esc(tipParts.join(' | '))}">${dot(a.available)}<b>${esc(a.name)}</b> <span class="chip-sub">${esc(a.cloud || '115')}</span>${playing}${cooldown}</span>`;
                 }).join('');
                 groups.push(`<div class="chip-group"><span class="chip-group-label">账号</span>${chips}</div>`);
             }
@@ -645,7 +675,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
                 const geoStr = geoParts.length ? `<br><span style="font-size:0.85em" class="text-body-secondary fw-semibold">${esc(geoParts.join(' · '))}</span>` : '';
                 const acctStr = r.account ? `<br><span style="font-size:0.85em" class="text-body fw-semibold"><i class="bi bi-hdd-network me-1"></i>${esc(r.account)}</span>` : '';
-                const actionCls = r.action === '302直链' ? 'text-success' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary');
+                const actionCls = r.action === '302直链' ? 'text-success' : (r.action === '异地拦截' ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
                 return `<tr${r.playing ? ' class="row-playing"' : ''}>
                     <td class="text-nowrap text-muted">${timeStr}</td>
                     <td class="text-nowrap fw-semibold">${live}${user}</td>

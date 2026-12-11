@@ -85,3 +85,27 @@ def test_status_endpoint(client):
     r = client.get("/api/playback_proxy/status")
     assert r.status_code == 200
     assert r.get_json()["success"] is True
+
+
+def test_remote_risk_control_config_roundtrip(client):
+    # 默认 GET 补全方案 C 默认值
+    r0 = client.get("/api/playback_proxy/config")
+    cfg0 = r0.get_json()["config"]
+    assert cfg0["remote_block_primary_fallback"] is True
+    assert cfg0["remote_max_ips_per_account"] == 0
+    assert cfg0["remote_local_cidrs"] == ""
+
+    # 保存自定义值并读回校验
+    payload = json.loads(json.dumps(_PAYLOAD))
+    payload["config"]["remote_block_primary_fallback"] = False
+    payload["config"]["remote_max_ips_per_account"] = 2
+    payload["config"]["remote_local_cidrs"] = "100.64.0.0/10, 1.2.3.4"
+    r1 = client.post("/api/playback_proxy/config", json=payload)
+    assert r1.status_code == 200
+    assert r1.get_json()["success"] is True
+
+    r2 = client.get("/api/playback_proxy/config")
+    cfg2 = r2.get_json()["config"]
+    assert cfg2["remote_block_primary_fallback"] is False
+    assert cfg2["remote_max_ips_per_account"] == 2
+    assert cfg2["remote_local_cidrs"] == "100.64.0.0/10, 1.2.3.4"

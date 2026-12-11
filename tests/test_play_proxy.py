@@ -1855,3 +1855,231 @@ class TestPlayProxyRiskControl:
         assert batches_seen == [["fid0", "fid1"], ["fid2", "fid3"]]
         remaining_ids = [r["file_id"] for r in mgr.registry.all()]
         assert remaining_ids == ["fid2", "fid3", "fid4"]
+
+
+class TestPlayProxyRemoteRiskControl:
+    """方案 C：异地 302 防 115 风控（IP 级缓存隔离、同 IP 粘性/多小号均衡、异地禁回退主号）。"""
+
+    @staticmethod
+    def _make_fake_115(name: str, has_file: bool = True, transfer_ok: bool = True):
+        from app.play_proxy import PlayAccount115
+        acc = PlayAccount115(name, {"cookie": f"ck-{name}"})
+        acc.client = mock.Mock(p115_client=object())
+        acc.locate_file = lambda rel_path: (
+            {"name": rel_path.split("/")[-1], "pickcode": f"pc-{name}-{rel_path}", "sha1": "S1", "size": 100}
+            if has_file
+            else None
+        )
+        acc.ensure_play_copy_cid = lambda: f"cid-{name}"
+        call_seq = {"n": 0}
+
+        def _dl(pc, user_agent=""):
+            call_seq["n"] += 1
+            return f"https://cdn.115.example/{name}/{pc}?seq={call_seq['n']}"
+
+        acc.get_download_url = _dl
+        acc._dl_seq = call_seq
+        acc._transfer_ok = transfer_ok
+        return acc
+
+    def test_url_cache_isolated_by_client_ip(self):
+        acc = self._make_fake_115("小号1", has_file=True)
+        mgr = PlayProxyManager()
+        mgr.config = {"url_cache_expire": 1800, "prewarm_next_episode": False}
+        mgr._accounts = {"小号1": acc}
+
+        # 北京与广州用同一播放器看同一部片，必须各自拿到独立签名直链
+        u_bj_1 = mgr._resolve_115_url(["小号1"], [], "Movies/a.mkv", user_agent="Infuse", out_meta={}, client_ip="203.0.113.10")
+        u_gz_1 = mgr._resolve_115_url(["小号1"], [], "Movies/a.mkv", user_agent="Infuse", out_meta={}, client_ip="198.51.100.20")
+        # 北京快进重连仍命中自己的缓存
+        u_bj_2 = mgr._resolve_115_url(["小号1"], [], "Movies/a.mkv", user_agent="Infuse", out_meta={}, client_ip="203.0.113.10")
+        mgr.shutdown()
+
+        assert u_bj_1 != u_gz_1
+        assert u_bj_1 == u_bj_2
+        assert acc._dl_seq["n"] == 2
+
+    def test_singleflight_does_not_coalesce_different_remote_ips(self):
+        import threading as _threading
+        mgr = PlayProxyManager()
+        seen_ips = []
+        lock = _threading.Lock()
+
+        def slow_resolve(server_conf, item_id, user_agent="", meta=None, media_source_id="", client_ip=""):
+            with lock:
+                seen_ips.append(client_ip)
+            time.sleep(0.1)
+            return f"https://cdn.example/{client_ip}"
+
+        mgr._resolve_play_url_uncached_flight = slow_resolve
+        results = {}
+        barrier = _threading.Barrier(2)
+
+        def worker(ip):
+            barrier.wait()
+            results[ip] = mgr.resolve_play_url(
+                {"host": "http://emby:8096", "api_key": "k"}, "1001",
+                user_agent="Infuse", client_ip=ip,
+            )
+
+        t1 = _threading.Thread(target=worker, args=("203.0.113.10",))
+        t2 = _threading.Thread(target=worker, args=("198.51.100.20",))
+        t1.start(); t2.start()
+        t1.join(timeout=5); t2.join(timeout=5)
+        mgr.shutdown()
+
+        assert sorted(seen_ips) == ["198.51.100.20", "203.0.113.10"]
+        assert results["203.0.113.10"] == "https://cdn.example/203.0.113.10"
+        assert results["198.51.100.20"] == "https://cdn.example/198.51.100.20"
+
+    def test_remote_blocks_primary_fallback_while_local_and_whitelist_allowed(self):
+        sub1 = self._make_fake_115("小号1", has_file=False)
+        primary = self._make_fake_115("主号", has_file=True)
+        mgr = PlayProxyManager()
+        mgr.config = {
+            "url_cache_expire": 1800,
+            "prewarm_next_episode": False,
+            "remote_block_primary_fallback": True,
+            "remote_local_cidrs": "100.64.0.0/10",
+        }
+        mgr._accounts = {"小号1": sub1, "主号": primary}
+        # 模拟小号1秒传失败
+        mgr._second_transfer_with_timeout = lambda play, src, meta, cid: None
+
+        # 1) 异地公网 IP：小号1失败，严禁回退主号
+        meta_remote = {}
+        u_remote = mgr._resolve_115_url(
+            ["小号1", "主号"], [], "Movies/a.mkv", user_agent="Infuse",
+            out_meta=meta_remote, thresholds=[5, None], client_ip="203.0.113.10",
+        )
+        assert u_remote is None
+        assert meta_remote.get("remote_blocked") is True
+
+        # 2) 局域网内网 IP：允许回退主号 302
+        meta_lan = {}
+        u_lan = mgr._resolve_115_url(
+            ["小号1", "主号"], [], "Movies/a.mkv", user_agent="Infuse",
+            out_meta=meta_lan, thresholds=[5, None], client_ip="192.168.5.88",
+        )
+        assert u_lan and "/主号/" in u_lan
+        assert meta_lan.get("account") == "主号"
+
+        # 3) Tailscale 白名单网段 IP：同样视为本地，允许回退主号
+        meta_wl = {}
+        u_wl = mgr._resolve_115_url(
+            ["小号1", "主号"], [], "Movies/a.mkv", user_agent="Infuse",
+            out_meta=meta_wl, thresholds=[5, None], client_ip="100.64.1.25",
+        )
+        assert u_wl and "/主号/" in u_wl
+
+        # 4) 关闭开关后：异地也允许回退主号
+        mgr.config["remote_block_primary_fallback"] = False
+        meta_allow = {}
+        u_allow = mgr._resolve_115_url(
+            ["小号1", "主号"], [], "Movies/a.mkv", user_agent="Infuse",
+            out_meta=meta_allow, thresholds=[5, None], client_ip="203.0.113.10",
+        )
+        mgr.shutdown()
+        assert u_allow and "/主号/" in u_allow
+
+    def test_multi_subaccount_ip_stickiness_balancing_and_cap(self):
+        sub1 = self._make_fake_115("小号1", has_file=True)
+        sub2 = self._make_fake_115("小号2", has_file=True)
+        primary = self._make_fake_115("主号", has_file=True)
+        mgr = PlayProxyManager()
+        mgr.config = {
+            "url_cache_expire": 1800,
+            "prewarm_next_episode": False,
+            "remote_block_primary_fallback": True,
+            "remote_max_ips_per_account": 1,
+        }
+        mgr._accounts = {"小号1": sub1, "小号2": sub2, "主号": primary}
+
+        # 1) 北京首播 -> 按原优先级落到小号1
+        m_bj1 = {}
+        u_bj1 = mgr._resolve_115_url(
+            ["小号1", "小号2", "主号"], [], "TV/ep1.mkv", user_agent="Infuse",
+            out_meta=m_bj1, thresholds=[5, 5, None], client_ip="203.0.113.10",
+        )
+        assert u_bj1 and m_bj1["account"] == "小号1"
+        mgr.register_active_play("dev-bj-1", "ep1", "小号1", "e1", client_ip="203.0.113.10")
+
+        # 2) 北京同 IP 追第 2 集 / 开第 2 台设备 -> 粘在小号1，不算新增异地 IP
+        m_bj2 = {}
+        u_bj2 = mgr._resolve_115_url(
+            ["小号1", "小号2", "主号"], [], "TV/ep2.mkv", user_agent="Infuse",
+            out_meta=m_bj2, thresholds=[5, 5, None], client_ip="203.0.113.10",
+        )
+        assert u_bj2 and m_bj2["account"] == "小号1"
+
+        # 3) 广州上线 -> 小号1 已有 1 个异地 IP，自动均衡分去空闲的小号2
+        m_gz = {}
+        u_gz = mgr._resolve_115_url(
+            ["小号1", "小号2", "主号"], [], "TV/ep1.mkv", user_agent="Infuse",
+            out_meta=m_gz, thresholds=[5, 5, None], client_ip="198.51.100.20",
+        )
+        assert u_gz and m_gz["account"] == "小号2"
+        mgr.register_active_play("dev-gz-1", "ep1", "小号2", "e1", client_ip="198.51.100.20")
+
+        # 4) 上海（第 3 个外地 IP）上线 -> 两小号均达 max_ips=1，拦截不回退主号
+        m_sh = {}
+        u_sh = mgr._resolve_115_url(
+            ["小号1", "小号2", "主号"], [], "TV/ep3.mkv", user_agent="Infuse",
+            out_meta=m_sh, thresholds=[5, 5, None], client_ip="198.51.100.99",
+        )
+        assert u_sh is None
+        assert m_sh.get("remote_blocked") is True
+
+        # 5) 放开 max_ips 且小号1 触发 405 冷却 -> 北京自动故障转移到健康的小号2（仍不碰主号）
+        mgr.config["remote_max_ips_per_account"] = 0
+        sub1.mark_risk_event("405", severe=True)
+        m_bj_failover = {}
+        u_bj_fo = mgr._resolve_115_url(
+            ["小号1", "小号2", "主号"], [], "TV/ep3.mkv", user_agent="Infuse",
+            out_meta=m_bj_failover, thresholds=[5, 5, None], client_ip="203.0.113.10",
+        )
+        mgr.shutdown()
+        assert u_bj_fo and m_bj_failover["account"] == "小号2"
+
+    def test_handle_emby_request_returns_503_when_remote_primary_blocked(self):
+        mgr = PlayProxyManager()
+        mgr.config = {"enabled": True, "remote_block_primary_fallback": True}
+
+        def fake_resolve(server_conf, item_id, user_agent="", meta=None, media_source_id="", client_ip=""):
+            if meta is not None:
+                meta["remote_blocked"] = True
+            return None
+
+        mgr.resolve_play_url = fake_resolve
+        res = play_proxy.handle_emby_request(
+            mgr,
+            {"name": "e1", "host": "http://emby:8096", "api_key": "k", "switch": True},
+            "GET",
+            "/emby/videos/12345/stream.mkv?Static=true",
+            {"User-Agent": "Infuse"},
+            client_ip="203.0.113.10",
+        )
+        mgr.shutdown()
+        assert res["type"] == "error"
+        assert res["status"] == 503
+
+    def test_cross_transfer_mode_blocks_remote_primary_fallback(self):
+        src = self._make_fake_115("主号", has_file=True)
+        sub1 = self._make_fake_115("小号1", has_file=False)
+        sub1.mark_risk_event("405", severe=True)
+
+        mgr = PlayProxyManager()
+        mgr.config = {
+            "url_cache_expire": 1800,
+            "prewarm_next_episode": False,
+            "remote_block_primary_fallback": True,
+        }
+        mgr._accounts = {"主号": src, "小号1": sub1}
+        meta = {}
+        u = mgr._resolve_115_url(
+            ["主号"], ["小号1"], "Movies/a.mkv", user_agent="Infuse",
+            out_meta=meta, client_ip="203.0.113.10",
+        )
+        mgr.shutdown()
+        assert u is None
+        assert meta.get("remote_blocked") is True
