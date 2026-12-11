@@ -2561,7 +2561,8 @@ class PlayProxyManager:
         return result
 
     def _order_115_candidates_for_remote_ip(self, candidates, client_ip: str, server_conf: dict = None,
-                                            counts: dict = None, preserve_order_on_tie: bool = False):
+                                            counts: dict = None, preserve_order_on_tie: bool = False,
+                                            strict_priority_order: bool = False):
         """按异地防风控策略筛选并排序候选 115 账号。
 
         规则：
@@ -2596,6 +2597,9 @@ class PlayProxyManager:
                     "[PlayProxy] 账号 %s 当前异地 IP 数 %d >= 上限 %d，跳过（client_ip=%s）",
                     acct.name, len(acct_ips), max_ips, norm_ip or "-",
                 )
+                continue
+            if strict_priority_order:
+                scored.append((idx, acct))
                 continue
             ip_count = len(acct_ips)
             play_count = (counts or {}).get(acct.name, 0)
@@ -3223,7 +3227,7 @@ class PlayProxyManager:
         if is_remote and eligible_frontline:
             ordered_frontline = self._order_115_candidates_for_remote_ip(
                 eligible_frontline, client_ip, server_conf=server_conf,
-                counts=counts, preserve_order_on_tie=True,
+                counts=counts, preserve_order_on_tie=True, strict_priority_order=True,
             )
         else:
             ordered_frontline = eligible_frontline

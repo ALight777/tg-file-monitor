@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.24",
+    "date": "2026-12-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.24",
+    "changes": [
+      "理清「> 优先级链」与「, 逗号平级池」调度语义：`>` 优先级链（如 小号@5 > 备号@5 > 主号）在通过可用性、风控熔断、账号地域白名单、并发阈值与单号异地 IP 上限等全部硬校验后，严格按书写顺序优先降级，不再被跨端口 IP 粘性或同城粘性颠倒先后顺序；`,` 逗号平级池（如 主号 >> 小号,备号 或 小号,备号）继续保持完整的同 IP 粘性、同城亲和分流与最少异地 IP 智能均衡"
+    ]
+  },
+  {
     "version": "0.13.23",
     "date": "2026-12-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.23",
