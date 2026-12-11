@@ -280,13 +280,19 @@ def _normalize_isp_cn(isp: str) -> str:
     return raw
 
 
+_GEO_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+}
+
+
 def _resolve_ip_geo_baidu(ip: str) -> dict:
-    """国内直连兜底：百度 opendata 返回如「江苏省无锡市 移动」。"""
+    """第一主源（国内直连高精度）：百度 opendata，返回如「江苏省无锡市 移动」「上海市浦东新区 电信」。"""
     try:
         r = requests.get(
             "https://opendata.baidu.com/api.php",
             params={"query": ip, "co": "", "resource_id": "6006", "oe": "utf8"},
-            timeout=4,
+            headers=_GEO_HEADERS,
+            timeout=3.5,
         )
         if r.status_code == 200:
             data = (r.json() or {}).get("data") or []
@@ -294,17 +300,52 @@ def _resolve_ip_geo_baidu(ip: str) -> dict:
             if loc:
                 parts = loc.split()
                 if len(parts) >= 2:
-                    return {"region": " ".join(parts[:-1]), "isp": _normalize_isp_cn(parts[-1])}
+                    region = " ".join(parts[:-1])
+                    isp = _normalize_isp_cn(parts[-1])
+                    return {"region": region, "isp": isp}
                 return {"region": loc, "isp": ""}
     except Exception:
         pass
     return {}
 
 
-def resolve_ip_geo(ips) -> dict:
-    """批量查询 IP 归属地与运营商（主查 ip-api.com，失败走百度国内直连兜底）。
+def _resolve_ip_geo_ip9(ip: str) -> dict:
+    """第二备源（国内高精度）：ip9.com.cn，返回省市区与中文运营商。"""
+    try:
+        r = requests.get(
+            "https://ip9.com.cn/get",
+            params={"ip": ip},
+            headers=_GEO_HEADERS,
+            timeout=3.5,
+        )
+        if r.status_code == 200:
+            body = r.json() or {}
+            if body.get("ret") == 200:
+                dt = body.get("data") or {}
+                parts = [str(dt.get(k) or "").strip() for k in ("prov", "city", "area")]
+                parts = [x for x in parts if x]
+                dedup = list(dict.fromkeys(parts))
+                region = " ".join(dedup)
+                isp = _normalize_isp_cn(dt.get("isp") or "")
+                if region or isp:
+                    return {"region": region, "isp": isp}
+    except Exception:
+        pass
+    return {}
 
-    返回 {ip: {"region": "江苏 苏州市", "isp": "中国移动"}}；局域网返回「局域网」。
+
+def _resolve_ip_geo_single_cn(ip: str) -> tuple:
+    geo = _resolve_ip_geo_baidu(ip)
+    if not geo:
+        geo = _resolve_ip_geo_ip9(ip)
+    return ip, geo
+
+
+def resolve_ip_geo(ips) -> dict:
+    """批量查询 IP 归属地与运营商（国内优先三级查询）。
+
+    优先级：百度 opendata（国内直连高精度）→ ip9.com.cn（国内备源）→ ip-api.com（海外兜底）。
+    返回 {ip: {"region": "江苏省无锡市", "isp": "中国移动"}}；局域网返回「局域网」。
     成功结果缓存 24h，失败结果仅缓存 60s 避免长时间空白。
     """
     result = {}
@@ -325,29 +366,35 @@ def resolve_ip_geo(ips) -> dict:
     if not pending:
         return result
     resolved = {}
+    # 1) 百度主查 + ip9 备查（并发线程池，单批最多查 30 个不同 IP 避免阻塞页面）
+    cn_batch = pending[:30]
     try:
-        resp = requests.post(
-            "http://ip-api.com/batch?lang=zh-CN&fields=status,query,regionName,city,isp",
-            json=pending[:100], timeout=4,
-        )
-        if resp.status_code == 200:
-            for item in resp.json() or []:
-                if item.get("status") != "success":
-                    continue
-                parts = [p for p in (item.get("regionName"), item.get("city")) if p]
-                dedup = list(dict.fromkeys(parts))
-                geo = {"region": " ".join(dedup), "isp": _normalize_isp_cn(item.get("isp") or "")}
-                resolved[item.get("query") or ""] = geo
+        from concurrent.futures import ThreadPoolExecutor
+        workers = min(6, max(1, len(cn_batch)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for ip, geo in pool.map(_resolve_ip_geo_single_cn, cn_batch):
+                if geo:
+                    resolved[ip] = geo
     except Exception as exc:
-        logger.debug("[PlayProxy] ip-api 归属地查询失败，回退国内接口: %s", exc)
-    # 未命中的 IP 走百度国内直连兜底（单次最多补查 20 个，避免阻塞页面）
-    fallback_count = 0
-    for ip in pending:
-        if ip not in resolved and fallback_count < 20:
-            fallback_count += 1
-            fb = _resolve_ip_geo_baidu(ip)
-            if fb:
-                resolved[ip] = fb
+        logger.debug("[PlayProxy] 国内 IP 归属地并发查询异常: %s", exc)
+    # 2) 未命中的 IP（如海外 IP 或国内源偶发超时）走 ip-api.com 批量兜底
+    still_missing = [ip for ip in pending[:100] if ip not in resolved]
+    if still_missing:
+        try:
+            resp = requests.post(
+                "http://ip-api.com/batch?lang=zh-CN&fields=status,query,regionName,city,isp",
+                json=still_missing, timeout=4,
+            )
+            if resp.status_code == 200:
+                for item in resp.json() or []:
+                    if item.get("status") != "success":
+                        continue
+                    parts = [p for p in (item.get("regionName"), item.get("city")) if p]
+                    dedup = list(dict.fromkeys(parts))
+                    geo = {"region": " ".join(dedup), "isp": _normalize_isp_cn(item.get("isp") or "")}
+                    resolved[item.get("query") or ""] = geo
+        except Exception as exc:
+            logger.debug("[PlayProxy] ip-api 兜底查询失败: %s", exc)
     with _ip_geo_lock:
         expired_ips = [k for k, (exp, _) in _ip_geo_cache.items() if exp <= now]
         for k in expired_ips:

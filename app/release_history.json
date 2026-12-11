@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.21",
+    "date": "2026-12-11",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.21",
+    "changes": [
+      "播放访问记录 IP 归属地精度升级：将国内 IP 归属地主查询源由海外 ip-api.com 切换为「百度 opendata 主查（并发线程池）→ ip9.com.cn 国内备查 → ip-api.com 海外兜底」三级查询策略，彻底解决海外库将江苏无锡等地移动/宽带 IP 错标为苏州或南京的问题"
+    ]
+  },
+  {
     "version": "0.13.20",
     "date": "2026-12-11",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.20",
