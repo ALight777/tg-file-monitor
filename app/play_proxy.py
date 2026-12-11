@@ -21,11 +21,62 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from app.api_115 import Client115
 from app.api_guangya import ClientGuangya, GuangyaAuthError
 
 logger = logging.getLogger("play_proxy")
+
+# 复用共享 HTTP 连接池（keep-alive，省去每次查 Emby/代拉/反代的 TCP+TLS 握手）；
+# 同时检测 requests.* 是否被单测 patch，确保与既有单测 100% 兼容。
+_ORIG_REQUESTS_GET = requests.get
+_ORIG_REQUESTS_HEAD = requests.head
+_ORIG_REQUESTS_REQUEST = requests.request
+_HTTP_SESSION_LOCK = threading.Lock()
+_HTTP_SESSION = None
+
+
+def _get_http_session() -> requests.Session:
+    global _HTTP_SESSION
+    if _HTTP_SESSION is not None:
+        return _HTTP_SESSION
+    with _HTTP_SESSION_LOCK:
+        if _HTTP_SESSION is None:
+            sess = requests.Session()
+            adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64)
+            sess.mount("http://", adapter)
+            sess.mount("https://", adapter)
+            _HTTP_SESSION = sess
+    return _HTTP_SESSION
+
+
+def _http_get(url: str, **kwargs):
+    if requests.get is not _ORIG_REQUESTS_GET:
+        return requests.get(url, **kwargs)
+    return _get_http_session().get(url, **kwargs)
+
+
+def _http_head(url: str, **kwargs):
+    if requests.head is not _ORIG_REQUESTS_HEAD:
+        return requests.head(url, **kwargs)
+    return _get_http_session().head(url, **kwargs)
+
+
+def _http_request(method: str, url: str, **kwargs):
+    if requests.request is not _ORIG_REQUESTS_REQUEST:
+        return requests.request(method, url, **kwargs)
+    return _get_http_session().request(method, url, **kwargs)
+
+
+# 播放下一集后台预热开关（默认开启，可设 PLAY_PROXY_PREWARM_NEXT_EPISODE=0 关闭）
+_PREWARM_NEXT_EPISODE_DEFAULT = (
+    os.environ.get("PLAY_PROXY_PREWARM_NEXT_EPISODE", "1").strip().lower()
+    not in ("0", "false", "no", "off")
+)
+_PREWARM_TTL_SECONDS = 600
+# 流式转发块大小（256KB：降低 4K 高码率场景 syscall 与 Python 循环开销）
+_STREAM_CHUNK_SIZE = 256 * 1024
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CONFIG_DIR_ENV = os.environ.get("TG_CONFIG_DIR") or os.environ.get("CONFIG_DIR")
@@ -421,8 +472,9 @@ class _DirCidStore:
 
     def get(self, account: str, dir_lower: str):
         """返回 (cid, 剩余秒数)；不存在或已过期返回 None。"""
+        key = str(dir_lower or "").strip("/").lower()
         with self._lock:
-            ent = (self._data.get(account) or {}).get(dir_lower)
+            ent = (self._data.get(account) or {}).get(key)
             if not ent:
                 return None
             remain = float(ent.get("exp") or 0) - time.time()
@@ -442,7 +494,7 @@ class _DirCidStore:
                 remain = float(ent.get("exp") or 0) - now
                 cid = str(ent.get("cid") or "")
                 if remain > 0 and cid:
-                    out[k] = (cid, remain)
+                    out[str(k or "").strip("/").lower()] = (cid, remain)
                 else:
                     stale.append(k)
             if stale:
@@ -455,8 +507,9 @@ class _DirCidStore:
         return out
 
     def set(self, account: str, dir_lower: str, cid: str, ttl: int = _DIR_CID_PERSIST_TTL):
+        key = str(dir_lower or "").strip("/").lower()
         with self._lock:
-            self._data.setdefault(account, {})[dir_lower] = {
+            self._data.setdefault(account, {})[key] = {
                 "cid": str(cid), "exp": time.time() + max(60, int(ttl)),
             }
             try:
@@ -465,11 +518,12 @@ class _DirCidStore:
                 logger.warning("[PlayProxy] 目录 cid 缓存落盘失败: %s", exc)
 
     def delete(self, account: str, dir_lower: str):
+        key = str(dir_lower or "").strip("/").lower()
         with self._lock:
             entries = self._data.get(account)
-            if not entries or dir_lower not in entries:
+            if not entries or key not in entries:
                 return
-            entries.pop(dir_lower, None)
+            entries.pop(key, None)
             try:
                 self._save_locked()
             except Exception as exc:
@@ -488,9 +542,11 @@ class PlayAccount115:
         self.auto_delete_minute = int(conf.get("auto_delete_minute", 30))
         self.play_copy_dir = str(conf.get("play_copy_dir") or "RediaPlay").strip().strip("/") or "RediaPlay"
         self.client = Client115(self.cookie) if self.cookie else None
-        self._dir_cid_cache = _TTLCache()   # 目录路径 -> cid
-        self._file_meta_cache = _TTLCache() # 文件相对路径 -> meta
-        self._dir_store = dir_store         # _DirCidStore 或 None（测试构造时无持久化）
+        self._dir_cid_cache = _TTLCache()     # 目录路径 -> cid
+        self._file_meta_cache = _TTLCache()   # 文件相对路径 -> meta
+        self._dir_videos_cache = _TTLCache()  # 目录路径 -> [视频文件名...]（下一集预热用）
+        self._play_copy_cache = _TTLCache()   # (play_cid, name_l, size) -> 副本 meta
+        self._dir_store = dir_store           # _DirCidStore 或 None（测试构造时无持久化）
         self._load_persisted_dir_cache()
 
     def _load_persisted_dir_cache(self):
@@ -574,9 +630,9 @@ class PlayAccount115:
             offset += 200
 
     def resolve_dir_cid(self, rel_dir: str, ttl: int = 600):
-        """把相对目录路径解析成 cid（逐级列目录，带缓存）。失败返回 None。
+        """把相对目录路径解析成 cid（逐级列目录，带多级前缀缓存）。失败返回 None。
 
-        缓存层级：内存 TTLCache -> 磁盘持久化（重启存活）-> 115 逐级列目录。
+        缓存层级：内存 TTLCache -> 磁盘持久化（重启存活）-> 最深已缓存前缀往下逐级列目录。
         """
         rel_dir = rel_dir.strip("/")
         if not rel_dir:
@@ -595,15 +651,110 @@ class PlayAccount115:
                 cid, remain = ent
                 self._dir_cid_cache.set(cache_key, cid, max(60, int(remain)))
                 return cid
+
+        parts = rel_dir.split("/")
+        # 从最深父前缀往上找已有缓存，同库换剧直接从父目录续查、免从根目录 "0" 重列
         cid = "0"
-        for part in rel_dir.split("/"):
+        start_idx = 0
+        for idx in range(len(parts) - 1, 0, -1):
+            prefix_rel = "/".join(parts[:idx])
+            prefix_cid = self._peek_dir_cid(prefix_rel)
+            if prefix_cid is not None:
+                cid = str(prefix_cid)
+                self._dir_cid_cache.set(prefix_rel.lower(), cid, ttl)
+                start_idx = idx
+                break
+
+        for idx in range(start_idx, len(parts)):
+            part = parts[idx]
             item = self._find_child(cid, part, want_dir=True)
             if not item:
+                # 若从已缓存的中间前缀续查失败（中间目录可能被删/重建），回退从根目录重查一次
+                if start_idx > 0 and idx == start_idx:
+                    stale_prefix = "/".join(parts[:start_idx])
+                    self._invalidate_dir_cid(stale_prefix)
+                    return self.resolve_dir_cid(rel_dir, ttl=ttl)
                 return None
             cid = str(item["id"])
-        self._dir_cid_cache.set(cache_key, cid, ttl)
-        self._persist_dir_cid(cache_key, cid)
+            prefix_key = "/".join(parts[:idx + 1]).lower()
+            self._dir_cid_cache.set(prefix_key, cid, ttl)
+            self._persist_dir_cid(prefix_key, cid)
         return cid
+
+    @staticmethod
+    def _item_to_meta(item: dict, fallback_name: str = "") -> dict:
+        return {
+            "id": str(item.get("id") or ""),
+            "name": str(item.get("name") or fallback_name),
+            "sha1": str(item.get("sha1") or "").upper(),
+            "size": int(item.get("size") or 0),
+            "pickcode": str(item.get("pickcode") or ""),
+        }
+
+    def _scan_dir_for_file(self, dir_cid: str, parent: str, target_name: str,
+                           ttl: int = 300, _state=None):
+        """单次列目录同时完成：精确匹配、.strm 同主干视频匹配、同目录兄弟文件缓存预填。
+
+        收益：
+        1. .strm 不再先列一遍目录找 .strm 再列第二遍找 .mkv（API 请求直接减半）；
+        2. 同季/同目录下其他集数同步写入 _file_meta_cache，换集连播 0 次列目录；
+        3. 记录同目录视频列表供下一集后台预热使用。
+        """
+        target_l = target_name.lower()
+        is_strm = target_l.endswith(".strm")
+        strm_stem = target_l[:-5] if is_strm else ""
+        parent_l = parent.strip("/").lower()
+        exact_match = None
+        strm_match = None
+        video_names = []
+        dir_videos_cache = getattr(self, "_dir_videos_cache", None)
+        offset = 0
+
+        while True:
+            resp = self.client.list_folder_items(dir_cid, offset=offset, limit=200)
+            if not resp.get("success"):
+                if _state is not None:
+                    _state["dir_invalid"] = True
+                return None
+            raw_items = resp.get("items") or []
+            for entry in raw_items:
+                if entry.get("is_dir"):
+                    continue
+                cname = str(entry.get("name") or "")
+                if not cname:
+                    continue
+                cname_l = cname.lower()
+                meta = self._item_to_meta(entry, cname)
+                # 顺手缓存同目录所有兄弟文件，换集连播直接命中内存
+                sibling_key = f"{parent_l}/{cname_l}" if parent_l else cname_l
+                self._file_meta_cache.set(sibling_key, meta, ttl)
+                cstem, cext = os.path.splitext(cname)
+                if cext.lower() in _VIDEO_EXTS:
+                    video_names.append(cname)
+                    # 同时缓存同名 .strm 键（不覆盖真实 .strm 文件）
+                    strm_alias = f"{parent_l}/{cstem.lower()}.strm" if parent_l else f"{cstem.lower()}.strm"
+                    if self._file_meta_cache.get(strm_alias) is None:
+                        self._file_meta_cache.set(strm_alias, meta, ttl)
+                if exact_match is None and cname_l == target_l:
+                    exact_match = entry
+                elif is_strm and strm_match is None and cstem.lower() == strm_stem and cext.lower() in _VIDEO_EXTS:
+                    strm_match = entry
+
+            # 精确命中即可提前结束（当页兄弟文件已完成预填）
+            if exact_match is not None:
+                if dir_videos_cache is not None and video_names:
+                    dir_videos_cache.set(parent_l, video_names, ttl)
+                return exact_match
+            if len(raw_items) < 200:
+                break
+            offset += 200
+
+        if dir_videos_cache is not None and video_names:
+            dir_videos_cache.set(parent_l, video_names, ttl)
+        if strm_match is not None:
+            logger.info("[PlayProxy] strm 命中云端文件: %s -> %s", target_name, strm_match.get("name"))
+            return strm_match
+        return None
 
     def locate_file(self, rel_path: str, ttl: int = 300):
         """按网盘相对路径定位文件，返回 {id,name,sha1,size,pickcode} 或 None。"""
@@ -622,7 +773,7 @@ class PlayAccount115:
             self._file_meta_cache.set(cache_key, False, 60)
             return None
         state = {}
-        item = self._find_child(dir_cid, parts[-1], want_dir=False, _state=state)
+        item = self._scan_dir_for_file(dir_cid, parent, parts[-1], ttl=ttl, _state=state)
         if not item and had_cached_dir and state.get("dir_invalid"):
             # 仅当 API 调用失败（目录 cid 可能陈旧，被删/重建）才兜底重解析；文件翻页
             # 没找到（如 .strm 云端只有同名 .mkv）不在此列，否则每次 strm 起播都白付逐级列目录
@@ -632,38 +783,11 @@ class PlayAccount115:
                 logger.info("[PlayProxy] %s 目录 cid 已更新 %s -> %s，重找文件: %s",
                             self.name, dir_cid, dir_cid2, rel_path)
                 dir_cid = dir_cid2
-                item = self._find_child(dir_cid, parts[-1], want_dir=False, _state=state)
-        if not item and parts[-1].lower().endswith(".strm"):
-            # Emby 的 .strm 在云端对应同名真实视频文件
-            stem = parts[-1][:-5].lower()
-            parent = "/".join(parts[:-1])
-            dir_items_cid = dir_cid
-            offset = 0
-            while True:
-                resp = self.client.list_folder_items(dir_items_cid, offset=offset, limit=200)
-                if not resp.get("success"):
-                    break
-                items = [i for i in (resp.get("items") or []) if not i.get("is_dir")]
-                for cand in items:
-                    cname = str(cand.get("name") or "")
-                    cstem, cext = os.path.splitext(cname)
-                    if cstem.lower() == stem and cext.lower() in _VIDEO_EXTS:
-                        logger.info("[PlayProxy] strm 命中云端文件: %s -> %s", parts[-1], cname)
-                        item = cand
-                        break
-                if item or len(items) < 200:
-                    break
-                offset += 200
+                item = self._scan_dir_for_file(dir_cid, parent, parts[-1], ttl=ttl, _state=state)
         if not item:
             self._file_meta_cache.set(cache_key, False, 60)
             return None
-        meta = {
-            "id": str(item.get("id") or ""),
-            "name": str(item.get("name") or parts[-1]),
-            "sha1": str(item.get("sha1") or "").upper(),
-            "size": int(item.get("size") or 0),
-            "pickcode": str(item.get("pickcode") or ""),
-        }
+        meta = self._item_to_meta(item, parts[-1])
         self._file_meta_cache.set(cache_key, meta, ttl)
         return meta
 
@@ -820,20 +944,36 @@ class PlayAccount115:
         return self.resolve_dir_cid(self.play_copy_dir)
 
     def find_play_copy(self, play_cid: str, name: str, size: int):
-        offset = 0
         name_l = name.lower()
+        size_i = int(size or 0)
+        copy_cache = getattr(self, "_play_copy_cache", None)
+        cache_key = (str(play_cid), name_l, size_i)
+        if copy_cache is not None:
+            hit = copy_cache.get(cache_key)
+            if hit is not None:
+                return hit
+        offset = 0
+        matched = None
         while True:
             resp = self.client.list_folder_items(play_cid, offset=offset, limit=200)
             if not resp.get("success"):
                 return None
-            items = [i for i in (resp.get("items") or []) if not i.get("is_dir")]
-            for item in items:
-                if str(item.get("name", "")).lower() == name_l:
-                    if size and int(item.get("size") or 0) != int(size):
+            raw_items = resp.get("items") or []
+            for item in raw_items:
+                if item.get("is_dir"):
+                    continue
+                iname_l = str(item.get("name", "")).lower()
+                isize = int(item.get("size") or 0)
+                if copy_cache is not None and iname_l and item.get("pickcode"):
+                    copy_cache.set((str(play_cid), iname_l, isize), item, 600)
+                    if isize:
+                        copy_cache.set((str(play_cid), iname_l, 0), item, 600)
+                if matched is None and iname_l == name_l:
+                    if size_i and isize != size_i:
                         continue
-                    return item
-            if len(items) < 200:
-                return None
+                    matched = item
+            if matched is not None or len(raw_items) < 200:
+                return matched
             offset += 200
 
     def second_transfer_from(self, source: "PlayAccount115", meta: dict, play_cid: str):
@@ -870,7 +1010,11 @@ class PlayAccount115:
                 file_id = file_id or str(copied.get("id") or "")
         if not pickcode:
             return None
-        self._file_meta_cache.clear()  # 播放目录变了，清掉旧缓存
+        # 仅写入播放副本缓存，不再全局清空 _file_meta_cache（避免误伤其他剧的元数据缓存）
+        copy_cache = getattr(self, "_play_copy_cache", None)
+        if copy_cache is not None:
+            copy_item = {"pickcode": pickcode, "id": file_id, "name": meta["name"], "size": int(meta.get("size") or 0)}
+            copy_cache.set((str(play_cid), meta["name"].lower(), int(meta.get("size") or 0)), copy_item, 600)
         return {"pickcode": pickcode, "file_id": file_id, "name": meta["name"], "reused": False}
 
 
@@ -1431,7 +1575,7 @@ class EmbyClient:
     def item_path(self, item_id: str, media_source_id: str = ""):
         try:
             # 注意：Emby 4.10 对 GET /Items/{id} 会 404，必须用 Ids= 查询形式
-            resp = requests.get(
+            resp = _http_get(
                 f"{self.host}/emby/Items",
                 params={"Ids": item_id, "api_key": self.api_key, "Fields": "Path,MediaSources"},
                 timeout=10,
@@ -1624,8 +1768,8 @@ def _resolve_emby_user_name(host: str, user_token: str) -> str:
         return "" if cached == "\x00" else str(cached)
     name = ""
     try:
-        resp = requests.get(f"{host.rstrip('/')}/emby/Users/Me",
-                            params={"api_key": user_token}, timeout=6)
+        resp = _http_get(f"{host.rstrip('/')}/emby/Users/Me",
+                         params={"api_key": user_token}, timeout=6)
         if resp.status_code == 200:
             name = str((resp.json() or {}).get("Name") or "")
     except Exception as exc:
@@ -1655,8 +1799,8 @@ def _resolve_user_by_session(host: str, api_key: str, item_id: str, device_id: s
     if sessions is None:
         sessions = []
         try:
-            resp = requests.get(f"{host.rstrip('/')}/emby/Sessions",
-                                params={"api_key": api_key}, timeout=6)
+            resp = _http_get(f"{host.rstrip('/')}/emby/Sessions",
+                             params={"api_key": api_key}, timeout=6)
             if resp.status_code == 200:
                 sessions = resp.json() or []
         except Exception as exc:
@@ -1696,10 +1840,10 @@ def _resolve_emby_item_name(host: str, api_key: str, item_id: str) -> str:
         return "" if cached == "\x00" else str(cached)
     name = ""
     try:
-        resp = requests.get(f"{host.rstrip('/')}/emby/Items",
-                            params={"Ids": item_id, "api_key": api_key,
-                                    "Fields": "Name,SeriesName,ParentIndexNumber,IndexNumber,ProductionYear"},
-                            timeout=6)
+        resp = _http_get(f"{host.rstrip('/')}/emby/Items",
+                         params={"Ids": item_id, "api_key": api_key,
+                                 "Fields": "Name,SeriesName,ParentIndexNumber,IndexNumber,ProductionYear"},
+                         timeout=6)
         if resp.status_code == 200:
             items = (resp.json() or {}).get("Items") or []
             if items:
@@ -1753,6 +1897,11 @@ class PlayProxyManager:
         self._last_active_plays_save = 0.0
         # 跨号秒传失败负缓存：(play.name, rel_path.lower()) -> 失败时间戳标记，冷却期内跳过重试
         self._transfer_fail_cache = _TTLCache()
+        # 同片并发起播合并（Singleflight）：防止播放器瞬间并发 HEAD+GET 重复跑上游 API 与秒传
+        self._inflight_lock = threading.Lock()
+        self._inflight_resolves = {}
+        # 下一集后台预热去重缓存
+        self._prewarm_cache = _TTLCache()
 
     # ---------- 配置 ----------
     def reload(self):
@@ -1826,6 +1975,46 @@ class PlayProxyManager:
         meta: 可选字典，命中时回填 {"account": 实际出链账号名/来源描述}，用于访问记录展示。
         media_source_id: Emby 播放请求里的 MediaSourceId（多版本选择），空则取默认源。
         """
+        host = str(server_conf.get("host") or "").rstrip("/")
+        inflight_lock = getattr(self, "_inflight_lock", None)
+        inflight_map = getattr(self, "_inflight_resolves", None)
+        if inflight_lock is None or inflight_map is None:
+            return self._resolve_play_url_uncached_flight(
+                server_conf, item_id, user_agent=user_agent, meta=meta, media_source_id=media_source_id
+            )
+
+        flight_key = (host, str(item_id), str(media_source_id or ""), str(user_agent or ""))
+        leader = False
+        with inflight_lock:
+            flight = inflight_map.get(flight_key)
+            if flight is None:
+                flight = {"event": threading.Event(), "url": None, "account": ""}
+                inflight_map[flight_key] = flight
+                leader = True
+        if not leader:
+            flight["event"].wait(timeout=30)
+            if meta is not None and flight.get("account"):
+                meta["account"] = flight["account"]
+            return flight.get("url")
+
+        local_meta = {}
+        try:
+            url = self._resolve_play_url_uncached_flight(
+                server_conf, item_id, user_agent=user_agent, meta=local_meta, media_source_id=media_source_id
+            )
+            flight["url"] = url
+            flight["account"] = str(local_meta.get("account") or "")
+            if meta is not None and local_meta:
+                meta.update(local_meta)
+            return url
+        finally:
+            flight["event"].set()
+            with inflight_lock:
+                if inflight_map.get(flight_key) is flight:
+                    inflight_map.pop(flight_key, None)
+
+    def _resolve_play_url_uncached_flight(self, server_conf: dict, item_id: str, user_agent: str = "",
+                                          meta: dict = None, media_source_id: str = ""):
         server_name = server_conf.get("name") or "?"
         host = str(server_conf.get("host") or "").rstrip("/")
         api_key = str(server_conf.get("api_key") or "")
@@ -1942,7 +2131,7 @@ class PlayProxyManager:
             return cached
         final = url
         try:
-            r = requests.head(
+            r = _http_head(
                 url,
                 headers={"User-Agent": user_agent or _DEFAULT_UA},
                 allow_redirects=True,
@@ -2410,7 +2599,7 @@ class PlayProxyManager:
             return ent.get("sessions")
         sessions = None
         try:
-            resp = requests.get(f"{host}/emby/Sessions", params={"api_key": api_key}, timeout=6)
+            resp = _http_get(f"{host}/emby/Sessions", params={"api_key": api_key}, timeout=6)
             if resp.status_code == 200:
                 sessions = resp.json() or []
         except Exception as exc:
@@ -2517,7 +2706,7 @@ class PlayProxyManager:
                 if acc:
                     counts[acc] = counts.get(acc, 0) + 1
         if dirty:
-            self._save_active_plays()
+            self._schedule_active_plays_save()
         return counts
 
     def _emit_115_url(self, src, play_candidates, meta, rel_path: str, user_agent: str, out_meta):
@@ -2569,6 +2758,7 @@ class PlayProxyManager:
             logger.debug("[PlayProxy] 直链缓存命中: %s / %s", account_for_url.name, meta["name"])
             if out_meta is not None:
                 out_meta["account"] = account_for_url.name
+                self._schedule_next_episode_prewarm(src, play_candidates, rel_path, user_agent)
             return url
         url = account_for_url.get_download_url(pickcode, user_agent=user_agent)
         if url:
@@ -2577,7 +2767,104 @@ class PlayProxyManager:
             logger.info("[PlayProxy] 出链成功: 账号=%s 文件=%s 缓存 %ds", account_for_url.name, meta["name"], ttl)
             if out_meta is not None:
                 out_meta["account"] = account_for_url.name
+        if url and out_meta is not None:
+            # 仅在真实播放路径（out_meta 非 None）触发下一集后台预热，预热自身传 out_meta=None 防止级联
+            self._schedule_next_episode_prewarm(src, play_candidates, rel_path, user_agent)
         return url
+
+    @staticmethod
+    def _parse_episode_marker(filename: str):
+        """从文件名提取 (季号或None, 集号)，无法识别返回 None。"""
+        base = os.path.splitext(filename or "")[0]
+        if not base:
+            return None
+        m = re.search(r"[Ss](\d{1,2})[Ee](\d{1,4})(?!\d)", base)
+        if m:
+            return (int(m.group(1)), int(m.group(2)))
+        m = re.search(r"(?<![A-Za-z0-9])[Ee][Pp]?(\d{1,4})(?!\d)", base)
+        if m:
+            return (None, int(m.group(1)))
+        m = re.search(r"第\s*(\d{1,4})\s*[集话話]", base)
+        if m:
+            return (None, int(m.group(1)))
+        return None
+
+    @classmethod
+    def _find_next_episode_filename(cls, current_name: str, sibling_names: list):
+        """在同目录视频文件名列表中找当前集的下一集（ep+1，同季优先）。"""
+        cur = cls._parse_episode_marker(current_name)
+        if not cur or not sibling_names:
+            return None
+        cur_season, cur_ep = cur
+        target_ep = cur_ep + 1
+        cur_l = (current_name or "").lower()
+        fallback = None
+        for cand in sibling_names:
+            if not cand or cand.lower() == cur_l:
+                continue
+            parsed = cls._parse_episode_marker(cand)
+            if not parsed:
+                continue
+            cand_season, cand_ep = parsed
+            if cand_ep != target_ep:
+                continue
+            if cur_season is not None and cand_season is not None:
+                if cand_season == cur_season:
+                    return cand
+                continue
+            if fallback is None:
+                fallback = cand
+        return fallback
+
+    def _schedule_next_episode_prewarm(self, src, play_candidates, rel_path: str, user_agent: str):
+        """播放 S01E01 返回 302 后，后台异步预热同目录下一集（秒传副本 + 直链签名）。"""
+        cfg = getattr(self, "config", None) or {}
+        if not cfg.get("prewarm_next_episode", _PREWARM_NEXT_EPISODE_DEFAULT):
+            return
+        if not rel_path or not getattr(src, "available", False):
+            return
+        dir_videos_cache = getattr(src, "_dir_videos_cache", None)
+        if dir_videos_cache is None:
+            return
+        parts = rel_path.strip("/").split("/")
+        if not parts:
+            return
+        parent = "/".join(parts[:-1])
+        parent_l = parent.lower()
+        siblings = dir_videos_cache.get(parent_l)
+        if not siblings or len(siblings) < 2:
+            return
+        next_name = self._find_next_episode_filename(parts[-1], siblings)
+        if not next_name:
+            return
+        next_rel_path = f"{parent}/{next_name}" if parent else next_name
+        prewarm_cache = getattr(self, "_prewarm_cache", None)
+        prewarm_key = (
+            src.name,
+            tuple(p.name for p in (play_candidates or [])),
+            next_rel_path.lower(),
+            user_agent or "",
+        )
+        if prewarm_cache is not None:
+            if prewarm_cache.get(prewarm_key):
+                return
+            prewarm_cache.set(prewarm_key, True, _PREWARM_TTL_SECONDS)
+        play_snapshot = list(play_candidates or [])
+        self._run_async(self._prewarm_next_episode_worker, src, play_snapshot, next_rel_path, user_agent)
+
+    def _prewarm_next_episode_worker(self, src, play_candidates, next_rel_path: str, user_agent: str):
+        stop_ev = getattr(self, "_stop_event", None)
+        if stop_ev is not None and stop_ev.is_set():
+            return
+        try:
+            next_meta = src.locate_file(next_rel_path)
+            if not next_meta:
+                return
+            url = self._emit_115_url(src, play_candidates, next_meta, next_rel_path, user_agent, None)
+            if url:
+                logger.info("[PlayProxy] 下一集后台预热完成: %s -> %s", src.name, next_meta.get("name"))
+        except Exception as exc:
+            logger.debug("[PlayProxy] 下一集后台预热跳过(%s): %s", next_rel_path, exc)
 
     def _second_transfer_with_timeout(self, play, src, meta, play_cid):
         """带总超时预算的跨号秒传：超时未返回即放弃、交由上层回退主号直链。
@@ -2680,6 +2967,9 @@ class PlayProxyManager:
             resp = account.client.delete_items(ids)
             if resp.get("success"):
                 deleted = len(ids)
+                copy_cache = getattr(account, "_play_copy_cache", None)
+                if copy_cache is not None:
+                    copy_cache.clear()
                 logger.info("[PlayProxy] 已清理 %s 的 %d 个播放副本", account.name, deleted)
             else:
                 # 删失败重新登记回去
@@ -2854,10 +3144,10 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         if relay_url:
             relay_headers = {"Range": (headers.get("Range") or "") if hasattr(headers, "get") else ""}
             relay_headers = {k: v for k, v in relay_headers.items() if v}
-            _record_access("relay代拉")
+            manager._run_async(_record_access, "relay代拉")
             try:
-                r = requests.request(method, relay_url, headers=relay_headers, stream=True,
-                                     timeout=60, allow_redirects=True)
+                r = _http_request(method, relay_url, headers=relay_headers, stream=True,
+                                  timeout=60, allow_redirects=True)
             except Exception as exc:
                 logger.warning("[PlayProxy] relay 拉流失败 %s: %s", relay_url, exc)
                 return {"type": "error", "status": 502, "message": f"relay upstream error: {exc}"}
@@ -2874,14 +3164,14 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             local = None
         if local:
             logger.info("[PlayProxy] 本地回源流式播放: %s", local)
-            _record_access("本地回源")
+            manager._run_async(_record_access, "本地回源")
             return _stream_file_result(
                 local,                 (headers.get("Range") or headers.get("range") or "") if hasattr(headers, "get") else "",
                 head_only)
 
     if match:
         # 播放路径但未被拦截（开关关/解析失败回退），记为透传
-        _record_access("透传反代")
+        manager._run_async(_record_access, "透传反代")
 
     host = str(server_conf.get("host") or "").rstrip("/")
     if not host:
@@ -2898,7 +3188,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
     # 会导致浏览器二次解压/长度不符，JS 损坏
     fwd_headers["Accept-Encoding"] = "identity"
     try:
-        resp = requests.request(
+        resp = _http_request(
             method, host + full_path,
             data=body if method in ("POST", "PUT", "PATCH") else None,
             headers=fwd_headers,
@@ -2957,7 +3247,7 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
                 f.seek(start)
                 remaining = end - start + 1
                 while remaining > 0:
-                    chunk = f.read(min(64 * 1024, remaining))
+                    chunk = f.read(min(_STREAM_CHUNK_SIZE, remaining))
                     if not chunk:
                         break
                     self.wfile.write(chunk)
@@ -3029,7 +3319,7 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
         if head_only or resp is None:
             return
         try:
-            for chunk in resp.iter_content(chunk_size=64 * 1024):
+            for chunk in resp.iter_content(chunk_size=_STREAM_CHUNK_SIZE):
                 if chunk:
                     self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):

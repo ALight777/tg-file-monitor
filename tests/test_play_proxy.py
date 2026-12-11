@@ -1564,3 +1564,178 @@ class TestDirCidPersist:
         assert meta and meta["name"] == "foo.mkv"
         # 磁盘缓存命中时，不应因 .strm 找不到而清缓存重新逐级列目录（否则会去列根目录 "0"）
         assert "0" not in calls
+        # 单次扫描即可命中 .strm 对应的 .mkv，不再列两次目录
+        assert calls == ["dir1"]
+
+
+class TestPlayProxySpeedOptimizations:
+    """播放代理极速优化回归测试：单次扫描+兄弟缓存、多级目录前缀缓存、副本缓存、Singleflight、下一集预热。"""
+
+    def test_strm_single_pass_and_sibling_episode_cache(self, tmp_path):
+        from app.play_proxy import PlayAccount115, _DirCidStore
+        store = _DirCidStore(path=str(tmp_path / "dir_cid.json"))
+        store.set("主号", "剧/庆余年/Season 1", "s1cid", ttl=3600)
+        acc = PlayAccount115("主号", {"cookie": "x"}, dir_store=store)
+        calls = []
+
+        class FakeClient:
+            def list_folder_items(self, cid, offset=0, limit=200):
+                calls.append(cid)
+                return {
+                    "success": True,
+                    "items": [
+                        {"is_dir": False, "name": "庆余年.S01E01.mkv", "id": "f1", "sha1": "S1", "size": 100, "pickcode": "pc1"},
+                        {"is_dir": False, "name": "庆余年.S01E02.mkv", "id": "f2", "sha1": "S2", "size": 200, "pickcode": "pc2"},
+                    ],
+                }
+
+        acc.client = FakeClient()
+        m1 = acc.locate_file("剧/庆余年/Season 1/庆余年.S01E01.strm")
+        assert m1 and m1["pickcode"] == "pc1"
+        assert calls == ["s1cid"]  # 仅列一次目录
+
+        # 换播下一集（无论 .strm 还是 .mkv）直接命中同目录兄弟缓存，0 次 API
+        m2 = acc.locate_file("剧/庆余年/Season 1/庆余年.S01E02.strm")
+        assert m2 and m2["pickcode"] == "pc2"
+        assert calls == ["s1cid"]
+
+    def test_dir_cid_prefix_cache_reuses_parent_for_sibling_series(self, tmp_path):
+        from app.play_proxy import PlayAccount115, _DirCidStore
+        store = _DirCidStore(path=str(tmp_path / "dir_cid.json"))
+        acc = PlayAccount115("主号", {"cookie": "x"}, dir_store=store)
+        calls = []
+        tree = {
+            "0": [{"is_dir": True, "name": "剧集", "id": "c_tv"}],
+            "c_tv": [{"is_dir": True, "name": "国产剧", "id": "c_cn"}],
+            "c_cn": [
+                {"is_dir": True, "name": "庆余年", "id": "c_qyn"},
+                {"is_dir": True, "name": "长相思", "id": "c_cxs"},
+            ],
+            "c_qyn": [{"is_dir": True, "name": "Season 1", "id": "c_qyn_s1"}],
+            "c_cxs": [{"is_dir": True, "name": "Season 1", "id": "c_cxs_s1"}],
+        }
+
+        class FakeClient:
+            def list_folder_items(self, cid, offset=0, limit=200):
+                calls.append(cid)
+                return {"success": True, "items": tree.get(cid, [])}
+
+        acc.client = FakeClient()
+        assert acc.resolve_dir_cid("剧集/国产剧/庆余年/Season 1") == "c_qyn_s1"
+        assert calls == ["0", "c_tv", "c_cn", "c_qyn"]
+
+        calls.clear()
+        # 换同库另一部剧：直接从已缓存的「剧集/国产剧」(c_cn) 续查，不再列根目录与剧集目录
+        assert acc.resolve_dir_cid("剧集/国产剧/长相思/Season 1") == "c_cxs_s1"
+        assert calls == ["c_cn", "c_cxs"]
+
+    def test_second_transfer_preserves_file_meta_cache_and_caches_play_copy(self):
+        from app.play_proxy import PlayAccount115
+        src = PlayAccount115("主号", {"cookie": "a"})
+        dst = PlayAccount115("小号", {"cookie": "b"})
+        list_calls = []
+
+        class FakeClient:
+            p115_client = object()
+
+            def list_folder_items(self, cid, offset=0, limit=200):
+                list_calls.append(cid)
+                return {"success": True, "items": []}
+
+            def check_file_exists(self, sha1, size, name, target="", file_path=None, range_reader=None):
+                return {"success": True, "can_transfer": True, "pickcode": "copy_pc", "file_id": "copy_id"}
+
+        src.client = FakeClient()
+        dst.client = FakeClient()
+        dst._file_meta_cache.set("other/show.mkv", {"pickcode": "keep_me"}, 300)
+
+        meta = {"name": "ep1.mkv", "sha1": "ABC", "size": 1024, "pickcode": "src_pc"}
+        res = dst.second_transfer_from(src, meta, "play_cid")
+        assert res and res["pickcode"] == "copy_pc" and not res["reused"]
+        # 不再清空其他文件元数据缓存
+        assert dst._file_meta_cache.get("other/show.mkv") == {"pickcode": "keep_me"}
+
+        # 再次查播放副本直接命中 _play_copy_cache，不再列目录
+        prev_calls = len(list_calls)
+        reused = dst.find_play_copy("play_cid", "ep1.mkv", 1024)
+        assert reused and reused["pickcode"] == "copy_pc"
+        assert len(list_calls) == prev_calls
+
+    def test_singleflight_coalesces_concurrent_resolves(self):
+        import threading as _threading
+        mgr = PlayProxyManager()
+        resolve_count = 0
+        count_lock = _threading.Lock()
+
+        def slow_resolve(server_conf, item_id, user_agent="", meta=None, media_source_id=""):
+            nonlocal resolve_count
+            with count_lock:
+                resolve_count += 1
+            time.sleep(0.15)
+            if meta is not None:
+                meta["account"] = "小号"
+            return "https://cdn.example/video.mkv"
+
+        mgr._resolve_play_url_uncached_flight = slow_resolve
+        results = []
+        metas = [{}, {}, {}]
+        barrier = _threading.Barrier(3)
+
+        def worker(idx):
+            barrier.wait()
+            u = mgr.resolve_play_url({"host": "http://emby:8096", "api_key": "k"}, "1001", user_agent="Infuse", meta=metas[idx])
+            results.append(u)
+
+        threads = [_threading.Thread(target=worker, args=(i,)) for i in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5)
+        mgr.shutdown()
+
+        assert resolve_count == 1
+        assert results == ["https://cdn.example/video.mkv"] * 3
+        assert all(m.get("account") == "小号" for m in metas)
+
+    def test_next_episode_prewarm_populates_url_cache_without_cascade(self, tmp_path):
+        from app.play_proxy import PlayAccount115, _DirCidStore
+        store = _DirCidStore(path=str(tmp_path / "dir_cid.json"))
+        store.set("主号", "剧/S1", "s1cid", ttl=3600)
+        src = PlayAccount115("主号", {"cookie": "x"}, dir_store=store)
+        dl_calls = []
+
+        class FakeClient:
+            p115_client = object()
+
+            def list_folder_items(self, cid, offset=0, limit=200):
+                return {
+                    "success": True,
+                    "items": [
+                        {"is_dir": False, "name": "Demo.S01E01.mkv", "id": "f1", "sha1": "S1", "size": 100, "pickcode": "pc1"},
+                        {"is_dir": False, "name": "Demo.S01E02.mkv", "id": "f2", "sha1": "S2", "size": 200, "pickcode": "pc2"},
+                        {"is_dir": False, "name": "Demo.S01E03.mkv", "id": "f3", "sha1": "S3", "size": 300, "pickcode": "pc3"},
+                    ],
+                }
+
+        src.client = FakeClient()
+        src.get_download_url = lambda pc, user_agent="": dl_calls.append(pc) or f"https://cdn.example/{pc}"
+
+        mgr = PlayProxyManager()
+        mgr.config = {"url_cache_expire": 1800, "prewarm_next_episode": True}
+        mgr._accounts = {"主号": src}
+        out_meta = {}
+        u1 = mgr._resolve_115_url(["主号"], [], "剧/S1/Demo.S01E01.strm", user_agent="Infuse", out_meta=out_meta)
+        mgr._flush_bg(timeout=5)
+        mgr.shutdown()
+
+        assert u1 == "https://cdn.example/pc1"
+        # E02 已被后台预热进 _url_cache，且不会级联预热 E03
+        assert mgr._url_cache.get("url:主号:pc2:Infuse") == "https://cdn.example/pc2"
+        assert mgr._url_cache.get("url:主号:pc3:Infuse") is None
+        assert dl_calls == ["pc1", "pc2"]
+
+    def test_http_session_pool_reused(self):
+        s1 = play_proxy._get_http_session()
+        s2 = play_proxy._get_http_session()
+        assert s1 is s2
+        assert "https://" in s1.adapters and "http://" in s1.adapters
