@@ -989,6 +989,411 @@ def _submit_gap_fill_candidates(
     return submitted, submit_errors
 
 
+def _prefetch_emby_gap_fill_tmdb_details(
+    app_mod,
+    *,
+    emby_cfg: dict,
+    tmdb_id_by_series: dict,
+    tmdb_api_key: str,
+    tmdb_language: str,
+    total_series: int,
+    now_str: str,
+    publish_running,
+) -> None:
+    try:
+        tmdb_prefetch_workers = max(0, min(int(emby_cfg.get("tmdb_prefetch_workers", 8) or 0), 16))
+    except Exception:
+        tmdb_prefetch_workers = 8
+    prefetch_targets = sorted({str(tid).strip() for tid in tmdb_id_by_series.values() if str(tid or "").strip()})
+    if tmdb_prefetch_workers <= 0 or not prefetch_targets:
+        return
+    publish_running(
+        f"后台执行中：并发预热 TMDB 详情 {len(prefetch_targets)} 部（并发 {tmdb_prefetch_workers}）...",
+        scanned=total_series,
+    )
+    prefetch_done = 0
+
+    def _prefetch_tmdb_detail(tid: str) -> None:
+        app_mod._tmdb_fetch_tv_detail(tmdb_api_key, tid, language=tmdb_language)
+
+    with ThreadPoolExecutor(max_workers=min(tmdb_prefetch_workers, len(prefetch_targets))) as executor:
+        future_map = {executor.submit(_prefetch_tmdb_detail, tid): tid for tid in prefetch_targets}
+        for future in as_completed(future_map):
+            try:
+                future.result()
+            except Exception:
+                pass
+            prefetch_done += 1
+            if prefetch_done == 1 or prefetch_done % 40 == 0 or prefetch_done == len(prefetch_targets):
+                publish_running(
+                    f"后台执行中：并发预热 TMDB 详情 {prefetch_done}/{len(prefetch_targets)}（并发 {tmdb_prefetch_workers}）...",
+                    scanned=total_series,
+                )
+    app_mod._append_emby_gap_fill_log([
+        f"[{now_str}] [INFO] TMDB 详情并发预热完成 count={len(prefetch_targets)} workers={tmdb_prefetch_workers}"
+    ])
+
+
+def _detect_series_missing_seasons(
+    app_mod,
+    *,
+    sid: str,
+    title: str,
+    missing_items: list,
+    base_url: str,
+    api_key: str,
+    user_id: str,
+    emby_path_prefixes: list,
+    only_aired: bool,
+    bulk_episode_index_used: bool,
+    strict_missing_markers_only: bool,
+    season_level_probe_enabled: bool,
+    season_level_probe_limit: int,
+    season_level_probe_skip_logged: bool,
+    total_series: int,
+    tmdb_validation_enabled: bool,
+    whole_season_detect_enabled: bool,
+    tmdb_id_by_series: dict,
+    tmdb_api_key: str,
+    tmdb_language: str,
+    tmdb_checked_series: int,
+    tmdb_total_series: int,
+    now_str: str,
+    publish_summary_progress,
+) -> dict:
+    inferred_delta = 0
+    whole_season_delta = 0
+    missing_filter_ignored_delta = 0
+    season_level_probe_skipped_delta = 0
+    tmdb_checked_delta = 0
+    tmdb_conflicts_delta = 0
+
+    tmdb_validation_candidate_counts = app_mod._extract_emby_missing_seasons(missing_items, only_aired=False)
+    missing_seasons = app_mod._extract_emby_missing_seasons(missing_items, only_aired=only_aired)
+    missing_episode_numbers_by_season = app_mod._extract_emby_missing_episode_numbers(
+        missing_items, only_aired=only_aired
+    )
+    if bulk_episode_index_used and not strict_missing_markers_only:
+        indexed_missing_numbers = app_mod._extract_emby_missing_episode_numbers_from_index(
+            missing_items, only_aired=only_aired
+        )
+        explicit_missing_total = sum(len(v) for v in missing_episode_numbers_by_season.values())
+        indexed_missing_total = sum(len(v) for v in indexed_missing_numbers.values())
+        if indexed_missing_numbers:
+            missing_episode_numbers_by_season = indexed_missing_numbers
+            missing_seasons = {season: len(numbers) for season, numbers in indexed_missing_numbers.items()}
+            tmdb_validation_candidate_counts = dict(missing_seasons)
+            inferred_delta += max(0, indexed_missing_total - explicit_missing_total)
+
+    if not bulk_episode_index_used and not strict_missing_markers_only and not missing_seasons and not missing_items:
+        if season_level_probe_enabled:
+            season_items, season_err = app_mod._emby_fetch_season_items(
+                base_url=base_url, api_key=api_key, user_id=user_id, series_id=sid
+            )
+            if season_err:
+                app_mod._append_emby_gap_fill_log([
+                    f"[{now_str}] [WARN] 查询季度列表失败 series={title}({sid}) err={season_err}"
+                ])
+            else:
+                season_level_missing = app_mod._extract_emby_missing_seasons_from_season_items(
+                    season_items, only_aired=only_aired
+                )
+                season_level_candidates = app_mod._extract_emby_missing_seasons_from_season_items(
+                    season_items, only_aired=False
+                )
+                for season_key, season_count in season_level_candidates.items():
+                    tmdb_validation_candidate_counts[season_key] = max(
+                        int(tmdb_validation_candidate_counts.get(season_key, 0) or 0),
+                        int(season_count or 0),
+                    )
+                if season_level_missing:
+                    missing_seasons = season_level_missing
+        else:
+            season_level_probe_skipped_delta += 1
+            if not season_level_probe_skip_logged:
+                season_level_probe_skip_logged = True
+                app_mod._append_emby_gap_fill_log([
+                    f"[{now_str}] [INFO] 大库扫描已跳过逐剧季度兜底 probe_limit={season_level_probe_limit} total_series={total_series}"
+                ])
+
+    if not bulk_episode_index_used and not strict_missing_markers_only and not missing_seasons and missing_items:
+        has_missing_markers = any(
+            isinstance(item, dict) and (
+                item.get("IsMissing") is True
+                or str(item.get("LocationType") or "").strip().lower() in ("virtual", "missing")
+            )
+            for item in missing_items
+        )
+        if not has_missing_markers:
+            series_filter_ignored = False
+            verify_items, verify_err = app_mod._emby_fetch_episode_items(
+                base_url=base_url, api_key=api_key, user_id=user_id, series_id=sid, is_missing=False
+            )
+            verify_items = app_mod._emby_filter_items_by_path_prefixes(verify_items, emby_path_prefixes)
+            if not verify_err:
+                ids_missing = {str(i.get("Id") or "") for i in missing_items if isinstance(i, dict)}
+                ids_all = {str(i.get("Id") or "") for i in verify_items if isinstance(i, dict)}
+                if ids_missing and ids_all and ids_missing == ids_all:
+                    series_filter_ignored = True
+            if series_filter_ignored:
+                inferred = app_mod._extract_emby_missing_seasons_by_index_gap(missing_items, only_aired=only_aired)
+                if inferred:
+                    missing_seasons = inferred
+                    missing_episode_numbers_by_season = app_mod._extract_emby_missing_episode_numbers_by_index_gap(
+                        missing_items, only_aired=only_aired
+                    )
+                    for season_key, season_count in inferred.items():
+                        tmdb_validation_candidate_counts[season_key] = max(
+                            int(tmdb_validation_candidate_counts.get(season_key, 0) or 0),
+                            int(season_count or 0),
+                        )
+                    inferred_delta += sum(int(v or 0) for v in inferred.values())
+                    missing_filter_ignored_delta += 1
+
+    if tmdb_validation_enabled and (tmdb_validation_candidate_counts or missing_seasons):
+        tid = str(tmdb_id_by_series.get(sid) or "").strip()
+        if tid:
+            tmdb_checked_delta = 1
+            missing_seasons, missing_episode_numbers_by_season, conflicts = _validate_series_gaps_with_tmdb(
+                app_mod,
+                sid=sid,
+                title=title,
+                base_url=base_url,
+                api_key=api_key,
+                user_id=user_id,
+                emby_path_prefixes=emby_path_prefixes,
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                tmdb_id=tid,
+                tmdb_progress_prefix=f"{tmdb_checked_series + 1}/{max(1, tmdb_total_series)} 部剧",
+                only_aired=only_aired,
+                tmdb_validation_candidate_counts=tmdb_validation_candidate_counts,
+                missing_seasons=missing_seasons,
+                missing_episode_numbers_by_season=missing_episode_numbers_by_season,
+                now_str=now_str,
+                publish_summary_progress=publish_summary_progress,
+            )
+            tmdb_conflicts_delta += conflicts
+
+    if whole_season_detect_enabled and bulk_episode_index_used:
+        whole_tmdb_id = str(tmdb_id_by_series.get(sid) or "").strip()
+        if whole_tmdb_id:
+            whole_tv_detail = app_mod._tmdb_fetch_tv_detail(tmdb_api_key, whole_tmdb_id, language=tmdb_language)
+            if isinstance(whole_tv_detail, dict):
+                whole_counts, whole_numbers = app_mod._detect_emby_missing_whole_seasons(
+                    missing_items,
+                    whole_tv_detail,
+                    only_aired=only_aired,
+                    tmdb_api_key=tmdb_api_key,
+                    tmdb_language=tmdb_language,
+                )
+                for whole_season, whole_count in whole_counts.items():
+                    if whole_season in missing_seasons:
+                        continue
+                    missing_seasons[whole_season] = whole_count
+                    if whole_numbers.get(whole_season):
+                        missing_episode_numbers_by_season[whole_season] = whole_numbers[whole_season]
+                    whole_season_delta += 1
+                    inferred_delta += int(whole_count or 0)
+                    app_mod._append_emby_gap_fill_log([
+                        f"[{now_str}] [INFO] 整季缺失 title={title} season=S{int(whole_season):02d} episodes={whole_count}"
+                    ])
+
+    return {
+        "missing_seasons": missing_seasons,
+        "missing_episode_numbers_by_season": missing_episode_numbers_by_season,
+        "inferred_delta": inferred_delta,
+        "whole_season_delta": whole_season_delta,
+        "missing_filter_ignored_delta": missing_filter_ignored_delta,
+        "season_level_probe_skipped_delta": season_level_probe_skipped_delta,
+        "season_level_probe_skip_logged": season_level_probe_skip_logged,
+        "tmdb_checked_delta": tmdb_checked_delta,
+        "tmdb_conflicts_delta": tmdb_conflicts_delta,
+    }
+
+
+def _compose_emby_gap_fill_outcome(
+    app_mod,
+    *,
+    result: dict,
+    config: dict,
+    emby_cfg: dict,
+    preview_only: bool,
+    trigger_label: str,
+    run_mode: str,
+    now_str: str,
+    series_items: list,
+    series_err: str,
+    scanned_count: int,
+    missing_count: int,
+    series_with_missing: int,
+    missing_episode_total: int,
+    candidates: list,
+    missing_items_out: list,
+    submitted: list,
+    cooldown_skipped: int,
+    ignored_skipped: int,
+    inferred_missing_count: int,
+    whole_season_missing_count: int,
+    api_errors: int,
+    submit_errors: int,
+    tmdb_checked_series: int,
+    tmdb_conflicts: int,
+    tmdb_validation_enabled: bool,
+    strict_missing_markers_only: bool,
+    bulk_episode_index_used: bool,
+    bulk_missing_used: bool,
+    bulk_missing_error: str,
+    season_level_probe_skipped: int,
+    effective_resource_provider: str,
+    missing_filter_ignored_series: int,
+    marker_field_probe_sampled: bool,
+    marker_field_probe_supported: bool,
+) -> dict:
+    status = "success"
+    if api_errors or submit_errors:
+        status = "warning"
+    if not series_items and series_err:
+        status = "error"
+
+    if preview_only:
+        message = (
+            f"扫描 {scanned_count} 部剧，缺集剧 {series_with_missing} 部，"
+            f"缺季 {missing_count}，共缺 {missing_episode_total} 集，待提交 {len(candidates)}"
+        )
+    else:
+        message = (
+            f"扫描 {scanned_count} 部剧，缺集剧 {series_with_missing} 部，"
+            f"缺季 {missing_count}，共缺 {missing_episode_total} 集，已提交 {len(submitted)}"
+        )
+        remaining_count = max(0, len(candidates) - len(submitted))
+        if remaining_count > 0:
+            message += f"，剩余待提交 {remaining_count}（本次有失败或中断）"
+    if cooldown_skipped > 0:
+        message += f"，冷却跳过 {cooldown_skipped}"
+    if ignored_skipped > 0:
+        message += f"，忽略名单跳过 {ignored_skipped}"
+    if api_errors > 0:
+        message += f"，接口异常 {api_errors}"
+    if submit_errors > 0:
+        message += f"，提交失败 {submit_errors}"
+    if tmdb_conflicts > 0:
+        message += f"，TMDB 冲突跳过 {tmdb_conflicts}"
+
+    missing_markers_supported = bool(marker_field_probe_supported) if marker_field_probe_sampled else None
+    result["missing_markers_supported"] = missing_markers_supported
+    if not series_items and not series_err:
+        message = "未获取到可扫描的 Emby 剧集"
+        status = "warning"
+    else:
+        if missing_filter_ignored_series > 0:
+            message += "（Emby 缺集标记不可用，已按集号断档推断）"
+            if status == "success":
+                status = "warning"
+        if missing_markers_supported is False:
+            if strict_missing_markers_only:
+                message += (
+                    "；严格模式已开启，但该 Emby 不再提供缺失剧集标记（新版 Emby 已移除该功能），"
+                    "本次不会发现任何缺集，请取消「严格模式：仅认 Emby 缺失标记」后重试"
+                )
+                if status == "success":
+                    status = "warning"
+            elif missing_episode_total <= 0:
+                message += (
+                    "；该 Emby 未返回缺失剧集标记（新版 Emby 已移除），只能靠集号断档推断发现缺集，"
+                    "季尾缺集与整季缺失不会被识别"
+                )
+                if status == "success":
+                    status = "warning"
+        if bulk_missing_error and not bulk_episode_index_used:
+            message += f"（Episode 索引读取失败，已回退逐剧查询：{bulk_missing_error}）"
+            if status == "success" and missing_episode_total <= 0:
+                status = "warning"
+        if season_level_probe_skipped > 0:
+            message += f"（大库跳过逐剧季度兜底 {season_level_probe_skipped} 部）"
+    if tmdb_conflicts > 0 and status == "success":
+        status = "warning"
+
+    if not preview_only:
+        notify_raw = emby_cfg.get("notify_user_ids") or ""
+        if not notify_raw:
+            notify_raw = (config.get("self_service_notify_user_ids") or config.get("self_service_target_user_ids") or "").strip()
+        notify_targets = app_mod._parse_target_user_ids(notify_raw)
+        if notify_targets:
+            notify_msg = f"Emby 补缺({trigger_label})：{message}"
+            for tid in notify_targets:
+                app_mod._enqueue_message(tid, notify_msg)
+
+    log_lines = [
+        f"[{now_str}] [INFO] trigger={trigger_label} mode={run_mode} scanned={scanned_count} missing={missing_count} "
+        f"series_with_missing={series_with_missing} missing_episodes={missing_episode_total} "
+        f"pending={len(candidates)} submitted={len(submitted)} cooldown_skipped={cooldown_skipped} ignored={ignored_skipped} "
+        f"inferred_missing={inferred_missing_count} api_errors={api_errors} submit_errors={submit_errors} "
+        f"tmdb_checked_series={tmdb_checked_series} tmdb_conflicts={tmdb_conflicts} "
+        f"tmdb_validation_enabled={str(bool(tmdb_validation_enabled)).lower()} "
+        f"strict_missing={str(bool(strict_missing_markers_only)).lower()} "
+        f"missing_fetch_mode={'episode_index' if bulk_episode_index_used else ('bulk' if bulk_missing_used else 'per_series')} "
+        f"bulk_missing_error={bulk_missing_error or '-'} "
+        f"season_level_probe_skipped={int(season_level_probe_skipped)} "
+        f"whole_season_missing={int(whole_season_missing_count)} "
+        f"resource_provider={effective_resource_provider} "
+        f"missing_filter_ignored_series={int(missing_filter_ignored_series)} "
+        f"missing_filter_ignored={str(missing_filter_ignored_series > 0).lower()} "
+        f"missing_markers_supported="
+        f"{'true' if missing_markers_supported is True else ('false' if missing_markers_supported is False else 'unknown')}"
+    ]
+    if preview_only:
+        for item in missing_items_out[:20]:
+            episode_label = str(item.get("missing_episode_label") or "").strip()
+            cooldown_note = f" cooldown={item.get('cooldown_remaining_hours', 0)}h" if item.get("cooldown_active") else ""
+            log_lines.append(
+                f"[{now_str}] [INFO] missing title={str(item.get('title') or '').strip()} "
+                f"season={str(item.get('season_label') or '').strip()} miss={int(item.get('missing_episodes') or 0)} "
+                f"episodes={episode_label or '-'}{cooldown_note}"
+            )
+        if len(missing_items_out) > 20:
+            log_lines.append(f"[{now_str}] [INFO] more_missing={len(missing_items_out) - 20}")
+    else:
+        for item in submitted[:10]:
+            season_text = str(item.get("season_label") or "").strip()
+            if not season_text:
+                season_num = app_mod._coerce_season_int(item.get("season")) or 0
+                season_text = f"S{season_num:02d}" if season_num > 0 else ""
+            episode_label = str(item.get("missing_episode_label") or "").strip()
+            log_lines.append(
+                f"[{now_str}] [INFO] submitted title={item['title']} season={season_text} "
+                f"miss={item['missing_episodes']} episodes={episode_label or '-'}"
+            )
+        if len(submitted) > 10:
+            log_lines.append(f"[{now_str}] [INFO] more_submitted={len(submitted) - 10}")
+    app_mod._append_emby_gap_fill_log(log_lines)
+
+    result["ok"] = status in ("success", "warning")
+    result["status"] = status
+    result["message"] = message
+    result["summary"] = {
+        "scanned": scanned_count,
+        "missing": missing_count,
+        "series_with_missing": series_with_missing,
+        "missing_episodes": missing_episode_total,
+        "submitted": len(submitted),
+        "pending": len(candidates),
+        "ignored": ignored_skipped,
+        "inferred_missing": inferred_missing_count,
+        "whole_season_missing": whole_season_missing_count,
+        "cooldown_skipped": cooldown_skipped,
+        "api_errors": api_errors,
+        "submit_errors": submit_errors,
+        "tmdb_checked_series": tmdb_checked_series,
+        "tmdb_conflicts": tmdb_conflicts,
+    }
+    result["missing_filter_ignored"] = bool(missing_filter_ignored_series > 0)
+    result["missing_filter_ignored_series"] = int(missing_filter_ignored_series)
+    result["missing_items"] = missing_items_out
+    result["submitted_items"] = submitted
+    return result
+
+
 def run_emby_gap_fill_once(
     app_mod,
     config: dict,
@@ -1286,37 +1691,16 @@ def run_emby_gap_fill_once(
             and any(isinstance(items, list) and items for items, _err in fetch_results.values())
         )
         if tmdb_id_by_series and tmdb_api_key and (prefetch_for_whole_season or prefetch_for_validation):
-            try:
-                tmdb_prefetch_workers = max(0, min(int(emby_cfg.get("tmdb_prefetch_workers", 8) or 0), 16))
-            except Exception:
-                tmdb_prefetch_workers = 8
-            prefetch_targets = sorted({str(tid).strip() for tid in tmdb_id_by_series.values() if str(tid or "").strip()})
-            if tmdb_prefetch_workers > 0 and prefetch_targets:
-                _publish_running(
-                    f"后台执行中：并发预热 TMDB 详情 {len(prefetch_targets)} 部（并发 {tmdb_prefetch_workers}）...",
-                    scanned=total_series,
-                )
-                prefetch_done = 0
-
-                def _prefetch_tmdb_detail(tid: str) -> None:
-                    app_mod._tmdb_fetch_tv_detail(tmdb_api_key, tid, language=tmdb_language)
-
-                with ThreadPoolExecutor(max_workers=min(tmdb_prefetch_workers, len(prefetch_targets))) as executor:
-                    future_map = {executor.submit(_prefetch_tmdb_detail, tid): tid for tid in prefetch_targets}
-                    for future in as_completed(future_map):
-                        try:
-                            future.result()
-                        except Exception:
-                            pass
-                        prefetch_done += 1
-                        if prefetch_done == 1 or prefetch_done % 40 == 0 or prefetch_done == len(prefetch_targets):
-                            _publish_running(
-                                f"后台执行中：并发预热 TMDB 详情 {prefetch_done}/{len(prefetch_targets)}（并发 {tmdb_prefetch_workers}）...",
-                                scanned=total_series,
-                            )
-                app_mod._append_emby_gap_fill_log([
-                    f"[{now_str}] [INFO] TMDB 详情并发预热完成 count={len(prefetch_targets)} workers={tmdb_prefetch_workers}"
-                ])
+            _prefetch_emby_gap_fill_tmdb_details(
+                app_mod,
+                emby_cfg=emby_cfg,
+                tmdb_id_by_series=tmdb_id_by_series,
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                total_series=total_series,
+                now_str=now_str,
+                publish_running=_publish_running,
+            )
 
         for sid, title, production_year in valid_series:
             app_mod._emby_gap_fill_pause_checkpoint(f"汇总 {title}")
@@ -1346,136 +1730,41 @@ def run_emby_gap_fill_once(
                             "缺失剧集标记不可用（新版 Emby 已移除虚拟缺失条目），只能依赖集号断档推断"
                         ])
 
-            tmdb_validation_candidate_counts = app_mod._extract_emby_missing_seasons(missing_items, only_aired=False)
-            missing_seasons = app_mod._extract_emby_missing_seasons(missing_items, only_aired=only_aired)
-            missing_episode_numbers_by_season = app_mod._extract_emby_missing_episode_numbers(
-                missing_items, only_aired=only_aired
+            detected = _detect_series_missing_seasons(
+                app_mod,
+                sid=sid,
+                title=title,
+                missing_items=missing_items,
+                base_url=base_url,
+                api_key=api_key,
+                user_id=user_id,
+                emby_path_prefixes=emby_path_prefixes,
+                only_aired=only_aired,
+                bulk_episode_index_used=bulk_episode_index_used,
+                strict_missing_markers_only=strict_missing_markers_only,
+                season_level_probe_enabled=season_level_probe_enabled,
+                season_level_probe_limit=season_level_probe_limit,
+                season_level_probe_skip_logged=season_level_probe_skip_logged,
+                total_series=total_series,
+                tmdb_validation_enabled=tmdb_validation_enabled,
+                whole_season_detect_enabled=whole_season_detect_enabled,
+                tmdb_id_by_series=tmdb_id_by_series,
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                tmdb_checked_series=tmdb_checked_series,
+                tmdb_total_series=tmdb_total_series,
+                now_str=now_str,
+                publish_summary_progress=_publish_summary_progress,
             )
-            if bulk_episode_index_used and not strict_missing_markers_only:
-                indexed_missing_numbers = app_mod._extract_emby_missing_episode_numbers_from_index(
-                    missing_items, only_aired=only_aired
-                )
-                explicit_missing_total = sum(len(v) for v in missing_episode_numbers_by_season.values())
-                indexed_missing_total = sum(len(v) for v in indexed_missing_numbers.values())
-                if indexed_missing_numbers:
-                    missing_episode_numbers_by_season = indexed_missing_numbers
-                    missing_seasons = {season: len(numbers) for season, numbers in indexed_missing_numbers.items()}
-                    tmdb_validation_candidate_counts = dict(missing_seasons)
-                    inferred_missing_count += max(0, indexed_missing_total - explicit_missing_total)
-
-            if not bulk_episode_index_used and not strict_missing_markers_only and not missing_seasons and not missing_items:
-                if season_level_probe_enabled:
-                    season_items, season_err = app_mod._emby_fetch_season_items(
-                        base_url=base_url, api_key=api_key, user_id=user_id, series_id=sid
-                    )
-                    if season_err:
-                        app_mod._append_emby_gap_fill_log([
-                            f"[{now_str}] [WARN] 查询季度列表失败 series={title}({sid}) err={season_err}"
-                        ])
-                    else:
-                        season_level_missing = app_mod._extract_emby_missing_seasons_from_season_items(
-                            season_items, only_aired=only_aired
-                        )
-                        season_level_candidates = app_mod._extract_emby_missing_seasons_from_season_items(
-                            season_items, only_aired=False
-                        )
-                        for season_key, season_count in season_level_candidates.items():
-                            tmdb_validation_candidate_counts[season_key] = max(
-                                int(tmdb_validation_candidate_counts.get(season_key, 0) or 0),
-                                int(season_count or 0),
-                            )
-                        if season_level_missing:
-                            missing_seasons = season_level_missing
-                else:
-                    season_level_probe_skipped += 1
-                    if not season_level_probe_skip_logged:
-                        season_level_probe_skip_logged = True
-                        app_mod._append_emby_gap_fill_log([
-                            f"[{now_str}] [INFO] 大库扫描已跳过逐剧季度兜底 probe_limit={season_level_probe_limit} total_series={total_series}"
-                        ])
-
-            if not bulk_episode_index_used and not strict_missing_markers_only and not missing_seasons and missing_items:
-                has_missing_markers = any(
-                    isinstance(item, dict) and (
-                        item.get("IsMissing") is True
-                        or str(item.get("LocationType") or "").strip().lower() in ("virtual", "missing")
-                    )
-                    for item in missing_items
-                )
-                if not has_missing_markers:
-                    series_filter_ignored = False
-                    verify_items, verify_err = app_mod._emby_fetch_episode_items(
-                        base_url=base_url, api_key=api_key, user_id=user_id, series_id=sid, is_missing=False
-                    )
-                    verify_items = app_mod._emby_filter_items_by_path_prefixes(verify_items, emby_path_prefixes)
-                    if not verify_err:
-                        ids_missing = {str(i.get("Id") or "") for i in missing_items if isinstance(i, dict)}
-                        ids_all = {str(i.get("Id") or "") for i in verify_items if isinstance(i, dict)}
-                        if ids_missing and ids_all and ids_missing == ids_all:
-                            series_filter_ignored = True
-                    if series_filter_ignored:
-                        inferred = app_mod._extract_emby_missing_seasons_by_index_gap(missing_items, only_aired=only_aired)
-                        if inferred:
-                            missing_seasons = inferred
-                            missing_episode_numbers_by_season = app_mod._extract_emby_missing_episode_numbers_by_index_gap(
-                                missing_items, only_aired=only_aired
-                            )
-                            for season_key, season_count in inferred.items():
-                                tmdb_validation_candidate_counts[season_key] = max(
-                                    int(tmdb_validation_candidate_counts.get(season_key, 0) or 0),
-                                    int(season_count or 0),
-                                )
-                            inferred_missing_count += sum(int(v or 0) for v in inferred.values())
-                            missing_filter_ignored_series += 1
-
-            if tmdb_validation_enabled and (tmdb_validation_candidate_counts or missing_seasons):
-                tid = str(tmdb_id_by_series.get(sid) or "").strip()
-                if tid:
-                    tmdb_checked_series += 1
-                    missing_seasons, missing_episode_numbers_by_season, conflicts = _validate_series_gaps_with_tmdb(
-                        app_mod,
-                        sid=sid,
-                        title=title,
-                        base_url=base_url,
-                        api_key=api_key,
-                        user_id=user_id,
-                        emby_path_prefixes=emby_path_prefixes,
-                        tmdb_api_key=tmdb_api_key,
-                        tmdb_language=tmdb_language,
-                        tmdb_id=tid,
-                        tmdb_progress_prefix=f"{tmdb_checked_series}/{max(1, tmdb_total_series)} 部剧",
-                        only_aired=only_aired,
-                        tmdb_validation_candidate_counts=tmdb_validation_candidate_counts,
-                        missing_seasons=missing_seasons,
-                        missing_episode_numbers_by_season=missing_episode_numbers_by_season,
-                        now_str=now_str,
-                        publish_summary_progress=_publish_summary_progress,
-                    )
-                    tmdb_conflicts += conflicts
-
-            if whole_season_detect_enabled and bulk_episode_index_used:
-                whole_tmdb_id = str(tmdb_id_by_series.get(sid) or "").strip()
-                if whole_tmdb_id:
-                    whole_tv_detail = app_mod._tmdb_fetch_tv_detail(tmdb_api_key, whole_tmdb_id, language=tmdb_language)
-                    if isinstance(whole_tv_detail, dict):
-                        whole_counts, whole_numbers = app_mod._detect_emby_missing_whole_seasons(
-                            missing_items,
-                            whole_tv_detail,
-                            only_aired=only_aired,
-                            tmdb_api_key=tmdb_api_key,
-                            tmdb_language=tmdb_language,
-                        )
-                        for whole_season, whole_count in whole_counts.items():
-                            if whole_season in missing_seasons:
-                                continue
-                            missing_seasons[whole_season] = whole_count
-                            if whole_numbers.get(whole_season):
-                                missing_episode_numbers_by_season[whole_season] = whole_numbers[whole_season]
-                            whole_season_missing_count += 1
-                            inferred_missing_count += int(whole_count or 0)
-                            app_mod._append_emby_gap_fill_log([
-                                f"[{now_str}] [INFO] 整季缺失 title={title} season=S{int(whole_season):02d} episodes={whole_count}"
-                            ])
+            missing_seasons = detected["missing_seasons"]
+            missing_episode_numbers_by_season = detected["missing_episode_numbers_by_season"]
+            inferred_missing_count += detected["inferred_delta"]
+            whole_season_missing_count += detected["whole_season_delta"]
+            missing_filter_ignored_series += detected["missing_filter_ignored_delta"]
+            season_level_probe_skipped += detected["season_level_probe_skipped_delta"]
+            season_level_probe_skip_logged = detected["season_level_probe_skip_logged"]
+            tmdb_checked_series += detected["tmdb_checked_delta"]
+            tmdb_conflicts += detected["tmdb_conflicts_delta"]
 
             if not missing_seasons:
                 continue
@@ -1590,148 +1879,43 @@ def run_emby_gap_fill_once(
             }
             app_mod._save_emby_gap_fill_state_data(state)
 
-        status = "success"
-        if api_errors or submit_errors:
-            status = "warning"
-        if not series_items and series_err:
-            status = "error"
-
-        if preview_only:
-            message = (
-                f"扫描 {scanned_count} 部剧，缺集剧 {series_with_missing} 部，"
-                f"缺季 {missing_count}，共缺 {missing_episode_total} 集，待提交 {len(candidates)}"
-            )
-        else:
-            message = (
-                f"扫描 {scanned_count} 部剧，缺集剧 {series_with_missing} 部，"
-                f"缺季 {missing_count}，共缺 {missing_episode_total} 集，已提交 {len(submitted)}"
-            )
-            remaining_count = max(0, len(candidates) - len(submitted))
-            if remaining_count > 0:
-                message += f"，剩余待提交 {remaining_count}（本次有失败或中断）"
-        if cooldown_skipped > 0:
-            message += f"，冷却跳过 {cooldown_skipped}"
-        if ignored_skipped > 0:
-            message += f"，忽略名单跳过 {ignored_skipped}"
-        if api_errors > 0:
-            message += f"，接口异常 {api_errors}"
-        if submit_errors > 0:
-            message += f"，提交失败 {submit_errors}"
-        if tmdb_conflicts > 0:
-            message += f"，TMDB 冲突跳过 {tmdb_conflicts}"
-
-        missing_markers_supported = bool(marker_field_probe_supported) if marker_field_probe_sampled else None
-        result["missing_markers_supported"] = missing_markers_supported
-        if not series_items and not series_err:
-            message = "未获取到可扫描的 Emby 剧集"
-            status = "warning"
-        else:
-            if missing_filter_ignored_series > 0:
-                message += "（Emby 缺集标记不可用，已按集号断档推断）"
-                if status == "success":
-                    status = "warning"
-            if missing_markers_supported is False:
-                if strict_missing_markers_only:
-                    message += (
-                        "；严格模式已开启，但该 Emby 不再提供缺失剧集标记（新版 Emby 已移除该功能），"
-                        "本次不会发现任何缺集，请取消「严格模式：仅认 Emby 缺失标记」后重试"
-                    )
-                    if status == "success":
-                        status = "warning"
-                elif missing_episode_total <= 0:
-                    message += (
-                        "；该 Emby 未返回缺失剧集标记（新版 Emby 已移除），只能靠集号断档推断发现缺集，"
-                        "季尾缺集与整季缺失不会被识别"
-                    )
-                    if status == "success":
-                        status = "warning"
-            if bulk_missing_error and not bulk_episode_index_used:
-                message += f"（Episode 索引读取失败，已回退逐剧查询：{bulk_missing_error}）"
-                if status == "success" and missing_episode_total <= 0:
-                    status = "warning"
-            if season_level_probe_skipped > 0:
-                message += f"（大库跳过逐剧季度兜底 {season_level_probe_skipped} 部）"
-        if tmdb_conflicts > 0 and status == "success":
-            status = "warning"
-
-        if not preview_only:
-            notify_raw = emby_cfg.get("notify_user_ids") or ""
-            if not notify_raw:
-                notify_raw = (config.get("self_service_notify_user_ids") or config.get("self_service_target_user_ids") or "").strip()
-            notify_targets = app_mod._parse_target_user_ids(notify_raw)
-            if notify_targets:
-                notify_msg = f"Emby 补缺({trigger_label})：{message}"
-                for tid in notify_targets:
-                    app_mod._enqueue_message(tid, notify_msg)
-
-        log_lines = [
-            f"[{now_str}] [INFO] trigger={trigger_label} mode={run_mode} scanned={scanned_count} missing={missing_count} "
-            f"series_with_missing={series_with_missing} missing_episodes={missing_episode_total} "
-            f"pending={len(candidates)} submitted={len(submitted)} cooldown_skipped={cooldown_skipped} ignored={ignored_skipped} "
-            f"inferred_missing={inferred_missing_count} api_errors={api_errors} submit_errors={submit_errors} "
-            f"tmdb_checked_series={tmdb_checked_series} tmdb_conflicts={tmdb_conflicts} "
-            f"tmdb_validation_enabled={str(bool(tmdb_validation_enabled)).lower()} "
-            f"strict_missing={str(bool(strict_missing_markers_only)).lower()} "
-            f"missing_fetch_mode={'episode_index' if bulk_episode_index_used else ('bulk' if bulk_missing_used else 'per_series')} "
-            f"bulk_missing_error={bulk_missing_error or '-'} "
-            f"season_level_probe_skipped={int(season_level_probe_skipped)} "
-            f"whole_season_missing={int(whole_season_missing_count)} "
-            f"resource_provider={effective_resource_provider} "
-            f"missing_filter_ignored_series={int(missing_filter_ignored_series)} "
-            f"missing_filter_ignored={str(missing_filter_ignored_series > 0).lower()} "
-            f"missing_markers_supported="
-            f"{'true' if missing_markers_supported is True else ('false' if missing_markers_supported is False else 'unknown')}"
-        ]
-        if preview_only:
-            for item in missing_items_out[:20]:
-                episode_label = str(item.get("missing_episode_label") or "").strip()
-                cooldown_note = f" cooldown={item.get('cooldown_remaining_hours', 0)}h" if item.get("cooldown_active") else ""
-                log_lines.append(
-                    f"[{now_str}] [INFO] missing title={str(item.get('title') or '').strip()} "
-                    f"season={str(item.get('season_label') or '').strip()} miss={int(item.get('missing_episodes') or 0)} "
-                    f"episodes={episode_label or '-'}{cooldown_note}"
-                )
-            if len(missing_items_out) > 20:
-                log_lines.append(f"[{now_str}] [INFO] more_missing={len(missing_items_out) - 20}")
-        else:
-            for item in submitted[:10]:
-                season_text = str(item.get("season_label") or "").strip()
-                if not season_text:
-                    season_num = app_mod._coerce_season_int(item.get("season")) or 0
-                    season_text = f"S{season_num:02d}" if season_num > 0 else ""
-                episode_label = str(item.get("missing_episode_label") or "").strip()
-                log_lines.append(
-                    f"[{now_str}] [INFO] submitted title={item['title']} season={season_text} "
-                    f"miss={item['missing_episodes']} episodes={episode_label or '-'}"
-                )
-            if len(submitted) > 10:
-                log_lines.append(f"[{now_str}] [INFO] more_submitted={len(submitted) - 10}")
-        app_mod._append_emby_gap_fill_log(log_lines)
-
-        result["ok"] = status in ("success", "warning")
-        result["status"] = status
-        result["message"] = message
-        result["summary"] = {
-            "scanned": scanned_count,
-            "missing": missing_count,
-            "series_with_missing": series_with_missing,
-            "missing_episodes": missing_episode_total,
-            "submitted": len(submitted),
-            "pending": len(candidates),
-            "ignored": ignored_skipped,
-            "inferred_missing": inferred_missing_count,
-            "whole_season_missing": whole_season_missing_count,
-            "cooldown_skipped": cooldown_skipped,
-            "api_errors": api_errors,
-            "submit_errors": submit_errors,
-            "tmdb_checked_series": tmdb_checked_series,
-            "tmdb_conflicts": tmdb_conflicts,
-        }
-        result["missing_filter_ignored"] = bool(missing_filter_ignored_series > 0)
-        result["missing_filter_ignored_series"] = int(missing_filter_ignored_series)
-        result["missing_items"] = missing_items_out
-        result["submitted_items"] = submitted
-        return result
+        return _compose_emby_gap_fill_outcome(
+            app_mod,
+            result=result,
+            config=config,
+            emby_cfg=emby_cfg,
+            preview_only=preview_only,
+            trigger_label=trigger_label,
+            run_mode=run_mode,
+            now_str=now_str,
+            series_items=series_items,
+            series_err=series_err,
+            scanned_count=scanned_count,
+            missing_count=missing_count,
+            series_with_missing=series_with_missing,
+            missing_episode_total=missing_episode_total,
+            candidates=candidates,
+            missing_items_out=missing_items_out,
+            submitted=submitted,
+            cooldown_skipped=cooldown_skipped,
+            ignored_skipped=ignored_skipped,
+            inferred_missing_count=inferred_missing_count,
+            whole_season_missing_count=whole_season_missing_count,
+            api_errors=api_errors,
+            submit_errors=submit_errors,
+            tmdb_checked_series=tmdb_checked_series,
+            tmdb_conflicts=tmdb_conflicts,
+            tmdb_validation_enabled=tmdb_validation_enabled,
+            strict_missing_markers_only=strict_missing_markers_only,
+            bulk_episode_index_used=bulk_episode_index_used,
+            bulk_missing_used=bulk_missing_used,
+            bulk_missing_error=bulk_missing_error,
+            season_level_probe_skipped=season_level_probe_skipped,
+            effective_resource_provider=effective_resource_provider,
+            missing_filter_ignored_series=missing_filter_ignored_series,
+            marker_field_probe_sampled=marker_field_probe_sampled,
+            marker_field_probe_supported=marker_field_probe_supported,
+        )
     except Exception as exc:
         app_mod._append_emby_gap_fill_log([
             f"[{app_mod._format_scheduler_ts(time.time())}] [ERROR] trigger={trigger_label} mode={run_mode} Emby 补缺任务异常: {type(exc).__name__}: {exc}"

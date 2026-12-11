@@ -617,6 +617,12 @@ class UISmokeTestCase(unittest.TestCase):
         manage_log_mock.assert_called_once()
         self.assertIn("delete_action=item", manage_log_mock.call_args.args[0][0])
 
+    def test_responses_include_baseline_security_headers(self):
+        response = self.client.get("/web-login")
+        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(response.headers.get("X-Frame-Options"), "SAMEORIGIN")
+        self.assertEqual(response.headers.get("Referrer-Policy"), "same-origin")
+
 
 if __name__ == "__main__":
     unittest.main()

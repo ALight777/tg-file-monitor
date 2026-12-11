@@ -508,8 +508,8 @@ class PlayAccount115:
             return
         try:
             self._dir_store.set(self.name, dir_lower, cid)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("[PlayProxy:%s] 持久化目录 cid 缓存失败(%s): %s", self.name, dir_lower, exc)
 
     def _invalidate_dir_cid(self, rel_dir: str):
         """目录 cid 疑似陈旧（目录被删/重建）时，同时清掉内存与磁盘缓存。"""
@@ -518,8 +518,8 @@ class PlayAccount115:
         if self._dir_store:
             try:
                 self._dir_store.delete(self.name, key)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("[PlayProxy:%s] 清理目录 cid 缓存失败(%s): %s", self.name, key, exc)
 
     def _peek_dir_cid(self, rel_dir: str):
         """仅查询缓存（内存或磁盘），不触发列目录；无缓存返回 None。"""
@@ -532,8 +532,8 @@ class PlayAccount115:
                 ent = self._dir_store.get(self.name, key)
                 if ent:
                     return ent[0]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("[PlayProxy:%s] 读取目录 cid 缓存失败(%s): %s", self.name, key, exc)
         return None
 
     @property
@@ -1414,8 +1414,8 @@ class PlayCopyRegistry:
             self._records = [r for r in self._records if r.get("account") != account]
             try:
                 self._save()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("[PlayProxy] 保存播放副本登记失败: %s", exc)
             return mine
 
     def all(self):
@@ -2694,8 +2694,8 @@ class PlayProxyManager:
         # 关停前补一次活跃登记落盘（兜底节流吞掉的最后一次），并尽量消费后台队列
         try:
             self._save_active_plays()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("[PlayProxy] 关停前保存活跃播放登记失败: %s", exc)
         self._flush_bg()
 
 

@@ -4529,19 +4529,765 @@ def _pop_file_states_for_path(states, filepath):
         states.pop(key, None)
 
 
+def _drain_completed_transfers(pending_transfers, active_transfer_paths, monitored_file_states):
+    for future, info in list(pending_transfers.items()):
+        if not future.done():
+            continue
+        pending_transfers.pop(future, None)
+        filepath = info.get("filepath")
+        active_transfer_paths.discard(filepath)
+        try:
+            result = future.result() or {}
+        except Exception as e:
+            log_message(f"❌ 文件同步任务异常: {info.get('filename') or filepath}\n原因: {e}\n{traceback.format_exc()}", level="ERROR")
+            result = {"success": False}
+
+        state_key = info.get("state_key")
+        state = monitored_file_states.get(state_key)
+        if result.get("success"):
+            monitored_file_states[state_key] = {
+                "completed": True,
+                "state": dict(info.get("current_state") or {}),
+                "time": time.monotonic(),
+                "is_dir": bool(info.get("is_dir")),
+                "last_check": result.get("last_check") or (state or {}).get("last_check", 0.0),
+                "last_success": time.monotonic(),
+                "dir_state_last_check": time.monotonic() if info.get("is_dir") else 0.0,
+            }
+            continue
+
+        if state is not None:
+            state["in_progress"] = False
+            if not result.get("success") and result.get("retry_after"):
+                # Remote 115 metadata outages must not hot-loop every scan.
+                # Keep the item eligible for recovery, but back off up to
+                # 30 minutes while preserving the source file.
+                failures = int(state.get("remote_retry_failures") or 0) + 1
+                state["remote_retry_failures"] = failures
+                delay = min(1800, 60 * (2 ** min(failures - 1, 4)))
+                result["retry_after"] = time.monotonic() + delay
+            if result.get("last_check"):
+                state["last_check"] = result.get("last_check")
+            if result.get("retry_after"):
+                state["retry_after"] = float(result.get("retry_after"))
+
+
+def _sync_recursive_scan_workers(
+    tasks,
+    recursive_scan_states,
+    recursive_scan_executor,
+    recursive_monitored_paths,
+    active_transfer_paths,
+    monitored_file_states,
+    scan_interval,
+):
+    now_scan = time.monotonic()
+    active_recursive_keys = set()
+    for task_index, task in enumerate(tasks):
+        if isinstance(task, dict) and task.get("enabled", True) is False:
+            continue
+        if not _is_recursive_file_sync_task(task):
+            continue
+        source_dir = task.get("source_dir")
+        destination_dir = task.get("destination_dir")
+        action_type = task.get("action")
+        extension_whitelist = _normalize_extension_whitelist(
+            task.get("extension_whitelist", task.get("allowed_extensions", []))
+        )
+        filter_mode = task.get("extension_filter_mode", "whitelist")
+        require_video_for_poster = _requires_video_for_poster(task)
+        atomic_directory_publish = _uses_atomic_recursive_directory_publish(task)
+        task_key = (task_index, source_dir, destination_dir, action_type)
+        active_recursive_keys.add(task_key)
+        signature = (
+            source_dir,
+            destination_dir,
+            action_type,
+            tuple(extension_whitelist),
+            str(filter_mode),
+            require_video_for_poster,
+            atomic_directory_publish,
+        )
+        state = recursive_scan_states.get(task_key)
+        if state is None or state.get("signature") != signature:
+            # Do not discard an in-flight worker on a config reload.  It
+            # will be collected below, after which a fresh iterator uses
+            # the new task definition.
+            if state is not None and state.get("future") is not None and not state["future"].done():
+                continue
+            iterator, state_loader = _recursive_scan_components(
+                source_dir,
+                extension_whitelist,
+                filter_mode,
+                require_video_for_poster,
+                atomic_directory_publish,
+            )
+            state = {
+                "signature": signature,
+                "iterator": iterator,
+                "state_loader": state_loader,
+                "future": None,
+                "items": [],
+                "known_paths": set(),
+                "generation_paths": set(),
+                "next_submit": 0.0,
+            }
+            recursive_scan_states[task_key] = state
+
+        future = state.get("future")
+        if future is not None and future.done():
+            state["future"] = None
+            try:
+                items, scan_done = future.result()
+            except Exception as exc:
+                log_message(
+                    f"❌ 递归扫描异常: {source_dir}\n原因: {exc}",
+                    level="ERROR",
+                )
+                iterator, state_loader = _recursive_scan_components(
+                    source_dir,
+                    extension_whitelist,
+                    filter_mode,
+                    require_video_for_poster,
+                    atomic_directory_publish,
+                )
+                state["iterator"] = iterator
+                state["state_loader"] = state_loader
+                state["generation_paths"] = set()
+                state["next_submit"] = now_scan + max(5, scan_interval)
+            else:
+                state["items"].extend(items)
+                state["generation_paths"].update(item[0] for item in items)
+                if scan_done:
+                    current_paths = state.get("generation_paths", set())
+                    previous_paths = state.get("known_paths", set())
+                    for stale_path in previous_paths - current_paths:
+                        recursive_monitored_paths.discard(stale_path)
+                        if stale_path not in active_transfer_paths:
+                            _pop_file_states_for_path(monitored_file_states, stale_path)
+                    state["known_paths"] = set(current_paths)
+                    state["generation_paths"] = set()
+                    iterator, state_loader = _recursive_scan_components(
+                        source_dir,
+                        extension_whitelist,
+                        filter_mode,
+                        require_video_for_poster,
+                        atomic_directory_publish,
+                    )
+                    state["iterator"] = iterator
+                    state["state_loader"] = state_loader
+                    state["next_submit"] = now_scan + max(1, scan_interval)
+
+        if (
+            state.get("future") is None
+            and now_scan >= float(state.get("next_submit") or 0.0)
+        ):
+            state["future"] = recursive_scan_executor.submit(
+                _recursive_scan_batch,
+                state["iterator"],
+                64,
+                state.get("state_loader"),
+            )
+            # Do not submit another batch until this one is collected.
+            state["next_submit"] = now_scan + max(1, scan_interval)
+
+    for stale_key in list(recursive_scan_states):
+        if stale_key in active_recursive_keys:
+            continue
+        state = recursive_scan_states.pop(stale_key)
+        future = state.get("future")
+        if future is not None:
+            future.cancel()
+        for stale_path in state.get("known_paths", set()):
+            recursive_monitored_paths.discard(stale_path)
+            if stale_path not in active_transfer_paths:
+                _pop_file_states_for_path(monitored_file_states, stale_path)
+
+
+def _run_115_periodic_maintenance(config, client_115, client_115_lock, maint_state):
+    cleanup_enabled = bool(config.get("115_auto_cleanup_enabled", _DEFAULT_CONFIG.get("115_auto_cleanup_enabled", False)))
+    cleanup_cid_raw = str(
+        config.get("115_auto_cleanup_cid")
+        or config.get("115_target_cid")
+        or _DEFAULT_CONFIG.get("115_auto_cleanup_cid", "")
+    ).strip()
+    cleanup_cid = _extract_target_cid(cleanup_cid_raw)
+    try:
+        cleanup_interval_minutes = int(
+            config.get(
+                "115_auto_cleanup_interval_minutes",
+                _DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440),
+            ) or _DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440)
+        )
+    except Exception:
+        cleanup_interval_minutes = int(_DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440))
+    cleanup_interval_minutes = max(1, cleanup_interval_minutes)
+    cleanup_interval_seconds = cleanup_interval_minutes * 60
+    cleanup_include_dirs = bool(
+        config.get("115_auto_cleanup_include_dirs", _DEFAULT_CONFIG.get("115_auto_cleanup_include_dirs", False))
+    )
+
+    cleanup_signature = (
+        cleanup_enabled,
+        cleanup_cid,
+        cleanup_interval_minutes,
+        cleanup_include_dirs,
+    )
+    if cleanup_signature != maint_state["last_115_cleanup_signature"]:
+        maint_state["last_115_cleanup_signature"] = cleanup_signature
+        maint_state["last_115_cleanup_run_mono"] = 0.0
+        maint_state["last_115_cleanup_skip_key"] = None
+        if cleanup_enabled:
+            mode_text = "文件+目录" if cleanup_include_dirs else "仅文件"
+            log_message(
+                f"🧹 115 定时清理已启用: CID={cleanup_cid or '未设置'} | 间隔={cleanup_interval_minutes}分钟 | 模式={mode_text}"
+            )
+
+    if cleanup_enabled:
+        if not cleanup_cid:
+            skip_key = "cleanup_missing_cid"
+            if maint_state["last_115_cleanup_skip_key"] != skip_key:
+                log_message("⚠️ 115 定时清理已启用，但未配置目录 CID，已跳过本轮。", level="ERROR")
+                maint_state["last_115_cleanup_skip_key"] = skip_key
+        elif not client_115:
+            skip_key = "cleanup_client_unavailable"
+            if maint_state["last_115_cleanup_skip_key"] != skip_key:
+                log_message("⚠️ 115 定时清理已启用，但 115 客户端不可用（请检查 Cookie/依赖）。", level="ERROR")
+                maint_state["last_115_cleanup_skip_key"] = skip_key
+        else:
+            now_cleanup = time.monotonic()
+            if (now_cleanup - maint_state["last_115_cleanup_run_mono"]) >= cleanup_interval_seconds:
+                maint_state["last_115_cleanup_run_mono"] = now_cleanup
+                maint_state["last_115_cleanup_skip_key"] = None
+                mode_text = "文件+目录" if cleanup_include_dirs else "仅文件"
+                log_message(f"🧹 开始执行 115 定时清理: CID={cleanup_cid} | 模式={mode_text}")
+                try:
+                    with client_115_lock:
+                        cleanup_result = client_115.cleanup_folder(
+                            target_cid=cleanup_cid,
+                            include_dirs=cleanup_include_dirs,
+                        )
+                    if cleanup_result.get("success"):
+                        deleted_count = int(cleanup_result.get("deleted_count") or 0)
+                        listed_total = int(cleanup_result.get("listed_total") or 0)
+                        log_message(f"✅ 115 定时清理完成: 已删除 {deleted_count} 项（扫描 {listed_total} 项）")
+                    else:
+                        log_message(
+                            f"❌ 115 定时清理失败: {cleanup_result.get('message') or '未知错误'}",
+                            level="ERROR",
+                        )
+                except Exception as e:
+                    log_message(f"❌ 115 定时清理异常: {e}", level="ERROR")
+
+    # ============ 115 番号改名（云下载目录长文件名 -> 纯番号） ============
+    jav_rename_enabled = bool(config.get("115_jav_rename_enabled", _DEFAULT_CONFIG.get("115_jav_rename_enabled", False)))
+    jav_rename_cid_raw = str(
+        config.get("115_jav_rename_cid")
+        or _DEFAULT_CONFIG.get("115_jav_rename_cid", "")
+    ).strip()
+    jav_rename_cid = _extract_target_cid(jav_rename_cid_raw)
+    try:
+        jav_rename_interval_minutes = int(
+            config.get(
+                "115_jav_rename_interval_minutes",
+                _DEFAULT_CONFIG.get("115_jav_rename_interval_minutes", 5),
+            ) or 5
+        )
+    except Exception:
+        jav_rename_interval_minutes = 5
+    jav_rename_interval_minutes = max(1, jav_rename_interval_minutes)
+    try:
+        jav_rename_min_age = int(
+            config.get(
+                "115_jav_rename_min_age_seconds",
+                _DEFAULT_CONFIG.get("115_jav_rename_min_age_seconds", 120),
+            ) or 120
+        )
+    except Exception:
+        jav_rename_min_age = 120
+
+    jav_rename_signature = (
+        jav_rename_enabled,
+        jav_rename_cid,
+        jav_rename_interval_minutes,
+        jav_rename_min_age,
+    )
+    if jav_rename_signature != maint_state["last_115_jav_rename_signature"]:
+        maint_state["last_115_jav_rename_signature"] = jav_rename_signature
+        maint_state["last_115_jav_rename_run_mono"] = 0.0
+        maint_state["last_115_jav_rename_skip_key"] = None
+        if jav_rename_enabled:
+            log_message(
+                f"🏷️ 115 番号改名已启用: CID={jav_rename_cid or '未设置'} | 间隔={jav_rename_interval_minutes}分钟 | 最小年龄={jav_rename_min_age}秒"
+            )
+
+    if jav_rename_enabled:
+        if not jav_rename_cid:
+            skip_key = "jav_rename_missing_cid"
+            if maint_state["last_115_jav_rename_skip_key"] != skip_key:
+                log_message("⚠️ 115 番号改名已启用，但未配置目录 CID（115_jav_rename_cid），已跳过本轮。", level="ERROR")
+                maint_state["last_115_jav_rename_skip_key"] = skip_key
+        elif not client_115:
+            skip_key = "jav_rename_client_unavailable"
+            if maint_state["last_115_jav_rename_skip_key"] != skip_key:
+                log_message("⚠️ 115 番号改名已启用，但 115 客户端不可用（请检查 Cookie/依赖）。", level="ERROR")
+                maint_state["last_115_jav_rename_skip_key"] = skip_key
+        else:
+            now_jav = time.monotonic()
+            if (now_jav - maint_state["last_115_jav_rename_run_mono"]) >= jav_rename_interval_minutes * 60:
+                maint_state["last_115_jav_rename_run_mono"] = now_jav
+                maint_state["last_115_jav_rename_skip_key"] = None
+                try:
+                    with client_115_lock:
+                        renamed_count, scanned_count, rename_err = _rename_jav_files_in_115_folder(
+                            client_115,
+                            jav_rename_cid,
+                            min_age_seconds=jav_rename_min_age,
+                        )
+                    if renamed_count:
+                        log_message(f"✅ 115 番号改名完成: 本轮改名 {renamed_count} 个（扫描 {scanned_count} 项）")
+                    if rename_err:
+                        log_message(f"⚠️ 115 番号改名部分失败: {rename_err}", level="WARNING")
+                except Exception as e:
+                    log_message(f"❌ 115 番号改名异常: {e}", level="ERROR")
+
+
+def _build_task_runtime_and_client(
+    task,
+    config,
+    cookie_115,
+    client_115,
+    client_115_lock,
+    task_clients_by_cookie,
+):
+    task_cookie = cookie_115
+    if task.get('target_115_account') == 'secondary':
+        task_cookie = config.get('115_secondary_cookie') or cookie_115
+    if task_cookie and Client115:
+        task_client = task_clients_by_cookie.get(task_cookie)
+        if task_client is None:
+            task_client = Client115(cookie=task_cookie)
+            task_clients_by_cookie[task_cookie] = task_client
+    else:
+        task_client = client_115
+    client_for_task = _LockedClientProxy(task_client, client_115_lock) if task_client else None
+    runtime_task = dict(task)
+    source_cookie = cookie_115
+    if task.get('source_115_account') == 'secondary':
+        source_cookie = config.get('115_secondary_cookie') or cookie_115
+    if source_cookie and task.get('source_cid') and Client115:
+        source_client = task_clients_by_cookie.get(source_cookie)
+        if source_client is None:
+            source_client = Client115(cookie=source_cookie)
+            task_clients_by_cookie[source_cookie] = source_client
+        runtime_task['source_client_115'] = _LockedClientProxy(source_client, client_115_lock)
+    return runtime_task, client_for_task
+
+
+def _submit_stable_monitor_item(
+    *,
+    task,
+    config,
+    cookie_115,
+    client_115,
+    client_115_lock,
+    task_clients_by_cookie,
+    filepath,
+    filename,
+    destination_dir,
+    action_type,
+    handle_duplicate,
+    is_file,
+    is_dir,
+    current_state,
+    state_key,
+    state,
+    executor_kind,
+    max_workers,
+    local_workers,
+    transfer_executor,
+    local_executor,
+    pending_transfers,
+    active_transfer_paths,
+):
+    state["in_progress"] = True
+    runtime_task, client_for_task = _build_task_runtime_and_client(
+        task, config, cookie_115, client_115, client_115_lock, task_clients_by_cookie
+    )
+    limit = max_workers if executor_kind == "fast" else local_workers
+    if _file_monitor_pending_kind_count(pending_transfers, executor_kind) >= limit:
+        state["in_progress"] = False
+        _file_monitor_log_slot_exhausted(executor_kind, pending_transfers, limit)
+        return False
+    executor = transfer_executor if executor_kind == "fast" else local_executor
+    future = executor.submit(
+        process_stable_item,
+        filepath,
+        filename,
+        destination_dir,
+        action_type,
+        handle_duplicate,
+        runtime_task,
+        is_file,
+        is_dir,
+        dict(current_state),
+        client_for_task,
+        state.get('last_check', 0.0),
+    )
+    pending_transfers[future] = {
+        "filepath": filepath,
+        "state_key": state_key,
+        "filename": filename,
+        "current_state": dict(current_state),
+        "is_dir": is_dir,
+        "executor_kind": executor_kind,
+        "started_at": time.monotonic(),
+    }
+    active_transfer_paths.add(filepath)
+    return True
+
+
+def _process_recursive_task_batch(
+    *,
+    task_index,
+    task,
+    config,
+    cookie_115,
+    client_115,
+    client_115_lock,
+    task_clients_by_cookie,
+    recursive_scan_states,
+    recursive_monitored_paths,
+    monitored_file_states,
+    scan_seen,
+    pending_transfers,
+    active_transfer_paths,
+    max_workers,
+    local_workers,
+    transfer_executor,
+    local_executor,
+):
+    source_dir = task.get("source_dir")
+    destination_dir = task.get("destination_dir")
+    action_type = task.get("action")
+    handle_duplicate = task.get("handle_duplicate", "rename")
+    task_key = (task_index, source_dir, destination_dir, action_type)
+    scan_state = recursive_scan_states.get(task_key)
+    if not scan_state:
+        return
+    # Per-task state scope: tasks sharing the same source directory
+    # must not share stability/completion state, or the first task
+    # to finish an item hides it from the others forever.
+    task_scope = (str(source_dir or ""), str(destination_dir or ""), str(action_type or ""))
+    try:
+        # Batches are produced by a scanner worker.  Never walk
+        # the CloudFS mount from this scheduling thread.
+        batch = scan_state.get("items") or []
+        scan_state["items"] = []
+        for filepath, filename, current_state in batch:
+            now_mono = time.monotonic()
+            state_key = (task_scope, filepath)
+            prev = monitored_file_states.get(state_key)
+            item_is_dir = bool(current_state.get("is_dir"))
+            item_label = "剧目录" if item_is_dir else "文件"
+            scan_seen.add(filepath)
+            recursive_monitored_paths.add(filepath)
+
+            if prev is None:
+                file_stable_time = task.get('stable_time', 10)
+                effective_stable_time = (
+                    task.get('dir_stable_time', max(file_stable_time, 30))
+                    if item_is_dir
+                    else file_stable_time
+                )
+                monitored_file_states[state_key] = {
+                    "state": current_state,
+                    "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
+                    "is_dir": item_is_dir,
+                    "last_check": 0.0,
+                    "last_success": 0.0,
+                    "dir_state_last_check": 0.0,
+                }
+                debug_log(f"新递归{item_label}进入监控: {filename} (state: {current_state})")
+                prev = monitored_file_states[state_key]
+
+            state_unchanged = current_state == prev.get("state")
+            if prev.get("completed"):
+                if state_unchanged:
+                    continue
+                monitored_file_states[state_key] = {
+                    "state": current_state,
+                    "time": now_mono,
+                    "is_dir": item_is_dir,
+                    "last_check": prev.get("last_check", 0.0),
+                    "last_success": prev.get("last_success", 0.0),
+                    "dir_state_last_check": 0.0,
+                }
+                debug_log(f"已完成{item_label}发生变化，重新进入稳定监控: {filename}")
+                continue
+
+            file_stable_time = task.get('stable_time', 10)
+            effective_stable_time = (
+                task.get('dir_stable_time', max(file_stable_time, 30))
+                if item_is_dir
+                else file_stable_time
+            )
+            time_stable = (now_mono - prev['time']) >= effective_stable_time
+
+            if state_unchanged and time_stable:
+                debug_log(f"检测到稳定递归{item_label}: {filename}")
+                debug_log(
+                    f"信息: state={current_state}, stable_time={now_mono - prev['time']:.1f}s"
+                    f" / 阈值={effective_stable_time}s"
+                )
+                state = monitored_file_states.get(state_key, {})
+                if float(state.get("retry_after") or 0) > now_mono:
+                    continue
+                if state.get("in_progress"):
+                    continue
+                # CloudFS can report the same path again while a prior
+                # transfer is still deleting/renaming its children.
+                if filepath in active_transfer_paths:
+                    continue
+                # Recursive jobs intentionally use the local/FUSE path.
+                submitted = _submit_stable_monitor_item(
+                    task=task,
+                    config=config,
+                    cookie_115=cookie_115,
+                    client_115=client_115,
+                    client_115_lock=client_115_lock,
+                    task_clients_by_cookie=task_clients_by_cookie,
+                    filepath=filepath,
+                    filename=filename,
+                    destination_dir=destination_dir,
+                    action_type=action_type,
+                    handle_duplicate=handle_duplicate,
+                    is_file=not item_is_dir,
+                    is_dir=item_is_dir,
+                    current_state=current_state,
+                    state_key=state_key,
+                    state=state,
+                    executor_kind="local",
+                    max_workers=max_workers,
+                    local_workers=local_workers,
+                    transfer_executor=transfer_executor,
+                    local_executor=local_executor,
+                    pending_transfers=pending_transfers,
+                    active_transfer_paths=active_transfer_paths,
+                )
+                if submitted:
+                    debug_log(f"已提交递归{item_label}同步任务: {filename}")
+            else:
+                monitored_file_states[state_key] = {
+                    "state": current_state,
+                    "time": prev['time'] if state_unchanged else now_mono,
+                    "is_dir": item_is_dir,
+                    "last_check": prev.get('last_check', 0.0),
+                    "last_success": prev.get('last_success', 0.0),
+                    "dir_state_last_check": 0.0,
+                }
+    except Exception as e:
+        debug_log(f"无法递归扫描目录: {source_dir}, 原因: {e}")
+
+
+def _process_standard_task_dir(
+    *,
+    task,
+    config,
+    cookie_115,
+    client_115,
+    client_115_lock,
+    task_clients_by_cookie,
+    extension_whitelist,
+    dir_state_check_interval,
+    monitored_file_states,
+    scan_seen,
+    pending_transfers,
+    active_transfer_paths,
+    max_workers,
+    local_workers,
+    transfer_executor,
+    local_executor,
+):
+    source_dir = task.get("source_dir")
+    destination_dir = task.get("destination_dir")
+    action_type = task.get("action")
+    handle_duplicate = task.get("handle_duplicate", "rename")
+    task_scope = (str(source_dir or ""), str(destination_dir or ""), str(action_type or ""))
+    try:
+        with os.scandir(source_dir) as entries:
+            for entry in entries:
+                if entry.name.startswith('.') or _is_incomplete_download_name(entry.name):
+                    continue
+                filename = entry.name
+                filepath = entry.path
+
+                try:
+                    is_file = entry.is_file()
+                    is_dir = entry.is_dir()
+                except OSError:
+                    continue
+                if not is_file and not is_dir:
+                    continue
+
+                is_enabled_rar = bool(task.get("sync_extract_rar", False) and filename.lower().endswith(".rar"))
+                state_key = (task_scope, filepath)
+                if is_file and extension_whitelist and not is_enabled_rar and not _filename_matches_extension_whitelist(filename, extension_whitelist):
+                    monitored_file_states.pop(state_key, None)
+                    debug_log(
+                        f"跳过非白名单后缀文件: {filename} "
+                        f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
+                    )
+                    continue
+
+                now_mono = time.monotonic()
+                prev = monitored_file_states.get(state_key)
+
+                executor_kind_hint = "fast" if task.get("enable_second_transfer") else "local"
+                worker_limit_hint = max_workers if executor_kind_hint == "fast" else local_workers
+                if _file_monitor_pending_kind_count(pending_transfers, executor_kind_hint) >= worker_limit_hint:
+                    continue
+                if prev and float(prev.get("retry_after") or 0) > now_mono:
+                    continue
+
+                if is_dir and prev and dir_state_check_interval > 0:
+                    last_dir_check = prev.get('dir_state_last_check', 0.0)
+                    if now_mono - last_dir_check < dir_state_check_interval:
+                        continue
+
+                if is_file:
+                    try:
+                        stat = entry.stat()
+                    except FileNotFoundError:
+                        continue
+                    current_state = {"size": stat.st_size, "mtime": stat.st_mtime}
+                else:
+                    current_state = get_directory_state(filepath, extension_whitelist)
+                    has_enabled_rar = bool(
+                        task.get("sync_extract_rar", False) and _directory_has_rar(filepath)
+                    )
+                    if (
+                        extension_whitelist
+                        and int(current_state.get("file_count") or 0) <= 0
+                        and not has_enabled_rar
+                        and not task.get("sync_remove_empty_subdirs", False)
+                    ):
+                        monitored_file_states.pop(state_key, None)
+                        debug_log(
+                            f"跳过未包含白名单后缀文件的目录: {filename} "
+                            f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
+                        )
+                        continue
+
+                scan_seen.add(filepath)
+
+                if is_dir and prev is not None:
+                    prev['dir_state_last_check'] = now_mono
+
+                if prev is None:
+                    file_stable_time = task.get('stable_time', 10)
+                    dir_stable_time = task.get('dir_stable_time', max(file_stable_time, 30))
+                    effective_stable_time = dir_stable_time if is_dir else file_stable_time
+                    monitored_file_states[state_key] = {
+                        "state": current_state,
+                        "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
+                        "is_dir": is_dir,
+                        "last_check": 0.0,
+                        "last_success": 0.0,
+                        "dir_state_last_check": now_mono if is_dir else 0.0,
+                    }
+                    debug_log(f"新{'目录' if is_dir else '文件'}进入监控: {filename} (state: {current_state})")
+                    prev = monitored_file_states[state_key]
+
+                state_unchanged = current_state == prev['state']
+                if monitored_file_states[state_key].get("completed"):
+                    if state_unchanged:
+                        continue
+                    monitored_file_states[state_key] = {
+                        "state": current_state,
+                        "time": now_mono,
+                        "is_dir": is_dir,
+                        "last_check": prev.get('last_check', 0.0),
+                        "last_success": prev.get('last_success', 0.0),
+                        "dir_state_last_check": now_mono if is_dir else prev.get('dir_state_last_check', 0.0),
+                    }
+                    debug_log(f"已完成{'目录' if is_dir else '文件'}发生变化，重新进入稳定监控: {filename}")
+                    continue
+
+                file_stable_time = task.get('stable_time', 10)
+                dir_stable_time = task.get('dir_stable_time', max(file_stable_time, 30))
+                effective_stable_time = dir_stable_time if is_dir else file_stable_time
+                time_stable = (now_mono - prev['time']) >= effective_stable_time
+
+                if state_unchanged and time_stable:
+                    debug_log(f"检测到稳定{'目录' if is_dir else '文件'}: {filename}")
+                    debug_log(
+                        f"信息: state={current_state}, stable_time={now_mono - prev['time']:.1f}s"
+                        f" / 阈值={effective_stable_time}s"
+                    )
+                    state = monitored_file_states.get(state_key, {})
+                    if float(state.get("retry_after") or 0) > now_mono:
+                        continue
+                    if state.get("in_progress"):
+                        continue
+                    if filepath in active_transfer_paths:
+                        continue
+                    executor_kind = "fast" if task.get("enable_second_transfer") else "local"
+                    submitted = _submit_stable_monitor_item(
+                        task=task,
+                        config=config,
+                        cookie_115=cookie_115,
+                        client_115=client_115,
+                        client_115_lock=client_115_lock,
+                        task_clients_by_cookie=task_clients_by_cookie,
+                        filepath=filepath,
+                        filename=filename,
+                        destination_dir=destination_dir,
+                        action_type=action_type,
+                        handle_duplicate=handle_duplicate,
+                        is_file=is_file,
+                        is_dir=is_dir,
+                        current_state=current_state,
+                        state_key=state_key,
+                        state=state,
+                        executor_kind=executor_kind,
+                        max_workers=max_workers,
+                        local_workers=local_workers,
+                        transfer_executor=transfer_executor,
+                        local_executor=local_executor,
+                        pending_transfers=pending_transfers,
+                        active_transfer_paths=active_transfer_paths,
+                    )
+                    if submitted:
+                        debug_log(f"已提交文件同步任务: {filename}")
+                else:
+                    monitored_file_states[state_key] = {
+                        "state": current_state,
+                        "time": prev['time'] if state_unchanged else now_mono,
+                        "is_dir": is_dir,
+                        "last_check": prev.get('last_check', 0.0),
+                        "last_success": prev.get('last_success', 0.0),
+                        "dir_state_last_check": now_mono if is_dir else prev.get('dir_state_last_check', 0.0),
+                    }
+    except Exception as e:
+        debug_log(f"无法扫描目录: {source_dir}, 原因: {e}")
+
+
 def monitor_files():
     global _RAR_EXTRACT_SEMAPHORE
     log_message("文件监控程序已启动。")
     log_message(f"DEBUG 模式: {'[开启]' if DEBUG_MODE else '[关闭]'}")
     monitored_file_states = {}
     last_reported_task_count = None
-    last_115_cleanup_run_mono = 0.0
-    last_115_cleanup_signature = None
-    last_115_cleanup_skip_key = None
-    last_115_jav_rename_run_mono = 0.0
-    last_115_jav_rename_signature = None
-    last_115_jav_rename_skip_key = None
-    
+    maint_state = {
+        "last_115_cleanup_run_mono": 0.0,
+        "last_115_cleanup_signature": None,
+        "last_115_cleanup_skip_key": None,
+        "last_115_jav_rename_run_mono": 0.0,
+        "last_115_jav_rename_signature": None,
+        "last_115_jav_rename_skip_key": None,
+    }
+
     # 115 客户端（如果配置中提供 cookie 会初始化）
     client_115 = None
     task_clients_by_cookie = {}
@@ -4585,46 +5331,7 @@ def monitor_files():
             local_executor = ThreadPoolExecutor(max_workers=local_workers, thread_name_prefix="file-local")
             local_executor_workers = local_workers
 
-        for future, info in list(pending_transfers.items()):
-            if not future.done():
-                continue
-            pending_transfers.pop(future, None)
-            filepath = info.get("filepath")
-            active_transfer_paths.discard(filepath)
-            try:
-                result = future.result() or {}
-            except Exception as e:
-                log_message(f"❌ 文件同步任务异常: {info.get('filename') or filepath}\n原因: {e}\n{traceback.format_exc()}", level="ERROR")
-                result = {"success": False}
-
-            state_key = info.get("state_key")
-            state = monitored_file_states.get(state_key)
-            if result.get("success"):
-                monitored_file_states[state_key] = {
-                    "completed": True,
-                    "state": dict(info.get("current_state") or {}),
-                    "time": time.monotonic(),
-                    "is_dir": bool(info.get("is_dir")),
-                    "last_check": result.get("last_check") or (state or {}).get("last_check", 0.0),
-                    "last_success": time.monotonic(),
-                    "dir_state_last_check": time.monotonic() if info.get("is_dir") else 0.0,
-                }
-                continue
-
-            if state is not None:
-                state["in_progress"] = False
-                if not result.get("success") and result.get("retry_after"):
-                    # Remote 115 metadata outages must not hot-loop every scan.
-                    # Keep the item eligible for recovery, but back off up to
-                    # 30 minutes while preserving the source file.
-                    failures = int(state.get("remote_retry_failures") or 0) + 1
-                    state["remote_retry_failures"] = failures
-                    delay = min(1800, 60 * (2 ** min(failures - 1, 4)))
-                    result["retry_after"] = time.monotonic() + delay
-                if result.get("last_check"):
-                    state["last_check"] = result.get("last_check")
-                if result.get("retry_after"):
-                    state["retry_after"] = float(result.get("retry_after"))
+        _drain_completed_transfers(pending_transfers, active_transfer_paths, monitored_file_states)
 
         tasks = sorted(
             config.get("file_monitoring_tasks", []),
@@ -4636,130 +5343,17 @@ def monitor_files():
         except Exception:
             scan_interval = _DEFAULT_CONFIG.get("file_monitor_scan_interval", 5)
         scan_interval = max(1, scan_interval)
-        # Collect completed recursive scan batches and start the next bounded
-        # batch for each task.  The worker owns all potentially blocking FUSE
-        # iteration/stat calls; the monitor loop only handles in-memory data.
-        now_scan = time.monotonic()
-        active_recursive_keys = set()
-        for task_index, task in enumerate(tasks):
-            if isinstance(task, dict) and task.get("enabled", True) is False:
-                continue
-            if not _is_recursive_file_sync_task(task):
-                continue
-            source_dir = task.get("source_dir")
-            destination_dir = task.get("destination_dir")
-            action_type = task.get("action")
-            extension_whitelist = _normalize_extension_whitelist(
-                task.get("extension_whitelist", task.get("allowed_extensions", []))
-            )
-            filter_mode = task.get("extension_filter_mode", "whitelist")
-            require_video_for_poster = _requires_video_for_poster(task)
-            atomic_directory_publish = _uses_atomic_recursive_directory_publish(task)
-            task_key = (task_index, source_dir, destination_dir, action_type)
-            active_recursive_keys.add(task_key)
-            signature = (
-                source_dir,
-                destination_dir,
-                action_type,
-                tuple(extension_whitelist),
-                str(filter_mode),
-                require_video_for_poster,
-                atomic_directory_publish,
-            )
-            state = recursive_scan_states.get(task_key)
-            if state is None or state.get("signature") != signature:
-                # Do not discard an in-flight worker on a config reload.  It
-                # will be collected below, after which a fresh iterator uses
-                # the new task definition.
-                if state is not None and state.get("future") is not None and not state["future"].done():
-                    continue
-                iterator, state_loader = _recursive_scan_components(
-                    source_dir,
-                    extension_whitelist,
-                    filter_mode,
-                    require_video_for_poster,
-                    atomic_directory_publish,
-                )
-                state = {
-                    "signature": signature,
-                    "iterator": iterator,
-                    "state_loader": state_loader,
-                    "future": None,
-                    "items": [],
-                    "known_paths": set(),
-                    "generation_paths": set(),
-                    "next_submit": 0.0,
-                }
-                recursive_scan_states[task_key] = state
 
-            future = state.get("future")
-            if future is not None and future.done():
-                state["future"] = None
-                try:
-                    items, scan_done = future.result()
-                except Exception as exc:
-                    log_message(
-                        f"❌ 递归扫描异常: {source_dir}\n原因: {exc}",
-                        level="ERROR",
-                    )
-                    iterator, state_loader = _recursive_scan_components(
-                        source_dir,
-                        extension_whitelist,
-                        filter_mode,
-                        require_video_for_poster,
-                        atomic_directory_publish,
-                    )
-                    state["iterator"] = iterator
-                    state["state_loader"] = state_loader
-                    state["generation_paths"] = set()
-                    state["next_submit"] = now_scan + max(5, scan_interval)
-                else:
-                    state["items"].extend(items)
-                    state["generation_paths"].update(item[0] for item in items)
-                    if scan_done:
-                        current_paths = state.get("generation_paths", set())
-                        previous_paths = state.get("known_paths", set())
-                        for stale_path in previous_paths - current_paths:
-                            recursive_monitored_paths.discard(stale_path)
-                            if stale_path not in active_transfer_paths:
-                                _pop_file_states_for_path(monitored_file_states, stale_path)
-                        state["known_paths"] = set(current_paths)
-                        state["generation_paths"] = set()
-                        iterator, state_loader = _recursive_scan_components(
-                            source_dir,
-                            extension_whitelist,
-                            filter_mode,
-                            require_video_for_poster,
-                            atomic_directory_publish,
-                        )
-                        state["iterator"] = iterator
-                        state["state_loader"] = state_loader
-                        state["next_submit"] = now_scan + max(1, scan_interval)
+        _sync_recursive_scan_workers(
+            tasks,
+            recursive_scan_states,
+            recursive_scan_executor,
+            recursive_monitored_paths,
+            active_transfer_paths,
+            monitored_file_states,
+            scan_interval,
+        )
 
-            if (
-                state.get("future") is None
-                and now_scan >= float(state.get("next_submit") or 0.0)
-            ):
-                state["future"] = recursive_scan_executor.submit(
-                    _recursive_scan_batch,
-                    state["iterator"],
-                    64,
-                    state.get("state_loader"),
-                )
-                # Do not submit another batch until this one is collected.
-                state["next_submit"] = now_scan + max(1, scan_interval)
-
-        for stale_key in list(recursive_scan_states):
-            if stale_key in active_recursive_keys:
-                continue
-            state = recursive_scan_states.pop(stale_key)
-            future = state.get("future")
-            if future is not None:
-                future.cancel()
-            for stale_path in state.get("known_paths", set()):
-                recursive_monitored_paths.discard(stale_path)
-                if stale_path not in active_transfer_paths:
-                    _pop_file_states_for_path(monitored_file_states, stale_path)
         scan_seen = set()
         global_dir_state_interval = _DEFAULT_CONFIG.get("file_monitor_dir_state_check_interval", 0)
         try:
@@ -4775,160 +5369,16 @@ def monitor_files():
             if last_reported_task_count is None or current_task_count != last_reported_task_count:
                 debug_log(f"当前监控任务数: {current_task_count}")
                 last_reported_task_count = current_task_count
+
         # Which CloudFS mounts can be verified through the 115 API.
         _set_cloudfs_115_mount_roots(_cloudfs_115_mount_roots_from_config(config))
-        # 尝试从配置读取115 cookie
         cookie_115 = config.get('115_cookie') or config.get('web_115_cookie')
         if cookie_115 and Client115:
             if not client_115 or client_115.cookie != cookie_115:
                 client_115 = Client115(cookie=cookie_115)
                 debug_log("115 客户端已初始化")
 
-        cleanup_enabled = bool(config.get("115_auto_cleanup_enabled", _DEFAULT_CONFIG.get("115_auto_cleanup_enabled", False)))
-        cleanup_cid_raw = str(
-            config.get("115_auto_cleanup_cid")
-            or config.get("115_target_cid")
-            or _DEFAULT_CONFIG.get("115_auto_cleanup_cid", "")
-        ).strip()
-        cleanup_cid = _extract_target_cid(cleanup_cid_raw)
-        try:
-            cleanup_interval_minutes = int(
-                config.get(
-                    "115_auto_cleanup_interval_minutes",
-                    _DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440),
-                ) or _DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440)
-            )
-        except Exception:
-            cleanup_interval_minutes = int(_DEFAULT_CONFIG.get("115_auto_cleanup_interval_minutes", 1440))
-        cleanup_interval_minutes = max(1, cleanup_interval_minutes)
-        cleanup_interval_seconds = cleanup_interval_minutes * 60
-        cleanup_include_dirs = bool(
-            config.get("115_auto_cleanup_include_dirs", _DEFAULT_CONFIG.get("115_auto_cleanup_include_dirs", False))
-        )
-
-        cleanup_signature = (
-            cleanup_enabled,
-            cleanup_cid,
-            cleanup_interval_minutes,
-            cleanup_include_dirs,
-        )
-        if cleanup_signature != last_115_cleanup_signature:
-            last_115_cleanup_signature = cleanup_signature
-            last_115_cleanup_run_mono = 0.0
-            last_115_cleanup_skip_key = None
-            if cleanup_enabled:
-                mode_text = "文件+目录" if cleanup_include_dirs else "仅文件"
-                log_message(
-                    f"🧹 115 定时清理已启用: CID={cleanup_cid or '未设置'} | 间隔={cleanup_interval_minutes}分钟 | 模式={mode_text}"
-                )
-
-        if cleanup_enabled:
-            if not cleanup_cid:
-                skip_key = "cleanup_missing_cid"
-                if last_115_cleanup_skip_key != skip_key:
-                    log_message("⚠️ 115 定时清理已启用，但未配置目录 CID，已跳过本轮。", level="ERROR")
-                    last_115_cleanup_skip_key = skip_key
-            elif not client_115:
-                skip_key = "cleanup_client_unavailable"
-                if last_115_cleanup_skip_key != skip_key:
-                    log_message("⚠️ 115 定时清理已启用，但 115 客户端不可用（请检查 Cookie/依赖）。", level="ERROR")
-                    last_115_cleanup_skip_key = skip_key
-            else:
-                now_cleanup = time.monotonic()
-                if (now_cleanup - last_115_cleanup_run_mono) >= cleanup_interval_seconds:
-                    last_115_cleanup_run_mono = now_cleanup
-                    last_115_cleanup_skip_key = None
-                    mode_text = "文件+目录" if cleanup_include_dirs else "仅文件"
-                    log_message(f"🧹 开始执行 115 定时清理: CID={cleanup_cid} | 模式={mode_text}")
-                    try:
-                        with client_115_lock:
-                            cleanup_result = client_115.cleanup_folder(
-                                target_cid=cleanup_cid,
-                                include_dirs=cleanup_include_dirs,
-                            )
-                        if cleanup_result.get("success"):
-                            deleted_count = int(cleanup_result.get("deleted_count") or 0)
-                            listed_total = int(cleanup_result.get("listed_total") or 0)
-                            log_message(f"✅ 115 定时清理完成: 已删除 {deleted_count} 项（扫描 {listed_total} 项）")
-                        else:
-                            log_message(
-                                f"❌ 115 定时清理失败: {cleanup_result.get('message') or '未知错误'}",
-                                level="ERROR",
-                            )
-                    except Exception as e:
-                        log_message(f"❌ 115 定时清理异常: {e}", level="ERROR")
-
-        # ============ 115 番号改名（云下载目录长文件名 -> 纯番号） ============
-        jav_rename_enabled = bool(config.get("115_jav_rename_enabled", _DEFAULT_CONFIG.get("115_jav_rename_enabled", False)))
-        jav_rename_cid_raw = str(
-            config.get("115_jav_rename_cid")
-            or _DEFAULT_CONFIG.get("115_jav_rename_cid", "")
-        ).strip()
-        jav_rename_cid = _extract_target_cid(jav_rename_cid_raw)
-        try:
-            jav_rename_interval_minutes = int(
-                config.get(
-                    "115_jav_rename_interval_minutes",
-                    _DEFAULT_CONFIG.get("115_jav_rename_interval_minutes", 5),
-                ) or 5
-            )
-        except Exception:
-            jav_rename_interval_minutes = 5
-        jav_rename_interval_minutes = max(1, jav_rename_interval_minutes)
-        try:
-            jav_rename_min_age = int(
-                config.get(
-                    "115_jav_rename_min_age_seconds",
-                    _DEFAULT_CONFIG.get("115_jav_rename_min_age_seconds", 120),
-                ) or 120
-            )
-        except Exception:
-            jav_rename_min_age = 120
-
-        jav_rename_signature = (
-            jav_rename_enabled,
-            jav_rename_cid,
-            jav_rename_interval_minutes,
-            jav_rename_min_age,
-        )
-        if jav_rename_signature != last_115_jav_rename_signature:
-            last_115_jav_rename_signature = jav_rename_signature
-            last_115_jav_rename_run_mono = 0.0
-            last_115_jav_rename_skip_key = None
-            if jav_rename_enabled:
-                log_message(
-                    f"🏷️ 115 番号改名已启用: CID={jav_rename_cid or '未设置'} | 间隔={jav_rename_interval_minutes}分钟 | 最小年龄={jav_rename_min_age}秒"
-                )
-
-        if jav_rename_enabled:
-            if not jav_rename_cid:
-                skip_key = "jav_rename_missing_cid"
-                if last_115_jav_rename_skip_key != skip_key:
-                    log_message("⚠️ 115 番号改名已启用，但未配置目录 CID（115_jav_rename_cid），已跳过本轮。", level="ERROR")
-                    last_115_jav_rename_skip_key = skip_key
-            elif not client_115:
-                skip_key = "jav_rename_client_unavailable"
-                if last_115_jav_rename_skip_key != skip_key:
-                    log_message("⚠️ 115 番号改名已启用，但 115 客户端不可用（请检查 Cookie/依赖）。", level="ERROR")
-                    last_115_jav_rename_skip_key = skip_key
-            else:
-                now_jav = time.monotonic()
-                if (now_jav - last_115_jav_rename_run_mono) >= jav_rename_interval_minutes * 60:
-                    last_115_jav_rename_run_mono = now_jav
-                    last_115_jav_rename_skip_key = None
-                    try:
-                        with client_115_lock:
-                            renamed_count, scanned_count, rename_err = _rename_jav_files_in_115_folder(
-                                client_115,
-                                jav_rename_cid,
-                                min_age_seconds=jav_rename_min_age,
-                            )
-                        if renamed_count:
-                            log_message(f"✅ 115 番号改名完成: 本轮改名 {renamed_count} 个（扫描 {scanned_count} 项）")
-                        if rename_err:
-                            log_message(f"⚠️ 115 番号改名部分失败: {rename_err}", level="WARNING")
-                    except Exception as e:
-                        log_message(f"❌ 115 番号改名异常: {e}", level="ERROR")
+        _run_115_periodic_maintenance(config, client_115, client_115_lock, maint_state)
 
         if not tasks:
             time.sleep(max(3, scan_interval))
@@ -4941,394 +5391,68 @@ def monitor_files():
         for task_index, task in enumerate(tasks):
             if isinstance(task, dict) and task.get("enabled", True) is False:
                 continue
-            task_submitted_this_scan = 0
             source_dir = task.get("source_dir")
-            destination_dir = task.get("destination_dir")
-            action_type = task.get("action")
-            handle_duplicate = task.get("handle_duplicate", "rename")
-            enable_mid_copy_check = task.get("enable_mid_copy_check", False)
-            mid_copy_check_interval = task.get("mid_copy_check_interval", 30)
-            mid_copy_chunk_size = task.get("mid_copy_chunk_size", 8 * 1024 * 1024)
-            dir_state_check_interval = task.get("dir_state_check_interval", 0)
-            group_recordings_by_prefix = bool(task.get("group_recordings_by_prefix", False))
             recursive_file_sync = _is_recursive_file_sync_task(task)
-            extension_whitelist = _normalize_extension_whitelist(
-                task.get("extension_whitelist", task.get("allowed_extensions", []))
-            )
-            try:
-                dir_state_check_interval = float(dir_state_check_interval or 0)
-            except Exception:
-                dir_state_check_interval = global_dir_state_interval
-            if dir_state_check_interval < 0:
-                dir_state_check_interval = global_dir_state_interval
-            if dir_state_check_interval <= 0:
-                dir_state_check_interval = global_dir_state_interval
-            
             if not source_dir or (not recursive_file_sync and not os.path.isdir(source_dir)):
                 continue
 
             if recursive_file_sync:
-                task_key = (task_index, source_dir, destination_dir, action_type)
-                scan_state = recursive_scan_states.get(task_key)
-                if not scan_state:
-                    continue
-                # Per-task state scope: tasks sharing the same source directory
-                # must not share stability/completion state, or the first task
-                # to finish an item hides it from the others forever.
-                task_scope = (str(source_dir or ""), str(destination_dir or ""), str(action_type or ""))
-                try:
-                    # Batches are produced by a scanner worker.  Never walk
-                    # the CloudFS mount from this scheduling thread.
-                    batch = scan_state.get("items") or []
-                    scan_state["items"] = []
-                    for filepath, filename, current_state in batch:
-                        now_mono = time.monotonic()
-                        state_key = (task_scope, filepath)
-                        prev = monitored_file_states.get(state_key)
-                        item_is_dir = bool(current_state.get("is_dir"))
-                        item_label = "剧目录" if item_is_dir else "文件"
-                        scan_seen.add(filepath)
-                        recursive_monitored_paths.add(filepath)
-
-                        if prev is None:
-                            file_stable_time = task.get('stable_time', 10)
-                            effective_stable_time = (
-                                task.get('dir_stable_time', max(file_stable_time, 30))
-                                if item_is_dir
-                                else file_stable_time
-                            )
-                            monitored_file_states[state_key] = {
-                                "state": current_state,
-                                "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
-                                "is_dir": item_is_dir,
-                                "last_check": 0.0,
-                                "last_success": 0.0,
-                                "dir_state_last_check": 0.0,
-                            }
-                            debug_log(f"新递归{item_label}进入监控: {filename} (state: {current_state})")
-                            prev = monitored_file_states[state_key]
-
-                        state_unchanged = current_state == prev.get("state")
-                        if prev.get("completed"):
-                            if state_unchanged:
-                                continue
-                            monitored_file_states[state_key] = {
-                                "state": current_state,
-                                "time": now_mono,
-                                "is_dir": item_is_dir,
-                                "last_check": prev.get("last_check", 0.0),
-                                "last_success": prev.get("last_success", 0.0),
-                                "dir_state_last_check": 0.0,
-                            }
-                            debug_log(f"已完成{item_label}发生变化，重新进入稳定监控: {filename}")
-                            continue
-
-                        file_stable_time = task.get('stable_time', 10)
-                        effective_stable_time = (
-                            task.get('dir_stable_time', max(file_stable_time, 30))
-                            if item_is_dir
-                            else file_stable_time
-                        )
-                        time_stable = (now_mono - prev['time']) >= effective_stable_time
-
-                        if state_unchanged and time_stable:
-                            debug_log(f"检测到稳定递归{item_label}: {filename}")
-                            debug_log(
-                                f"信息: state={current_state}, stable_time={now_mono - prev['time']:.1f}s"
-                                f" / 阈值={effective_stable_time}s"
-                            )
-
-                            state = monitored_file_states.get(state_key, {})
-                            if float(state.get("retry_after") or 0) > now_mono:
-                                continue
-                            if state.get("in_progress"):
-                                continue
-                            # CloudFS can report the same path again while a prior
-                            # transfer is still deleting/renaming its children.
-                            # Do not let a second worker race the first one.
-                            if filepath in active_transfer_paths:
-                                continue
-
-                            state["in_progress"] = True
-                            task_cookie = cookie_115
-                            if task.get('target_115_account') == 'secondary':
-                                task_cookie = config.get('115_secondary_cookie') or cookie_115
-                            if task_cookie and Client115:
-                                task_client = task_clients_by_cookie.get(task_cookie)
-                                if task_client is None:
-                                    task_client = Client115(cookie=task_cookie)
-                                    task_clients_by_cookie[task_cookie] = task_client
-                            else:
-                                task_client = client_115
-                            client_for_task = _LockedClientProxy(task_client, client_115_lock) if task_client else None
-                            runtime_task = dict(task)
-                            source_cookie = cookie_115
-                            if task.get('source_115_account') == 'secondary':
-                                source_cookie = config.get('115_secondary_cookie') or cookie_115
-                            if source_cookie and task.get('source_cid') and Client115:
-                                source_client = task_clients_by_cookie.get(source_cookie)
-                                if source_client is None:
-                                    source_client = Client115(cookie=source_cookie)
-                                    task_clients_by_cookie[source_cookie] = source_client
-                                runtime_task['source_client_115'] = _LockedClientProxy(source_client, client_115_lock)
-                            # Recursive jobs intentionally use the local/FUSE
-                            # path. Atomic series directories must never enter
-                            # the API directory-transfer executor.
-                            executor_kind = "local"
-                            limit = max_workers if executor_kind == "fast" else local_workers
-                            if _file_monitor_pending_kind_count(pending_transfers, executor_kind) >= limit:
-                                state["in_progress"] = False
-                                _file_monitor_log_slot_exhausted(executor_kind, pending_transfers, limit)
-                                continue
-                            executor = transfer_executor if executor_kind == "fast" else local_executor
-                            future = executor.submit(
-                                process_stable_item,
-                                filepath,
-                                filename,
-                                destination_dir,
-                                action_type,
-                                handle_duplicate,
-                                runtime_task,
-                                not item_is_dir,
-                                item_is_dir,
-                                dict(current_state),
-                                client_for_task,
-                                state.get('last_check', 0.0),
-                            )
-                            pending_transfers[future] = {
-                                "filepath": filepath,
-                                "state_key": state_key,
-                                "filename": filename,
-                                "current_state": dict(current_state),
-                                "is_dir": item_is_dir,
-                                "executor_kind": executor_kind,
-                                "started_at": time.monotonic(),
-                            }
-                            active_transfer_paths.add(filepath)
-                            task_submitted_this_scan += 1
-                            debug_log(f"已提交递归{item_label}同步任务: {filename}")
-                        else:
-                            monitored_file_states[state_key] = {
-                                "state": current_state,
-                                "time": prev['time'] if state_unchanged else now_mono,
-                                "is_dir": item_is_dir,
-                                "last_check": prev.get('last_check', 0.0),
-                                "last_success": prev.get('last_success', 0.0),
-                                "dir_state_last_check": 0.0,
-                            }
-                except Exception as e:
-                    debug_log(f"无法递归扫描目录: {source_dir}, 原因: {e}")
-                    continue
+                _process_recursive_task_batch(
+                    task_index=task_index,
+                    task=task,
+                    config=config,
+                    cookie_115=cookie_115,
+                    client_115=client_115,
+                    client_115_lock=client_115_lock,
+                    task_clients_by_cookie=task_clients_by_cookie,
+                    recursive_scan_states=recursive_scan_states,
+                    recursive_monitored_paths=recursive_monitored_paths,
+                    monitored_file_states=monitored_file_states,
+                    scan_seen=scan_seen,
+                    pending_transfers=pending_transfers,
+                    active_transfer_paths=active_transfer_paths,
+                    max_workers=max_workers,
+                    local_workers=local_workers,
+                    transfer_executor=transfer_executor,
+                    local_executor=local_executor,
+                )
                 continue
 
-            # Per-task state scope: see the recursive branch above. Tasks
-            # sharing a source directory keep independent monitor state.
-            task_scope = (str(source_dir or ""), str(destination_dir or ""), str(action_type or ""))
+            extension_whitelist = _normalize_extension_whitelist(
+                task.get("extension_whitelist", task.get("allowed_extensions", []))
+            )
+            dir_state_check_interval = task.get("dir_state_check_interval", 0)
             try:
-                with os.scandir(source_dir) as entries:
-                    for entry in entries:
-                        if entry.name.startswith('.') or _is_incomplete_download_name(entry.name):
-                            continue
-                        filename = entry.name
-                        filepath = entry.path
+                dir_state_check_interval = float(dir_state_check_interval or 0)
+            except Exception:
+                dir_state_check_interval = global_dir_state_interval
+            if dir_state_check_interval <= 0:
+                dir_state_check_interval = global_dir_state_interval
 
-                        # 检查是文件还是文件夹
-                        try:
-                            is_file = entry.is_file()
-                            is_dir = entry.is_dir()
-                        except OSError:
-                            continue
-                        if not is_file and not is_dir:
-                            continue  # 跳过管道等特殊文件
+            _process_standard_task_dir(
+                task=task,
+                config=config,
+                cookie_115=cookie_115,
+                client_115=client_115,
+                client_115_lock=client_115_lock,
+                task_clients_by_cookie=task_clients_by_cookie,
+                extension_whitelist=extension_whitelist,
+                dir_state_check_interval=dir_state_check_interval,
+                monitored_file_states=monitored_file_states,
+                scan_seen=scan_seen,
+                pending_transfers=pending_transfers,
+                active_transfer_paths=active_transfer_paths,
+                max_workers=max_workers,
+                local_workers=local_workers,
+                transfer_executor=transfer_executor,
+                local_executor=local_executor,
+            )
 
-                        is_enabled_rar = bool(task.get("sync_extract_rar", False) and filename.lower().endswith(".rar"))
-                        state_key = (task_scope, filepath)
-                        if is_file and extension_whitelist and not is_enabled_rar and not _filename_matches_extension_whitelist(filename, extension_whitelist):
-                            monitored_file_states.pop(state_key, None)
-                            debug_log(
-                                f"跳过非白名单后缀文件: {filename} "
-                                f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
-                            )
-                            continue
-
-                        now_mono = time.monotonic()
-                        prev = monitored_file_states.get(state_key)
-
-                        # Avoid recursively walking CloudFS directories when no
-                        # matching worker slot is available. The old ordering
-                        # scanned the entire backlog before collecting finished
-                        # futures, causing long idle gaps between transfer waves.
-                        executor_kind_hint = "fast" if task.get("enable_second_transfer") else "local"
-                        worker_limit_hint = max_workers if executor_kind_hint == "fast" else local_workers
-                        if _file_monitor_pending_kind_count(pending_transfers, executor_kind_hint) >= worker_limit_hint:
-                            continue
-                        if prev and float(prev.get("retry_after") or 0) > now_mono:
-                            continue
-
-                        if is_dir and prev and dir_state_check_interval > 0:
-                            last_dir_check = prev.get('dir_state_last_check', 0.0)
-                            if now_mono - last_dir_check < dir_state_check_interval:
-                                continue
-
-                        # 对于文件使用大小和修改时间，对于文件夹递归检查内部文件修改时间
-                        if is_file:
-                            try:
-                                stat = entry.stat()
-                            except FileNotFoundError:
-                                continue
-                            current_state = {"size": stat.st_size, "mtime": stat.st_mtime}
-                        else:
-                            # 对于目录，综合最近修改时间 + 文件数 + 总大小判断是否稳定
-                            current_state = get_directory_state(filepath, extension_whitelist)
-                            has_enabled_rar = bool(
-                                task.get("sync_extract_rar", False) and _directory_has_rar(filepath)
-                            )
-                            if (
-                                extension_whitelist
-                                and int(current_state.get("file_count") or 0) <= 0
-                                and not has_enabled_rar
-                                and not task.get("sync_remove_empty_subdirs", False)
-                            ):
-                                monitored_file_states.pop(state_key, None)
-                                debug_log(
-                                    f"跳过未包含白名单后缀文件的目录: {filename} "
-                                    f"(白名单: {_format_extension_whitelist(extension_whitelist)})"
-                                )
-                                continue
-
-                        scan_seen.add(filepath)
-
-                        if is_dir and prev is not None:
-                            prev['dir_state_last_check'] = now_mono
-
-                        if prev is None:
-                            file_stable_time = task.get('stable_time', 10)
-                            dir_stable_time = task.get('dir_stable_time', max(file_stable_time, 30))
-                            effective_stable_time = dir_stable_time if is_dir else file_stable_time
-                            monitored_file_states[state_key] = {
-                                "state": current_state,
-                                "time": _initial_monitor_time(current_state, now_mono, effective_stable_time),
-                                "is_dir": is_dir,
-                                "last_check": 0.0,
-                                "last_success": 0.0,
-                                "dir_state_last_check": now_mono if is_dir else 0.0,
-                            }
-                            debug_log(f"新{'目录' if is_dir else '文件'}进入监控: {filename} (state: {current_state})")
-                            prev = monitored_file_states[state_key]
-                        state_unchanged = current_state == prev['state']
-                        # 已完成的对象如果又发生变化，重新进入稳定检测。
-                        if monitored_file_states[state_key].get("completed"):
-                            if state_unchanged:
-                                continue
-                            monitored_file_states[state_key] = {
-                                "state": current_state,
-                                "time": now_mono,
-                                "is_dir": is_dir,
-                                "last_check": prev.get('last_check', 0.0),
-                                "last_success": prev.get('last_success', 0.0),
-                                "dir_state_last_check": now_mono if is_dir else prev.get('dir_state_last_check', 0.0),
-                            }
-                            debug_log(f"已完成{'目录' if is_dir else '文件'}发生变化，重新进入稳定监控: {filename}")
-                            continue
-
-                        file_stable_time = task.get('stable_time', 10)
-                        dir_stable_time = task.get('dir_stable_time', max(file_stable_time, 30))
-                        effective_stable_time = dir_stable_time if is_dir else file_stable_time
-                        time_stable = (now_mono - prev['time']) >= effective_stable_time
-                        
-                        if state_unchanged and time_stable:
-                            debug_log(f"检测到稳定{'目录' if is_dir else '文件'}: {filename}")
-                            debug_log(
-                                f"信息: state={current_state}, stable_time={now_mono - prev['time']:.1f}s"
-                                f" / 阈值={effective_stable_time}s"
-                            )
-
-                            state = monitored_file_states.get(state_key, {})
-                            if float(state.get("retry_after") or 0) > now_mono:
-                                continue
-                            if state.get("in_progress"):
-                                continue
-                            if filepath in active_transfer_paths:
-                                continue
-
-                            state["in_progress"] = True
-                            task_cookie = cookie_115
-                            if task.get('target_115_account') == 'secondary':
-                                task_cookie = config.get('115_secondary_cookie') or cookie_115
-                            if task_cookie and Client115:
-                                task_client = task_clients_by_cookie.get(task_cookie)
-                                if task_client is None:
-                                    task_client = Client115(cookie=task_cookie)
-                                    task_clients_by_cookie[task_cookie] = task_client
-                            else:
-                                task_client = client_115
-                            client_for_task = _LockedClientProxy(task_client, client_115_lock) if task_client else None
-                            runtime_task = dict(task)
-                            source_cookie = cookie_115
-                            if task.get('source_115_account') == 'secondary':
-                                source_cookie = config.get('115_secondary_cookie') or cookie_115
-                            if source_cookie and task.get('source_cid') and Client115:
-                                source_client = task_clients_by_cookie.get(source_cookie)
-                                if source_client is None:
-                                    source_client = Client115(cookie=source_cookie)
-                                    task_clients_by_cookie[source_cookie] = source_client
-                                runtime_task['source_client_115'] = _LockedClientProxy(source_client, client_115_lock)
-                            executor_kind = "fast" if task.get("enable_second_transfer") else "local"
-                            limit = max_workers if executor_kind == "fast" else local_workers
-                            if _file_monitor_pending_kind_count(pending_transfers, executor_kind) >= limit:
-                                state["in_progress"] = False
-                                _file_monitor_log_slot_exhausted(executor_kind, pending_transfers, limit)
-                                continue
-                            executor = transfer_executor if executor_kind == "fast" else local_executor
-                            future = executor.submit(
-                                process_stable_item,
-                                filepath,
-                                filename,
-                                destination_dir,
-                                action_type,
-                                handle_duplicate,
-                                runtime_task,
-                                is_file,
-                                is_dir,
-                                dict(current_state),
-                                client_for_task,
-                                state.get('last_check', 0.0),
-                            )
-                            pending_transfers[future] = {
-                                "filepath": filepath,
-                                "state_key": state_key,
-                                "filename": filename,
-                                "current_state": dict(current_state),
-                                "is_dir": is_dir,
-                                "executor_kind": executor_kind,
-                                "started_at": time.monotonic(),
-                            }
-                            active_transfer_paths.add(filepath)
-                            task_submitted_this_scan += 1
-                            debug_log(f"已提交文件同步任务: {filename}")
-                        else:
-                            # 更新状态，如果状态没变则保持 initial time
-                            monitored_file_states[state_key] = {
-                                "state": current_state, 
-                                "time": prev['time'] if state_unchanged else now_mono,
-                                "is_dir": is_dir,
-                                "last_check": prev.get('last_check', 0.0),
-                                "last_success": prev.get('last_success', 0.0),
-                                "dir_state_last_check": now_mono if is_dir else prev.get('dir_state_last_check', 0.0),
-                            }
-            except Exception as e:
-                debug_log(f"无法扫描目录: {source_dir}, 原因: {e}")
-                continue
-        
         if monitored_file_states:
             for state_key in list(monitored_file_states.keys()):
                 source_path = state_key[1]
                 if source_path in scan_seen:
                     continue
-                # Recursive paths are observed incrementally by scanner
-                # workers.  They are removed only when a worker completes a
-                # full generation; probing every missing CloudFS path here
-                # would reintroduce a blocking FUSE call on the main thread.
                 if source_path in recursive_monitored_paths:
                     continue
                 if not os.path.exists(source_path):

@@ -57,7 +57,6 @@ def post_worker_init(worker):
         start_huangguo_short_drama_scheduler,
         start_emby_poster_scheduler,
         start_playback_proxy,
-        stop_playback_proxy,
         _release_python_memory,
     )
 
