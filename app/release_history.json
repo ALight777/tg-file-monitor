@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.30",
+    "date": "2026-12-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.30",
+    "changes": [
+      "修复 115 删除接口成功响应被误判失败的 Bug：115 /rb/delete 成功时返回 {'state': True, 'error': '', 'errno': ''}，旧逻辑判断 errno not in (None, 0, '0') 遗漏了空字符串 ''，导致实际删除成功后被误报「删除失败」并中止后续批次；现已统一将 '' 视为无错误并在失败日志中附带 errno"
+    ]
+  },
+  {
     "version": "0.13.29",
     "date": "2026-12-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.29",

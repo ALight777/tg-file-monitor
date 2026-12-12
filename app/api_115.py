@@ -1406,10 +1406,10 @@ class Client115:
             if isinstance(resp, dict):
                 state = resp.get("state")
                 errno = resp.get("errno")
-                if state is False or (errno not in (None, 0, "0")):
+                if state is False or (errno not in (None, "", 0, "0")):
                     return {
                         "success": False,
-                        "message": resp.get("error") or resp.get("message") or "删除失败",
+                        "message": resp.get("error") or resp.get("message") or f"删除失败(errno={errno})",
                         "error": "FS_DELETE_FAILED",
                         "response": resp,
                         "deleted_count": 0,
@@ -1985,7 +1985,7 @@ class Client115:
                 state = resp.get('state')
                 errno = resp.get('errno')
                 data = resp.get('data') if isinstance(resp.get('data'), dict) else {}
-                if state is False or data.get('state') is False or (errno not in (None, 0, "0")):
+                if state is False or data.get('state') is False or (errno not in (None, "", 0, "0")):
                     error_message = (
                         resp.get('error_msg')
                         or resp.get('error')
@@ -1998,7 +1998,7 @@ class Client115:
                     error_code = (
                         resp.get('errorcode')
                         or data.get('errorcode')
-                        or (errno if errno not in (None, 0, "0") else None)
+                        or (errno if errno not in (None, "", 0, "0") else None)
                     )
                     return {
                         'success': False,
