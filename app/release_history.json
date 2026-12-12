@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.28",
+    "date": "2026-12-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.28",
+    "changes": [
+      "修复 115 播放副本定时自动清理长期不生效的根因：115 秒传接口（upload_init v4.0）仅返回 pickcode 而 fileid=0，导致副本未登记进 play_copies.json；现已通过本地 0ms 解码 p115pickcode.pickcode_to_id 自动补全真实 file_id，并在定时/手动清理时同步扫描专用副本目录（play_copy_dir，严禁根目录）兜底清理历史残留孤儿副本；定时清理默认保护近 15 分钟内刚秒传的活跃文件，手动清理则立即全量清空"
+    ]
+  },
+  {
     "version": "0.13.26",
     "date": "2026-12-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.26",

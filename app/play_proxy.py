@@ -101,6 +101,41 @@ _CLEAN_BATCH_SIZE = max(
 _CLEAN_BATCH_SLEEP_SECONDS = max(
     0.0, float(os.environ.get("PLAY_PROXY_CLEAN_BATCH_SLEEP", "2.0") or "2.0")
 )
+# 定时自动清理保护窗（秒）：跳过近 15 分钟内刚秒传落盘的活跃副本；手动清理不受此限
+_CLEAN_RECENT_PROTECT_SECONDS = 15 * 60
+
+
+def _pickcode_to_file_id(pickcode: str) -> str:
+    """本地 0ms 将 115 pickcode 解码为 file_id（不调用网络 API）。"""
+    pc = str(pickcode or "").strip()
+    if not pc:
+        return ""
+    try:
+        from p115pickcode import pickcode_to_id
+        fid = pickcode_to_id(pc)
+        return str(fid) if fid and int(fid) > 0 else ""
+    except Exception:
+        return ""
+
+
+def _parse_item_mtime_epoch(raw_ts) -> float:
+    """解析 115 文件时间字段（支持 int/str Unix 时间戳或 YYYY-MM-DD HH:MM[:SS]），无法解析返回 0.0。"""
+    if raw_ts is None or raw_ts == "":
+        return 0.0
+    if isinstance(raw_ts, (int, float)):
+        return float(raw_ts) if raw_ts > 0 else 0.0
+    s = str(raw_ts).strip()
+    if not s:
+        return 0.0
+    if s.isdigit():
+        val = float(s)
+        return val if val > 0 else 0.0
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return time.mktime(time.strptime(s, fmt))
+        except ValueError:
+            continue
+    return 0.0
 # 流式转发块大小（256KB：降低 4K 高码率场景 syscall 与 Python 循环开销）
 _STREAM_CHUNK_SIZE = 256 * 1024
 
@@ -1435,6 +1470,48 @@ class PlayAccount115:
                 return matched
             offset += 200
 
+    def list_play_copy_items(self) -> list:
+        """列出专用播放副本目录（play_copy_dir）中的全部文件（非递归，严禁根目录）。"""
+        if not self.available or not self.client:
+            return []
+        if not callable(getattr(self.client, "list_folder_items", None)):
+            return []
+        dir_name = str(self.play_copy_dir or "").strip().strip("/")
+        if not dir_name or dir_name == "0":
+            return []
+        play_cid = self.resolve_dir_cid(dir_name)
+        if not play_cid or str(play_cid).strip() == "0":
+            return []
+        collected = []
+        seen_ids = set()
+        offset = 0
+        for _ in range(50):  # 最多扫 50 页（10,000 个文件）
+            self._pace_api()
+            resp = self.client.list_folder_items(play_cid, offset=offset, limit=200)
+            if not isinstance(resp, dict) or not resp.get("success"):
+                logger.warning(
+                    "[PlayProxy] 扫描 %s 播放副本目录 %s 失败: %s",
+                    self.name, dir_name, (resp or {}).get("message") if isinstance(resp, dict) else resp,
+                )
+                break
+            raw_items = resp.get("items") or []
+            for item in raw_items:
+                if item.get("is_dir"):
+                    continue
+                fid = str(item.get("id") or "").strip()
+                if not fid or fid == "0" or fid in seen_ids:
+                    continue
+                seen_ids.add(fid)
+                collected.append({
+                    "file_id": fid,
+                    "name": str(item.get("name") or ""),
+                    "mtime": item.get("mtime", 0),
+                })
+            if len(raw_items) < 200:
+                break
+            offset += 200
+        return collected
+
     def second_transfer_from(self, source: "PlayAccount115", meta: dict, play_cid: str):
         """把 source 账号里的文件秒传到本账号的播放目录，返回 {'pickcode','file_id','name'} 或 None。"""
         if not (self.available and source.available):
@@ -1466,7 +1543,8 @@ class PlayAccount115:
         self.mark_risk_healthy()
 
         pickcode = str(check.get("pickcode") or "")
-        file_id = str(check.get("file_id") or "")
+        raw_fid = check.get("file_id") or ""
+        file_id = str(raw_fid) if raw_fid and str(raw_fid) != "0" else ""
         if not pickcode:
             copied = self.find_play_copy(play_cid, meta["name"], meta["size"])
             if copied:
@@ -1474,6 +1552,8 @@ class PlayAccount115:
                 file_id = file_id or str(copied.get("id") or "")
         if not pickcode:
             return None
+        if not file_id:
+            file_id = _pickcode_to_file_id(pickcode)
         # 仅写入播放副本缓存，不再全局清空 _file_meta_cache（避免误伤其他剧的元数据缓存）
         copy_cache = getattr(self, "_play_copy_cache", None)
         if copy_cache is not None:
@@ -3571,10 +3651,12 @@ class PlayProxyManager:
                 pickcode = copied["pickcode"]
                 account_for_url = play
                 used_play_account = True
+                copy_fid = str(copied.get("file_id") or "") or _pickcode_to_file_id(pickcode)
+                if copy_fid:
+                    self.registry.add(play.name, copy_fid, copied.get("name") or meta["name"])
                 if copied.get("reused"):
                     logger.info("[PlayProxy] %s 播放目录已有副本，直接复用: %s", play.name, meta["name"])
                 else:
-                    self.registry.add(play.name, copied.get("file_id") or "", copied.get("name") or meta["name"])
                     logger.info("[PlayProxy] 秒传成功: %s 已复制到 %s 播放目录", meta["name"], play.name)
                 break
             logger.warning("[PlayProxy] 跨号秒传失败 %s，尝试下一个播放账号", play.name)
@@ -3913,22 +3995,78 @@ class PlayProxyManager:
                     continue
                 self._last_clean_mark[name] = today
                 try:
-                    self.clean_play_copies(account)
+                    self.clean_play_copies(account, include_recent=False, scan_dir=True)
                 except Exception as exc:
                     logger.warning("[PlayProxy] 清理 %s 播放副本失败: %s", name, exc)
 
-    def clean_play_copies(self, account: PlayAccount115) -> dict:
+    def clean_play_copies(self, account: PlayAccount115, include_recent: bool = True, scan_dir: bool = True) -> dict:
+        """清理指定 115 账号的播放副本：合并登记表 + 专用副本目录实际扫描，确保无历史孤儿残留。
+
+        include_recent=False（定时清理用）：跳过近 15 分钟内刚秒传落盘的文件，避免影响刚起播用户。
+        include_recent=True（手动清理用）：立即全量清空副本目录与登记表。
+        """
         records = self.registry.take_account_records(account.name)
-        if not records:
-            return {"deleted": 0}
-        valid_records = [r for r in records if r.get("file_id")]
+        now_ts = time.time()
+        protect_sec = 0 if include_recent else max(0, int(_CLEAN_RECENT_PROTECT_SECONDS))
+
+        to_delete = []
+        seen_ids = set()
+        skipped_recent = 0
+
+        # 1) 登记表记录
+        for r in records:
+            fid = str(r.get("file_id") or "").strip()
+            if not fid or fid == "0" or fid in seen_ids:
+                continue
+            if protect_sec > 0:
+                added_ts = _parse_item_mtime_epoch(r.get("added_at"))
+                if added_ts > 0 and (now_ts - added_ts) < protect_sec:
+                    skipped_recent += 1
+                    self.registry.add(account.name, fid, r.get("name") or "")
+                    seen_ids.add(fid)
+                    continue
+            seen_ids.add(fid)
+            to_delete.append({"file_id": fid, "name": r.get("name") or ""})
+
+        # 2) 兜底扫描专用播放副本目录（清理历史漏登/超时后台秒传残留）
+        dir_scanned = 0
+        if scan_dir and callable(getattr(account, "list_play_copy_items", None)):
+            try:
+                dir_items = account.list_play_copy_items() or []
+            except Exception as exc:
+                logger.warning("[PlayProxy] 扫描 %s 播放目录异常（仅清理已登记记录）: %s", account.name, exc)
+                dir_items = []
+            dir_scanned = len(dir_items)
+            for item in dir_items:
+                fid = str(item.get("file_id") or "").strip()
+                if not fid or fid == "0" or fid in seen_ids:
+                    continue
+                if protect_sec > 0:
+                    mtime_ts = _parse_item_mtime_epoch(item.get("mtime"))
+                    if mtime_ts > 0 and (now_ts - mtime_ts) < protect_sec:
+                        skipped_recent += 1
+                        self.registry.add(account.name, fid, item.get("name") or "")
+                        seen_ids.add(fid)
+                        continue
+                seen_ids.add(fid)
+                to_delete.append({"file_id": fid, "name": item.get("name") or ""})
+
+        dir_label = getattr(account, "play_copy_dir", "") or "RediaPlay"
+        if not to_delete:
+            if dir_scanned or skipped_recent:
+                logger.info(
+                    "[PlayProxy] 清理检查 %s 播放目录(%s)：无待删副本（目录文件 %d，跳过近期保护 %d）",
+                    account.name, dir_label, dir_scanned, skipped_recent,
+                )
+            return {"deleted": 0, "skipped_recent": skipped_recent, "dir": dir_label}
+
         deleted = 0
-        if valid_records and account.client:
+        if account.client:
             batch_size = max(1, int(_CLEAN_BATCH_SIZE))
             sleep_sec = max(0.0, float(_CLEAN_BATCH_SLEEP_SECONDS))
-            total_batches = (len(valid_records) + batch_size - 1) // batch_size
+            total_batches = (len(to_delete) + batch_size - 1) // batch_size
             for batch_idx in range(total_batches):
-                batch = valid_records[batch_idx * batch_size : (batch_idx + 1) * batch_size]
+                batch = to_delete[batch_idx * batch_size : (batch_idx + 1) * batch_size]
                 batch_ids = [r["file_id"] for r in batch]
                 resp = account.client.delete_items(batch_ids)
                 if resp.get("success"):
@@ -3938,7 +4076,7 @@ class PlayProxyManager:
                         copy_cache.clear()
                 else:
                     # 删失败：把本批及剩余未处理批次重新登记回去，避免丢失清理记录
-                    for r in valid_records[batch_idx * batch_size:]:
+                    for r in to_delete[batch_idx * batch_size:]:
                         self.registry.add(account.name, r.get("file_id") or "", r.get("name") or "")
                     logger.warning("[PlayProxy] 删除 %s 播放副本失败（第 %d/%d 批）: %s",
                                    account.name, batch_idx + 1, total_batches, resp.get("message"))
@@ -3947,15 +4085,17 @@ class PlayProxyManager:
                     stop_ev = getattr(self, "_stop_event", None)
                     if stop_ev is not None:
                         if stop_ev.wait(timeout=sleep_sec):
-                            for r in valid_records[(batch_idx + 1) * batch_size:]:
+                            for r in to_delete[(batch_idx + 1) * batch_size:]:
                                 self.registry.add(account.name, r.get("file_id") or "", r.get("name") or "")
                             break
                     else:
                         time.sleep(sleep_sec)
             if deleted:
-                logger.info("[PlayProxy] 已分批清理 %s 的 %d 个播放副本（共 %d 批）",
-                            account.name, deleted, total_batches)
-        return {"deleted": deleted}
+                logger.info(
+                    "[PlayProxy] 已分批清理 %s 播放目录(%s)的 %d 个副本（共 %d 批，跳过近期保护 %d）",
+                    account.name, dir_label, deleted, total_batches, skipped_recent,
+                )
+        return {"deleted": deleted, "skipped_recent": skipped_recent, "dir": dir_label}
 
     def shutdown(self):
         self._stop_event.set()

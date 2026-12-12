@@ -784,7 +784,16 @@ class Client115:
                 print("🎉 秒传成功！文件已存在无需上传")
                 data = init_result.get('data') if isinstance(init_result.get('data'), dict) else {}
                 pickcode = init_result.get('pickcode') or data.get('pickcode') or data.get('pick_code') or ''
-                file_id = data.get('id') or data.get('file_id') or ''
+                raw_fid = data.get('id') or data.get('file_id') or init_result.get('file_id') or init_result.get('fileid') or ''
+                file_id = str(raw_fid) if raw_fid and str(raw_fid) != '0' else ''
+                if not file_id and pickcode:
+                    try:
+                        from p115pickcode import pickcode_to_id
+                        decoded_fid = pickcode_to_id(str(pickcode).strip())
+                        if decoded_fid and int(decoded_fid) > 0:
+                            file_id = str(decoded_fid)
+                    except Exception:
+                        pass
                 return {
                     'success': True,
                     'message': f'✅ 秒传成功！\n文件：{file_name}\n大小：{file_size/1024/1024:.2f}MB',
