@@ -935,13 +935,328 @@
     color: #6ee7b7;
 }
 
+/* ---------- 移动端播放访问记录卡片列表（默认桌面隐藏） ---------- */
+#ppApp .pp-access-cards {
+    display: none;
+}
+
+#ppApp .pp-access-card {
+    padding: .55rem .7rem;
+    border-bottom: 1px solid var(--ui-border-hairline, rgba(0, 0, 0, .08));
+    display: flex;
+    flex-direction: column;
+    gap: .26rem;
+}
+
+#ppApp .pp-access-card:last-child {
+    border-bottom: none;
+}
+
+#ppApp .pp-access-card.is-playing {
+    background: rgba(25, 135, 84, .08);
+}
+
+:root[data-theme="dark"] #ppApp .pp-access-card.is-playing {
+    background: rgba(25, 135, 84, .18);
+}
+
+#ppApp .pp-ac-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+    font-size: .78rem;
+}
+
+#ppApp .pp-ac-user {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    font-weight: 700;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+#ppApp .pp-ac-entry {
+    font-size: .68rem;
+    font-weight: 600;
+    padding: .05rem .38rem;
+    border-radius: 999px;
+    background: var(--ui-surface-soft, #f1f5f9);
+    border: 1px solid var(--ui-border, #dee2e6);
+    color: var(--ui-muted, #64748b);
+}
+
+#ppApp .pp-ac-time {
+    font-size: .7rem;
+    color: var(--ui-muted, #6c757d);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+#ppApp .pp-ac-title {
+    font-size: .82rem;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--ui-ink, var(--bs-body-color));
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+}
+
+#ppApp .pp-ac-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+    flex-wrap: wrap;
+    font-size: .72rem;
+    color: var(--ui-muted, #6c757d);
+}
+
+#ppApp .pp-ac-meta-left,
+#ppApp .pp-ac-meta-right {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    flex-wrap: wrap;
+}
+
+#ppApp .pp-ac-count {
+    font-size: .66rem;
+    font-weight: 700;
+    padding: .02rem .36rem;
+    border-radius: 999px;
+    background: var(--ui-primary-soft, rgba(139, 92, 246, .14));
+    color: var(--ui-primary-strong, #7c3aed);
+}
+
+/* ---------- 手机端（< 768px）全页深度适配 ---------- */
 @media (max-width: 767.98px) {
-    #ppApp .pp-flow-node {
-        min-width: 145px;
-        max-width: 100%;
-        flex: 1 1 145px;
+    #ppApp {
+        padding-left: .45rem !important;
+        padding-right: .45rem !important;
+    }
+
+    /* 1. 顶部命令栏：两行规整排布，触控舒适 */
+    #ppApp .pp-topbar {
+        padding: .6rem .7rem;
+        gap: .55rem;
+        border-radius: .8rem;
+    }
+    #ppApp .pp-brand {
+        width: 100%;
+    }
+    #ppApp .pp-subtitle {
+        white-space: normal;
+        line-height: 1.3;
+    }
+    #ppApp .pp-topbar-actions {
+        width: 100%;
+        justify-content: space-between;
+        gap: .45rem;
+    }
+    #ppApp .pp-topbar-actions #btnSave {
+        flex: 1 1 auto;
+    }
+
+    /* 2. 通用卡片头与内容内边距收紧 */
+    #ppApp .pp-card {
+        border-radius: .8rem;
+    }
+    #ppApp .pp-card-head {
+        padding: .48rem .68rem;
+        flex-wrap: wrap;
+    }
+    #ppApp .pp-card-body {
+        padding: .58rem .65rem;
+    }
+
+    /* 3. 运行总览 & 状态胶囊组（去大圆角变形） */
+    #ppApp .pp-donuts {
+        justify-content: space-evenly;
+        width: 100%;
+    }
+    #ppApp .kpi {
+        padding: .34rem .48rem;
+    }
+    #ppApp .kpi .v {
+        font-size: .92rem;
+    }
+    #ppApp #statusStrip {
+        flex-direction: column;
+        gap: .45rem;
+    }
+    #ppApp .chip-group {
+        width: 100%;
+        border-radius: .65rem;
+        padding: .36rem .48rem;
+        gap: 5px;
+    }
+    #ppApp .chip-group-label {
+        border-right: none;
+        padding: 0 2px;
+        width: 100%;
+        margin-bottom: 1px;
+    }
+    #ppApp .status-chip {
+        font-size: .74rem;
+        padding: 2px 8px;
+    }
+
+    /* 4. 24h 趋势图：手机端每 4 小时显示一个刻度防重叠 */
+    #ppApp .pp-trend-labels > * {
+        visibility: hidden;
+    }
+    #ppApp .pp-trend-labels > *:nth-child(4n+1),
+    #ppApp .pp-trend-labels > *:last-child {
+        visibility: visible;
+    }
+
+    /* 5. 播放访问记录：隐藏宽表格，启用卡片列表 */
+    #ppApp .pp-table-wrap .pp-access-table {
+        display: none;
+    }
+    #ppApp .pp-access-cards {
+        display: block;
+        max-height: 360px;
+        overflow-y: auto;
+    }
+
+    /* 6. 全局策略卡片：防挤压溢出 */
+    #ppApp .pp-policy-card {
+        padding: .6rem .68rem;
+    }
+    #ppApp .pp-field-row {
+        flex-wrap: wrap;
+        gap: .35rem .5rem;
+        margin-bottom: .52rem;
+    }
+    #ppApp .pp-field-label {
+        white-space: normal;
+        font-size: .78rem;
+    }
+    #ppApp #ppRemoteLocalCidrs {
+        max-width: 100% !important;
+        width: 100%;
+    }
+
+    /* 7. 配置区标签栏：单行横滑 Tab + 4等分新增按钮行 */
+    #ppApp .pp-tabs-bar {
+        flex-direction: column;
+        align-items: stretch !important;
+        gap: .45rem;
+        padding: .5rem .6rem !important;
+    }
+    #ppApp .pp-nav-pills {
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+    }
+    #ppApp .pp-nav-pills::-webkit-scrollbar {
+        display: none;
+    }
+    #ppApp .pp-nav-pills .nav-item {
+        flex-shrink: 0;
+    }
+    #ppApp .pp-nav-pills .nav-link {
+        white-space: nowrap;
+        font-size: .78rem;
+        padding: .32rem .62rem;
+    }
+    #ppApp .pp-add-btns {
+        display: grid !important;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: .35rem !important;
+        width: 100%;
+    }
+    #ppApp .pp-add-btns .btn {
+        padding: .26rem .2rem !important;
+        font-size: .74rem;
+        white-space: nowrap;
+        text-align: center;
+    }
+
+    /* 8. 可视化路由流程图：手机端切换为「竖向自上而下流程卡片」 */
+    #ppApp .pp-flow-head {
+        gap: .4rem;
+    }
+    #ppApp .pp-flow-rule {
+        padding: .5rem .55rem;
+    }
+    #ppApp .pp-flow-rule-bar {
+        gap: .35rem;
     }
     #ppApp .pp-flow-path-box {
+        flex: 1 1 100%;
         max-width: 100%;
+        order: 3;
+    }
+    #ppApp .pp-flow-mode-select {
+        flex: 1 1 auto;
+        min-width: 0;
+        font-size: .76rem;
+    }
+    #ppApp .pp-flow-canvas {
+        flex-direction: column;
+        align-items: stretch;
+        gap: .28rem;
+        padding: .48rem;
+    }
+    #ppApp .pp-flow-start {
+        max-width: 100%;
+        width: 100%;
+        justify-content: flex-start;
+    }
+    #ppApp .pp-flow-arrow {
+        flex-direction: row;
+        gap: .35rem;
+        padding: .08rem 0;
+        width: 100%;
+    }
+    #ppApp .pp-flow-arrow-label {
+        margin-bottom: 0;
+    }
+    #ppApp .pp-flow-arrow-icon i.bi-arrow-right,
+    #ppApp .pp-flow-arrow-icon i.bi-arrow-left-right {
+        display: inline-block;
+        transform: rotate(90deg);
+    }
+    #ppApp .pp-flow-node {
+        min-width: 0;
+        max-width: 100%;
+        width: 100%;
+        padding: .45rem .55rem;
+        cursor: default;
+    }
+    #ppApp .pp-flow-grip {
+        display: none;
+    }
+    #ppApp .pp-flow-mini-btn {
+        padding: 3px 6px;
+        font-size: .82rem;
+        border: 1px solid var(--ui-border, #dee2e6);
+        background: var(--ui-surface-soft, #f8f9fc);
+        border-radius: 6px;
+    }
+    #ppApp .pp-flow-mini-btn i.bi-chevron-left,
+    #ppApp .pp-flow-mini-btn i.bi-chevron-right {
+        display: inline-block;
+        transform: rotate(90deg);
+    }
+    #ppApp .pp-flow-add-node {
+        width: 100%;
+        padding: .34rem .5rem;
+    }
+    #ppApp .pp-flow-end-pill {
+        align-self: center;
+    }
+    #ppApp .pp-flow-explain {
+        font-size: .72rem;
     }
 }
+

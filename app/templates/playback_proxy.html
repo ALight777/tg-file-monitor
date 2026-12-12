@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/playback_proxy.css') }}?v=0.13.26">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/playback_proxy.css') }}?v=0.13.29">
 <div class="container-fluid py-2 px-2 px-md-3" id="ppApp">
 
     <!-- 顶部精简命令栏：标题 + 总开关 + 保存并重载 -->
@@ -101,6 +101,9 @@
                     <tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录</td></tr>
                 </tbody>
             </table>
+            <div class="pp-access-cards" id="accessCards">
+                <div class="text-muted text-center py-3 small">暂无播放访问记录</div>
+            </div>
         </div>
     </div>
 
@@ -246,7 +249,7 @@
                     </button>
                 </li>
             </ul>
-            <div class="d-flex align-items-center gap-1 flex-wrap">
+            <div class="d-flex align-items-center gap-1 flex-wrap pp-add-btns">
                 <button class="btn btn-sm btn-outline-success py-0 px-2" id="btnAddServer" title="添加 Emby 入口"><i class="bi bi-plus-lg me-1"></i>入口</button>
                 <button class="btn btn-sm btn-outline-primary py-0 px-2" id="btnAddAccount" title="添加 115 账号"><i class="bi bi-plus-lg me-1"></i>115</button>
                 <button class="btn btn-sm btn-outline-info py-0 px-2" id="btnAddAccount123" title="添加 123 账号"><i class="bi bi-plus-lg me-1"></i>123</button>
@@ -307,19 +310,19 @@
 <template id="tplAccount">
     <div class="pp-item-card account-item">
         <div class="row g-2 align-items-end">
-            <div class="col-md-2">
+            <div class="col-5 col-md-2">
                 <label class="form-label text-nowrap">账号名</label>
                 <input type="text" class="form-control form-control-sm acc-name" placeholder="如：主号 / 小号">
             </div>
-            <div class="col-md-4">
+            <div class="col-7 col-md-4">
                 <label class="form-label text-nowrap">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
                 <input type="password" class="form-control form-control-sm acc-cookie" placeholder="留空保持不变" autocomplete="new-password">
             </div>
-            <div class="col-md-2">
+            <div class="col-5 col-md-2">
                 <label class="form-label text-nowrap">副本目录</label>
                 <input type="text" class="form-control form-control-sm acc-copydir" value="RediaPlay">
             </div>
-            <div class="col-md-2">
+            <div class="col-4 col-md-2">
                 <label class="form-label text-nowrap">清理时间</label>
                 <div class="input-group input-group-sm flex-nowrap">
                     <input type="number" class="form-control acc-del-hour" min="0" max="23" value="3">
@@ -327,13 +330,13 @@
                     <input type="number" class="form-control acc-del-minute" min="0" max="59" value="30">
                 </div>
             </div>
-            <div class="col-md-1">
+            <div class="col-2 col-md-1">
                 <div class="form-check form-switch mb-1">
                     <input class="form-check-input acc-autodel" type="checkbox" checked>
-                    <label class="form-check-label small text-nowrap">清理</label>
+                    <label class="form-check-label small text-nowrap d-none d-sm-inline">清理</label>
                 </div>
             </div>
-            <div class="col-md-1 text-end">
+            <div class="col-1 col-md-1 text-end">
                 <button class="btn btn-sm btn-outline-danger acc-remove" title="删除账号"><i class="bi bi-trash"></i></button>
             </div>
         </div>
@@ -405,27 +408,27 @@
 <template id="tplServer">
     <div class="pp-item-card server-item">
         <div class="row g-2">
-            <div class="col-md-2">
+            <div class="col-5 col-md-2">
                 <label class="form-label text-nowrap">入口名</label>
                 <input type="text" class="form-control form-control-sm srv-name" placeholder="如：emby-小号">
             </div>
-            <div class="col-md-3">
+            <div class="col-7 col-md-3">
                 <label class="form-label text-nowrap">Emby 地址</label>
                 <input type="text" class="form-control form-control-sm srv-host" placeholder="http://192.168.5.7:8096">
             </div>
-            <div class="col-md-3">
+            <div class="col-12 col-md-3">
                 <label class="form-label text-nowrap">Emby API Key</label>
                 <input type="text" class="form-control form-control-sm srv-apikey">
             </div>
-            <div class="col-md-1">
+            <div class="col-4 col-md-1">
                 <label class="form-label text-nowrap">端口</label>
                 <input type="number" class="form-control form-control-sm srv-port" placeholder="路径" title="代理端口（可选），留空用内置路径模式">
             </div>
-            <div class="col-md-2">
+            <div class="col-5 col-md-2">
                 <label class="form-label text-nowrap">Token</label>
                 <input type="text" class="form-control form-control-sm srv-token" placeholder="留空=不校验" title="访问 Token（可选）">
             </div>
-            <div class="col-md-1 d-flex align-items-end justify-content-end gap-2 pb-1">
+            <div class="col-3 col-md-1 d-flex align-items-end justify-content-end gap-2 pb-1">
                 <div class="form-check form-switch mb-0">
                     <input class="form-check-input srv-switch" type="checkbox" checked title="启用入口">
                 </div>
@@ -1417,11 +1420,48 @@ document.addEventListener('DOMContentLoaded', function () {
                     <td class="text-end fw-semibold">${r.count > 1 ? esc(r.count) : ''}</td>
                 </tr>`;
             });
+            const sortedAccess = (data.access || []).slice().sort((a, b) => {
+                if (!!a.playing !== !!b.playing) return a.playing ? -1 : 1;
+                return (b.ts || 0) - (a.ts || 0);
+            });
+            const cards = sortedAccess.map(r => {
+                const t = r.ts ? new Date(r.ts * 1000) : null;
+                const timeStr = t ? t.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'}) : '';
+                const live = r.playing ? `<span class="pp-live-badge"><i class="bi bi-broadcast me-1"></i>播放中</span>` : '';
+                const user = r.user ? esc(r.user) : '<span class="text-muted">未识别</span>';
+                const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
+                const geoText = geoParts.length ? geoParts.join(' · ') : '';
+                const actionCls = r.action === '302直链' ? 'text-success fw-semibold' : (r.action === '异地拦截' ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
+                const cntBadge = r.count > 1 ? `<span class="pp-ac-count">×${esc(r.count)}</span>` : '';
+                return `<div class="pp-access-card${r.playing ? ' is-playing' : ''}">
+                    <div class="pp-ac-top">
+                        <span class="pp-ac-user">${live}${user}<span class="pp-ac-entry">${esc(r.entry || '-')}</span>${cntBadge}</span>
+                        <span class="pp-ac-time">${timeStr}</span>
+                    </div>
+                    <div class="pp-ac-title">${esc(r.item_name || r.item_id || '-')}</div>
+                    <div class="pp-ac-meta">
+                        <span class="pp-ac-meta-left">
+                            <span class="${actionCls}">${esc(r.action)}</span>
+                            ${r.account ? `<span class="text-body"><i class="bi bi-hdd-network me-1"></i>${esc(r.account)}</span>` : ''}
+                        </span>
+                        <span class="pp-ac-meta-right">
+                            <span>${esc(shortUA(r.ua))}</span>
+                            <span>${esc(r.ip)}${geoText ? ' · ' + esc(geoText) : ''}</span>
+                        </span>
+                    </div>
+                </div>`;
+            });
             $('#accessBody').innerHTML = rows.join('') || '<tr><td colspan="8" class="text-muted text-center py-3">暂无播放访问记录（有人通过代理入口播放后会出现）</td></tr>';
+            const cardsEl = $('#accessCards');
+            if (cardsEl) {
+                cardsEl.innerHTML = cards.join('') || '<div class="text-muted text-center py-3 small">暂无播放访问记录</div>';
+            }
             renderAccessTrend(data.trend);
             $('#accessLastUpdated').textContent = new Date().toLocaleTimeString();
         } catch (e) {
             $('#accessBody').innerHTML = `<tr><td colspan="8" class="text-danger text-center py-3">加载失败: ${esc(e.message)}</td></tr>`;
+            const cardsEl = $('#accessCards');
+            if (cardsEl) cardsEl.innerHTML = `<div class="text-danger text-center py-3 small">加载失败: ${esc(e.message)}</div>`;
         }
     }
     $('#btnRefreshAccess').addEventListener('click', loadAccess);

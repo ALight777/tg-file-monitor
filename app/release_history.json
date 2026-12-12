@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.29",
+    "date": "2026-12-12",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.29",
+    "changes": [
+      "播放代理页面手机端 UI 全面重做适配（<768px）：访问记录自动切换为免横滑卡片列表、可视化路由流程图自动切换为竖向自上而下流程卡片（带上下调序按钮与通栏触控节点）、顶部命令栏与配置标签栏改为单行横滑 Tab + 四等分新增按钮、状态胶囊组改分块圆角卡片、Emby 入口与 115 账号表单双列紧凑排布、24 小时趋势图稀疏刻度防重叠（桌面端布局保持不变）"
+    ]
+  },
+  {
     "version": "0.13.28",
     "date": "2026-12-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.28",
