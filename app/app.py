@@ -1287,13 +1287,7 @@ def _apply_drama_calendar_default_migration(drama_cfg: dict) -> None:
     - post_url 为空且 home_url 仍是旧默认首页 -> 填两个固定文章地址
     - mp_ranking_air_statuses 仍是旧默认 airing,upcoming -> 清空（不过滤）
     """
-    home_default = "https://blog.922928.de/"
-    if (str(drama_cfg.get("post_url") or "").strip() == ""
-            and str(drama_cfg.get("home_url") or "").strip().rstrip("/") == home_default.rstrip("/")):
-        drama_cfg["post_url"] = (
-            "https://blog.922928.de/upcoming-tmdb/\n"
-            "https://blog.922928.de/zhuiju-rili/"
-        )
+    # 历史默认域名迁移已清理，不再硬编码私有博客地址
     if str(drama_cfg.get("mp_ranking_air_statuses") or "").strip() == "airing,upcoming":
         drama_cfg["mp_ranking_air_statuses"] = ""
 
@@ -4603,7 +4597,7 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         '-u',  # 无缓冲：stdout 逐行实时流出，追剧日志页能看到进度
         DRAMA_CALENDAR_SCRIPT,
         '--source', _drama_sources_csv(drama_cfg.get('source')),
-        '--home-url', (drama_cfg.get('home_url') or 'https://blog.922928.de/').strip(),
+        '--home-url', (drama_cfg.get('home_url') or '').strip(),
         '--calendar-whitelist-keywords', (drama_cfg.get('calendar_whitelist_keywords') or '').strip(),
         '--calendar-blacklist-keywords', calendar_blacklist_keywords,
         '--calendar-categories', str(drama_cfg.get('calendar_categories') or '').strip(),
@@ -4844,7 +4838,7 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
         sys.executable,
         DRAMA_CALENDAR_SCRIPT,
         '--source', _drama_sources_csv(drama_cfg.get('source')),
-        '--home-url', (drama_cfg.get('home_url') or 'https://blog.922928.de/').strip(),
+        '--home-url', (drama_cfg.get('home_url') or '').strip(),
         '--calendar-whitelist-keywords', (drama_cfg.get('calendar_whitelist_keywords') or '').strip(),
         '--calendar-blacklist-keywords', calendar_blacklist_keywords,
         '--calendar-categories', str(drama_cfg.get('calendar_categories') or '').strip(),

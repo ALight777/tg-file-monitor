@@ -1,4 +1,4 @@
-"""Regressions for the netcup stall: wedged workers and non-115 CloudFS mounts.
+"""Regressions for the production stall: wedged workers and non-115 CloudFS mounts.
 
 Production symptoms (2026-10-12): the file monitor logged
 "检测到稳定递归" 30754 times while submitting nothing for 43+ minutes, because

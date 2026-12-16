@@ -1820,7 +1820,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         html = app_module._render_relay_bridge_log_output([
             "[2026-07-08 22:31:53] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
             "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
-            f"status=200 ok=1 duration_ms=6600 ip=85.235.67.246 client=me scope=query share_url={share_url} title=HDHIVE unlock_points=6",
+            f"status=200 ok=1 duration_ms=6600 ip=203.0.113.10 client=me scope=query share_url={share_url} title=HDHIVE unlock_points=6",
         ])
 
         self.assertIn(f"<b>share_url</b>{share_url}", html)
@@ -1853,7 +1853,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                 html = app_module._render_relay_bridge_log_output([
                     "[2026-07-08 21:44:47] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
                     "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
-                    f"status=200 ok=1 duration_ms=10300 ip=85.235.67.246 client=me scope=query share_url={share_url} unlock_points=10",
+                    f"status=200 ok=1 duration_ms=10300 ip=203.0.113.10 client=me scope=query share_url={share_url} unlock_points=10",
                 ])
 
         self.assertIn("<b>影片</b>剧集| 君君的太阳 (2013)**", html)
@@ -1887,7 +1887,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                 html = app_module._render_relay_bridge_log_output([
                     "[2026-07-08 22:31:53] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
                     "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
-                    f"status=200 ok=1 duration_ms=6600 ip=85.235.67.246 client=me scope=query share_url={share_url} unlock_points=6",
+                    f"status=200 ok=1 duration_ms=6600 ip=203.0.113.10 client=me scope=query share_url={share_url} unlock_points=6",
                 ])
 
         self.assertIn("<b>影片</b>剧集| 完美婚姻的定式 (2023)**", html)
@@ -1943,7 +1943,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
                 html = app_module._render_relay_bridge_log_output([
                     "[2026-07-08 22:31:53] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
                     "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
-                    f"status=200 ok=1 duration_ms=6600 ip=85.235.67.246 client=me scope=query url={share_url}, unlock_points=6",
+                    f"status=200 ok=1 duration_ms=6600 ip=203.0.113.10 client=me scope=query url={share_url}, unlock_points=6",
                 ])
 
         self.assertIn("<b>影片</b>剧集| 完美婚姻的定式 (2023)**", html)
@@ -1967,7 +1967,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
             item = app_module._parse_relay_bridge_log_line(
                 "[2026-07-08 21:44:47] [INFO] [RELAY-BRIDGE] symedia resolve 分享解析 "
                 "method=POST path=/api/hdhive/symedia-relay/discover/hdhive/share/resolve "
-                f"status=200 ok=1 duration_ms=10300 ip=85.235.67.246 client=me scope=query share_url={share_url} unlock_points=10"
+                f"status=200 ok=1 duration_ms=10300 ip=203.0.113.10 client=me scope=query share_url={share_url} unlock_points=10"
             )
 
             with patch.object(app_module, "TRANSFER_LOG_FILE", str(transfer_log_path)):
@@ -2054,7 +2054,7 @@ class SelfServiceOpenApiToggleTestCase(unittest.TestCase):
         parsed = app_module._parse_relay_bridge_log_line(
             "[2026-07-06 17:33:34] [INFO] [RELAY-BRIDGE] symedia status 状态探活 "
             "method=GET path=/api/hdhive/symedia-relay/status status=200 ok=1 "
-            "duration_ms=0 ip=85.235.67.246 client=me scope=query unlock ua=Mozilla/5.0 Test"
+            "duration_ms=0 ip=203.0.113.10 client=me scope=query unlock ua=Mozilla/5.0 Test"
         )
 
         self.assertTrue(parsed.get("parsed"))

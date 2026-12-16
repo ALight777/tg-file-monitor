@@ -173,34 +173,31 @@ def test_list_normalization_preserves_short_drama_filtering_and_custom_keywords(
     assert titles == []
 
 
-def test_default_migration_fills_post_url_and_clears_air_statuses():
+def test_default_migration_clears_legacy_air_statuses():
     from app.app import _apply_drama_calendar_default_migration
 
     cfg = {
-        "home_url": "https://blog.922928.de/",
+        "home_url": "https://example.com/",
         "post_url": "",
         "mp_ranking_air_statuses": "airing,upcoming",
     }
     _apply_drama_calendar_default_migration(cfg)
-    assert cfg["post_url"] == (
-        "https://blog.922928.de/upcoming-tmdb/\n"
-        "https://blog.922928.de/zhuiju-rili/"
-    )
+    assert cfg["post_url"] == ""
     assert cfg["mp_ranking_air_statuses"] == ""
 
 
 def test_default_migration_respects_user_edits():
     from app.app import _apply_drama_calendar_default_migration
 
-    # 用户已填 post_url：不覆盖
-    cfg = {"home_url": "https://blog.922928.de/", "post_url": "https://blog.922928.de/custom/",
+    # 用户已填 post_url：不覆盖；状态仍是旧默认，照常迁移
+    cfg = {"home_url": "https://example.com/", "post_url": "https://example.com/custom/",
            "mp_ranking_air_statuses": "airing,upcoming"}
     _apply_drama_calendar_default_migration(cfg)
-    assert cfg["post_url"] == "https://blog.922928.de/custom/"
-    assert cfg["mp_ranking_air_statuses"] == ""  # 状态仍是旧默认，照常迁移
+    assert cfg["post_url"] == "https://example.com/custom/"
+    assert cfg["mp_ranking_air_statuses"] == ""
 
-    # 用户改过 home_url：post_url 不迁移；状态非旧默认也不碰
-    cfg = {"home_url": "https://blog.922928.de/other/", "post_url": "",
+    # 用户改过状态：不碰
+    cfg = {"home_url": "https://example.com/other/", "post_url": "",
            "mp_ranking_air_statuses": "airing"}
     _apply_drama_calendar_default_migration(cfg)
     assert cfg["post_url"] == ""

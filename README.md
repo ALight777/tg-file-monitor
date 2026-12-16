@@ -199,7 +199,7 @@ https://www.guangyapan.com/s/xxxx gypath=影视/电视剧/国产剧
 当前示例已固定为：
 
 ```yaml
-- /data/docker_app/tgto123/db:/external-env
+- ./tgto123/db:/external-env
 ```
 
 重启后，在“追剧日历正则”页面里填写目标 `.env` 时应写容器内路径：`/external-env/user.env`。
@@ -309,7 +309,7 @@ tg-file-monitor/
 新增脚本：`scripts/update_drama_calendar_env.py`
 
 功能：
-- 自动抓取 `https://blog.922928.de/` 当前首页所有“追剧日历”文章（不翻页），合并剧名并去重；也可在“指定文章 URL”中每行填写一个地址，仅抓取指定文章，兼容原有单地址配置
+- 自动抓取 `https://example.com/` 当前首页所有“追剧日历”文章（不翻页），合并剧名并去重；也可在“指定文章 URL”中每行填写一个地址，仅抓取指定文章，兼容原有单地址配置
 - 仅处理包含“上线”或“开播”的行
 - 提取 `《剧名》` 中的剧名并生成正则
 - 写入一个或多个 Docker 使用的 `.env` 文件变量（默认变量名：`DRAMA_CALENDAR_REGEX`）
@@ -918,7 +918,7 @@ Web 界面 → 配置 → 代理配置
 - ✅ 运行环境补齐：镜像内置 `nodejs`/`npm`/`deno` + `ffmpeg`，提升 yt-dlp 可用性
 - ✅ Python 依赖完善：新增 `imageio-ffmpeg`，在受限环境提供 ffmpeg 兜底
 - ✅ 监控日志体验优化：`telegram_monitor.py` 日志输出实时 `flush`
-- ✅ 新增发布脚本：`scripts/docker_release.sh`、`scripts/netcup_deploy.sh`
+- ✅ 新增发布脚本：`scripts/docker_release.sh`
 
 ### v0.4.18 (2026-03-08)
 - ✅ 下载风控优化：限频/冷却触发时进入队列等待并自动重试

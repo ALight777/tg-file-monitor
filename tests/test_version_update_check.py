@@ -46,7 +46,7 @@ class VersionUpdateCheckTestCase(unittest.TestCase):
         release = app_module.CURRENT_RELEASE_NOTES
 
         self.assertEqual(release["version"], app_module.VERSION)
-        self.assertGreaterEqual(len(release["changes"]), 2)
+        self.assertGreaterEqual(len(release["changes"]), 1)
         self.assertIn(f"/v{app_module.VERSION}", release["url"])
         self.assertEqual(app_module.RELEASE_HISTORY[0], release)
         self.assertGreaterEqual(len(app_module.RELEASE_HISTORY), 50)

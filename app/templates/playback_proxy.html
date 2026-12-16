@@ -414,7 +414,7 @@
             </div>
             <div class="col-7 col-md-3">
                 <label class="form-label text-nowrap">Emby 地址</label>
-                <input type="text" class="form-control form-control-sm srv-host" placeholder="http://192.168.5.7:8096">
+                <input type="text" class="form-control form-control-sm srv-host" placeholder="http://192.168.1.10:8096">
             </div>
             <div class="col-12 col-md-3">
                 <label class="form-label text-nowrap">Emby API Key</label>
@@ -830,7 +830,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         ${startChip}${startArrow}
                         <div class="d-flex align-items-center gap-2 flex-wrap flex-grow-1">
                             <input type="text" class="form-control form-control-sm flow-http-url" style="max-width:340px"
-                                value="${esc(rule.url || '')}" placeholder="http://192.168.5.7:5244/d/网盘/">
+                                value="${esc(rule.url || '')}" placeholder="http://192.168.1.10:5244/d/网盘/">
                             <div class="form-check form-switch m-0">
                                 <input class="form-check-input flow-http-relay" type="checkbox" ${rule.relay ? 'checked' : ''}>
                                 <label class="form-check-label small text-nowrap">流转发 (relay)</label>
@@ -976,7 +976,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     } else if (m === 'guangya') {
                         rule.account = known.agy[0] || rule.account || '';
                     } else if (m === 'http') {
-                        rule.url = rule.url || 'http://192.168.5.7:5244/d/';
+                        rule.url = rule.url || 'http://192.168.1.10:5244/d/';
                         rule.relay = !!rule.relay;
                     } else if (m === 'copy') {
                         rule.source = rule.source || first115;

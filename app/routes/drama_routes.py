@@ -15,7 +15,7 @@ from flask import flash, jsonify, redirect, render_template, request, url_for
 def _drama_cfg_from_form(app_mod, base: dict) -> dict:
     drama = dict(base or {})
     drama["source"] = app_mod._normalize_drama_sources(request.form.getlist("drama_source"))
-    drama["home_url"] = (request.form.get("drama_home_url") or "").strip() or "https://blog.922928.de/"
+    drama["home_url"] = (request.form.get("drama_home_url") or "").strip()
     drama["post_url"] = (request.form.get("drama_post_url") or "").strip()
     # MP 推荐榜入库过滤规则（类别/地区/在播状态多选，逗号分隔白名单，空=该维度不过滤）
     drama["mp_ranking_categories"] = ",".join(

@@ -802,7 +802,7 @@ def _remote_persistence_path(mount_root, local_path):
 
 # Name of the hidden staging directory inside a CloudFS account.  Every file
 # uploaded into one account shares this single directory, so once a mount stops
-# serving it the whole sync queue is stuck: on netcup 13788 leftovers made the
+# serving it the whole sync queue is stuck: in production 13788 leftovers made the
 # FUSE layer answer nothing, and every touch wedged the caller in D state.
 # Overriding the name lets a broken staging directory be abandoned without
 # waiting for the cloud side to be repaired.  Default keeps the historical name.
@@ -821,7 +821,7 @@ def _cloudfs_staging_dirname():
 # The staging area is an upload relay, not a cache: a complete copy is written
 # there, confirmed against the cloud backend, then renamed into the final
 # directory.  Only that happy path removed it, so a long-lived instance kept
-# every failed or interrupted copy forever - on netcup 13788 entries piled up
+# every failed or interrupted copy forever - in production 13788 entries piled up
 # inside ONE directory until CloudDrive's readdir stopped answering and every
 # caller wedged in D state.  Three guards replace that: shard the root so no
 # single directory can grow unbounded, reclaim stale stages on a timer, and
@@ -2535,8 +2535,9 @@ def _notify_symedia_file_created(cloud_path):
         cfg = load_config() or {}
         if not cfg.get("symedia_webhook_notify_enabled", True):
             return
-        base_url = str(cfg.get("symedia_webhook_url")
-                       or "http://192.168.5.7:8099/api/v1/webhook/clouddrive2/file_notify").strip()
+        base_url = str(cfg.get("symedia_webhook_url") or "").strip()
+        if not base_url:
+            return
         sep = "&" if "?" in base_url else "?"
         url = f"{base_url}{sep}device_name=tg-file-monitor&user_name=tg&type=notify"
         now = str(int(time.time()))

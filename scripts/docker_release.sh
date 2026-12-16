@@ -16,7 +16,7 @@ PLATFORM=""
 DO_PUSH="0"
 DO_SAVE="0"
 DO_SYNC="0"
-SYNC_TARGETS=("root@192.168.5.7")
+SYNC_TARGETS=(${SYNC_TARGETS:-})
 AUTO_BUMP_ON_DUP="1"
 REMOTE_CACHE="1"
 CACHE_REF=""
@@ -318,9 +318,12 @@ if [[ "$DO_SYNC" == "1" ]]; then
     docker buildx build "$ROOT_DIR" -f "$ROOT_DIR/Dockerfile" -t "$TAG_IMAGE" \
       --load --cache-from "type=registry,ref=$CACHE_REF" >/dev/null
   fi
+  if [[ "${#SYNC_TARGETS[@]}" -eq 0 ]]; then
+    log "No SYNC_TARGETS configured; set SYNC_TARGETS env var (space-separated ssh targets) to sync"
+  fi
   for target in "${SYNC_TARGETS[@]}"; do
     log "Syncing $TAG_IMAGE -> $target (skip Docker Hub pull)"
-    if [[ "$target" == *"85.235.67.246"* ]]; then
+    if [[ "${SYNC_USE_SUDO:-0}" == "1" ]]; then
       docker save "$TAG_IMAGE" | gzip -1 | ssh $target 'gunzip | sudo docker load'
     else
       docker save "$TAG_IMAGE" | gzip -1 | ssh $target 'gunzip | docker load'

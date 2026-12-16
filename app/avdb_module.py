@@ -19,7 +19,7 @@ import requests
 
 DEFAULT_AVDB_CONFIG: Dict[str, Any] = {
     "enabled": False,
-    "base_url": "https://avdb.922928.de",
+    "base_url": "",
     "api_key": "",
     "downloader": "115",
     "save_path": "",

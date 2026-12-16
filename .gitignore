@@ -127,3 +127,11 @@ config/bot_session_secondary.session*
 
 # 历史产出归档（本地快照，不参与同步）
 _archive_old/
+
+# Local runtime / tool data (do not commit)
+.tools/
+daily/
+config/drama_library.json
+config/tvchannel_filters.json
+config/play_proxy_access.json
+config/play_proxy_active.json

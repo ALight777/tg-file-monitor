@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlparse, parse_qs, urlencode, urlunparse
 
 import requests
 
-HOME_URL = "https://blog.922928.de/"
+HOME_URL = ""
 MAOYAN_BOX_OFFICE_URL = "https://piaofang.maoyan.com/box-office?ver=normal"
 MAOYAN_WEB_HEAT_URL = "https://piaofang.maoyan.com/web-heat"
 MAOYAN_WEB_MOVIE_URL = "https://piaofang.maoyan.com/web-heat#4"

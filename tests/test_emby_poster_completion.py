@@ -28,11 +28,11 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         payload = {
             "Items": [
                 {"Id": "37adc488782f4ca498371bbad6121504", "Name": "av", "Policy": {"IsAdministrator": True}},
-                {"Id": "60b421357d4d40e59bd2474da8945334", "Name": "zhoujun", "Policy": {"IsAdministrator": True}},
+                {"Id": "60b421357d4d40e59bd2474da8945334", "Name": "admin", "Policy": {"IsAdministrator": True}},
             ]
         }
         with patch.object(app_module, "_emby_request_json_cached", return_value=(True, payload, "")):
-            user_id, err = app_module._emby_resolve_user_id("http://emby:8096", "key", "ZhouJun")
+            user_id, err = app_module._emby_resolve_user_id("http://emby:8096", "key", "Admin")
 
         self.assertEqual(err, "")
         self.assertEqual(user_id, "60b421357d4d40e59bd2474da8945334")

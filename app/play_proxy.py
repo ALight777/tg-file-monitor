@@ -744,8 +744,8 @@ def parse_filepath_mapping(text: str) -> list:
       /CloudNAS/115open/ => 主号 >> 小号          # 主号定位资源，秒传到小号播放
       /CloudNAS/115open/ => 主号 >> 小号1,小号2   # 多目标小号：随机打乱依次秒传，成功即用
       /CloudNAS/光鸭云盘/ => 光鸭                                    # 光鸭原生 API 直出（accounts_guangya）
-      /CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/     # 服务端代拉 302（AList 等 HTTP 源）
-      /CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/  # 服务端代拉流转发
+      /CloudNAS/光鸭云盘/ => http://192.168.1.10:5244/d/光鸭云盘/     # 服务端代拉 302（AList 等 HTTP 源）
+      /CloudNAS/光鸭云盘/ => proxy http://192.168.1.10:5244/d/光鸭云盘/  # 服务端代拉流转发
     """
     rules = []
     for line in str(text or "").splitlines():
@@ -2873,7 +2873,7 @@ class PlayProxyManager:
     def _resolve_http_redirect(self, url: str, user_agent: str = ""):
         """服务端代拉 302（Redia 同款）：HEAD 上游 HTTP 映射地址，拿到最终直链后 302 给播放器。
 
-        适用场景：映射填内网 AList 地址（如 http://192.168.5.7:5244/d/光鸭云盘/），
+        适用场景：映射填内网 AList 地址（如 http://192.168.1.10:5244/d/光鸭云盘/），
         播放器够不着内网地址，由本服务代拉一次拿到 CDN 最终直链（guangyacdn.com 等），
         播放器直连 CDN，既不暴露内网源、又不占本服务带宽。
         失败时回退返回原 url（保持直接 302 行为，内网场景仍可用）。

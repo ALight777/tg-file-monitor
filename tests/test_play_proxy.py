@@ -50,8 +50,8 @@ class TestParseFilepathMapping:
         assert rules == [("/CloudNAS/115open/", ["主号"], ["小号1", "小号2"], [], None, False)]
 
     def test_http_target(self):
-        rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => http://192.168.5.7:5244/d/光鸭云盘/")
-        assert rules == [("/CloudNAS/光鸭云盘/", None, None, [], "http://192.168.5.7:5244/d/光鸭云盘/", False)]
+        rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => http://192.168.1.10:5244/d/光鸭云盘/")
+        assert rules == [("/CloudNAS/光鸭云盘/", None, None, [], "http://192.168.1.10:5244/d/光鸭云盘/", False)]
 
     def test_longest_prefix_first(self):
         rules = parse_filepath_mapping(
@@ -407,9 +407,9 @@ class TestResolvePlayUrl:
         assert url == "http://dl.115.com/x?pc=pc-src-1"
 
     def test_http_mapping(self):
-        mgr, srv = self._mgr_with_emby("/CloudNAS/115open/ => http://192.168.5.7:5244/d/115open/")
+        mgr, srv = self._mgr_with_emby("/CloudNAS/115open/ => http://192.168.1.10:5244/d/115open/")
         url = mgr.resolve_play_url(srv, "it1")
-        assert url == "http://192.168.5.7:5244/d/115open/movies/Movie.mkv"
+        assert url == "http://192.168.1.10:5244/d/115open/movies/Movie.mkv"
 
     def test_no_rule_match(self):
         mgr, srv = self._mgr_with_emby("/other/ => 主号")
@@ -535,9 +535,9 @@ class TestEmbyClientStrm:
 class TestUrlTypeStrm:
     def test_url_strm_passthrough(self):
         mgr = _make_manager()
-        mgr._item_path_cache.set("item:http://emby:8096:abc123:", "http://192.168.5.7:5244/d/光鸭云盘/x.mkv", 600)
+        mgr._item_path_cache.set("item:http://emby:8096:abc123:", "http://192.168.1.10:5244/d/光鸭云盘/x.mkv", 600)
         srv = {"name": "e1", "host": "http://emby:8096", "api_key": "k", "filepath_mapping": "", "switch": True}
-        assert mgr.resolve_play_url(srv, "abc123") == "http://192.168.5.7:5244/d/光鸭云盘/x.mkv"
+        assert mgr.resolve_play_url(srv, "abc123") == "http://192.168.1.10:5244/d/光鸭云盘/x.mkv"
 
 
 class TestHandleEmbyRequest:
@@ -578,13 +578,13 @@ class TestHandleEmbyRequest:
         mgr._item_path_cache.set(
             "item:http://emby:8096:abc123:", "/CloudNAS/115open/movies/Movie.mkv", 600)
         mgr._item_path_cache.set(
-            "item:http://emby:8096:abc123:ms_gy", "http://192.168.5.7:5244/d/gy/x.mkv", 600)
+            "item:http://emby:8096:abc123:ms_gy", "http://192.168.1.10:5244/d/gy/x.mkv", 600)
         # 带 MediaSourceId=ms_gy → URL 型路径直接 302 到光鸭地址
         result = play_proxy.handle_emby_request(
             mgr, self._SRV, "GET",
             "/emby/videos/abc123/stream.mkv?static=true&MediaSourceId=ms_gy", {})
         assert result["type"] == "redirect"
-        assert result["url"] == "http://192.168.5.7:5244/d/gy/x.mkv"
+        assert result["url"] == "http://192.168.1.10:5244/d/gy/x.mkv"
         # 不带 → 走默认源（115 映射）
         result2 = play_proxy.handle_emby_request(
             mgr, self._SRV, "GET", "/emby/videos/abc123/stream.mkv?static=true", {})
@@ -703,8 +703,8 @@ class TestLocalStreamFallback:
         assert dict(r["headers"])["Content-Type"] == "video/x-matroska"
 
     def test_relay_mapping(self):
-        rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => proxy http://192.168.5.7:5244/d/光鸭云盘/")
-        assert rules == [("/CloudNAS/光鸭云盘/", None, None, [], "http://192.168.5.7:5244/d/光鸭云盘/", True)]
+        rules = parse_filepath_mapping("/CloudNAS/光鸭云盘/ => proxy http://192.168.1.10:5244/d/光鸭云盘/")
+        assert rules == [("/CloudNAS/光鸭云盘/", None, None, [], "http://192.168.1.10:5244/d/光鸭云盘/", True)]
 
 
 class TestHttpRedirectResolve:
@@ -715,18 +715,18 @@ class TestHttpRedirectResolve:
         resp = mock.Mock()
         resp.url = "https://txgz01-httpdown.guangyacdn.com/download/?fid=abc"
         with mock.patch.object(play_proxy.requests, "head", return_value=resp) as mh:
-            url = mgr._resolve_http_redirect("http://192.168.5.7:5244/d/光鸭云盘/a.mkv")
+            url = mgr._resolve_http_redirect("http://192.168.1.10:5244/d/光鸭云盘/a.mkv")
         assert url == resp.url
         assert mh.call_args.kwargs.get("allow_redirects") is True
         # 二次调用走缓存，不再发 HEAD
         with mock.patch.object(play_proxy.requests, "head", return_value=resp) as mh2:
-            url2 = mgr._resolve_http_redirect("http://192.168.5.7:5244/d/光鸭云盘/a.mkv")
+            url2 = mgr._resolve_http_redirect("http://192.168.1.10:5244/d/光鸭云盘/a.mkv")
         assert url2 == resp.url
         assert mh2.call_count == 0
 
     def test_no_redirect_returns_original(self):
         mgr = _make_manager()
-        original = "http://192.168.5.7:5244/d/光鸭云盘/a.mkv"
+        original = "http://192.168.1.10:5244/d/光鸭云盘/a.mkv"
         resp = mock.Mock()
         resp.url = original
         with mock.patch.object(play_proxy.requests, "head", return_value=resp):
@@ -734,7 +734,7 @@ class TestHttpRedirectResolve:
 
     def test_error_falls_back_to_original(self):
         mgr = _make_manager()
-        original = "http://192.168.5.7:5244/d/a.mkv"
+        original = "http://192.168.1.10:5244/d/a.mkv"
         with mock.patch.object(play_proxy.requests, "head", side_effect=Exception("boom")):
             assert mgr._resolve_http_redirect(original) == original
 
@@ -1163,7 +1163,7 @@ class TestPlayingSessions:
         from datetime import datetime, timezone, timedelta
         old = (datetime.now(timezone.utc) - timedelta(hours=13)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
         mgr = self._mgr(monkeypatch, [
-            {"NowPlayingItem": {"Id": "100"}, "UserName": "zhoujun", "LastActivityDate": old},
+            {"NowPlayingItem": {"Id": "100"}, "UserName": "alice", "LastActivityDate": old},
         ])
         assert mgr.playing_sessions() == []
         assert mgr.playing_item_ids() == set()
@@ -1211,7 +1211,7 @@ class TestPlayingMarkPredicate:
 
     def test_other_user_playing_same_item_does_not_mark(self):
         sessions = [{"item_id": "100", "user": "lu"}]
-        assert not self._is_playing({"item_id": "100", "user": "zhoujun"}, sessions)
+        assert not self._is_playing({"item_id": "100", "user": "alice"}, sessions)
         assert self._is_playing({"item_id": "100", "user": "lu"}, sessions)
         # 大小写不敏感
         assert self._is_playing({"item_id": "100", "user": "LU"}, sessions)
@@ -1221,7 +1221,7 @@ class TestPlayingMarkPredicate:
         # 记录未识别出用户时保持原 item 匹配行为
         assert self._is_playing({"item_id": "100", "user": ""}, sessions)
         # 会话无用户名（异常数据）同样保守匹配
-        assert self._is_playing({"item_id": "100", "user": "zhoujun"},
+        assert self._is_playing({"item_id": "100", "user": "alice"},
                                 [{"item_id": "100", "user": ""}])
 
 
@@ -1959,7 +1959,7 @@ class TestPlayProxyRemoteRiskControl:
         meta_lan = {}
         u_lan = mgr._resolve_115_url(
             ["小号1", "主号"], [], "Movies/a.mkv", user_agent="Infuse",
-            out_meta=meta_lan, thresholds=[5, None], client_ip="192.168.5.88",
+            out_meta=meta_lan, thresholds=[5, None], client_ip="192.168.1.88",
         )
         assert u_lan and "/主号/" in u_lan
         assert meta_lan.get("account") == "主号"
