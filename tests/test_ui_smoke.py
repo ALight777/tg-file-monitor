@@ -617,6 +617,24 @@ class UISmokeTestCase(unittest.TestCase):
         manage_log_mock.assert_called_once()
         self.assertIn("delete_action=item", manage_log_mock.call_args.args[0][0])
 
+    def test_three_ui_skins_assets_and_controls_present(self):
+        self._login()
+        index_html = self.client.get("/").get_data(as_text=True)
+        self.assertIn("ui-skins.css", index_html)
+        self.assertIn('data-skin-option="minimal"', index_html)
+        self.assertIn('data-skin-option="cinema"', index_html)
+        self.assertIn('data-skin-option="bento"', index_html)
+        self.assertIn("data-skin-cycle", index_html)
+
+        skins_css = self.client.get("/static/ui-skins.css").get_data(as_text=True)
+        for skin in ("minimal", "cinema", "bento"):
+            self.assertIn(f':root[data-skin="{skin}"]', skins_css)
+            self.assertIn(f':root[data-skin="{skin}"][data-theme="dark"]', skins_css)
+
+        theme_js = self.client.get("/static/theme.js").get_data(as_text=True)
+        self.assertIn("tfm-ui-skin", theme_js)
+        self.assertIn("TFMTheme", theme_js)
+
     def test_responses_include_baseline_security_headers(self):
         response = self.client.get("/web-login")
         self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")

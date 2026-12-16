@@ -20,12 +20,18 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='ui-tokens.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='ui-theme.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='ui-readability.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-skins.css') }}">
 </head>
 
 <body>
-    <button type="button" class="theme-toggle-btn standalone-theme-toggle" data-theme-toggle aria-label="切换到深色主题">
-        <i class="bi bi-moon-stars" data-theme-icon></i>
-    </button>
+    <div class="standalone-controls">
+        <button type="button" class="skin-cycle-btn" data-skin-cycle aria-label="切换皮肤" title="切换皮肤">
+            <i class="bi bi-palette2"></i>
+        </button>
+        <button type="button" class="theme-toggle-btn standalone-theme-toggle" data-theme-toggle aria-label="切换到深色主题">
+            <i class="bi bi-moon-stars" data-theme-icon></i>
+        </button>
+    </div>
     <main class="container py-4 py-lg-5 public-shell">
         <div class="public-topbar">
             <div class="public-topbar-kicker">Public Access</div>
