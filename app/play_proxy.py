@@ -52,18 +52,21 @@ def _get_http_session() -> requests.Session:
 
 
 def _http_get(url: str, **kwargs):
+    kwargs.setdefault("timeout", 30)
     if requests.get is not _ORIG_REQUESTS_GET:
         return requests.get(url, **kwargs)
     return _get_http_session().get(url, **kwargs)
 
 
 def _http_head(url: str, **kwargs):
+    kwargs.setdefault("timeout", 30)
     if requests.head is not _ORIG_REQUESTS_HEAD:
         return requests.head(url, **kwargs)
     return _get_http_session().head(url, **kwargs)
 
 
 def _http_request(method: str, url: str, **kwargs):
+    kwargs.setdefault("timeout", 30)
     if requests.request is not _ORIG_REQUESTS_REQUEST:
         return requests.request(method, url, **kwargs)
     return _get_http_session().request(method, url, **kwargs)

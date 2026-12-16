@@ -635,6 +635,59 @@ class UISmokeTestCase(unittest.TestCase):
         self.assertIn("tfm-ui-skin", theme_js)
         self.assertIn("TFMTheme", theme_js)
 
+    def test_same_origin_csrf_guard_blocks_cross_origin_post(self):
+        self._login()
+        # Cross-origin POST is rejected with 403
+        res_bad = self.client.post(
+            "/api/play_proxy/save",
+            json={},
+            headers={"Origin": "https://evil.example.com"},
+        )
+        self.assertEqual(res_bad.status_code, 403)
+
+        # Null origin POST is rejected with 403
+        res_null = self.client.post(
+            "/api/play_proxy/save",
+            json={},
+            headers={"Origin": "null"},
+        )
+        self.assertEqual(res_null.status_code, 403)
+
+        # Same-origin via X-Forwarded-Host passes CSRF guard (not 403)
+        res_ok = self.client.post(
+            "/web_login",
+            data={"password": "wrong"},
+            headers={
+                "Origin": "https://panel.example.com",
+                "X-Forwarded-Host": "panel.example.com",
+            },
+        )
+        self.assertNotEqual(res_ok.status_code, 403)
+
+    def test_config_and_file_config_escape_single_quotes_in_data_attrs(self):
+        self._login()
+        base_cfg = app_module.load_config()
+        fake_cfg = dict(base_cfg)
+        fake_cfg["restricted_channels"] = [
+            {
+                "channel_id": -1001,
+                "channel_name": "Don't Break <script>",
+                "group_name": "默认分组",
+                "enabled": True,
+            }
+        ]
+        fake_cfg["file_monitoring_tasks"] = [
+            {"source_dir": "/src/Don't", "target_dir": "/dst/a", "enabled": True}
+        ]
+        with patch("app.app.load_config", return_value=fake_cfg):
+            cfg_html = self.client.get("/config").get_data(as_text=True)
+            fc_html = self.client.get("/file_config").get_data(as_text=True)
+        self.assertIn('data-entry="', cfg_html)
+        self.assertNotIn("data-entry='", cfg_html)
+        self.assertNotIn("Don't Break <script>", cfg_html)
+        self.assertIn('data-task="', fc_html)
+        self.assertNotIn("data-task='", fc_html)
+
     def test_responses_include_baseline_security_headers(self):
         response = self.client.get("/web-login")
         self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")

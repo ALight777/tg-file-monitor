@@ -103,6 +103,7 @@ _RETRYABLE_HTTP_STATUS_CODES = {408, 429, 500, 502, 503, 504, 520, 521, 522, 523
 
 
 def _tmdb_request_get(url: str, **kwargs):
+    kwargs.setdefault("timeout", 20)
     if _TMDB_PROXY_URL and "proxies" not in kwargs:
         kwargs["proxies"] = {
             "http": _TMDB_PROXY_URL,

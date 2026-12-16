@@ -191,7 +191,7 @@ except ImportError:
         run_avdb_automation,
     )
 
-VERSION = "0.13.32"
+VERSION = "0.13.33"
 
 
 def _load_release_history() -> tuple:
@@ -295,6 +295,50 @@ app.config["SESSION_COOKIE_SECURE"] = (
 )
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
+
+
+@app.before_request
+def _enforce_same_origin_for_state_changing_requests():
+    """针对浏览器会话态写操作校验 Origin/Referer 同源，防范跨站请求伪造（CSRF）。"""
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    # 外部 API Key / Bearer Token 或 Webhook 入口不受浏览器同源限制
+    if request.headers.get("Authorization") or request.headers.get("X-API-Key"):
+        return None
+    path = request.path or ""
+    if path.startswith(("/api/open/", "/api/v1/webhook/", "/webhook/")):
+        return None
+
+    origin = (request.headers.get("Origin") or "").strip()
+    referer = (request.headers.get("Referer") or "").strip()
+    if not origin and not referer:
+        return None
+
+    allowed_hosts = set()
+    for candidate in (
+        request.host,
+        (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip(),
+    ):
+        if candidate:
+            allowed_hosts.add(candidate.lower())
+
+    source = origin or referer
+    if source.lower() == "null":
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"success": False, "error": "跨站请求被拒绝（CSRF 防护）"}), 403
+        return "Forbidden: cross-origin request rejected", 403
+
+    try:
+        from urllib.parse import urlparse as _csrf_urlparse
+        source_host = (_csrf_urlparse(source).netloc or "").strip().lower()
+    except Exception:
+        source_host = ""
+
+    if not source_host or source_host not in allowed_hosts:
+        if request.path.startswith("/api/") or request.is_json:
+            return jsonify({"success": False, "error": "跨站请求被拒绝（CSRF 防护）"}), 403
+        return "Forbidden: cross-origin request rejected", 403
+    return None
 
 
 @app.after_request

@@ -209,7 +209,7 @@
                                             </form>
                                             {% endif %}
                                             <button type="button" class="btn btn-sm btn-outline-primary px-2 py-0"
-                                                data-task='{{ task | tojson | safe }}'
+                                                data-task="{{ task | tojson }}"
                                                 onclick='editFileTask(JSON.parse(this.getAttribute("data-task")))'>
                                                 <i class="bi bi-pencil-square"></i>
                                             </button>
@@ -896,7 +896,7 @@
             label.textContent = '选择本地目录';
         }
         const inputEl = document.getElementById(inputId);
-        currentBrowsePath = (inputEl && inputEl.value) || {{ config.allowed_browse_path | tojson | safe }};
+        currentBrowsePath = (inputEl && inputEl.value) || {{ (config.get('allowed_browse_path') or '') | tojson | safe }};
         loadDirectory(currentBrowsePath);
         if (dirBrowserModalInstance) {
             dirBrowserModalInstance.show();

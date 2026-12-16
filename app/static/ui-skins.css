@@ -1141,3 +1141,239 @@ body {
     color: var(--ui-ink) !important;
     box-shadow: var(--ui-shadow-xs) !important;
 }
+
+/* =========================================================================
+   核心五大配置工作台现代布局统一升级
+   覆盖：Telegram 配置 / 文件同步 / 扩展配置 / Emby 管理 / 追剧日历
+   特性：吸顶命令栏 + 胶囊分页横滑 + 中和刺眼传统色块头 + 三皮肤全联动
+   ========================================================================= */
+
+/* 1. 顶部吸顶一体化命令栏 / 导航条 */
+@media (min-width: 992px) {
+    :root[data-skin] .settings-topbar,
+    :root[data-skin] .file-topbar,
+    :root[data-skin] .emby-tabbar,
+    :root[data-skin] .extension-top {
+        position: sticky;
+        top: 0.75rem;
+        z-index: 30;
+    }
+}
+
+:root[data-skin] .settings-topbar,
+:root[data-skin] .file-topbar,
+:root[data-skin] .extension-top,
+:root[data-skin] .emby-hero,
+:root[data-skin] .emby-tabbar,
+:root[data-skin] .drama-hero {
+    background: var(--ui-surface) !important;
+    border: 1px solid var(--ui-border) !important;
+    border-radius: var(--ui-radius-lg) !important;
+    box-shadow: var(--ui-shadow-sm) !important;
+}
+
+:root[data-skin="cinema"] .settings-topbar,
+:root[data-skin="cinema"] .file-topbar,
+:root[data-skin="cinema"] .extension-top,
+:root[data-skin="cinema"] .emby-hero,
+:root[data-skin="cinema"] .emby-tabbar,
+:root[data-skin="cinema"] .drama-hero {
+    backdrop-filter: blur(20px) saturate(155%) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(155%) !important;
+}
+
+/* 追剧日历顶部大条中和为与三皮肤统一的柔和 Hero 卡片 */
+:root[data-skin] .drama-hero,
+:root[data-skin] .drama-hero-shell {
+    background-image: none !important;
+    color: var(--ui-ink) !important;
+}
+
+:root[data-skin] .drama-hero-title,
+:root[data-skin] .drama-hero-title h1,
+:root[data-skin] .drama-hero-title h2,
+:root[data-skin] .drama-hero-title h3,
+:root[data-skin] .drama-hero-chip-value {
+    color: var(--ui-ink) !important;
+}
+
+:root[data-skin] .drama-hero-chip-label {
+    color: var(--ui-muted) !important;
+}
+
+:root[data-skin] .drama-hero-chip {
+    background: var(--ui-surface-soft) !important;
+    border: 1px solid var(--ui-border) !important;
+    border-radius: var(--ui-radius-sm) !important;
+}
+
+:root[data-skin] .drama-hero-action-btn {
+    background: var(--ui-surface-soft) !important;
+    color: var(--ui-ink) !important;
+    border: 1px solid var(--ui-border) !important;
+    border-radius: var(--ui-radius-sm) !important;
+}
+
+:root[data-skin] .drama-hero-action-btn:hover {
+    background: var(--ui-primary-soft) !important;
+    color: var(--ui-primary) !important;
+    border-color: var(--ui-primary-line) !important;
+}
+
+/* 2. 统一现代胶囊分页 Tab（桌面紧凑、手机单行横滑不换行） */
+:root[data-skin] .emby-tabbar {
+    padding: 0.4rem !important;
+    margin-bottom: 1rem !important;
+}
+
+:root[data-skin] .emby-tabbar .nav-pills,
+:root[data-skin] .extension-filter-row,
+:root[data-skin] .source-tabs {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    gap: 0.35rem !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+}
+
+:root[data-skin] .emby-tabbar .nav-pills::-webkit-scrollbar,
+:root[data-skin] .extension-filter-row::-webkit-scrollbar,
+:root[data-skin] .source-tabs::-webkit-scrollbar {
+    display: none;
+}
+
+:root[data-skin] .emby-tabbar .nav-link,
+:root[data-skin] .extension-filter,
+:root[data-skin] .source-tabs .nav-link {
+    white-space: nowrap !important;
+    flex: 0 0 auto !important;
+    border-radius: 999px !important;
+    padding: 0.44rem 0.92rem !important;
+    font-size: 0.83rem !important;
+    font-weight: 600 !important;
+    color: var(--ui-ink-soft) !important;
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    transition: all 0.16s ease !important;
+}
+
+:root[data-skin] .emby-tabbar .nav-link:hover,
+:root[data-skin] .extension-filter:hover,
+:root[data-skin] .source-tabs .nav-link:hover {
+    background: var(--ui-surface-soft) !important;
+    color: var(--ui-ink) !important;
+}
+
+:root[data-skin] .emby-tabbar .nav-link.active,
+:root[data-skin] .extension-filter.active,
+:root[data-skin] .source-tabs .nav-link.active {
+    background: var(--ui-primary) !important;
+    color: #ffffff !important;
+    border-color: transparent !important;
+    box-shadow: var(--ui-shadow-primary) !important;
+}
+
+/* 3. 中和刺眼的传统 Bootstrap 整条大色块卡片头 -> 现代细边 + 左侧语义色条 */
+:root[data-skin] .card-header.bg-primary,
+:root[data-skin] .card-header.bg-success,
+:root[data-skin] .card-header.bg-dark,
+:root[data-skin] .card-header.bg-secondary,
+:root[data-skin] .card-header.bg-warning,
+:root[data-skin] .card-header.bg-info,
+:root[data-skin] .card-header.bg-light {
+    background: var(--ui-surface-soft) !important;
+    color: var(--ui-ink) !important;
+    border-bottom: 1px solid var(--ui-border-hairline) !important;
+    border-left: 3.5px solid var(--ui-primary) !important;
+    font-weight: 600 !important;
+}
+
+:root[data-skin] .card-header.bg-success {
+    border-left-color: var(--ui-success, #38bd6b) !important;
+}
+
+:root[data-skin] .card-header.bg-warning {
+    border-left-color: var(--ui-warning, #e3a52c) !important;
+}
+
+:root[data-skin] .card-header.bg-info {
+    border-left-color: var(--ui-info, #2aa8e0) !important;
+}
+
+:root[data-skin] .card-header.bg-dark,
+:root[data-skin] .card-header.bg-secondary {
+    border-left-color: var(--ui-muted) !important;
+}
+
+:root[data-skin] .card-header.bg-primary .text-white,
+:root[data-skin] .card-header.bg-success .text-white,
+:root[data-skin] .card-header.bg-dark .text-white,
+:root[data-skin] .card-header.bg-secondary .text-white,
+:root[data-skin] .card-header.bg-primary h5,
+:root[data-skin] .card-header.bg-success h5,
+:root[data-skin] .card-header.bg-dark h5,
+:root[data-skin] .card-header.bg-secondary h5 {
+    color: var(--ui-ink) !important;
+}
+
+:root[data-skin] .card-header.bg-primary .btn-outline-light,
+:root[data-skin] .card-header.bg-dark .btn-outline-light,
+:root[data-skin] .card-header.bg-secondary .btn-outline-light {
+    color: var(--ui-ink-soft) !important;
+    border-color: var(--ui-border-strong) !important;
+    background: var(--ui-surface) !important;
+}
+
+:root[data-skin] .card-header.bg-primary .btn-outline-light:hover,
+:root[data-skin] .card-header.bg-dark .btn-outline-light:hover,
+:root[data-skin] .card-header.bg-secondary .btn-outline-light:hover {
+    color: var(--ui-primary) !important;
+    border-color: var(--ui-primary) !important;
+    background: var(--ui-primary-soft) !important;
+}
+
+/* 4. 扩展配置卡片网格 & 折叠区现代化质感 */
+:root[data-skin] .extension-card,
+:root[data-skin] .extension-form-card,
+:root[data-skin] .settings-fold {
+    background: var(--ui-surface) !important;
+    border: 1px solid var(--ui-border) !important;
+    border-radius: var(--ui-radius-md) !important;
+    box-shadow: var(--ui-shadow-sm) !important;
+}
+
+:root[data-skin="cinema"] .extension-card,
+:root[data-skin="cinema"] .extension-form-card,
+:root[data-skin="cinema"] .settings-fold {
+    backdrop-filter: blur(18px) saturate(150%) !important;
+}
+
+:root[data-skin] .extension-card:hover {
+    border-color: var(--ui-primary-line) !important;
+    box-shadow: var(--ui-shadow-md) !important;
+    transform: translateY(-2px);
+}
+
+/* 5. 手风琴（频道分组 / 规则分组）精致化 */
+:root[data-skin] .accordion-item {
+    background: var(--ui-surface) !important;
+    border-color: var(--ui-border-hairline) !important;
+}
+
+:root[data-skin] .accordion-button {
+    background: transparent !important;
+    color: var(--ui-ink) !important;
+    box-shadow: none !important;
+}
+
+:root[data-skin] .accordion-button:not(.collapsed) {
+    background: var(--ui-primary-softer) !important;
+    color: var(--ui-primary) !important;
+}
+
+:root[data-skin] .list-group-item {
+    background: transparent !important;
+    color: var(--ui-ink) !important;
+    border-color: var(--ui-border-hairline) !important;
+}

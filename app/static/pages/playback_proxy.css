@@ -1260,3 +1260,11 @@
     }
 }
 
+
+.pp-flow-step.is-c123 {
+    background: var(--ui-info, #0ea5e9);
+}
+
+.pp-flow-step.is-guangya {
+    background: var(--ui-warning, #f59e0b);
+}

@@ -224,7 +224,7 @@
     function openDirBrowser(inputId) {
         currentInputId = inputId;
         const inputEl = document.getElementById(inputId);
-        currentBrowsePath = (inputEl && inputEl.value) || {{ config.allowed_browse_path | tojson | safe }};
+        currentBrowsePath = (inputEl && inputEl.value) || {{ (config.get('allowed_browse_path') or '') | tojson | safe }};
         loadDirectory(currentBrowsePath);
         if (dirBrowserModalInstance) {
             dirBrowserModalInstance.show();
