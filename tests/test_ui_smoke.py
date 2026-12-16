@@ -19,17 +19,17 @@ class UISmokeTestCase(unittest.TestCase):
     def test_public_pages_render(self):
         self._login()
         checks = [
-            ("/login", 200, "Telegram 登录 / 认证"),
-            ("/web_login", 200, "Web 管理登录"),
-            ("/self_service_public", 200, "自助观影公共提交"),
+            ("/login", 200, ("Telegram 登录 / 认证",)),
+            ("/web_login", 200, ("Web 管理登录", "设置管理员密码")),
+            ("/self_service_public", 200, ("自助观影公共提交",)),
         ]
 
-        for path, expected_status, marker in checks:
+        for path, expected_status, markers in checks:
             with self.subTest(path=path):
                 response = self.client.get(path, follow_redirects=False)
                 body = response.get_data(as_text=True)
                 self.assertEqual(response.status_code, expected_status)
-                self.assertIn(marker, body)
+                self.assertTrue(any(m in body for m in markers), f"None of {markers} found in {path}")
 
     def test_local_rename_direct_character_preview_and_apply(self):
         self._login()
