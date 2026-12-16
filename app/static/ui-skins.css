@@ -1377,3 +1377,115 @@ body {
     color: var(--ui-ink) !important;
     border-color: var(--ui-border-hairline) !important;
 }
+
+/* =========================================================================
+   修复高权重覆盖：确保三皮肤 × 深浅色下侧栏激活项文字与图标高对比清晰可见
+   同时优化左上角品牌标题不截断与侧栏垂直紧凑度
+   ========================================================================= */
+.sidebar .sidebar-brand {
+    padding: 0.9rem 0.95rem 0.8rem !important;
+    gap: 0.45rem !important;
+}
+
+.sidebar .sidebar-brand-title {
+    font-size: 0.92rem !important;
+    letter-spacing: -0.01em !important;
+}
+
+.sidebar .sidebar-version-badge {
+    font-size: 0.68rem !important;
+    padding: 0.22rem 0.48rem !important;
+    flex-shrink: 0 !important;
+}
+
+.sidebar .sidebar-section-label {
+    margin: 0.42rem 0.85rem 0.16rem !important;
+}
+
+.sidebar .nav {
+    top: 4.35rem !important;
+    bottom: 7.35rem !important;
+    gap: 1px !important;
+}
+
+/* 方案 A：极简浅色 -> 深靛蓝文字/图标 + 左侧竖条（碾压 ui-theme.css 白字覆盖） */
+html:root[data-skin="minimal"] .sidebar .nav-link.active,
+html:root[data-skin="minimal"].home-page-shell .sidebar .nav-link.active,
+html:root[data-skin="minimal"] .sidebar .nav-link.active:hover,
+html:root[data-skin="minimal"].home-page-shell .sidebar .nav-link.active:hover {
+    background: rgba(79, 70, 229, 0.10) !important;
+    color: #4338ca !important;
+    font-weight: 600 !important;
+    border-color: rgba(79, 70, 229, 0.16) !important;
+    box-shadow: none !important;
+}
+
+html:root[data-skin="minimal"] .sidebar .nav-link.active i,
+html:root[data-skin="minimal"].home-page-shell .sidebar .nav-link.active i,
+html:root[data-skin="minimal"] .sidebar .nav-link.active:hover i,
+html:root[data-skin="minimal"].home-page-shell .sidebar .nav-link.active:hover i {
+    color: #4338ca !important;
+    background: transparent !important;
+}
+
+/* 方案 A：极简深色 -> 冰白文字 + 亮靛图标 */
+html:root[data-skin="minimal"][data-theme="dark"] .sidebar .nav-link.active,
+html:root[data-skin="minimal"][data-theme="dark"].home-page-shell .sidebar .nav-link.active,
+html:root[data-skin="minimal"][data-theme="dark"] .sidebar .nav-link.active:hover,
+html:root[data-skin="minimal"][data-theme="dark"].home-page-shell .sidebar .nav-link.active:hover {
+    background: rgba(129, 140, 248, 0.16) !important;
+    color: #eef2ff !important;
+    border-color: rgba(129, 140, 248, 0.28) !important;
+}
+
+html:root[data-skin="minimal"][data-theme="dark"] .sidebar .nav-link.active i,
+html:root[data-skin="minimal"][data-theme="dark"].home-page-shell .sidebar .nav-link.active i {
+    color: #a5b4fc !important;
+    background: transparent !important;
+}
+
+/* 方案 B：影院浅色 -> 深海蓝文字与图标 */
+html:root[data-skin="cinema"] .sidebar .nav-link.active,
+html:root[data-skin="cinema"].home-page-shell .sidebar .nav-link.active {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(59, 130, 246, 0.12)) !important;
+    color: #0369a1 !important;
+    border-color: rgba(2, 132, 199, 0.30) !important;
+}
+
+html:root[data-skin="cinema"] .sidebar .nav-link.active i,
+html:root[data-skin="cinema"].home-page-shell .sidebar .nav-link.active i {
+    color: #0284c7 !important;
+    background: rgba(14, 165, 233, 0.14) !important;
+}
+
+/* 方案 B：影院深色 -> 冰白文字 + 冰青图标 */
+html:root[data-skin="cinema"][data-theme="dark"] .sidebar .nav-link.active,
+html:root[data-skin="cinema"][data-theme="dark"].home-page-shell .sidebar .nav-link.active {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(59, 130, 246, 0.16)) !important;
+    color: #f0f9ff !important;
+    border-color: rgba(56, 189, 248, 0.38) !important;
+}
+
+html:root[data-skin="cinema"][data-theme="dark"] .sidebar .nav-link.active i,
+html:root[data-skin="cinema"][data-theme="dark"].home-page-shell .sidebar .nav-link.active i {
+    color: #38bdf8 !important;
+    background: rgba(56, 189, 248, 0.18) !important;
+}
+
+/* 方案 C：精致紫 Bento -> 实心渐变胶囊 + 纯白文字图标 */
+html:root[data-skin="bento"] .sidebar .nav-link.active,
+html:root[data-skin="bento"].home-page-shell .sidebar .nav-link.active,
+html:root[data-skin="bento"][data-theme="dark"] .sidebar .nav-link.active,
+html:root[data-skin="bento"][data-theme="dark"].home-page-shell .sidebar .nav-link.active {
+    background: var(--ui-primary-gradient) !important;
+    color: #ffffff !important;
+    border-color: transparent !important;
+}
+
+html:root[data-skin="bento"] .sidebar .nav-link.active i,
+html:root[data-skin="bento"].home-page-shell .sidebar .nav-link.active i,
+html:root[data-skin="bento"][data-theme="dark"] .sidebar .nav-link.active i,
+html:root[data-skin="bento"][data-theme="dark"].home-page-shell .sidebar .nav-link.active i {
+    color: #ffffff !important;
+    background: rgba(255, 255, 255, 0.22) !important;
+}

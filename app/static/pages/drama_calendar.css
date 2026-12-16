@@ -1,8 +1,5 @@
 /* drama_calendar.html 页面样式（2026-10-29 三期重构：自模板 <style> 块原样提取，位置等价） */
-
-    @import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap");
-
-    :root {
+:root {
         --glass-bg: rgba(255, 255, 255, 0.18);
         --glass-bg-strong: rgba(255, 255, 255, 0.28);
         --glass-border: rgba(255, 255, 255, 0.35);

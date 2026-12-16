@@ -4,7 +4,7 @@ import os
 bind = os.getenv("GUNICORN_BIND", "0.0.0.0:5001")
 workers = 1
 worker_class = "gthread"
-threads = int(os.getenv("GUNICORN_THREADS", "8"))
+threads = int(os.getenv("GUNICORN_THREADS", "16"))
 timeout = int(os.getenv("GUNICORN_TIMEOUT", "120"))
 graceful_timeout = int(os.getenv("GUNICORN_GRACEFUL_TIMEOUT", "30"))
 accesslog = "-"

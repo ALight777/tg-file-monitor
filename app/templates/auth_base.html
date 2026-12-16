@@ -10,19 +10,17 @@
     <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon-32.png') }}" sizes="32x32" type="image/png">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
-    <script src="{{ url_for('static', filename='theme.js') }}"></script>
-    <!-- Google Fonts 非阻塞异步增强，首屏优先系统高清字体不卡顿 -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-    <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css') }}" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='compact-help.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='pages/auth_base.css') }}">
+    <script src="{{ url_for('static', filename='theme.js', v=version) }}"></script>
+    <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css', v=version) }}" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css', v=version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='compact-help.css', v=version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='pages/auth_base.css', v=version) }}">
     {% block extra_head %}{% endblock %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='moviepilot-theme.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-tokens.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-theme.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-readability.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-skins.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='moviepilot-theme.css', v=version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-tokens.css', v=version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-theme.css', v=version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-readability.css', v=version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-skins.css', v=version) }}">
 </head>
 
 <body>
@@ -60,8 +58,8 @@
         <footer class="text-center mt-4 opacity-50">© 2026 Auth Portal v{{ version }}</footer>
     </main>
 
-    <script src="{{ url_for('static', filename='vendor/bootstrap/js/bootstrap.bundle.min.js') }}"></script>
-    <script src="{{ url_for('static', filename='compact-help.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/bootstrap/js/bootstrap.bundle.min.js', v=version) }}"></script>
+    <script src="{{ url_for('static', filename='compact-help.js', v=version) }}"></script>
     <script>
         setTimeout(() => {
             const alerts = document.querySelectorAll('.alert.alert-dismissible');

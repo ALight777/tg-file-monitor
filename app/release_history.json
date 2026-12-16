@@ -1,21 +1,13 @@
 [
   {
-    "version": "0.13.33",
-    "date": "2026-12-16",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.33",
-    "changes": [
-      "五大核心配置大页（Telegram 配置、文件同步、扩展配置、Emby 管理、追剧日历）现代工作台布局升级：统一吸顶一体化命令栏、单行横滑胶囊分页 Tab、中和传统大色块卡片头为细边语义色条，全面联动三套皮肤与深浅双主题",
-      "安全与稳定性全面加固：新增浏览器会话态写操作同源（Origin/Referer）CSRF 防护（兼容反代 X-Forwarded-Host 与外部 API Key/Webhook）；修复 config.html 与 file_config.html 中 data-entry/data-task 遇英文单引号截断及 XSS 风险；为播放代理与追剧日历 HTTP 包装函数补充默认超时兜底，防止工作线程挂起",
-      "工程质量与自动化 CI：修复 playback_proxy.html 行内硬编码颜色使 UI 样式守护脚本（scripts/check_ui_style.py）恢复全绿；新增 GitHub Actions CI 工作流（.github/workflows/ci.yml），PR 与主干推送自动执行样式检查与单元测试"
-    ]
-  },
-  {
     "version": "0.13.32",
     "date": "2026-12-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.32",
     "changes": [
-      "全新三套可切换皮肤设计系统（极简风 / 影院毛玻璃 / 精致紫 Bento），每套均完整适配浅色与深色双模式（共 6 种视觉风格），支持全站 28 个页面、登录页与公开自助页实时秒切并自动持久化记忆",
-      "主页顶部工具栏、侧边栏底部新增三段式皮肤胶囊切换器，手机顶栏与登录/公开页新增快捷换肤按钮与轻提示；同时将外网字体改为非阻塞异步加载并统一等宽数字排版，消除首屏字体加载卡顿"
+      "全新三套可切换皮肤设计系统（极简风 / 影院毛玻璃 / 精致紫 Bento），每套完整适配浅色与深色双模式（共 6 种风格），全站 28 页、登录页与公开自助页实时秒切并自动记忆，修复极简浅色侧栏选中项文字对比度与品牌标题截断",
+      "五大核心配置大页（Telegram 配置、文件同步、扩展配置、Emby 管理、追剧日历）现代工作台升级：吸顶一体化命令栏、单行横滑胶囊分页 Tab、中和传统大色块卡片头为细边语义色条",
+      "页面切换加载极致提速：彻底清零 Google Fonts 与 jsDelivr 外网 CDN 阻塞（SortableJS 本地化），所有静态 CSS/JS 增加版本指纹并开启浏览器 immutable 强缓存（切页 0 次静态请求），Gunicorn 默认并发线程提升至 16",
+      "安全、稳定与自动化 CI 加固：新增写操作同源（Origin/Referer）CSRF 防护；修复 config/file_config 单引号截断与 XSS 隐患；补齐播放代理与追剧日历 HTTP 默认超时；修复主机冷启动前 5 分钟突增风控告警漏触发 Bug；修复 UI 样式守护脚本并新增 GitHub Actions 自动 CI"
     ]
   },
   {

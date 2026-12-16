@@ -10,26 +10,24 @@
     <link rel="icon" href="{{ url_for('static', filename='icons/icon.svg') }}" type="image/svg+xml">
     <link rel="icon" href="{{ url_for('static', filename='icons/icon-32.png') }}" sizes="32x32" type="image/png">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
-    <script src="{{ url_for('static', filename='theme.js') }}"></script>
-    <!-- Google Fonts 非阻塞异步增强，首屏优先系统高清字体不卡顿 -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <script src="{{ url_for('static', filename='theme.js', v=version) }}"></script>
     <!-- Bootstrap CSS -->
-    <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css') }}" rel="stylesheet">
+    <link href="{{ url_for('static', filename='vendor/bootstrap/css/bootstrap.min.css', v=version) }}" rel="stylesheet">
     <!-- Bootstrap Icons -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='compact-help.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.min.css', v=version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='compact-help.css', v=version) }}">
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='pages/base.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='pages/base.css', v=version) }}">
     {% block extra_head %}{% endblock %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='moviepilot-theme.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='moviepilot-theme.css', v=version) }}">
     <!-- 统一设计令牌层（颜色 / 圆角 / 阴影 / 排版 / 动效） -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-tokens.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-tokens.css', v=version) }}">
     <!-- 合并主题层（原 polish/cards/immersive/aurora/delight 五层按原序合并） -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-theme.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-theme.css', v=version) }}">
     <!-- 可读性与一致性补丁层（末端最高优先级，勿动层序） -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-readability.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-readability.css', v=version) }}">
     <!-- 三套可切换皮肤设计层（极简 / 影院毛玻璃 / 精致紫 Bento） -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='ui-skins.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='ui-skins.css', v=version) }}">
 </head>
 
 <body>
@@ -171,8 +169,8 @@
     </main>
 
     <!-- Bootstrap Bundle with Popper -->
-    <script src="{{ url_for('static', filename='vendor/bootstrap/js/bootstrap.bundle.min.js') }}"></script>
-    <script src="{{ url_for('static', filename='compact-help.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/bootstrap/js/bootstrap.bundle.min.js', v=version) }}"></script>
+    <script src="{{ url_for('static', filename='compact-help.js', v=version) }}"></script>
     <script>
         // Sidebar Toggle Logic for Mobile
         const sidebar = document.getElementById('sidebar');
