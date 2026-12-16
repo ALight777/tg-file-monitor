@@ -668,6 +668,7 @@ class UISmokeTestCase(unittest.TestCase):
         self._login()
         base_cfg = app_module.load_config()
         fake_cfg = dict(base_cfg)
+        fake_cfg["group_order"] = ["默认分组"]
         fake_cfg["restricted_channels"] = [
             {
                 "channel_id": -1001,

@@ -3898,8 +3898,8 @@ class PlayProxyManager:
             unique_items = {it for _, it in entries}
             if len(unique_items) < _CLIENT_BURST_WARN_ITEMS:
                 return False
-            last_warn = float(warned.get(actor) or 0.0)
-            if now - last_warn < _CLIENT_BURST_WINDOW_SECONDS:
+            last_warn = warned.get(actor)
+            if last_warn is not None and (now - float(last_warn)) < _CLIENT_BURST_WINDOW_SECONDS:
                 return False
             warned[actor] = now
             count_unique = len(unique_items)
