@@ -4895,6 +4895,12 @@ def extract_title_match_scope(text: Optional[str]) -> str:
         line = line.strip()
         if not line:
             continue
+        # 首个非空行的 📺 也可能是剧名图标。只取这一行，仍排除「📺 TMDB」等元数据。
+        if not scope_lines and line.startswith("📺"):
+            title = line[1:].lstrip("\ufe0f").strip()
+            if title and not _DRAMA_BODY_LINE_RE.match(title):
+                scope_lines.append(title)
+            break
         if _DRAMA_BODY_LINE_RE.match(line):
             break
         scope_lines.append(line)

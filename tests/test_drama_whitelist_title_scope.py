@@ -9,13 +9,24 @@
 用户自定义的全局/频道白名单关键词保持全文匹配不变。
 """
 
+import asyncio
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from test_telegram_monitor_reconnect import _install_telegram_monitor_import_stubs
 
 _install_telegram_monitor_import_stubs()
 
 import telegram_monitor
+
+
+CAPTION_TV_TITLE = (
+    "📺 此刻的生活 (2026) S01E30 4K WEB-DL\n"
+    "🌟 评分：6.7\n"
+    "📽 类型：剧情\n"
+    "📖 简介：一段关于重生的故事。"
+)
 
 
 # 真实案例：115网盘资源收藏频道 msg 44510（师兄啊师兄 S01E164）
@@ -57,6 +68,21 @@ CAPTION_MP_RANK = (
 
 
 class ExtractTitleMatchScopeTestCase(unittest.TestCase):
+    def test_tv_emoji_title_does_not_include_following_metadata(self):
+        scope = telegram_monitor.extract_title_match_scope(CAPTION_TV_TITLE)
+        self.assertIn("此刻的生活", scope)
+        self.assertNotIn("评分", scope)
+        self.assertNotIn("剧情", scope)
+        self.assertNotIn("重生", scope)
+
+    def test_tv_emoji_metadata_still_ends_title_scope(self):
+        for line in ("📺 TMDB: 12345", "📺\ufe0f IMDb: tt12345", "📺 豆瓣：8.5", "📺"):
+            with self.subTest(line=line):
+                scope = telegram_monitor.extract_title_match_scope(f"{line}\n正文提到重生\n#喜剧")
+                self.assertEqual(scope, "#喜剧")
+        scope = telegram_monitor.extract_title_match_scope("另一部剧\n📺 TMDB: 12345\n简介：重生")
+        self.assertEqual(scope, "另一部剧")
+
     def test_scope_contains_title_line_and_hashtags(self):
         scope = telegram_monitor.extract_title_match_scope(CAPTION_SHIXIONG)
         self.assertIn("师兄啊师兄 (2023)", scope)
@@ -90,6 +116,14 @@ class ExtractTitleMatchScopeTestCase(unittest.TestCase):
 
 class DramaWhitelistTitleScopeTestCase(unittest.TestCase):
     """_evaluate_channel_whitelists：大名单词条仅标题域匹配。"""
+
+    def test_tv_emoji_title_matches_without_hashtags(self):
+        for caption in (CAPTION_TV_TITLE, "\n  📺\ufe0f此刻的生活（2026）全剧合集"):
+            with self.subTest(caption=caption):
+                result = telegram_monitor._evaluate_channel_whitelists(
+                    caption, [], [], ["此刻的生活"],
+                )
+                self.assertEqual(result, (True, True, ""))
 
     def test_short_term_in_synopsis_does_not_match(self):
         """核心回归：名单词条「重生」不得命中师兄啊师兄简介里的"重生"。"""
@@ -158,6 +192,24 @@ class DramaWhitelistTitleScopeTestCase(unittest.TestCase):
 
 class StartupScanPrefilterTestCase(unittest.TestCase):
     """启动回溯扫描：大名单词条同样只走标题域。"""
+
+    def test_startup_scan_accepts_tv_title_but_not_tmdb_metadata(self):
+        title = SimpleNamespace(message=CAPTION_TV_TITLE)
+        metadata = SimpleNamespace(message="📺 TMDB: 12345")
+        client = SimpleNamespace(get_messages=AsyncMock(return_value=[title, metadata]))
+        with patch.multiple(
+            telegram_monitor,
+            client=client,
+            current_config={"restricted_channels": [{"channel_id": 123}]},
+            load_channel_filters=lambda: {},
+            _drama_whitelist_terms=lambda rule: ["此刻的生活", "DB"],
+            new_message_handler=AsyncMock(),
+        ):
+            asyncio.run(telegram_monitor._startup_scan_tv_whitelist(limit=2))
+            handler = telegram_monitor.new_message_handler
+            handler.assert_awaited_once()
+            self.assertIs(handler.await_args.args[0].message, title)
+            self.assertTrue(handler.await_args.kwargs["backfill"])
 
     def test_scan_prefilter_logic(self):
         text = CAPTION_SHIXIONG
