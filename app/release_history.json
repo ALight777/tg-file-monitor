@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.31",
+    "date": "2026-12-16",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.31",
+    "changes": [
+      "修复追剧大名单漏匹配以 📺 开头剧名的问题（感谢 PR #2 @ALight777）：首个非空行以 📺 开头时，去掉图标与可选变体选择符并沿用原规则排除 TMDB/IMDb/豆瓣等元数据，仅将该行纳入标题域匹配，避免简介/评分误命中，实时监控与启动回溯均已生效并补全回归测试",
+      "公开仓库规范化与隐私脱敏：新增 MIT 开源协议，清理历史遗留的私人排障文档、个人运维脚本与过期数据，移除代码与配置示例中的硬编码内网/公网 IP 及私有域名默认值，并加固 .gitignore 防止运行期文件误提交"
+    ]
+  },
+  {
     "version": "0.13.30",
     "date": "2026-12-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.30",
