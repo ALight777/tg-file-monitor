@@ -8,7 +8,8 @@
       "五大核心配置大页（Telegram 配置、文件同步、扩展配置、Emby 管理、追剧日历）现代工作台升级：吸顶一体化命令栏、单行横滑胶囊分页 Tab、中和传统大色块卡片头为细边语义色条",
       "页面切换加载极致提速：彻底清零 Google Fonts 与 jsDelivr 外网 CDN 阻塞（SortableJS 本地化），所有静态 CSS/JS 增加版本指纹并开启浏览器 immutable 强缓存（切页 0 次静态请求），Gunicorn 默认并发线程提升至 16",
       "安全、稳定与自动化 CI 加固：新增写操作同源（Origin/Referer）CSRF 防护；修复 config/file_config 单引号截断与 XSS 隐患；补齐播放代理与追剧日历 HTTP 默认超时；修复主机冷启动前 5 分钟突增风控告警漏触发 Bug；修复 UI 样式守护脚本并新增 GitHub Actions 自动 CI",
-      "修复外网经反代访问 Emby 并发加载海报偶发空白或缓慢逐张刷出的根因：将播放代理 HTTP 服务 TCP listen backlog 由 Python 默认 5 提升至 256（消除高并发海报触发内核 SYN 丢包与 1s/3s/7s 退避），上游连接池扩容至 128；修复 HTTP/1.1 304/204 响应误发 Connection: close 破坏长连接复用、无 Content-Length 流式响应未真正关闭连接导致反代等 EOF 挂起及重复 Server/Date 响应头问题"
+      "修复外网经反代访问 Emby 并发加载海报偶发空白或缓慢逐张刷出的根因：将播放代理 HTTP 服务 TCP listen backlog 由 Python 默认 5 提升至 256（消除高并发海报触发内核 SYN 丢包与 1s/3s/7s 退避），上游连接池扩容至 128；修复 HTTP/1.1 304/204 响应误发 Connection: close 破坏长连接复用、无 Content-Length 流式响应未真正关闭连接导致反代等 EOF 挂起及重复 Server/Date 响应头问题",
+      "播放代理 Emby 海报强缓存优化：为带 tag= 内容哈希的图片响应补充 Cache-Control: public, max-age=604800, immutable（7 天不可变缓存，换图因 tag 变化自动刷新），无 tag 图片补充 1 小时缓存，避免外网/移动客户端反复跨网 304 校验导致海报空白慢加载"
     ]
   },
   {

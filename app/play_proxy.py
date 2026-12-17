@@ -4110,6 +4110,53 @@ class PlayProxyManager:
         self._flush_bg()
 
 
+_EMBY_IMAGE_PATH_RE = re.compile(r"/(?:emby/)?(?:items|users|genres|studios|persons|artists|musicgenres)/[^/]+/images/", re.IGNORECASE)
+_IMAGE_CACHE_TAGGED_VALUE = "public, max-age=604800, immutable"
+_IMAGE_CACHE_UNTAGGED_VALUE = "public, max-age=3600"
+
+
+def _apply_emby_image_cache_headers(method: str, full_path: str, status_code: int, out_headers: list) -> list:
+    """为 Emby 海报/图片响应补充明确的 max-age，避免移动端跨网反复发 304 校验导致空白慢加载。
+
+    - 带 tag= 内容哈希的图片天然不可变：补 public, max-age=604800, immutable（7 天），换图时 tag 变化自动刷新。
+    - 不带 tag= 的图片：补 public, max-age=3600（1 小时），翻页复用同时不影响换图。
+    - 若上游已明确带 max-age / no-store / no-cache / private，则尊重原响应头不覆盖。
+    """
+    if (method or "").upper() not in ("GET", "HEAD") or int(status_code or 0) != 200:
+        return out_headers
+    path_only, _, query_str = str(full_path or "").partition("?")
+    if not _EMBY_IMAGE_PATH_RE.search(path_only):
+        return out_headers
+
+    existing_cc = ""
+    for k, v in out_headers:
+        if k.lower() == "cache-control":
+            existing_cc = str(v or "")
+            break
+    cc_low = existing_cc.lower()
+    if any(tok in cc_low for tok in ("max-age", "no-store", "no-cache", "private")):
+        return out_headers
+
+    has_tag = False
+    if query_str:
+        from urllib.parse import parse_qs as _parse_qs
+        qs = _parse_qs(query_str, keep_blank_values=False)
+        has_tag = bool(qs.get("tag") or qs.get("Tag"))
+
+    target_cc = _IMAGE_CACHE_TAGGED_VALUE if has_tag else _IMAGE_CACHE_UNTAGGED_VALUE
+    updated = []
+    replaced = False
+    for k, v in out_headers:
+        if k.lower() == "cache-control":
+            updated.append(("Cache-Control", target_cc))
+            replaced = True
+        else:
+            updated.append((k, v))
+    if not replaced:
+        updated.append(("Cache-Control", target_cc))
+    return updated
+
+
 def _rewrite_location(location: str, upstream_host: str, public_base: str) -> str:
     """把上游 Emby 返回的 Location 重写到外部可见地址。
 
@@ -4350,6 +4397,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
         (k, _rewrite_location(v, host, public_base) if k.lower() == "location" else v)
         for k, v in out_headers
     ]
+    out_headers = _apply_emby_image_cache_headers(method, full_path, resp.status_code, out_headers)
     if head_only:
         resp.close()
         return {"type": "proxy", "status": resp.status_code, "headers": out_headers, "response": None}

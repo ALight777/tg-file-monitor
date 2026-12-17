@@ -2089,3 +2089,33 @@ def test_http_server_backlog_and_keepalive_protocol():
     assert play_proxy._PlayProxyHTTPServer.request_queue_size >= 128
     assert play_proxy._PlayProxyHTTPServer.allow_reuse_address is True
     assert play_proxy._PlayProxyHTTPServer.daemon_threads is True
+
+
+def test_emby_image_cache_control_headers():
+    # Tagged Emby poster -> 7-day immutable strong cache
+    hdrs = play_proxy._apply_emby_image_cache_headers(
+        "GET", "/emby/Items/924530/Images/Primary?maxWidth=300&tag=abc123", 200,
+        [("Content-Type", "image/jpeg"), ("Cache-Control", "public")],
+    )
+    assert dict(hdrs)["Cache-Control"] == "public, max-age=604800, immutable"
+
+    # Untagged Emby poster -> 1-hour cache
+    hdrs2 = play_proxy._apply_emby_image_cache_headers(
+        "GET", "/emby/Items/924530/Images/Primary?maxWidth=300", 200,
+        [("Content-Type", "image/jpeg"), ("Cache-Control", "public")],
+    )
+    assert dict(hdrs2)["Cache-Control"] == "public, max-age=3600"
+
+    # Non-image Emby API -> untouched
+    hdrs3 = play_proxy._apply_emby_image_cache_headers(
+        "GET", "/emby/Items?Limit=20&tag=abc", 200,
+        [("Content-Type", "application/json"), ("Cache-Control", "public")],
+    )
+    assert dict(hdrs3)["Cache-Control"] == "public"
+
+    # Explicit upstream max-age / no-cache -> respected
+    hdrs4 = play_proxy._apply_emby_image_cache_headers(
+        "GET", "/emby/Items/924530/Images/Primary?tag=abc", 200,
+        [("Cache-Control", "no-cache")],
+    )
+    assert dict(hdrs4)["Cache-Control"] == "no-cache"
