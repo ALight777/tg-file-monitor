@@ -44,7 +44,7 @@ def _get_http_session() -> requests.Session:
     with _HTTP_SESSION_LOCK:
         if _HTTP_SESSION is None:
             sess = requests.Session()
-            adapter = HTTPAdapter(pool_connections=32, pool_maxsize=64)
+            adapter = HTTPAdapter(pool_connections=64, pool_maxsize=128)
             sess.mount("http://", adapter)
             sess.mount("https://", adapter)
             _HTTP_SESSION = sess
@@ -3956,8 +3956,7 @@ class PlayProxyManager:
                 server_conf = conf
 
             try:
-                httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-                httpd.daemon_threads = True
+                httpd = _PlayProxyHTTPServer(("0.0.0.0", port), Handler)
             except OSError as exc:
                 logger.error("[PlayProxy] 端口 %s 启动失败: %s", port, exc)
                 continue
@@ -4357,6 +4356,15 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
     return {"type": "proxy", "status": resp.status_code, "headers": out_headers, "response": resp}
 
 
+class _PlayProxyHTTPServer(ThreadingHTTPServer):
+    """高并发 Emby 代理 HTTP 服务：将默认 listen backlog 从 5 提升至 256，
+    避免外网/反代（HTTP/2 多路复用）并发拉取几十张海报时触发内核 SYN 丢包与 1s/3s/7s 退避卡顿。"""
+
+    request_queue_size = 256
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
     """反代 Emby；命中播放路径时尝试 302 到网盘直链。"""
 
@@ -4429,6 +4437,7 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
             client_ip=client_ip,
         )
         if result["type"] == "redirect":
+            self.close_connection = True
             self.send_response(302)
             self.send_header("Location", result["url"])
             self.send_header("Content-Length", "0")
@@ -4439,28 +4448,44 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
             self._serve_stream_file(result)
             return
         if result["type"] == "error":
+            self.close_connection = True
             try:
                 self.send_error(result["status"], result["message"])
             except Exception:
                 pass
             return
 
-        self.send_response(result["status"])
+        status = int(result["status"])
+        no_body = head_only or status in (204, 304) or (100 <= status < 200)
         has_length = any(k.lower() == "content-length" for k, _ in result["headers"])
+        has_date = any(k.lower() == "date" for k, _ in result["headers"])
+
+        # 避免 send_response 额外附加重复的 Server/Date 头；仅上游缺失 Date 时补发
+        self.send_response_only(status)
+        if not has_date:
+            self.send_header("Date", self.date_time_string())
         for key, value in result["headers"]:
             self.send_header(key, value)
-        if not has_length:
+        # 无 Content-Length 且含响应体时必须真正关闭 TCP 连接（close_connection=True），
+        # 否则前置反代（Lucky/Nginx）会苦等 EOF 导致几十秒挂起；304/204/HEAD 保持 Keep-Alive 复用。
+        if not has_length and not no_body:
+            self.close_connection = True
             self.send_header("Connection", "close")
         self.end_headers()
         resp = result.get("response")
-        if head_only or resp is None:
+        if no_body or resp is None:
+            if resp is not None:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
             return
         try:
             for chunk in resp.iter_content(chunk_size=_STREAM_CHUNK_SIZE):
                 if chunk:
                     self.wfile.write(chunk)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            self.close_connection = True
         finally:
             resp.close()
 

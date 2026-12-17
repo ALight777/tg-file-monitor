@@ -2083,3 +2083,9 @@ class TestPlayProxyRemoteRiskControl:
         mgr.shutdown()
         assert u is None
         assert meta.get("remote_blocked") is True
+
+
+def test_http_server_backlog_and_keepalive_protocol():
+    assert play_proxy._PlayProxyHTTPServer.request_queue_size >= 128
+    assert play_proxy._PlayProxyHTTPServer.allow_reuse_address is True
+    assert play_proxy._PlayProxyHTTPServer.daemon_threads is True
