@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.92",
+    "date": "2026-12-27",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.92",
+    "changes": [
+      "新增 Emby 同库同 TMDB 拆分剧自动合并巡检任务（保留原海报）"
+    ]
+  },
+  {
     "version": "0.13.91",
     "date": "2026-12-26",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.91",
