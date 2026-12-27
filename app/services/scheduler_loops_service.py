@@ -215,6 +215,8 @@ def _emby_gap_fill_scheduler_loop():
     next_run_ts = 0.0
     last_signature = None
     last_watchdog_ts = 0.0
+    last_series_merge_check_ts = 0.0
+    startup_ts = _app().time.time()
 
     while not _app()._EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.is_set():
         config = _app().load_config()
@@ -263,6 +265,15 @@ def _emby_gap_fill_scheduler_loop():
             last_watchdog_ts = watchdog_now
             try:
                 _app()._moviepilot_stall_watchdog(drama_cfg)
+            except Exception:
+                pass
+
+        # Emby 同库同 TMDB 拆分剧自动合并巡检（默认每 24 小时执行一次，保留原海报）。
+        if watchdog_now - startup_ts >= 120 and watchdog_now - last_series_merge_check_ts >= 1800:
+            last_series_merge_check_ts = watchdog_now
+            try:
+                from app.services.emby_series_merge_service import _auto_fix_emby_series_splits
+                _auto_fix_emby_series_splits(drama_cfg)
             except Exception:
                 pass
 
