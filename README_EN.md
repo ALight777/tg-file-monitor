@@ -99,6 +99,19 @@ To pin a specific release in `docker-compose.yml`:
 y1nf0x/tg-file-monitor:0.13.98
 ```
 
+### 📤 Auto Publish (115 Auto-Share to Telegram Channel)
+
+Path: **Sidebar → Media Management → 自动发布资源** (`/auto_share`). Reuses your main `115_cookie`, `bot.token` (overridable), and `telegram` proxy—no separate container or duplicate cookies required.
+
+- **Webhook Triggers**: Supports **Emby** (`library.new`, `multipart/form-data` & JSON), **Jellyfin**, and **Symedia / generic JSON** via `/api/v1/webhook/auto-share/<source>?token=<webhook_token>` (CSRF-exempt).
+- **Path Whitelist (`path_map`)**: Maps `local/Emby prefix:115 prefix` per line; unmatched paths are ignored automatically to avoid sharing private or non-115 libraries.
+- **Whole-Series Reuse & SQLite Debounce** (`config/auto_share_115.db`): Strips `Season XX` subfolders so each series shares a single root folder link; subsequent episodes reuse the existing link and post update notices. Movies skip duplicates by default.
+- **Emby Poster Rich Cards**: Pulls Primary posters directly from Emby and sends via Telegram `sendPhoto` (with automatic fallback to text `sendMessage`), including episode range summary, codec/size blockquote, category, genres, clickable TMDB link, cast, overview, 115 share URL, and access code.
+- **Rate Limiting & Circuit Breaker**: Debounce window, minimum interval, hourly/daily caps, optional manual approval (`require_approval`), and automatic pause on 115 risk-control signals.
+- **Manual Sharing**: Search Emby titles directly to create a share or resend an existing link without creating duplicates, or share by direct 115 path / `cid`.
+
+Management APIs: `/api/auto-share/status`, `/api/auto-share/config`, `/api/auto-share/emby-search`, `/api/auto-share/manual-share`, `/api/auto-share/pause`, `/api/auto-share/resume`, `/api/auto-share/run-now`, `/api/auto-share/test-notify`.
+
 ### ☁️ 115 分享链接转存（Bot）
 
 前置条件：
@@ -498,6 +511,22 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
+### v0.13.98 (2026-12-30)
+
+- Auto Publish series cards now aggregate Emby episode metadata: episode range summary (e.g., `S01E01-S01E04`), total file count/size, and latest stream specs blockquote
+
+### v0.13.96 (2026-12-30)
+
+- Upgraded Auto Publish notifications to Telegram poster rich cards (`sendPhoto` with text fallback), adding poster/overview toggles, category, genres, clickable TMDB link, cast, and overview
+
+### v0.13.95 (2026-12-30)
+
+- Added Emby title search for manual sharing, direct 115 path/CID sharing, one-click link resend, and bottom-right toast feedback in Auto Publish
+
+### v0.13.93 (2026-12-30)
+
+- Added the standalone Auto Publish page (`/auto_share`) and 115 auto-share service with Emby/Jellyfin/Symedia webhooks, path whitelist, SQLite debounce/dedup, whole-series link reuse, rate limiting, and risk-control circuit breaker
+
 ### v0.13.38 (2026-12-17)
 
 - Fixed reverse-proxy login/form 403 (`Forbidden: cross-origin request rejected`) by trusting browser-enforced `Sec-Fetch-Site: same-origin` and handling `X-Forwarded-Host/Port`, `Forwarded`, and external port mismatches

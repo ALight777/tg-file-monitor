@@ -101,6 +101,19 @@ docker compose up -d
 y1nf0x/tg-file-monitor:0.13.98
 ```
 
+### 📤 自动发布资源（115 自动分享到 TG 频道）
+
+入口：**左侧菜单 → 媒体管理 → 自动发布资源**（`/auto_share`）。直接复用主配置的 `115_cookie`、`bot.token`（可单独覆盖）及 `telegram` 代理，无需额外容器或第二套 Cookie。
+
+- **Webhook 自动触发**：支持 **Emby**（`library.new`，兼容 `multipart/form-data` / JSON）、**Jellyfin** 与 **Symedia / 通用 JSON**，回调地址为 `/api/v1/webhook/auto-share/<source>?token=<webhook_token>`（已豁免 CSRF）。
+- **路径白名单（`path_map`）**：按 `本地/Emby前缀:115前缀` 映射（每行一条），未命中的目录自动忽略，防止误分享私密或非 115 目录。
+- **整剧复用 & SQLite 防抖去重**（`config/auto_share_115.db`）：剧集自动剥离 `Season XX` 子目录并固定分享整部剧根目录，后续新集入库复用同一条 115 分享链接并推送更新提醒；电影默认跳过重复分享。
+- **Emby 海报图文卡片**：自动拉取内网 Emby Primary 海报通过 `sendPhoto` 推送（失败自动回退纯文本），包含 `[剧集/电影]: 片名 (年份)`、已收录/更新集数范围、规格与大小引用块、分类/类型/TMDB 链接/主演/简介与提取码。
+- **防风控限频 & 熔断**：支持防抖窗口、最小建链间隔、每小时/每日上限、人工确认模式（`require_approval`），命中验证码或频控自动暂停并告警。
+- **手动指定分享**：支持在页面搜索 Emby 电影/剧集一键建链或重发原链接，也支持直接填写 115 路径 / `cid` 兜底。
+
+管理接口：`/api/auto-share/status`、`/api/auto-share/config`、`/api/auto-share/emby-search`、`/api/auto-share/manual-share`、`/api/auto-share/pause`、`/api/auto-share/resume`、`/api/auto-share/run-now`、`/api/auto-share/test-notify`。
+
 ### ☁️ 115 分享链接转存（Bot）
 
 前置条件：
@@ -530,6 +543,22 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
+### v0.13.98 (2026-12-30)
+
+- 「自动发布资源」剧集卡片自动汇总 Emby 单集信息：补齐已收录集数范围（如 `S01E01-S01E04（共 4 集）`）、总文件大小与最新规格引用块
+
+### v0.13.96 (2026-12-30)
+
+- 「自动发布资源」升级为 TG 海报图文卡片（`sendPhoto`，失败自动回退纯文本），新增「附带 Emby 海报」与「附带剧情简介」开关，补齐分类、类型、TMDB 链接、主演与简介
+
+### v0.13.95 (2026-12-30)
+
+- 「自动发布资源」新增 Emby 搜片手动分享、115 路径 / CID 直发、已分享剧集一键重发原链接与右下角悬浮 Toast 提示
+
+### v0.13.93 (2026-12-30)
+
+- 新增「自动发布资源」独立页面（`/auto_share`）与 115 自动分享服务：支持 Emby / Jellyfin / Symedia Webhook、路径白名单、SQLite 防抖去重、整剧复用链接、限频与风控熔断
+
 ### v0.13.38 (2026-12-17)
 
 - 修复反向代理（Nginx / Caddy / Cloudflare 等）下登录与表单提交触发 CSRF 403 的问题：优先采信浏览器 `Sec-Fetch-Site: same-origin` 并兼容 `X-Forwarded-Host/Port`、`Forwarded` 与外部端口差异
