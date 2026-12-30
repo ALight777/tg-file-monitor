@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.98",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.98",
+    "changes": [
+      "自动发布资源剧集卡片补齐已收录集数范围、总大小与最新规格信息"
+    ]
+  },
+  {
     "version": "0.13.96",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.96",
