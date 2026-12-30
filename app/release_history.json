@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.01",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.01",
+    "changes": [
+      "修复播放反代缺少 OPTIONS/PATCH 透传导致 Emby Theater 无法连接"
+    ]
+  },
+  {
     "version": "0.15.00",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.00",
