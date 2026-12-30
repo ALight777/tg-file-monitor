@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.13.38-orange.svg)](https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.38)
+[![Version](https://img.shields.io/github/v/release/yinfox/tg-file-monitor?label=Version&color=orange)](https://github.com/yinfox/tg-file-monitor/releases/latest)
 
 </div>
 
@@ -85,8 +85,8 @@ docker compose up -d
 ```
 
 当前最新镜像：
-- Docker Hub：`y1nf0x/tg-file-monitor:0.13.38`（同步更新 `:latest`）
-- GHCR：`ghcr.io/yinfox/tg-file-monitor:0.13.38`（同步更新 `:latest`）
+- Docker Hub：`y1nf0x/tg-file-monitor:0.13.98`（同步更新 `:latest`）
+- GHCR：`ghcr.io/yinfox/tg-file-monitor:0.13.98`（同步更新 `:latest`）
 
 升级示例：
 
@@ -98,7 +98,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.13.38
+y1nf0x/tg-file-monitor:0.13.98
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -530,7 +530,7 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.13.38 (2026-12-17) - 当前版本
+### v0.13.38 (2026-12-17)
 
 - 修复反向代理（Nginx / Caddy / Cloudflare 等）下登录与表单提交触发 CSRF 403 的问题：优先采信浏览器 `Sec-Fetch-Site: same-origin` 并兼容 `X-Forwarded-Host/Port`、`Forwarded` 与外部端口差异
 - 全面加固日志系统：新增统一日志工具 `app/log_utils.py`，实现跨进程 `flock` 原子截尾、纳秒级缓存键、播放代理安全清空滚动备份、渲染正则预编译及展示/下载敏感凭证自动脱敏

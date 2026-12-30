@@ -6,7 +6,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.13.38-orange.svg)](https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.38)
+[![Version](https://img.shields.io/github/v/release/yinfox/tg-file-monitor?label=Version&color=orange)](https://github.com/yinfox/tg-file-monitor/releases/latest)
 
 </div>
 
@@ -83,8 +83,8 @@ docker compose up -d
 ```
 
 Current image:
-- Docker Hub: `y1nf0x/tg-file-monitor:0.13.38` (`:latest` updated automatically)
-- GHCR: `ghcr.io/yinfox/tg-file-monitor:0.13.38` (`:latest` updated automatically)
+- Docker Hub: `y1nf0x/tg-file-monitor:0.13.98` (`:latest` updated automatically)
+- GHCR: `ghcr.io/yinfox/tg-file-monitor:0.13.98` (`:latest` updated automatically)
 
 Upgrade example:
 
@@ -96,7 +96,7 @@ docker compose up -d
 To pin a specific release in `docker-compose.yml`:
 
 ```
-y1nf0x/tg-file-monitor:0.13.38
+y1nf0x/tg-file-monitor:0.13.98
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -498,7 +498,7 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.13.38 (2026-12-17) - Current Release
+### v0.13.38 (2026-12-17)
 
 - Fixed reverse-proxy login/form 403 (`Forbidden: cross-origin request rejected`) by trusting browser-enforced `Sec-Fetch-Site: same-origin` and handling `X-Forwarded-Host/Port`, `Forwarded`, and external port mismatches
 - Hardened the unified logging system via `app/log_utils.py`: cross-process locked atomic 50MB tail trimming, nanosecond+inode cache keys, safe rotated log clearing, precompiled rendering regexes, and automatic credential redaction in views and downloads
