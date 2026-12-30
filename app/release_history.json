@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.95",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.95",
+    "changes": [
+      "自动发布资源新增 Emby 搜片手动分享、115 路径/CID 直发与悬浮提示"
+    ]
+  },
+  {
     "version": "0.13.93",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.93",
