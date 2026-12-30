@@ -523,3 +523,63 @@ def test_search_emby_and_manual_share_create_and_resend(tmp_path):
     )
     assert blocked["success"] is False
     assert blocked["status"] == "paused"
+
+
+def test_rich_card_formatting_and_send_photo_fallback():
+    event = {
+        "media_type": "series",
+        "title": "士兵荣耀",
+        "year": 2026,
+        "tmdb_id": "282894",
+        "episodes": ["S01E02"],
+        "meta": {
+            "category": "国产剧",
+            "genres": ["剧情"],
+            "cast": ["陈永胜", "李昀锐", "周皓崎", "鹿骐", "冯满"],
+            "overview": "本剧讲述了在陆军军事改革后，坦克兵韩甲亮和陆航飞行员陆一航的故事。",
+            "specs": "4K HDR HEVC EAC3 2.0",
+            "size_text": "2.80 GiB",
+            "file_count": 1,
+            "poster_item_id": "item-99",
+        },
+    }
+    msg = svc._format_share_message(event, "https://115cdn.com/s/abc123?password=xy99", "xy99", include_overview=True)
+    assert "<b>[剧集]: 士兵荣耀 (2026)</b>" in msg
+    assert "<blockquote>4K HDR HEVC EAC3 2.0" in msg
+    assert "大小：2.80 GiB</blockquote>" in msg
+    assert "📂 分类：国产剧" in msg
+    assert "🎭 类型：剧情" in msg
+    assert "https://www.themoviedb.org/tv/282894" in msg
+    assert "👥 主演：陈永胜, 李昀锐" in msg
+    assert "📝 简介：" in msg
+    assert "🔑 提取码：<code>xy99</code>" in msg
+
+    config = {
+        "drama_calendar": {"emby_gap_fill": {"base_url": "http://127.0.0.1:8096", "api_key": "k"}},
+        "auto_share_115": {"include_poster": True, "tg_bot_token": "tok"},
+    }
+    img_resp = MagicMock()
+    img_resp.status_code = 200
+    img_resp.content = b"\xff\xd8\xfffakejpeg"
+    img_resp.headers = {"Content-Type": "image/jpeg"}
+
+    called = []
+    def fake_post(url, **kwargs):
+        called.append((url, kwargs))
+        r = MagicMock()
+        r.status_code = 200
+        r.json.return_value = {"ok": True}
+        return r
+
+    ok, err = svc.send_telegram_card(
+        config,
+        config["auto_share_115"],
+        "-1001",
+        msg,
+        poster_item_id="item-99",
+        get_fn=lambda *a, **kw: img_resp,
+        post_fn=fake_post,
+    )
+    assert ok is True and err == ""
+    assert called[0][0].endswith("/sendPhoto")
+    assert "photo" in called[0][1]["files"]

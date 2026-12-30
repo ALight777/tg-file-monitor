@@ -98,6 +98,8 @@ def default_auto_share_115_config() -> dict:
         "custom_receive_code": "",
         "notify_on_movie_upgrade": False,
         "require_approval": False,
+        "include_poster": True,
+        "include_overview": True,
         "tg_bot_token": "",
         "tg_share_chat_id": "",
         "tg_admin_chat_id": "",
@@ -136,6 +138,8 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "custom_receive_code": recv_code,
         "notify_on_movie_upgrade": _parse_bool(src.get("notify_on_movie_upgrade"), default=False),
         "require_approval": _parse_bool(src.get("require_approval"), default=False),
+        "include_poster": _parse_bool(src.get("include_poster"), default=True),
+        "include_overview": _parse_bool(src.get("include_overview"), default=True),
         "tg_bot_token": str(src.get("tg_bot_token") or "").strip(),
         "tg_share_chat_id": str(src.get("tg_share_chat_id") or "").strip(),
         "tg_admin_chat_id": str(src.get("tg_admin_chat_id") or "").strip(),
@@ -485,6 +489,9 @@ def parse_media_event(payload: dict, source_hint: str = "auto") -> Tuple[Optiona
             if ep_code:
                 episodes.append(ep_code)
 
+    item_id = str(item.get("Id") or payload.get("item_id") or payload.get("ItemId") or "").strip()
+    series_id = str(item.get("SeriesId") or payload.get("series_id") or payload.get("SeriesId") or "").strip()
+
     return {
         "source": source,
         "event_name": event_name or "manual",
@@ -492,6 +499,8 @@ def parse_media_event(payload: dict, source_hint: str = "auto") -> Tuple[Optiona
         "title": title,
         "year": year,
         "tmdb_id": tmdb_id,
+        "item_id": item_id,
+        "series_id": series_id,
         "local_path": raw_path,
         "p115_path": p115_path,
         "p115_cid": p115_cid,
@@ -1006,27 +1015,360 @@ def send_telegram_html(
         return False, f"Telegram 推送异常: {exc}"
 
 
-def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_update: bool = False) -> str:
+
+
+def _human_size(num_bytes: Any) -> str:
+    try:
+        size = float(num_bytes or 0)
+    except Exception:
+        return ""
+    if size <= 0:
+        return ""
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{size:.2f} {unit}" if unit not in ("B", "KiB") else f"{size:.0f} {unit}"
+        size /= 1024.0
+    return ""
+
+
+def _infer_category_from_path(target_path: str) -> str:
+    """Extract sub-library category like 国产剧 / 港台电影 / 日漫 from path like /电视剧/国产剧/剧名."""
+    parts = [p for p in str(target_path or "").replace("\\", "/").split("/") if p]
+    if len(parts) >= 3:
+        return parts[1]
+    return ""
+
+
+def _build_specs_line(item: dict) -> str:
+    if not isinstance(item, dict):
+        return ""
+    sources = item.get("MediaSources")
+    src0 = sources[0] if isinstance(sources, list) and sources and isinstance(sources[0], dict) else {}
+    streams = src0.get("MediaStreams") if isinstance(src0.get("MediaStreams"), list) else []
+    video_bits: List[str] = []
+    audio_bits: List[str] = []
+    for st in streams:
+        if not isinstance(st, dict):
+            continue
+        stype = str(st.get("Type") or "").lower()
+        if stype == "video" and not video_bits:
+            w = int(st.get("Width") or 0)
+            if w >= 3200:
+                video_bits.append("4K")
+            elif w >= 1700:
+                video_bits.append("1080P")
+            elif w >= 1100:
+                video_bits.append("720P")
+            vrange = str(st.get("VideoRangeType") or st.get("VideoRange") or "").strip()
+            if vrange and vrange.upper() not in ("SDR", "UNKNOWN"):
+                video_bits.append(vrange.upper().replace("DOVIWITHHDR10", "DV HDR10").replace("DOVI", "DV"))
+            codec = str(st.get("Codec") or "").strip().upper()
+            if codec in ("HEVC", "H265"):
+                video_bits.append("HEVC")
+            elif codec in ("H264", "AVC"):
+                video_bits.append("H.264")
+            elif codec:
+                video_bits.append(codec)
+        elif stype == "audio" and not audio_bits:
+            acodec = str(st.get("Codec") or "").strip().upper()
+            ch = st.get("Channels")
+            if acodec:
+                ch_label = {2: "2.0", 6: "5.1", 8: "7.1"}.get(int(ch) if ch else 0, "")
+                audio_bits.append(f"{acodec} {ch_label}".strip())
+    return " ".join(video_bits + audio_bits).strip()
+
+
+def _extract_rich_metadata(raw_item: dict, target_path: str, media_type: str) -> dict:
+    meta: dict = {}
+    if not isinstance(raw_item, dict):
+        return meta
+    category = _infer_category_from_path(target_path)
+    if category:
+        meta["category"] = category
+    genres = [str(g).strip() for g in (raw_item.get("Genres") or []) if str(g).strip()]
+    if genres:
+        meta["genres"] = genres[:4]
+    people = raw_item.get("People") or []
+    actors: List[str] = []
+    for person in people:
+        if not isinstance(person, dict):
+            continue
+        if str(person.get("Type") or "").lower() in ("actor", ""):
+            name = str(person.get("Name") or "").strip()
+            if name and name not in actors:
+                actors.append(name)
+        if len(actors) >= 5:
+            break
+    if actors:
+        meta["cast"] = actors
+    overview = str(raw_item.get("Overview") or "").strip()
+    if overview:
+        meta["overview"] = overview
+    specs = _build_specs_line(raw_item)
+    if specs:
+        meta["specs"] = specs
+    sources = raw_item.get("MediaSources")
+    if isinstance(sources, list) and sources and isinstance(sources[0], dict):
+        size_str = _human_size(sources[0].get("Size"))
+        if size_str:
+            meta["size_text"] = size_str
+            meta["file_count"] = 1
+    poster_item_id = ""
+    if media_type == "series" and str(raw_item.get("SeriesId") or "").strip():
+        poster_item_id = str(raw_item.get("SeriesId") or "").strip()
+    else:
+        poster_item_id = str(raw_item.get("Id") or "").strip()
+    if poster_item_id:
+        meta["poster_item_id"] = poster_item_id
+    return meta
+
+
+def _enrich_event_metadata_from_emby(
+    config: dict,
+    event: dict,
+    *,
+    get_fn: Optional[Callable[..., Any]] = None,
+) -> dict:
+    enriched = dict(event or {})
+    meta = dict(enriched.get("meta") or {}) if isinstance(enriched.get("meta"), dict) else {}
+    target_path = str(enriched.get("target_path") or "").strip()
+    if target_path and not meta.get("category"):
+        cat = _infer_category_from_path(target_path)
+        if cat:
+            meta["category"] = cat
+
+    base_url, api_key = _resolve_emby_connection(config)
+    if not base_url or not api_key:
+        enriched["meta"] = meta
+        return enriched
+
+    fetcher = get_fn or requests_get
+    media_type = str(enriched.get("media_type") or "series")
+    lookup_id = str(
+        (enriched.get("series_id") if media_type == "series" and enriched.get("series_id") else "")
+        or enriched.get("item_id")
+        or ""
+    ).strip()
+    raw_item = None
+    try:
+        if lookup_id:
+            resp = fetcher(
+                f"{base_url}/emby/Items",
+                params={
+                    "Ids": lookup_id,
+                    "Fields": "Path,ProviderIds,ProductionYear,Overview,Genres,People,MediaSources,MediaStreams",
+                    "api_key": api_key,
+                },
+                timeout=10,
+                config=config,
+                proxy_scope="service",
+            )
+            if getattr(resp, "status_code", 0) == 200:
+                items = (resp.json() or {}).get("Items") or []
+                if items and isinstance(items[0], dict):
+                    raw_item = items[0]
+        if raw_item is None and enriched.get("title"):
+            resp = fetcher(
+                f"{base_url}/emby/Items",
+                params={
+                    "SearchTerm": str(enriched.get("title")),
+                    "IncludeItemTypes": "Movie" if media_type == "movie" else "Series",
+                    "Recursive": "true",
+                    "Fields": "Path,ProviderIds,ProductionYear,Overview,Genres,People,MediaSources,MediaStreams",
+                    "Limit": "5",
+                    "api_key": api_key,
+                },
+                timeout=10,
+                config=config,
+                proxy_scope="service",
+            )
+            if getattr(resp, "status_code", 0) == 200:
+                tmdb_want = str(enriched.get("tmdb_id") or "").strip()
+                candidates = (resp.json() or {}).get("Items") or []
+                for cand in candidates:
+                    if not isinstance(cand, dict):
+                        continue
+                    if tmdb_want and _extract_tmdb_id({}, cand) == tmdb_want:
+                        raw_item = cand
+                        break
+                if raw_item is None and candidates and isinstance(candidates[0], dict):
+                    raw_item = candidates[0]
+    except Exception:
+        raw_item = None
+
+    if raw_item is not None:
+        extracted = _extract_rich_metadata(raw_item, target_path or str(raw_item.get("Path") or ""), media_type)
+        for k, v in extracted.items():
+            if v and not meta.get(k):
+                meta[k] = v
+        if not enriched.get("year") and raw_item.get("ProductionYear"):
+            try:
+                enriched["year"] = int(raw_item.get("ProductionYear"))
+            except Exception:
+                pass
+        if not enriched.get("tmdb_id"):
+            found_tmdb = _extract_tmdb_id({}, raw_item)
+            if found_tmdb:
+                enriched["tmdb_id"] = found_tmdb
+
+    enriched["meta"] = meta
+    return enriched
+
+
+def _fetch_emby_poster_bytes(
+    config: dict,
+    poster_item_id: str,
+    *,
+    get_fn: Optional[Callable[..., Any]] = None,
+) -> Optional[Tuple[bytes, str]]:
+    clean_id = str(poster_item_id or "").strip()
+    if not clean_id:
+        return None
+    base_url, api_key = _resolve_emby_connection(config)
+    if not base_url or not api_key:
+        return None
+    fetcher = get_fn or requests_get
+    try:
+        resp = fetcher(
+            f"{base_url}/emby/Items/{clean_id}/Images/Primary",
+            params={"maxWidth": "1000", "quality": "85", "api_key": api_key},
+            timeout=12,
+            config=config,
+            proxy_scope="service",
+        )
+        if getattr(resp, "status_code", 0) != 200:
+            return None
+        content = getattr(resp, "content", b"") or b""
+        if not content or len(content) > 10 * 1024 * 1024:
+            return None
+        ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type") or "image/jpeg").split(";")[0].strip()
+        if not ctype.startswith("image/"):
+            ctype = "image/jpeg"
+        return content, ctype
+    except Exception:
+        return None
+
+
+def _strip_html_len(text_html: str) -> int:
+    return len(re.sub(r"<[^>]+>", "", str(text_html or "")))
+
+
+def send_telegram_card(
+    config: dict,
+    share_cfg: dict,
+    chat_id: str,
+    text_html: str,
+    *,
+    poster_item_id: str = "",
+    get_fn: Optional[Callable[..., Any]] = None,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    token = _resolve_effective_tg_bot_token(config, share_cfg)
+    target_chat = str(chat_id or "").strip()
+    if not token:
+        return False, "未配置 Telegram Bot Token"
+    if not target_chat:
+        return False, "未配置目标 Telegram Chat ID"
+
+    use_poster = bool((share_cfg or {}).get("include_poster", True)) and bool(poster_item_id)
+    if use_poster:
+        poster = _fetch_emby_poster_bytes(config, poster_item_id, get_fn=get_fn)
+        if poster is not None and _strip_html_len(text_html) <= 1020:
+            img_bytes, ctype = poster
+            ext = "png" if "png" in ctype else ("webp" if "webp" in ctype else "jpg")
+            url = f"https://api.telegram.org/bot{token}/sendPhoto"
+            sender = post_fn or requests_post
+            try:
+                resp = sender(
+                    url,
+                    data={
+                        "chat_id": target_chat,
+                        "caption": text_html,
+                        "parse_mode": "HTML",
+                    },
+                    files={"photo": (f"poster.{ext}", img_bytes, ctype)},
+                    timeout=20,
+                    config=config,
+                    proxy_scope="telegram",
+                )
+                status_code = getattr(resp, "status_code", 0)
+                data = resp.json() if hasattr(resp, "json") else {}
+                if status_code == 200 and isinstance(data, dict) and data.get("ok"):
+                    return True, ""
+            except Exception:
+                # Fallback to text sendMessage below so share link is never lost.
+                pass
+
+    return send_telegram_html(config, share_cfg, target_chat, text_html, post_fn=post_fn)
+
+
+def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_update: bool = False, include_overview: bool = True) -> str:
     title = html.escape(str(event.get("title") or "未命名媒体"))
     year = event.get("year")
     year_str = f" ({year})" if year else ""
-    media_label = "🎬 电影" if event.get("media_type") == "movie" else "📺 剧集"
-    header = f"🔄 <b>{media_label}更新</b>" if is_update else f"📦 <b>{media_label}新入库</b>"
-    lines = [header, f"<b>{title}{year_str}</b>"]
+    media_type = str(event.get("media_type") or "series")
+    type_tag = "电影" if media_type == "movie" else "剧集"
+    meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
+
+    head_lines: List[str] = [f"<b>[{type_tag}]: {title}{year_str}</b>"]
     episodes = event.get("episodes") or []
     if episodes:
         ep_text = "、".join(episodes[:12])
         if len(episodes) > 12:
             ep_text += f" 等 {len(episodes)} 集"
-        lines.append(f"更新集数：<code>{html.escape(ep_text)}</code>")
+        prefix = "更新至 " if is_update else ""
+        head_lines.append(f"{prefix}{html.escape(ep_text)}")
+
+    quote_lines: List[str] = []
+    if meta.get("specs"):
+        quote_lines.append(html.escape(str(meta["specs"])))
+    if meta.get("size_text"):
+        fcount = int(meta.get("file_count") or 1)
+        quote_lines.append(f"文件：{fcount} 个  |  大小：{html.escape(str(meta["size_text"]))}")
+    if quote_lines:
+        head_lines.append("<blockquote>" + "\n".join(quote_lines) + "</blockquote>")
+
+    info_lines: List[str] = []
+    if meta.get("category"):
+        info_lines.append(f"📂 分类：{html.escape(str(meta["category"]))}")
+    genres = meta.get("genres") or []
+    if genres:
+        info_lines.append(f"🎭 类型：{html.escape(", ".join(str(g) for g in genres))}")
     tmdb_id = str(event.get("tmdb_id") or "").strip()
     if tmdb_id:
-        lines.append(f"TMDB：<code>{html.escape(tmdb_id)}</code>")
-    lines.append("")
-    lines.append(f"🔗 115 分享：<a href=\"{html.escape(share_url, quote=True)}\">{html.escape(share_url)}</a>")
+        tmdb_kind = "movie" if media_type == "movie" else "tv"
+        tmdb_url = f"https://www.themoviedb.org/{tmdb_kind}/{tmdb_id}"
+        info_lines.append(f"🍿 TMDB ID：<a href=\"{html.escape(tmdb_url, quote=True)}\">{html.escape(tmdb_id)}</a>")
+    cast = meta.get("cast") or []
+    if cast:
+        info_lines.append(f"👥 主演：{html.escape(", ".join(str(a) for a in cast))}")
+
+    footer_lines: List[str] = [
+        f"🔗 链接：<a href=\"{html.escape(share_url, quote=True)}\">{html.escape(share_url)}</a>"
+    ]
     if receive_code:
-        lines.append(f"🔑 提取码：<code>{html.escape(receive_code)}</code>")
-    return "\n".join(lines)
+        footer_lines.append(f"🔑 提取码：<code>{html.escape(receive_code)}</code>")
+
+    overview_line = ""
+    if include_overview and meta.get("overview"):
+        raw_ov = re.sub(r"\s+", " ", str(meta["overview"])).strip()
+        base_text = "\n".join(head_lines + ([""] + info_lines if info_lines else []) + [""] + footer_lines)
+        budget = max(0, 960 - _strip_html_len(base_text))
+        if budget >= 24:
+            if len(raw_ov) > budget:
+                raw_ov = raw_ov[: max(10, budget - 1)].rstrip() + "…"
+            overview_line = f"📝 简介：{html.escape(raw_ov)}"
+
+    parts: List[str] = list(head_lines)
+    if info_lines:
+        parts.append("")
+        parts.extend(info_lines)
+    if overview_line:
+        parts.append("")
+        parts.append(overview_line)
+    parts.append("")
+    parts.extend(footer_lines)
+    return "\n".join(parts)
 
 
 def _format_approval_message(event: dict) -> str:
@@ -1211,12 +1553,21 @@ def _create_and_publish_share(
     store.record_op(media_key, "ok", detail_note, now_ts=now_ts)
     store.set_state("last_error", "")
 
-    notify_ok, notify_err = send_fn(
-        config,
-        share_cfg,
-        share_cfg["tg_share_chat_id"],
-        _format_share_message(event, share_url, receive_code, is_update=False),
+    rich_event = _enrich_event_metadata_from_emby(config, event) if send_fn is send_telegram_html else event
+    poster_id = str(((rich_event.get("meta") or {}).get("poster_item_id")) or rich_event.get("item_id") or "")
+    msg_html = _format_share_message(
+        rich_event,
+        share_url,
+        receive_code,
+        is_update=False,
+        include_overview=bool(share_cfg.get("include_overview", True)),
     )
+    if send_fn is send_telegram_html:
+        notify_ok, notify_err = send_telegram_card(
+            config, share_cfg, share_cfg["tg_share_chat_id"], msg_html, poster_item_id=poster_id
+        )
+    else:
+        notify_ok, notify_err = send_fn(config, share_cfg, share_cfg["tg_share_chat_id"], msg_html)
     if not notify_ok and share_cfg["tg_admin_chat_id"]:
         send_fn(
             config,
@@ -1294,14 +1645,21 @@ def process_due_events_once(
                 episodes = event.get("episodes") or []
                 last_ep = episodes[-1] if episodes else existing.get("last_episode") or ""
                 active_store.update_share_last_episode(media_key, last_ep, now_ts=now)
-                notify_ok, notify_err = sender(
-                    config,
-                    share_cfg,
-                    share_cfg["tg_share_chat_id"],
-                    _format_share_message(
-                        event, existing["share_url"], existing.get("receive_code") or "", is_update=True
-                    ),
+                rich_event = _enrich_event_metadata_from_emby(config, event) if sender is send_telegram_html else event
+                poster_id = str(((rich_event.get("meta") or {}).get("poster_item_id")) or rich_event.get("item_id") or "")
+                msg_html = _format_share_message(
+                    rich_event,
+                    existing["share_url"],
+                    existing.get("receive_code") or "",
+                    is_update=True,
+                    include_overview=bool(share_cfg.get("include_overview", True)),
                 )
+                if sender is send_telegram_html:
+                    notify_ok, notify_err = send_telegram_card(
+                        config, share_cfg, share_cfg["tg_share_chat_id"], msg_html, poster_item_id=poster_id
+                    )
+                else:
+                    notify_ok, notify_err = sender(config, share_cfg, share_cfg["tg_share_chat_id"], msg_html)
                 active_store.delete_pending_event(media_key)
                 results.append({
                     "media_key": media_key,
@@ -1656,6 +2014,8 @@ def manual_share_media(
         "title": title,
         "year": year,
         "tmdb_id": tmdb_id,
+        "item_id": str(src.get("item_id") or "").strip(),
+        "series_id": str(src.get("series_id") or "").strip(),
         "target_path": target_path,
         "target_cid": p115_cid,
         "episodes": episodes,
@@ -1664,17 +2024,21 @@ def manual_share_media(
     resend_if_exists = _parse_bool(src.get("resend_if_exists"), default=True)
     existing = active_store.get_share(media_key)
     if existing and resend_if_exists:
-        notify_ok, notify_err = sender(
-            config,
-            share_cfg,
-            share_cfg["tg_share_chat_id"],
-            _format_share_message(
-                event,
-                existing["share_url"],
-                existing.get("receive_code") or "",
-                is_update=bool(episodes),
-            ),
+        rich_event = _enrich_event_metadata_from_emby(config, event) if sender is send_telegram_html else event
+        poster_id = str(((rich_event.get("meta") or {}).get("poster_item_id")) or rich_event.get("item_id") or "")
+        msg_html = _format_share_message(
+            rich_event,
+            existing["share_url"],
+            existing.get("receive_code") or "",
+            is_update=bool(episodes),
+            include_overview=bool(share_cfg.get("include_overview", True)),
         )
+        if sender is send_telegram_html:
+            notify_ok, notify_err = send_telegram_card(
+                config, share_cfg, share_cfg["tg_share_chat_id"], msg_html, poster_item_id=poster_id
+            )
+        else:
+            notify_ok, notify_err = sender(config, share_cfg, share_cfg["tg_share_chat_id"], msg_html)
         if not notify_ok:
             return {
                 "success": False,

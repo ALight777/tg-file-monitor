@@ -46,6 +46,8 @@
         recvCode: document.getElementById('asRecvCode'),
         requireApproval: document.getElementById('asRequireApproval'),
         notifyUpgrade: document.getElementById('asNotifyUpgrade'),
+        includePoster: document.getElementById('asIncludePoster'),
+        includeOverview: document.getElementById('asIncludeOverview'),
         shareChatId: document.getElementById('asShareChatId'),
         adminChatId: document.getElementById('asAdminChatId'),
         tgBotToken: document.getElementById('asTgBotToken'),
@@ -120,6 +122,8 @@
         els.recvCode.value = cfg.custom_receive_code || '';
         els.requireApproval.checked = !!cfg.require_approval;
         els.notifyUpgrade.checked = !!cfg.notify_on_movie_upgrade;
+        els.includePoster.checked = cfg.include_poster !== false;
+        els.includeOverview.checked = cfg.include_overview !== false;
         els.shareChatId.value = cfg.tg_share_chat_id || '';
         els.adminChatId.value = cfg.tg_admin_chat_id || '';
 
@@ -276,6 +280,8 @@
             custom_receive_code: els.recvCode.value.trim(),
             require_approval: els.requireApproval.checked,
             notify_on_movie_upgrade: els.notifyUpgrade.checked,
+            include_poster: els.includePoster.checked,
+            include_overview: els.includeOverview.checked,
             tg_share_chat_id: els.shareChatId.value.trim(),
             tg_admin_chat_id: els.adminChatId.value.trim(),
         };
@@ -492,6 +498,7 @@
                         media_type: item.media_type,
                         title: item.title,
                         year: item.year,
+                        item_id: item.item_id,
                         tmdb_id: item.tmdb_id,
                         local_path: item.local_path,
                         resend_if_exists: true,
