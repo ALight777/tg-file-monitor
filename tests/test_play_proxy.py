@@ -2120,3 +2120,86 @@ def test_emby_image_cache_control_headers():
         [("Cache-Control", "no-cache")],
     )
     assert dict(hdrs4)["Cache-Control"] == "no-cache"
+
+
+def test_proxy_forwards_options_and_patch_without_play_intercept():
+    import http.client
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen = []
+
+    class UpstreamHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_OPTIONS(self):
+            seen.append(("OPTIONS", self.path, self.headers.get("Origin"), b""))
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin") or "*")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_PATCH(self):
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length else b""
+            seen.append(("PATCH", self.path, self.headers.get("Origin"), body))
+            payload = b"patched"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+    up_port = upstream.server_address[1]
+    t_up = threading.Thread(target=upstream.serve_forever, daemon=True)
+    t_up.start()
+
+    class _FailIfCalledManager:
+        def resolve_play_url(self, *args, **kwargs):
+            raise AssertionError("OPTIONS must not trigger resolve_play_url")
+
+    handler_cls = type(
+        "_TestProxyHandler",
+        (play_proxy._EmbyProxyRequestHandler,),
+        {
+            "proxy_manager": _FailIfCalledManager(),
+            "server_conf": {"name": "test", "host": f"http://127.0.0.1:{up_port}", "switch": True},
+        },
+    )
+    proxy = play_proxy._PlayProxyHTTPServer(("127.0.0.1", 0), handler_cls)
+    px_port = proxy.server_address[1]
+    t_px = threading.Thread(target=proxy.serve_forever, daemon=True)
+    t_px.start()
+
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", px_port, timeout=5)
+        conn.request("OPTIONS", "/emby/system/info/public", headers={"Origin": "app://emby"})
+        resp = conn.getresponse()
+        body = resp.read()
+        assert resp.status == 200
+        assert resp.getheader("Access-Control-Allow-Origin") == "app://emby"
+        assert body == b""
+
+        conn.request("OPTIONS", "/Videos/12345/stream.mkv", headers={"Origin": "app://emby"})
+        resp2 = conn.getresponse()
+        assert resp2.status == 200
+        assert resp2.read() == b""
+
+        conn.request("PATCH", "/emby/Items/1", body=b'{"ok":true}', headers={"Content-Type": "application/json"})
+        resp3 = conn.getresponse()
+        assert resp3.status == 200
+        assert resp3.read() == b"patched"
+        conn.close()
+
+        assert seen == [
+            ("OPTIONS", "/emby/system/info/public", "app://emby", b""),
+            ("OPTIONS", "/Videos/12345/stream.mkv", "app://emby", b""),
+            ("PATCH", "/emby/Items/1", None, b'{"ok":true}'),
+        ]
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        upstream.shutdown()
+        upstream.server_close()

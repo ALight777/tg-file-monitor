@@ -129,7 +129,7 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
             return {"type": "error", "status": 403, "message": "invalid token"}
 
     path = parsed_req.path
-    match = _pp()._PLAY_PATH_RE.match(path)
+    match = None if str(method or "").upper() == "OPTIONS" else _pp()._PLAY_PATH_RE.match(path)
 
     _resolve_meta: dict = {}  # resolve_play_url 回填的出链账号等附加信息
 
@@ -396,6 +396,12 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
         self._handle()
 
     def do_DELETE(self):
+        self._handle()
+
+    def do_PATCH(self):
+        self._handle()
+
+    def do_OPTIONS(self):
         self._handle()
 
     def _read_body(self):
