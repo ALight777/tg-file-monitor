@@ -698,3 +698,99 @@ def test_filters_custom_template_and_share_record_actions(tmp_path):
     deleted = svc.delete_share_record(config, "movie:tmdb:555", store=store)
     assert deleted["success"] is True
     assert store.get_share("movie:tmdb:555") is None
+
+
+def test_emby_incremental_polling_baseline_and_new_items(tmp_path):
+    store = svc.AutoShareStore(str(tmp_path / "poll.db"))
+    config = {
+        "drama_calendar": {
+            "emby_gap_fill": {
+                "base_url": "http://127.0.0.1:8096",
+                "api_key": "emby-key",
+            }
+        },
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电影:/电影\n/media/动漫:/动漫",
+            "debounce_seconds": 30,
+            "emby_poll_enabled": True,
+            "emby_poll_interval_seconds": 60,
+            "db_path": str(tmp_path / "poll.db"),
+        },
+    }
+
+    batch1 = MagicMock()
+    batch1.status_code = 200
+    batch1.json.return_value = {
+        "Items": [
+            {
+                "Id": "old-1",
+                "Type": "Movie",
+                "Name": "老电影",
+                "DateCreated": "2026-12-30T02:00:00.0000000Z",
+                "Path": "/media/电影/老电影/old.strm",
+                "ProviderIds": {"Tmdb": "111"},
+            }
+        ]
+    }
+    r_init = svc.poll_emby_new_items_once(config, store=store, get_fn=lambda *a, **kw: batch1, now_ts=1000)
+    assert r_init["status"] == "baseline_initialized"
+    assert r_init["enqueued"] == 0
+    assert store.get_summary(now_ts=1000)["pending_count"] == 0
+
+    # Within interval -> skipped
+    r_skip = svc.poll_emby_new_items_once(config, store=store, get_fn=lambda *a, **kw: batch1, now_ts=1030)
+    assert r_skip["status"] == "interval_skip"
+
+    # After interval: 1 new whitelisted movie + 1 new AV item (ignored) + 1 old item (already seen) + 1 equal-timestamp new episode
+    batch2 = MagicMock()
+    batch2.status_code = 200
+    batch2.json.return_value = {
+        "Items": [
+            {
+                "Id": "new-movie",
+                "Type": "Movie",
+                "Name": "一击3：最后一击",
+                "DateCreated": "2026-12-30T02:15:43.0000000Z",
+                "Path": "/media/电影/欧美电影/一击3/a.strm",
+                "ProviderIds": {"Tmdb": "1607127"},
+            },
+            {
+                "Id": "new-av",
+                "Type": "Movie",
+                "Name": "STARS-803",
+                "DateCreated": "2026-12-30T02:15:43.0000000Z",
+                "Path": "/media/光鸭/av/STARS-803/a.strm",
+                "ProviderIds": {},
+            },
+            {
+                "Id": "new-ep",
+                "Type": "Episode",
+                "SeriesName": "凡人修仙传",
+                "SeriesId": "series-106449",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 198,
+                "DateCreated": "2026-12-30T02:00:00.0000000Z",
+                "Path": "/media/动漫/国漫/凡人修仙传/Season 1/S01E198.strm",
+                "ProviderIds": {"Tmdb": "106449"},
+            },
+            {
+                "Id": "old-1",
+                "Type": "Movie",
+                "Name": "老电影",
+                "DateCreated": "2026-12-30T02:00:00.0000000Z",
+                "Path": "/media/电影/老电影/old.strm",
+                "ProviderIds": {"Tmdb": "111"},
+            },
+        ]
+    }
+    r_next = svc.poll_emby_new_items_once(config, store=store, get_fn=lambda *a, **kw: batch2, now_ts=1070)
+    assert r_next["status"] == "ok"
+    assert r_next["enqueued"] == 2
+    assert r_next["ignored"] == 1
+    assert store.get_summary(now_ts=1070)["pending_count"] == 2
+
+    # Repeat same batch -> nothing new enqueued
+    r_dup = svc.poll_emby_new_items_once(config, store=store, get_fn=lambda *a, **kw: batch2, now_ts=1140)
+    assert r_dup["status"] == "ok"
+    assert r_dup["enqueued"] == 0

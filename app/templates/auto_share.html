@@ -155,8 +155,8 @@
                             <input type="number" class="form-control form-control-sm" id="asMinInterval" min="10" max="3600">
                         </div>
                         <div class="col-6 col-sm-4">
-                            <label class="form-label form-label-sm" for="asPollInterval">轮询秒数</label>
-                            <input type="number" class="form-control form-control-sm" id="asPollInterval" min="3" max="300">
+                            <label class="form-label form-label-sm" for="asEmbyPollInterval">Emby轮询(秒)</label>
+                            <input type="number" class="form-control form-control-sm" id="asEmbyPollInterval" min="15" max="3600">
                         </div>
                         <div class="col-6 col-sm-4">
                             <label class="form-label form-label-sm" for="asMaxHour">每小时上限</label>
@@ -196,6 +196,10 @@
                         <div class="form-check form-switch">
                             <input class="form-check-input" type="checkbox" id="asIncludeOverview">
                             <label class="form-check-label small" for="asIncludeOverview">附带剧情简介</label>
+                        </div>
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="asEmbyPollEnabled">
+                            <label class="form-check-label small" for="asEmbyPollEnabled">启用 Emby 增量轮询</label>
                         </div>
                     </div>
 

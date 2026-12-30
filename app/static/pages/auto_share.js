@@ -38,7 +38,8 @@
         pathMap: document.getElementById('asPathMap'),
         debounce: document.getElementById('asDebounce'),
         minInterval: document.getElementById('asMinInterval'),
-        pollInterval: document.getElementById('asPollInterval'),
+        embyPollInterval: document.getElementById('asEmbyPollInterval'),
+        embyPollEnabled: document.getElementById('asEmbyPollEnabled'),
         maxHour: document.getElementById('asMaxHour'),
         maxDay: document.getElementById('asMaxDay'),
         riskPause: document.getElementById('asRiskPause'),
@@ -119,7 +120,8 @@
         els.pathMap.value = cfg.path_map || '';
         els.debounce.value = cfg.debounce_seconds ?? 60;
         els.minInterval.value = cfg.min_interval_seconds ?? 60;
-        els.pollInterval.value = cfg.poll_interval_seconds ?? 10;
+        els.embyPollInterval.value = cfg.emby_poll_interval_seconds ?? 60;
+        els.embyPollEnabled.checked = cfg.emby_poll_enabled !== false;
         els.maxHour.value = cfg.max_per_hour ?? 10;
         els.maxDay.value = cfg.max_per_day ?? 40;
         els.riskPause.value = cfg.risk_pause_minutes ?? 180;
@@ -289,7 +291,8 @@
             path_map: els.pathMap.value.trim(),
             debounce_seconds: Number(els.debounce.value || 60),
             min_interval_seconds: Number(els.minInterval.value || 60),
-            poll_interval_seconds: Number(els.pollInterval.value || 10),
+            emby_poll_interval_seconds: Number(els.embyPollInterval.value || 60),
+            emby_poll_enabled: els.embyPollEnabled.checked,
             max_per_hour: Number(els.maxHour.value || 10),
             max_per_day: Number(els.maxDay.value || 40),
             risk_pause_minutes: Number(els.riskPause.value || 180),

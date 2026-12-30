@@ -110,6 +110,8 @@ def default_auto_share_115_config() -> dict:
         "tg_admin_chat_id": "",
         "risk_pause_minutes": 180,
         "poll_interval_seconds": 10,
+        "emby_poll_enabled": True,
+        "emby_poll_interval_seconds": 60,
         "db_path": "",
     }
 
@@ -155,6 +157,8 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "tg_admin_chat_id": str(src.get("tg_admin_chat_id") or "").strip(),
         "risk_pause_minutes": _parse_int(src.get("risk_pause_minutes"), 180, min_value=5, max_value=10080),
         "poll_interval_seconds": _parse_int(src.get("poll_interval_seconds"), 10, min_value=3, max_value=300),
+        "emby_poll_enabled": _parse_bool(src.get("emby_poll_enabled"), default=True),
+        "emby_poll_interval_seconds": _parse_int(src.get("emby_poll_interval_seconds"), 60, min_value=15, max_value=3600),
         "db_path": str(src.get("db_path") or "").strip(),
     }
 
@@ -964,6 +968,8 @@ class AutoShareStore:
             "pause_reason": self.get_state("pause_reason", "") if paused_until > now else "",
             "last_error": self.get_state("last_error", ""),
             "last_run_at": self.get_state("last_run_at", ""),
+            "emby_poll_last_date": self.get_state("emby_poll_last_date", ""),
+            "emby_poll_last_at": self.get_state("emby_poll_last_at", ""),
             "pending_count": int(pending_count),
             "pending_approval_count": int(approval_count),
             "shares_count": int(shares_count),
@@ -2099,6 +2105,155 @@ def send_auto_share_test_message(
     return {"success": False, "message": err, "target": target, "chat_id": chat_id}
 
 
+
+
+def _parse_emby_iso_ts(raw: str) -> float:
+    text = str(raw or "").strip()
+    if not text:
+        return 0.0
+    try:
+        import datetime as _dt
+        norm = re.sub(r"(\.\d{6})\d+", r"\1", text.replace("Z", "+00:00"))
+        dt = _dt.datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return 0.0
+
+
+def poll_emby_new_items_once(
+    config: dict,
+    *,
+    store: Optional[AutoShareStore] = None,
+    get_fn: Optional[Callable[..., Any]] = None,
+    now_ts: Optional[int] = None,
+    force: bool = False,
+) -> dict:
+    """Poll Emby latest added Movies/Episodes by DateCreated and enqueue unseen whitelist items.
+
+    Solves Emby 4.10 + Symedia refresh workflows where library.new webhooks never fire.
+    First run establishes a baseline watermark without flooding existing media.
+    """
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    if not share_cfg["emby_poll_enabled"] and not force:
+        return {"success": True, "status": "disabled", "enqueued": 0}
+
+    base_url, api_key = _resolve_emby_connection(config)
+    if not base_url or not api_key:
+        return {"success": True, "status": "no_emby", "enqueued": 0}
+
+    active_store = store or get_store_from_config(config)
+    now = int(now_ts if now_ts is not None else time.time())
+    if not force:
+        try:
+            last_poll = int(float(active_store.get_state("emby_poll_last_at", "0") or 0))
+        except Exception:
+            last_poll = 0
+        if last_poll > 0 and (now - last_poll) < share_cfg["emby_poll_interval_seconds"]:
+            return {"success": True, "status": "interval_skip", "enqueued": 0}
+
+    active_store.set_state("emby_poll_last_at", str(now))
+    fetcher = get_fn or requests_get
+    try:
+        resp = fetcher(
+            f"{base_url}/emby/Items",
+            params={
+                "Recursive": "true",
+                "IncludeItemTypes": "Movie,Episode",
+                "SortBy": "DateCreated",
+                "SortOrder": "Descending",
+                "Fields": "Path,ProviderIds,ProductionYear,DateCreated,SeriesId,SeriesName",
+                "Limit": "50",
+                "api_key": api_key,
+            },
+            timeout=15,
+            config=config,
+            proxy_scope="service",
+        )
+        if getattr(resp, "status_code", 0) != 200:
+            return {"success": False, "status": "http_error", "enqueued": 0, "message": f"Emby HTTP {getattr(resp, 'status_code', 0)}"}
+        raw_items = (resp.json() or {}).get("Items") or []
+    except Exception as exc:
+        return {"success": False, "status": "error", "enqueued": 0, "message": str(exc)}
+
+    initialized = active_store.get_state("emby_poll_initialized", "0") == "1"
+    last_date_str = active_store.get_state("emby_poll_last_date", "")
+    last_date_ts = _parse_emby_iso_ts(last_date_str)
+    try:
+        seen_ids = set(json.loads(active_store.get_state("emby_poll_seen_ids", "[]") or "[]"))
+    except Exception:
+        seen_ids = set()
+
+    # Build ordered list with parsed timestamps
+    parsed_items = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        item_id = str(it.get("Id") or "").strip()
+        dc_str = str(it.get("DateCreated") or "").strip()
+        dc_ts = _parse_emby_iso_ts(dc_str)
+        if not item_id or not dc_ts:
+            continue
+        parsed_items.append((dc_ts, dc_str, item_id, it))
+
+    if not parsed_items:
+        if not initialized:
+            active_store.set_state("emby_poll_initialized", "1")
+        return {"success": True, "status": "empty", "enqueued": 0}
+
+    newest_ts, newest_str = max(((t, s) for t, s, _, _ in parsed_items), key=lambda pair: pair[0])
+
+    if not initialized:
+        init_seen = [iid for _, _, iid, _ in parsed_items][:500]
+        active_store.set_state("emby_poll_last_date", newest_str)
+        active_store.set_state("emby_poll_seen_ids", json.dumps(init_seen))
+        active_store.set_state("emby_poll_initialized", "1")
+        return {"success": True, "status": "baseline_initialized", "enqueued": 0, "watermark": newest_str}
+
+    new_items = []
+    for dc_ts, dc_str, item_id, it in parsed_items:
+        if item_id in seen_ids:
+            continue
+        if dc_ts > last_date_ts or (dc_ts == last_date_ts and dc_ts > 0):
+            new_items.append((dc_ts, dc_str, item_id, it))
+
+    # Process oldest -> newest so episodes remain ordered
+    new_items.sort(key=lambda tup: (tup[0], tup[2]))
+
+    enqueued = 0
+    ignored = 0
+    for dc_ts, dc_str, item_id, it in new_items:
+        payload = {"Event": "library.new", "Item": it}
+        res = enqueue_webhook_event(config, payload, source_hint="emby", store=active_store, now_ts=now)
+        if res.get("status") == "queued":
+            enqueued += 1
+        else:
+            ignored += 1
+        seen_ids.add(item_id)
+
+    # Advance watermark & keep recent seen_ids bounded
+    if newest_ts >= last_date_ts:
+        active_store.set_state("emby_poll_last_date", newest_str)
+    for _, _, iid, _ in parsed_items:
+        seen_ids.add(iid)
+    recent_seen = list(seen_ids)
+    if len(recent_seen) > 500:
+        # Preserve IDs from latest batch first
+        latest_batch = [iid for _, _, iid, _ in parsed_items]
+        extra = [iid for iid in recent_seen if iid not in set(latest_batch)]
+        recent_seen = (latest_batch + extra)[:500]
+    active_store.set_state("emby_poll_seen_ids", json.dumps(recent_seen))
+
+    return {
+        "success": True,
+        "status": "ok",
+        "enqueued": enqueued,
+        "ignored": ignored,
+        "watermark": newest_str if newest_ts >= last_date_ts else last_date_str,
+    }
+
+
 def _auto_share_115_scheduler_loop() -> None:
     while not _AUTO_SHARE_115_STOP_EVENT.is_set():
         poll_seconds = 10
@@ -2107,6 +2262,8 @@ def _auto_share_115_scheduler_loop() -> None:
             share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
             poll_seconds = share_cfg["poll_interval_seconds"]
             if share_cfg["enabled"]:
+                if share_cfg["emby_poll_enabled"]:
+                    poll_emby_new_items_once(config)
                 process_due_events_once(config)
         except Exception as exc:
             try:
@@ -2429,6 +2586,7 @@ __all__ = [
     "parse_media_event",
     "parse_path_map",
     "pause_auto_share",
+    "poll_emby_new_items_once",
     "process_due_events_once",
     "resend_share_record",
     "resume_auto_share",
