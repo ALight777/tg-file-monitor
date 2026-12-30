@@ -620,3 +620,81 @@ def test_series_episode_range_and_enrichment():
     )
     assert "已收录：S01E01-S01E02（共 2 集）" in msg
     assert "<blockquote>" in msg and "5.00 GiB" in msg
+
+
+def test_filters_custom_template_and_share_record_actions(tmp_path):
+    store = svc.AutoShareStore(str(tmp_path / "f4.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电影:/电影",
+            "debounce_seconds": 0,
+            "min_interval_seconds": 10,
+            "filter_include_keywords": "4K,HDR",
+            "filter_exclude_keywords": "预告",
+            "filter_min_height": 1080,
+            "footer_text": "#115资源 #测试",
+            "custom_template": "<b>{title}{year_str}</b>\n{episodes}\n<a href=\"{share_url}\">链接</a>\n{footer}",
+            "tg_bot_token": "tok",
+            "tg_share_chat_id": "-1001",
+            "db_path": str(tmp_path / "f4.db"),
+        }
+    }
+
+    ok_f, reason = svc._check_auto_share_filters(
+        config["auto_share_115"],
+        {"title": "预告片 4K", "target_path": "/电影/预告片 4K", "meta": {"video_height": 2160}},
+    )
+    assert ok_f is False and "排除" in reason
+
+    ok_f2, reason2 = svc._check_auto_share_filters(
+        config["auto_share_115"],
+        {"title": "普通电影", "target_path": "/电影/普通电影", "meta": {"video_height": 2160}},
+    )
+    assert ok_f2 is False and "包含" in reason2
+
+    ok_f3, reason3 = svc._check_auto_share_filters(
+        config["auto_share_115"],
+        {"title": "沙丘 4K", "target_path": "/电影/沙丘 4K", "meta": {"video_height": 720}},
+    )
+    assert ok_f3 is False and "720p" in reason3
+
+    ok_f4, _ = svc._check_auto_share_filters(
+        config["auto_share_115"],
+        {"title": "沙丘 4K", "target_path": "/电影/沙丘 4K", "meta": {"video_height": 2160}},
+    )
+    assert ok_f4 is True
+
+    rendered = svc._format_share_message(
+        {"media_type": "movie", "title": "沙丘", "year": 2024, "episodes": [], "meta": {}},
+        "https://115cdn.com/s/xyz",
+        "",
+        custom_template=config["auto_share_115"]["custom_template"],
+        footer_text=config["auto_share_115"]["footer_text"],
+    )
+    assert "<b>沙丘 (2024)</b>" in rendered
+    assert "#115资源 #测试" in rendered
+
+    store.upsert_share({
+        "media_key": "movie:tmdb:555",
+        "media_type": "movie",
+        "title": "沙丘",
+        "year": 2024,
+        "tmdb_id": "555",
+        "p115_cid": "111",
+        "p115_path": "/电影/沙丘",
+        "share_code": "xyz",
+        "share_url": "https://115cdn.com/s/xyz",
+        "receive_code": "",
+        "last_episode": "",
+    })
+    sent = []
+    resent = svc.resend_share_record(
+        config, "movie:tmdb:555", store=store, send_fn=lambda *a: (sent.append(a[3]) or (True, ""))
+    )
+    assert resent["success"] is True and resent["status"] == "resent"
+    assert len(sent) == 1
+
+    deleted = svc.delete_share_record(config, "movie:tmdb:555", store=store)
+    assert deleted["success"] is True
+    assert store.get_share("movie:tmdb:555") is None

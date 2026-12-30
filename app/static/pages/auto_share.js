@@ -48,6 +48,11 @@
         notifyUpgrade: document.getElementById('asNotifyUpgrade'),
         includePoster: document.getElementById('asIncludePoster'),
         includeOverview: document.getElementById('asIncludeOverview'),
+        filterInclude: document.getElementById('asFilterInclude'),
+        filterExclude: document.getElementById('asFilterExclude'),
+        filterMinHeight: document.getElementById('asFilterMinHeight'),
+        footerText: document.getElementById('asFooterText'),
+        customTemplate: document.getElementById('asCustomTemplate'),
         shareChatId: document.getElementById('asShareChatId'),
         adminChatId: document.getElementById('asAdminChatId'),
         tgBotToken: document.getElementById('asTgBotToken'),
@@ -124,6 +129,11 @@
         els.notifyUpgrade.checked = !!cfg.notify_on_movie_upgrade;
         els.includePoster.checked = cfg.include_poster !== false;
         els.includeOverview.checked = cfg.include_overview !== false;
+        els.filterInclude.value = cfg.filter_include_keywords || '';
+        els.filterExclude.value = cfg.filter_exclude_keywords || '';
+        els.filterMinHeight.value = String(cfg.filter_min_height ?? 0);
+        els.footerText.value = cfg.footer_text || '';
+        els.customTemplate.value = cfg.custom_template || '';
         els.shareChatId.value = cfg.tg_share_chat_id || '';
         els.adminChatId.value = cfg.tg_admin_chat_id || '';
 
@@ -211,13 +221,14 @@
 
     function renderShares(items) {
         if (!items.length) {
-            els.sharesBody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-3">暂无分享记录</td></tr>';
+            els.sharesBody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-3">暂无分享记录</td></tr>';
             return;
         }
         els.sharesBody.innerHTML = items.map(item => {
             const label = item.media_type === 'movie' ? '电影' : '剧集';
             const yearStr = item.year ? ` (${item.year})` : '';
             const url = String(item.share_url || '');
+            const mk = encodeURIComponent(item.media_key || '');
             return `
                 <tr>
                     <td>${escapeHtml(item.title || '')}${escapeHtml(yearStr)}</td>
@@ -226,6 +237,11 @@
                     <td><a class="as-share-link font-monospace small" href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(url)}</a></td>
                     <td class="font-monospace small">${escapeHtml(item.receive_code || '-')}</td>
                     <td class="small text-muted">${escapeHtml(formatTs(item.updated_at))}</td>
+                    <td class="text-end text-nowrap">
+                        <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 me-1 as-share-resend-btn" data-key="${mk}">重发</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 me-1 as-share-copy-btn" data-url="${escapeHtml(url)}">复制</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 as-share-del-btn" data-key="${mk}">删除</button>
+                    </td>
                 </tr>
             `;
         }).join('');
@@ -241,6 +257,7 @@
             risk_control: ['bg-danger', '风控'],
             failed: ['bg-warning text-dark', '失败'],
             approved_skip: ['bg-secondary', '已跳过'],
+            filtered: ['bg-info text-dark', '已筛选'],
         };
         els.opsBody.innerHTML = items.map(item => {
             const [cls, text] = badgeMap[item.status] || ['bg-secondary', item.status || '-'];
@@ -282,6 +299,11 @@
             notify_on_movie_upgrade: els.notifyUpgrade.checked,
             include_poster: els.includePoster.checked,
             include_overview: els.includeOverview.checked,
+            filter_include_keywords: els.filterInclude.value.trim(),
+            filter_exclude_keywords: els.filterExclude.value.trim(),
+            filter_min_height: Number(els.filterMinHeight.value || 0),
+            footer_text: els.footerText.value.trim(),
+            custom_template: els.customTemplate.value.trim(),
             tg_share_chat_id: els.shareChatId.value.trim(),
             tg_admin_chat_id: els.adminChatId.value.trim(),
         };
@@ -549,6 +571,41 @@
             }
         });
     }
+
+
+    els.sharesBody.addEventListener('click', async (ev) => {
+        const copyBtn = ev.target.closest('.as-share-copy-btn');
+        if (copyBtn) {
+            const url = copyBtn.dataset.url || '';
+            try {
+                await navigator.clipboard.writeText(url);
+                showAlert('分享链接已复制', 'success');
+            } catch {
+                showAlert('复制失败，请手动复制链接', 'warning');
+            }
+            return;
+        }
+        const resendBtn = ev.target.closest('.as-share-resend-btn');
+        const delBtn = ev.target.closest('.as-share-del-btn');
+        if (!resendBtn && !delBtn) return;
+        const btn = resendBtn || delBtn;
+        const mk = btn.dataset.key || '';
+        if (delBtn && !confirm('确定删除该条已分享记录吗？删除后可重新创建 115 分享链接。')) return;
+        btn.disabled = true;
+        try {
+            const resp = await fetch(
+                resendBtn ? `/api/auto-share/shares/${mk}/resend` : `/api/auto-share/shares/${mk}`,
+                { method: resendBtn ? 'POST' : 'DELETE', credentials: 'same-origin' }
+            );
+            const data = await resp.json();
+            if (!resp.ok || !data.success) throw new Error(data.message || '操作失败');
+            showAlert(data.message || (resendBtn ? '已重发原链接' : '已删除分享记录'), 'success');
+            await fetchStatus();
+        } catch (err) {
+            showAlert(`操作失败：${err.message}`, 'danger');
+            btn.disabled = false;
+        }
+    });
 
     fetchStatus();
 })();

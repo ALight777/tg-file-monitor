@@ -230,6 +230,46 @@
         </div>
     </div>
 
+    <!-- 高级筛选与自定义模板（可选） -->
+    <div class="as-card mb-3">
+        <div class="as-card-head">
+            <span class="as-card-title"><i class="bi bi-sliders"></i>触发筛选与自定义 TG 模板（可选）</span>
+            <span class="text-muted small">留空则按默认海报卡片推送所有白名单新入库媒体</span>
+        </div>
+        <div class="as-card-body">
+            <div class="row g-2 mb-3">
+                <div class="col-md-5">
+                    <label class="form-label form-label-sm" for="asFilterInclude">包含关键词（逗号/换行分隔，仅自动入库生效）</label>
+                    <input type="text" class="form-control form-control-sm" id="asFilterInclude" placeholder="留空不限；如：4K,国产剧">
+                </div>
+                <div class="col-md-5">
+                    <label class="form-label form-label-sm" for="asFilterExclude">排除关键词（逗号/换行分隔）</label>
+                    <input type="text" class="form-control form-control-sm" id="asFilterExclude" placeholder="如：预告,花絮,CAM">
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label form-label-sm" for="asFilterMinHeight">最低分辨率</label>
+                    <select class="form-select form-select-sm" id="asFilterMinHeight">
+                        <option value="0">不限</option>
+                        <option value="720">720p</option>
+                        <option value="1080">1080p</option>
+                        <option value="2160">4K (2160p)</option>
+                    </select>
+                </div>
+            </div>
+            <div class="row g-2">
+                <div class="col-12">
+                    <label class="form-label form-label-sm" for="asFooterText">频道落款 / 标签（可选，追加在卡片底部）</label>
+                    <input type="text" class="form-control form-control-sm" id="asFooterText" placeholder="如：#115资源 #每日热更">
+                </div>
+                <div class="col-12">
+                    <label class="form-label form-label-sm" for="asCustomTemplate">自定义 TG 文案模板（HTML，留空使用内置海报卡片）</label>
+                    <textarea class="form-control form-control-sm font-monospace" id="asCustomTemplate" rows="4"
+                              placeholder="留空用默认样式。可用变量：{type_tag} {title} {year_str} {episodes} {specs} {file_count} {size_text} {category} {genres} {tmdb_id} {tmdb_url} {cast} {overview} {share_url} {receive_code} {footer}"></textarea>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- 手动指定分享 -->
     <div class="as-card mb-3">
         <div class="as-card-head">
@@ -343,10 +383,11 @@
                                 <th>115 分享链接</th>
                                 <th>提取码</th>
                                 <th>更新时间</th>
+                                <th class="text-end">操作</th>
                             </tr>
                         </thead>
                         <tbody id="asSharesBody">
-                            <tr><td colspan="6" class="text-center text-muted py-3">暂无分享记录</td></tr>
+                            <tr><td colspan="7" class="text-center text-muted py-3">暂无分享记录</td></tr>
                         </tbody>
                     </table>
                 </div>

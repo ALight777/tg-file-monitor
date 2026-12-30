@@ -127,6 +127,20 @@ def register_auto_share_routes(flask_app, app_mod) -> None:
         store = svc.get_store_from_config(config)
         return jsonify({"success": True, "shares": store.list_shares(limit=limit)})
 
+    @flask_app.route("/api/auto-share/shares/<path:media_key>/resend", methods=["POST"])
+    @app_mod.login_required
+    def api_auto_share_resend_share(media_key: str):
+        config = app_mod.load_config()
+        res = svc.resend_share_record(config, media_key)
+        return jsonify(res), (200 if res.get("success") else (404 if res.get("status") == "not_found" else 400))
+
+    @flask_app.route("/api/auto-share/shares/<path:media_key>", methods=["DELETE"])
+    @app_mod.login_required
+    def api_auto_share_delete_share(media_key: str):
+        config = app_mod.load_config()
+        res = svc.delete_share_record(config, media_key)
+        return jsonify(res), (200 if res.get("success") else 404)
+
     @flask_app.route("/api/auto-share/approvals/<path:media_key>/approve", methods=["POST"])
     @app_mod.login_required
     def api_auto_share_approve(media_key: str):

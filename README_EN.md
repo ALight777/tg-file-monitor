@@ -39,6 +39,11 @@
 - ⚡ **Multi-Cloud Direct Streaming** - 115 / 123 / Guangya direct 302 links, multi-account routing, priority concurrency fallback, and cross-account rapid transfer (see [Play Proxy Guide](docs/play_proxy_guide.md))
 - 🚀 **High-Concurrency Optimizations** - Singleflight Emby session lookups, LRU path-mapping cache, lock-free status snapshots, and safe rotated log clearing
 
+### 📤 Auto Publish (115 Auto-Share)
+- Standalone `/auto_share` page for Emby / Jellyfin / Symedia arrival webhooks to create 115 share links and publish to TG channels
+- Whole-series link reuse with Emby poster rich cards (episode range, specs/size blockquote, category, genres, TMDB link, cast, overview)
+- Supports keyword/resolution filters, custom message template, footer tags, resend/copy/delete quick actions, and risk-control circuit breaker
+
 ### 📺 追剧日历与正则同步
 - 🧩 **多数据源抓取** - 支持追剧日历、猫眼票房、网播热度与 `all` 合并
 - 🤖 **自动调度** - 支持间隔执行与 Cron 表达式定时同步
@@ -307,7 +312,7 @@ tg-file-monitor/
 │   │   ├── bot_emoji_service.py      # Telegram sticker / custom emoji / GIF conversion service
 │   │   ├── bot_transfer_service.py   # 115 / Guangya share transfer, process isolation, recheck & offline failover
 │   │   ├── drama_calendar_service.py # Drama calendar scraping, MoviePilot sync & TMDB matching
-│   │   ├── emby_*_service.py         # Emby gap-fill, posters, danmu, subtitles, role localization & management
+│   │   ├── auto_share_115_service.py & emby_*_service.py         # Emby gap-fill, posters, danmu, subtitles, role localization & management
 │   │   ├── tmdb_service.py           # TMDB search/detail caching & season matching
 │   │   ├── dashboard_log_service.py  # Log colorization, trends & insights
 │   │   ├── process_monitor_service.py# Subprocess lifecycle management & log caching

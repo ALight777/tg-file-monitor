@@ -40,6 +40,11 @@
 - ⚡ **多网盘直链出链** - 支持 115 / 123 / 光鸭原生直链、多账号随机分流、并发优先级链与跨号秒传兜底，详见 [播放代理完整使用指南](docs/play_proxy_guide.md)
 - 🚀 **高并发优化** - Emby 会话查询单飞防惊群、路径映射与主机解析 LRU 缓存、状态查询锁外快照与滚动日志安全清空
 
+### 📤 自动发布资源（115 自动分享）
+- 独立配置页 `/auto_share`，支持 Emby / Jellyfin / Symedia 入库 Webhook 自动建链并推到 TG 频道
+- 整剧复用同一条 115 链接，附带 Emby 海报图文卡片（规格/大小/集数范围/分类/类型/TMDB/主演/简介）
+- 支持关键词/分辨率筛选、自定义文案模板、频道落款、已分享记录重发/复制/删除与风控熔断
+
 ### 📺 追剧日历与正则同步
 - 🧩 **多数据源抓取** - 支持追剧日历、猫眼票房、网播热度与 `all` 合并
 - 🤖 **自动调度** - 支持间隔执行与 Cron 表达式定时同步
@@ -340,6 +345,7 @@ tg-file-monitor/
 │   │   ├── bot_transfer_service.py   # 115 / 光鸭分享转存、进程隔离、延迟复检与离线双号故障转移
 │   │   ├── drama_calendar_service.py # 追剧日历抓取、MoviePilot 同步与 TMDB 匹配
 │   │   ├── emby_*_service.py         # Emby 查漏、海报、弹幕、字幕、角色中文化与媒体管理
+│   │   ├── auto_share_115_service.py # 115 自动分享（SQLite 防抖/整剧复用/限频熔断/海报卡片）
 │   │   ├── tmdb_service.py           # TMDB 检索、季集缓存与剧集对齐
 │   │   ├── dashboard_log_service.py  # 日志中心着色渲染、统计趋势与洞察
 │   │   ├── process_monitor_service.py# 子进程生命周期托管与日志缓冲

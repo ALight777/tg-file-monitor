@@ -100,6 +100,11 @@ def default_auto_share_115_config() -> dict:
         "require_approval": False,
         "include_poster": True,
         "include_overview": True,
+        "custom_template": "",
+        "footer_text": "",
+        "filter_include_keywords": "",
+        "filter_exclude_keywords": "",
+        "filter_min_height": 0,
         "tg_bot_token": "",
         "tg_share_chat_id": "",
         "tg_admin_chat_id": "",
@@ -140,6 +145,11 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "require_approval": _parse_bool(src.get("require_approval"), default=False),
         "include_poster": _parse_bool(src.get("include_poster"), default=True),
         "include_overview": _parse_bool(src.get("include_overview"), default=True),
+        "custom_template": str(src.get("custom_template") or "").strip(),
+        "footer_text": str(src.get("footer_text") or "").strip(),
+        "filter_include_keywords": str(src.get("filter_include_keywords") or "").strip(),
+        "filter_exclude_keywords": str(src.get("filter_exclude_keywords") or "").strip(),
+        "filter_min_height": _parse_int(src.get("filter_min_height"), 0, min_value=0, max_value=4320),
         "tg_bot_token": str(src.get("tg_bot_token") or "").strip(),
         "tg_share_chat_id": str(src.get("tg_share_chat_id") or "").strip(),
         "tg_admin_chat_id": str(src.get("tg_admin_chat_id") or "").strip(),
@@ -775,6 +785,12 @@ class AutoShareStore:
                     ),
                 )
 
+    def delete_share(self, media_key: str) -> bool:
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute("DELETE FROM shares WHERE media_key = ?", (media_key,))
+                return cur.rowcount > 0
+
     def update_share_last_episode(self, media_key: str, last_episode: str, now_ts: Optional[int] = None) -> None:
         now = int(now_ts if now_ts is not None else time.time())
         with self._lock:
@@ -1107,6 +1123,17 @@ def _extract_rich_metadata(raw_item: dict, target_path: str, media_type: str) ->
     specs = _build_specs_line(raw_item)
     if specs:
         meta["specs"] = specs
+    try:
+        srcs = raw_item.get("MediaSources") or []
+        streams = (srcs[0].get("MediaStreams") or []) if srcs and isinstance(srcs[0], dict) else []
+        for st in streams:
+            if isinstance(st, dict) and str(st.get("Type") or "").lower() == "video":
+                h = int(st.get("Height") or 0)
+                if h > 0:
+                    meta["video_height"] = h
+                break
+    except Exception:
+        pass
     sources = raw_item.get("MediaSources")
     if isinstance(sources, list) and sources and isinstance(sources[0], dict):
         size_str = _human_size(sources[0].get("Size"))
@@ -1443,7 +1470,102 @@ def send_telegram_card(
     return send_telegram_html(config, share_cfg, target_chat, text_html, post_fn=post_fn)
 
 
-def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_update: bool = False, include_overview: bool = True) -> str:
+
+
+def _split_keywords(raw: str) -> List[str]:
+    return [tok.strip().lower() for tok in re.split(r"[\r\n,;]+", str(raw or "")) if tok.strip()]
+
+
+def _check_auto_share_filters(share_cfg: dict, event: dict) -> Tuple[bool, str]:
+    haystack = f"{event.get('title') or ''} {event.get('target_path') or ''}".lower()
+    exclude_kws = _split_keywords(share_cfg.get("filter_exclude_keywords") or "")
+    for kw in exclude_kws:
+        if kw in haystack:
+            return False, f"命中排除关键词: {kw}"
+    include_kws = _split_keywords(share_cfg.get("filter_include_keywords") or "")
+    if include_kws and not any(kw in haystack for kw in include_kws):
+        return False, "未命中包含关键词白名单"
+    min_h = int(share_cfg.get("filter_min_height") or 0)
+    if min_h > 0:
+        meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
+        actual_h = int(meta.get("video_height") or 0)
+        if actual_h <= 0:
+            specs = str(meta.get("specs") or "").upper()
+            if "4K" in specs or "2160" in specs:
+                actual_h = 2160
+            elif "1080" in specs:
+                actual_h = 1080
+            elif "720" in specs:
+                actual_h = 720
+        if 0 < actual_h < min_h:
+            return False, f"分辨率 {actual_h}p 低于最小要求 {min_h}p"
+    return True, ""
+
+
+def _render_custom_template(
+    template: str,
+    event: dict,
+    share_url: str,
+    receive_code: str,
+    *,
+    is_update: bool,
+    include_overview: bool,
+    footer_text: str = "",
+) -> str:
+    media_type = str(event.get("media_type") or "series")
+    meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
+    year = event.get("year")
+    episodes = event.get("episodes") or []
+    if episodes:
+        ep_text = "、".join(episodes[:12])
+        if len(episodes) > 12:
+            ep_text += f" 等 {len(episodes)} 集"
+        ep_display = ("更新至 " if is_update else "") + ep_text
+    elif meta.get("episode_summary"):
+        ep_display = ("更新至：" if is_update else "已收录：") + str(meta["episode_summary"])
+    else:
+        ep_display = ""
+    tmdb_id = str(event.get("tmdb_id") or "").strip()
+    tmdb_url = f"https://www.themoviedb.org/{'movie' if media_type == 'movie' else 'tv'}/{tmdb_id}" if tmdb_id else ""
+    overview_raw = re.sub(r"\s+", " ", str(meta.get("overview") or "")).strip() if include_overview else ""
+    if len(overview_raw) > 260:
+        overview_raw = overview_raw[:259].rstrip() + "…"
+
+    values = {
+        "type_tag": "电影" if media_type == "movie" else "剧集",
+        "title": html.escape(str(event.get("title") or "未命名媒体")),
+        "year": html.escape(str(year)) if year else "",
+        "year_str": f" ({year})" if year else "",
+        "episodes": html.escape(ep_display),
+        "specs": html.escape(str(meta.get("specs") or "")),
+        "file_count": str(meta.get("file_count") or ""),
+        "size_text": html.escape(str(meta.get("size_text") or "")),
+        "category": html.escape(str(meta.get("category") or "")),
+        "genres": html.escape(", ".join(str(g) for g in (meta.get("genres") or []))),
+        "tmdb_id": html.escape(tmdb_id),
+        "tmdb_url": html.escape(tmdb_url, quote=True),
+        "cast": html.escape(", ".join(str(a) for a in (meta.get("cast") or []))),
+        "overview": html.escape(overview_raw),
+        "share_url": html.escape(share_url, quote=True),
+        "receive_code": html.escape(receive_code),
+        "footer": html.escape(footer_text) if footer_text else "",
+    }
+
+    class _SafeMap(dict):
+        def __missing__(self, key):
+            return ""
+
+    rendered = str(template).format_map(_SafeMap(values))
+    # Collapse 3+ consecutive newlines cleanly
+    rendered = re.sub(r"\n{3,}", "\n\n", rendered).strip()
+    if footer_text and "{footer}" not in template:
+        rendered = f"{rendered}\n\n{html.escape(footer_text)}"
+    return rendered
+
+
+def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_update: bool = False, include_overview: bool = True, custom_template: str = "", footer_text: str = "") -> str:
+    if str(custom_template or "").strip():
+        return _render_custom_template(custom_template, event, share_url, receive_code, is_update=is_update, include_overview=include_overview, footer_text=footer_text)
     title = html.escape(str(event.get("title") or "未命名媒体"))
     year = event.get("year")
     year_str = f" ({year})" if year else ""
@@ -1512,6 +1634,9 @@ def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_
         parts.append(overview_line)
     parts.append("")
     parts.extend(footer_lines)
+    if str(footer_text or "").strip():
+        parts.append("")
+        parts.append(html.escape(str(footer_text).strip()))
     return "\n".join(parts)
 
 
@@ -1705,6 +1830,8 @@ def _create_and_publish_share(
         receive_code,
         is_update=False,
         include_overview=bool(share_cfg.get("include_overview", True)),
+        custom_template=str(share_cfg.get("custom_template") or ""),
+        footer_text=str(share_cfg.get("footer_text") or ""),
     )
     if send_fn is send_telegram_html:
         notify_ok, notify_err = send_telegram_card(
@@ -1797,6 +1924,8 @@ def process_due_events_once(
                     existing.get("receive_code") or "",
                     is_update=True,
                     include_overview=bool(share_cfg.get("include_overview", True)),
+                    custom_template=str(share_cfg.get("custom_template") or ""),
+                    footer_text=str(share_cfg.get("footer_text") or ""),
                 )
                 if sender is send_telegram_html:
                     notify_ok, notify_err = send_telegram_card(
@@ -1812,6 +1941,14 @@ def process_due_events_once(
                     "notify_ok": notify_ok,
                     "notify_error": notify_err,
                 })
+                continue
+
+            filter_event = _enrich_event_metadata_from_emby(config, event) if int(share_cfg.get("filter_min_height") or 0) > 0 else event
+            passed, filter_reason = _check_auto_share_filters(share_cfg, filter_event)
+            if not passed:
+                active_store.record_op(media_key, "filtered", filter_reason, now_ts=now)
+                active_store.delete_pending_event(media_key)
+                results.append({"media_key": media_key, "status": "filtered", "message": filter_reason})
                 continue
 
             if share_cfg["require_approval"]:
@@ -2176,6 +2313,8 @@ def manual_share_media(
             existing.get("receive_code") or "",
             is_update=bool(episodes),
             include_overview=bool(share_cfg.get("include_overview", True)),
+            custom_template=str(share_cfg.get("custom_template") or ""),
+            footer_text=str(share_cfg.get("footer_text") or ""),
         )
         if sender is send_telegram_html:
             notify_ok, notify_err = send_telegram_card(
@@ -2236,11 +2375,50 @@ def manual_share_media(
     return {"success": False, "media_key": media_key, **res}
 
 
+
+
+def delete_share_record(config: dict, media_key: str, *, store: Optional[AutoShareStore] = None) -> dict:
+    active_store = store or get_store_from_config(config)
+    deleted = active_store.delete_share(media_key)
+    if not deleted:
+        return {"success": False, "status": "not_found", "message": f"未找到分享记录: {media_key}"}
+    return {"success": True, "status": "deleted", "media_key": media_key, "message": "已删除分享记录（可重新创建分享）"}
+
+
+def resend_share_record(
+    config: dict,
+    media_key: str,
+    *,
+    store: Optional[AutoShareStore] = None,
+    send_fn: Optional[Callable[..., Tuple[bool, str]]] = None,
+) -> dict:
+    active_store = store or get_store_from_config(config)
+    existing = active_store.get_share(media_key)
+    if not existing:
+        return {"success": False, "status": "not_found", "message": f"未找到分享记录: {media_key}"}
+    return manual_share_media(
+        config,
+        {
+            "media_key": existing["media_key"],
+            "media_type": existing["media_type"],
+            "title": existing["title"],
+            "year": existing.get("year"),
+            "tmdb_id": existing.get("tmdb_id") or "",
+            "p115_path": existing.get("p115_path") or "",
+            "p115_cid": existing.get("p115_cid") or "",
+            "resend_if_exists": True,
+        },
+        store=active_store,
+        send_fn=send_fn,
+    )
+
+
 __all__ = [
     "AutoShareStore",
     "_AUTO_SHARE_115_STOP_EVENT",
     "approve_pending_share",
     "default_auto_share_115_config",
+    "delete_share_record",
     "enqueue_webhook_event",
     "get_auto_share_status",
     "manual_share_media",
@@ -2252,6 +2430,7 @@ __all__ = [
     "parse_path_map",
     "pause_auto_share",
     "process_due_events_once",
+    "resend_share_record",
     "resume_auto_share",
     "search_emby_media_for_share",
     "send_auto_share_test_message",
