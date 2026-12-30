@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.13.99",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.99",
+    "changes": [
+      "自动发布资源新增已分享快捷操作、关键词/分辨率筛选、自定义 TG 模板与文档同步",
+      "文档: 精简 README 首页版本历史，仅保留最近 5 个版本并附 Releases 链接",
+      "文档: 补充「自动发布资源（115 自动分享）」说明与 v0.13.93–v0.13.98 版本记录",
+      "文档: README 版本徽章改为动态读取最新 Release，并更新当前镜像示例版本"
+    ]
+  },
+  {
     "version": "0.13.98",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.98",
