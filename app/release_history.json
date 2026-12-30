@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.93",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.93",
+    "changes": [
+      "新增 115 自动分享与「自动发布资源」配置页（支持 Emby/Symedia Webhook、SQLite 防抖复用与风控熔断）"
+    ]
+  },
+  {
     "version": "0.13.92",
     "date": "2026-12-27",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.92",
