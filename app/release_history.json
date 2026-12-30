@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.96",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.96",
+    "changes": [
+      "自动发布资源升级 TG 海报图文卡片（支持 Emby 封面、规格引用块、分类/类型/TMDB/主演/简介）"
+    ]
+  },
+  {
     "version": "0.13.95",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.95",
