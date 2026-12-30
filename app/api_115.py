@@ -1850,6 +1850,8 @@ class Client115:
         endpoints = {
             "share_snap": ("GET", "https://webapi.115.com/share/snap"),
             "share_receive": ("POST", "https://webapi.115.com/share/receive"),
+            "share_send": ("POST", "https://webapi.115.com/share/send"),
+            "share_update": ("POST", "https://webapi.115.com/share/updateshare"),
         }
         method, url = endpoints.get(name, ("", ""))
         if not method:
@@ -1890,6 +1892,177 @@ class Client115:
                     except (TypeError, ValueError):
                         pass
         return None
+
+    def _share_looks_like_risk_control(self, error_code: Any = None, message: str = "") -> bool:
+        """判断是否命中 115 分享风控/频控/验证码/登录失效。"""
+        code_str = str(error_code if error_code is not None else "").strip()
+        if code_str in {"405", "429", "911", "990001", "990002", "99", "4100012", "4100013"}:
+            return True
+        text = str(message or "").lower()
+        return any(token in text for token in (
+            "验证码", "验证", "频繁", "风控", "限制", "上限", "异常", "锁定",
+            "重新登录", "重新登陆", "未登录", "login", "captcha", "rate limit",
+            "too many", "forbidden", "http error 405", "http 405",
+        ))
+
+    def get_dir_id_by_path(self, path: str, timeout_seconds: int = None) -> Dict[str, Any]:
+        """根据 115 网盘目录路径获取对应的目录 cid。"""
+        raw_path = str(path or "").strip().replace("\\", "/")
+        if not raw_path:
+            return {"success": False, "error": "EMPTY_PATH", "message": "目录路径为空", "risk_control": False}
+        normalized_path = "/" + "/".join(part for part in raw_path.split("/") if part)
+        if not self.cookie:
+            return {"success": False, "error": "MISSING_COOKIE", "message": "未配置 115 Cookie", "risk_control": False}
+        if not P115CLIENT_AVAILABLE or self.p115_client is None:
+            detail = self.p115_client_init_error or P115CLIENT_IMPORT_ERROR or "p115client 不可用"
+            return {"success": False, "error": "P115_UNAVAILABLE", "message": f"p115client 不可用: {detail}", "risk_control": False}
+
+        api_timeout = self._coerce_share_api_timeout(timeout_seconds)
+        try:
+            resp = self._call_p115_with_timeout(
+                lambda: self.p115_client.fs_dir_getid(normalized_path, timeout=api_timeout),
+                timeout_seconds=api_timeout,
+            )
+        except Exception as e:
+            msg = str(e)
+            is_risk = _p115_looks_like_relogin_required(e) or self._share_looks_like_risk_control(message=msg)
+            return {
+                "success": False,
+                "error": "FS_DIR_GETID_EXCEPTION",
+                "message": f"查询 115 目录失败: {msg}",
+                "path": normalized_path,
+                "risk_control": is_risk,
+            }
+
+        failed, errno, err_msg = _p115_response_failure(resp)
+        if failed:
+            msg = err_msg or self._share_api_failure_message(resp)
+            return {
+                "success": False,
+                "error": "FS_DIR_GETID_FAILED",
+                "errno": errno,
+                "message": msg,
+                "path": normalized_path,
+                "risk_control": self._share_looks_like_risk_control(errno, msg),
+            }
+
+        cid = ""
+        if isinstance(resp, dict):
+            data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+            cid = str(resp.get("id") or data.get("id") or resp.get("cid") or data.get("cid") or "").strip()
+        if not cid or cid == "0":
+            return {
+                "success": False,
+                "error": "DIR_NOT_FOUND",
+                "message": f"115 中未找到目录: {normalized_path}",
+                "path": normalized_path,
+                "risk_control": False,
+            }
+        return {"success": True, "cid": cid, "path": normalized_path}
+
+    def create_share_link(
+        self,
+        file_ids: Any,
+        *,
+        share_duration: int = -1,
+        receive_code: str = "",
+        timeout_seconds: int = None,
+    ) -> Dict[str, Any]:
+        """创建 115 分享链接，并按需更新有效期/提取码。"""
+        if isinstance(file_ids, (list, tuple, set)):
+            ids_str = ",".join(str(x).strip() for x in file_ids if str(x).strip())
+        else:
+            ids_str = str(file_ids or "").strip()
+        if not ids_str:
+            return {"success": False, "error": "EMPTY_FILE_IDS", "message": "缺少待分享的文件或目录 ID", "risk_control": False}
+        if not self.cookie:
+            return {"success": False, "error": "MISSING_COOKIE", "message": "未配置 115 Cookie", "risk_control": False}
+        if not P115CLIENT_AVAILABLE or self.p115_client is None:
+            detail = self.p115_client_init_error or P115CLIENT_IMPORT_ERROR or "p115client 不可用"
+            return {"success": False, "error": "P115_UNAVAILABLE", "message": f"p115client 不可用: {detail}", "risk_control": False}
+
+        api_timeout = self._coerce_share_api_timeout(timeout_seconds)
+        payload = {"file_ids": ids_str, "ignore_warn": 1, "is_asc": 1, "order": "file_name"}
+        try:
+            resp = self._call_share_api("share_send", self.p115_client.share_send, payload, api_timeout)
+        except Exception as e:
+            msg = str(e)
+            is_risk = _p115_looks_like_relogin_required(e) or self._share_looks_like_risk_control(message=msg)
+            return {
+                "success": False,
+                "error": "SHARE_SEND_EXCEPTION",
+                "message": f"创建 115 分享异常: {msg}",
+                "risk_control": is_risk,
+            }
+
+        failed, errno, err_msg = _p115_response_failure(resp)
+        if failed:
+            msg = err_msg or self._share_api_failure_message(resp)
+            return {
+                "success": False,
+                "error": "SHARE_SEND_FAILED",
+                "errno": errno,
+                "message": msg,
+                "risk_control": self._share_looks_like_risk_control(errno, msg),
+                "raw": resp,
+            }
+
+        data = resp.get("data") if isinstance(resp.get("data"), dict) else {}
+        share_code = str(data.get("share_code") or resp.get("share_code") or "").strip()
+        share_url = str(data.get("share_url") or resp.get("share_url") or "").strip()
+        recv_code = str(data.get("receive_code") or resp.get("receive_code") or "").strip()
+        share_title = str(data.get("share_title") or resp.get("share_title") or "").strip()
+        if not share_url and share_code:
+            share_url = f"https://115cdn.com/s/{share_code}"
+            if recv_code:
+                share_url = f"{share_url}?password={recv_code}"
+        if not share_url:
+            return {
+                "success": False,
+                "error": "SHARE_SEND_EMPTY_RESULT",
+                "message": "115 创建分享成功但未返回 share_code / share_url",
+                "risk_control": False,
+                "raw": resp,
+            }
+
+        warning = ""
+        update_payload: Dict[str, Any] = {}
+        try:
+            dur = int(share_duration)
+        except Exception:
+            dur = 0
+        if share_code:
+            if dur == -1 or dur > 0:
+                update_payload["share_duration"] = dur
+            clean_recv = str(receive_code or "").strip()
+            if clean_recv:
+                update_payload["receive_code"] = clean_recv
+        if update_payload:
+            update_payload["share_code"] = share_code
+            try:
+                upd_resp = self._call_share_api("share_update", self.p115_client.share_update, update_payload, api_timeout)
+                upd_failed, upd_errno, upd_err_msg = _p115_response_failure(upd_resp)
+                if upd_failed:
+                    warning = f"分享已创建，但更新有效期/提取码失败: {upd_err_msg or upd_errno}"
+                elif "receive_code" in update_payload:
+                    recv_code = update_payload["receive_code"]
+                    if "password=" in share_url:
+                        share_url = re.sub(r"password=[^&]*", f"password={recv_code}", share_url)
+                    elif share_code:
+                        share_url = f"https://115cdn.com/s/{share_code}?password={recv_code}"
+            except Exception as exc:
+                warning = f"分享已创建，但更新有效期/提取码异常: {exc}"
+
+        return {
+            "success": True,
+            "share_code": share_code,
+            "share_url": share_url,
+            "receive_code": recv_code,
+            "share_title": share_title,
+            "share_duration": dur,
+            "warning": warning,
+            "risk_control": False,
+        }
 
     def receive_share_link(
         self,

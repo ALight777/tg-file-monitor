@@ -1,0 +1,395 @@
+from __future__ import annotations
+
+import json
+import types
+from unittest.mock import MagicMock
+
+import pytest
+from flask import Flask
+
+from app.api_115 import Client115
+from app.routes.auto_share_routes import register_auto_share_routes
+from app.services import auto_share_115_service as svc
+
+
+class _FakeP115Client:
+    def __init__(self, *, dir_resp=None, send_resp=None, update_resp=None):
+        self.dir_resp = dir_resp or {"state": True, "id": "123456"}
+        self.send_resp = send_resp or {
+            "state": True,
+            "data": {
+                "share_code": "sw1234abcd",
+                "share_url": "https://115cdn.com/s/sw1234abcd?password=ab12",
+                "receive_code": "ab12",
+                "share_title": "Test Show",
+            },
+        }
+        self.update_resp = update_resp or {"state": True}
+        self.calls = []
+
+    def fs_dir_getid(self, path, timeout=None):
+        self.calls.append(("fs_dir_getid", path))
+        return self.dir_resp
+
+    def share_send(self, payload, timeout=None):
+        self.calls.append(("share_send", payload))
+        return self.send_resp
+
+    def share_update(self, payload, timeout=None):
+        self.calls.append(("share_update", payload))
+        return self.update_resp
+
+
+def _make_client115(fake_p115):
+    client = Client115(cookie="")
+    client.cookie = "UID=1; CID=2; SEID=3"
+    client.p115_client = fake_p115
+    return client
+
+
+def test_client115_get_dir_id_by_path_success_and_not_found(monkeypatch):
+    monkeypatch.setattr("app.api_115.P115CLIENT_AVAILABLE", True)
+    fake = _FakeP115Client(dir_resp={"state": True, "id": "98765"})
+    client = _make_client115(fake)
+    res = client.get_dir_id_by_path("媒体库\\剧集\\三体 (2024)")
+    assert res == {"success": True, "cid": "98765", "path": "/媒体库/剧集/三体 (2024)"}
+
+    fake_missing = _FakeP115Client(dir_resp={"state": True, "id": 0})
+    res_missing = _make_client115(fake_missing).get_dir_id_by_path("/媒体库/不存在")
+    assert res_missing["success"] is False
+    assert res_missing["error"] == "DIR_NOT_FOUND"
+    assert res_missing["risk_control"] is False
+
+
+def test_client115_create_share_link_and_update_duration(monkeypatch):
+    monkeypatch.setattr("app.api_115.P115CLIENT_AVAILABLE", True)
+    fake = _FakeP115Client()
+    client = _make_client115(fake)
+    res = client.create_share_link("555", share_duration=-1, receive_code="xy99")
+    assert res["success"] is True
+    assert res["share_code"] == "sw1234abcd"
+    assert res["receive_code"] == "xy99"
+    assert "password=xy99" in res["share_url"]
+    assert [c[0] for c in fake.calls] == ["share_send", "share_update"]
+    assert fake.calls[1][1]["share_duration"] == -1
+    assert fake.calls[1][1]["receive_code"] == "xy99"
+
+
+def test_client115_create_share_link_detects_risk_control(monkeypatch):
+    monkeypatch.setattr("app.api_115.P115CLIENT_AVAILABLE", True)
+    fake = _FakeP115Client(send_resp={"state": False, "errno": 990001, "error": "操作过于频繁，请输入验证码"})
+    client = _make_client115(fake)
+    res = client.create_share_link("555")
+    assert res["success"] is False
+    assert res["risk_control"] is True
+
+
+def test_path_map_movie_series_and_whitelist():
+    path_map = "/media/movies:/媒体库/电影\n/media/tv:/媒体库/剧集"
+    movie_path, err = svc.map_local_path_to_115(
+        "/media/movies/Inception (2010)/Inception.2010.mkv", "movie", path_map
+    )
+    assert err == ""
+    assert movie_path == "/媒体库/电影/Inception (2010)"
+
+    series_path, err = svc.map_local_path_to_115(
+        "/media/tv/三体 (2024)/Season 01/三体 - S01E05.strm", "series", path_map
+    )
+    assert err == ""
+    assert series_path == "/媒体库/剧集/三体 (2024)"
+
+    blocked, err = svc.map_local_path_to_115("/media/private/secret/a.mkv", "movie", path_map)
+    assert blocked == ""
+    assert "白名单" in err
+
+
+def test_parse_media_event_emby_and_symedia():
+    emby_payload = {
+        "Event": "library.new",
+        "Item": {
+            "Type": "Episode",
+            "SeriesName": "三体",
+            "ProductionYear": 2024,
+            "ParentIndexNumber": 1,
+            "IndexNumber": 3,
+            "Path": "/media/tv/三体 (2024)/Season 1/S01E03.strm",
+            "ProviderIds": {"Tmdb": "114410"},
+        },
+    }
+    event, err = svc.parse_media_event(emby_payload, "emby")
+    assert err == ""
+    assert event["media_type"] == "series"
+    assert event["title"] == "三体"
+    assert event["tmdb_id"] == "114410"
+    assert event["episodes"] == ["S01E03"]
+
+    ignored, err = svc.parse_media_event({"Event": "playback.start", "Item": {"Type": "Movie"}}, "emby")
+    assert ignored is None
+    assert "忽略" in err
+
+    symedia_payload = {
+        "event": "archive.completed",
+        "media_type": "movie",
+        "title": "沙丘2",
+        "year": 2024,
+        "tmdb_id": "693134",
+        "p115_path": "/媒体库/电影/沙丘2 (2024)/Dune.2.mkv",
+    }
+    s_event, s_err = svc.parse_media_event(symedia_payload, "symedia")
+    assert s_err == ""
+    assert s_event["media_type"] == "movie"
+    assert s_event["p115_path"] == "/媒体库/电影/沙丘2 (2024)/Dune.2.mkv"
+
+
+def test_debounce_dedup_series_reuse_and_rate_limit(tmp_path):
+    store = svc.AutoShareStore(str(tmp_path / "auto_share.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "webhook_token": "tok",
+            "path_map": "/media/movies:/媒体库/电影\n/media/tv:/媒体库/剧集",
+            "debounce_seconds": 60,
+            "min_interval_seconds": 60,
+            "max_per_hour": 10,
+            "max_per_day": 40,
+            "tg_share_chat_id": "-1001",
+            "tg_admin_chat_id": "999",
+            "db_path": str(tmp_path / "auto_share.db"),
+        }
+    }
+
+    # Two episodes arriving within debounce window merge into one pending event.
+    r1 = svc.enqueue_webhook_event(
+        config,
+        {
+            "Event": "library.new",
+            "Item": {
+                "Type": "Episode",
+                "SeriesName": "Demo Show",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": "/media/tv/Demo Show/Season 1/E01.strm",
+                "ProviderIds": {"Tmdb": "100"},
+            },
+        },
+        store=store,
+        now_ts=1000,
+    )
+    r2 = svc.enqueue_webhook_event(
+        config,
+        {
+            "Event": "library.new",
+            "Item": {
+                "Type": "Episode",
+                "SeriesName": "Demo Show",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 2,
+                "Path": "/media/tv/Demo Show/Season 1/E02.strm",
+                "ProviderIds": {"Tmdb": "100"},
+            },
+        },
+        store=store,
+        now_ts=1020,
+    )
+    assert r1["status"] == "queued"
+    assert r2["event"]["episodes"] == ["S01E01", "S01E02"]
+    assert r2["event"]["ready_at"] == 1080
+
+    # Before debounce deadline -> idle.
+    client = MagicMock()
+    client.get_dir_id_by_path.return_value = {"success": True, "cid": "777", "path": "/媒体库/剧集/Demo Show"}
+    client.create_share_link.return_value = {
+        "success": True,
+        "share_code": "sc1",
+        "share_url": "https://115cdn.com/s/sc1?password=1234",
+        "receive_code": "1234",
+    }
+    sent = []
+
+    def fake_send(_cfg, _share_cfg, chat_id, text_html):
+        sent.append((chat_id, text_html))
+        return True, ""
+
+    early = svc.process_due_events_once(config, store=store, client=client, send_fn=fake_send, now_ts=1050)
+    assert early["processed"] == 0
+    client.create_share_link.assert_not_called()
+
+    # After debounce deadline -> creates one share link and notifies channel.
+    first = svc.process_due_events_once(config, store=store, client=client, send_fn=fake_send, now_ts=1085)
+    assert first["results"][0]["status"] == "shared"
+    assert client.create_share_link.call_count == 1
+    assert "S01E01、S01E02" in sent[-1][1]
+
+    # Third episode later -> REUSES share link without calling create_share_link again!
+    svc.enqueue_webhook_event(
+        config,
+        {
+            "Event": "library.new",
+            "Item": {
+                "Type": "Episode",
+                "SeriesName": "Demo Show",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 3,
+                "Path": "/media/tv/Demo Show/Season 1/E03.strm",
+                "ProviderIds": {"Tmdb": "100"},
+            },
+        },
+        store=store,
+        now_ts=1090,
+    )
+    reused = svc.process_due_events_once(config, store=store, client=client, send_fn=fake_send, now_ts=1160)
+    assert reused["results"][0]["status"] == "series_updated"
+    assert client.create_share_link.call_count == 1
+    assert "更新" in sent[-1][1]
+    assert "https://115cdn.com/s/sc1?password=1234" in sent[-1][1]
+
+    # New movie arriving within min_interval_seconds (1160 - 1085? Wait last share op was 1085; test at 1120).
+    svc.enqueue_webhook_event(
+        config,
+        {
+            "Event": "library.new",
+            "Item": {
+                "Type": "Movie",
+                "Name": "Movie A",
+                "Path": "/media/movies/Movie A/Movie.A.mkv",
+                "ProviderIds": {"Tmdb": "200"},
+            },
+        },
+        store=store,
+        now_ts=1060,
+    )
+    limited = svc.process_due_events_once(config, store=store, client=client, send_fn=fake_send, now_ts=1125)
+    assert limited["results"][0]["status"] == "rate_limited"
+    assert client.create_share_link.call_count == 1
+
+
+def test_risk_control_breaker_and_approval_flow(tmp_path):
+    store = svc.AutoShareStore(str(tmp_path / "risk.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/movies:/媒体库/电影",
+            "debounce_seconds": 0,
+            "min_interval_seconds": 10,
+            "risk_pause_minutes": 60,
+            "tg_share_chat_id": "-1001",
+            "tg_admin_chat_id": "999",
+            "db_path": str(tmp_path / "risk.db"),
+        }
+    }
+    sent = []
+
+    def fake_send(_cfg, _share_cfg, chat_id, text_html):
+        sent.append((chat_id, text_html))
+        return True, ""
+
+    svc.enqueue_webhook_event(
+        config,
+        {"media_type": "movie", "title": "Risk Movie", "p115_cid": "333"},
+        store=store,
+        now_ts=2000,
+    )
+    risk_client = MagicMock()
+    risk_client.create_share_link.return_value = {
+        "success": False,
+        "risk_control": True,
+        "message": "需要验证码",
+    }
+    res = svc.process_due_events_once(config, store=store, client=risk_client, send_fn=fake_send, now_ts=2001)
+    assert res["results"][0]["status"] == "risk_control"
+    assert store.get_summary(now_ts=2010)["paused"] is True
+    assert sent[-1][0] == "999"
+    assert "熔断暂停" in sent[-1][1]
+
+    # Subsequent runs stay paused until resume.
+    paused_res = svc.process_due_events_once(config, store=store, client=risk_client, send_fn=fake_send, now_ts=2020)
+    assert paused_res["status"] == "paused"
+
+    # Resume + approval mode.
+    svc.resume_auto_share(config, store=store)
+    config["auto_share_115"]["require_approval"] = True
+    ok_client = MagicMock()
+    ok_client.create_share_link.return_value = {
+        "success": True,
+        "share_code": "okcode",
+        "share_url": "https://115cdn.com/s/okcode",
+        "receive_code": "",
+    }
+    queued_approval = svc.process_due_events_once(
+        config, store=store, client=ok_client, send_fn=fake_send, now_ts=2100
+    )
+    assert queued_approval["results"][0]["status"] == "awaiting_approval"
+    approvals = store.list_pending_approvals()
+    assert len(approvals) == 1
+    media_key = approvals[0]["media_key"]
+    approved = svc.approve_pending_share(config, media_key, store=store, client=ok_client, send_fn=fake_send, now_ts=2110)
+    assert approved["success"] is True
+    assert store.list_pending_approvals() == []
+
+
+def test_flask_webhook_multipart_and_auth_routes(tmp_path):
+    state = {
+        "auto_share_115": {
+            "enabled": True,
+            "webhook_token": "secret-tok",
+            "path_map": "/media/movies:/媒体库/电影",
+            "debounce_seconds": 30,
+            "db_path": str(tmp_path / "web.db"),
+        },
+        "115_cookie": "UID=1",
+    }
+    app = Flask(__name__)
+    fake_app_mod = types.SimpleNamespace(
+        load_config=lambda: state,
+        save_config=lambda cfg: state.update(cfg),
+        login_required=lambda fn: fn,
+        start_auto_share_115_scheduler=lambda: None,
+        _get_115_cookie=lambda cfg: cfg.get("115_cookie", ""),
+    )
+    register_auto_share_routes(app, fake_app_mod)
+    client = app.test_client()
+
+    # Bad token -> 401.
+    resp_401 = client.post("/api/v1/webhook/auto-share/emby?token=wrong", json={})
+    assert resp_401.status_code == 401
+
+    # Valid Emby multipart/form-data payload -> 202 queued.
+    emby_json = json.dumps({
+        "Event": "library.new",
+        "Item": {
+            "Type": "Movie",
+            "Name": "测试电影",
+            "ProductionYear": 2026,
+            "Path": "/media/movies/测试电影 (2026)/test.mkv",
+            "ProviderIds": {"Tmdb": "99999"},
+        },
+    })
+    resp_202 = client.post(
+        "/api/v1/webhook/auto-share/emby?token=secret-tok",
+        data={"data": emby_json},
+        content_type="multipart/form-data",
+    )
+    assert resp_202.status_code == 202
+    assert resp_202.get_json()["status"] == "queued"
+
+    status_resp = client.get("/api/auto-share/status")
+    assert status_resp.status_code == 200
+    status_data = status_resp.get_json()
+    assert status_data["config"]["webhook_token"] == "***"
+    assert status_data["runtime"]["pending_count"] == 1
+
+
+def test_auto_share_page_renders_with_sidebar_link():
+    import app.app as app_mod
+
+    client = app_mod.app.test_client()
+    with client.session_transaction() as sess:
+        sess["logged_in"] = True
+    resp = client.get("/auto_share")
+    assert resp.status_code == 200
+    html_text = resp.get_data(as_text=True)
+    assert "自动发布资源" in html_text
+    assert 'id="asApp"' in html_text
+    assert "auto_share.js" in html_text
+    assert "auto_share.css" in html_text
+

@@ -62,6 +62,7 @@ def post_worker_init(worker):
         start_huangguo_short_drama_scheduler,
         start_emby_poster_scheduler,
         start_playback_proxy,
+        start_auto_share_115_scheduler,
         _release_python_memory,
     )
 
@@ -76,6 +77,7 @@ def post_worker_init(worker):
     start_huangguo_short_drama_scheduler()
     start_emby_poster_scheduler()
     start_playback_proxy()
+    start_auto_share_115_scheduler()
     _release_python_memory()
     worker.log.info("Background monitor tasks started in worker pid=%s", worker.pid)
 
@@ -93,6 +95,7 @@ def worker_exit(server, worker):
             _AVDB_SCHEDULER_STOP_EVENT,
             _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT,
             _EMBY_POSTER_SCHEDULER_STOP_EVENT,
+            _AUTO_SHARE_115_STOP_EVENT,
         )
 
         tg_monitor_mgr.stop()
@@ -105,6 +108,7 @@ def worker_exit(server, worker):
         _AVDB_SCHEDULER_STOP_EVENT.set()
         _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT.set()
         _EMBY_POSTER_SCHEDULER_STOP_EVENT.set()
+        _AUTO_SHARE_115_STOP_EVENT.set()
         from app.app import stop_playback_proxy
         stop_playback_proxy()
     except Exception as exc:

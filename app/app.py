@@ -3662,8 +3662,16 @@ def stop_playback_proxy():
         app.logger.warning("[PlayProxy] 停止播放代理失败: %s", exc)
 
 
+from app.services.auto_share_115_service import (
+    _AUTO_SHARE_115_STOP_EVENT,
+    default_auto_share_115_config as _default_auto_share_115_config,
+    normalize_auto_share_115_config as _normalize_auto_share_115_config,
+    start_auto_share_115_scheduler,
+)
 from app.routes.playback_proxy_routes import _play_access_trend, register_playback_proxy_routes
 register_playback_proxy_routes(app, sys.modules[__name__])
+from app.routes.auto_share_routes import register_auto_share_routes
+register_auto_share_routes(app, sys.modules[__name__])
 
 
 # --- Main execution ---
@@ -3690,5 +3698,6 @@ if __name__ == "__main__":
         start_huangguo_short_drama_scheduler()
         start_emby_poster_scheduler()
         start_playback_proxy()
+        start_auto_share_115_scheduler()
 
     app.run(host="0.0.0.0", port=5001, debug=debug_mode, use_reloader=debug_mode)

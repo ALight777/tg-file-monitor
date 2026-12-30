@@ -1,0 +1,1515 @@
+"""115 auto-share service: receive Emby / Symedia / Jellyfin arrival webhooks,
+debounce & deduplicate via SQLite, rate-limit & circuit-break 115 share creation,
+and push share links to Telegram.
+
+Reuses the existing ``115_cookie`` / ``Client115`` and ``bot.token`` configuration
+from ``tg-file-monitor`` so users do not need a second cookie or separate container.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import os
+import posixpath
+import re
+import sqlite3
+import sys
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from app.proxy_helpers import requests_post
+
+
+_AUTO_SHARE_115_STOP_EVENT = threading.Event()
+_AUTO_SHARE_115_THREAD: Optional[threading.Thread] = None
+_AUTO_SHARE_115_THREAD_LOCK = threading.Lock()
+_AUTO_SHARE_115_CLIENT_LOCK = threading.Lock()
+_AUTO_SHARE_115_CLIENT_CACHE: Dict[str, Any] = {"cookie_hash": "", "client": None}
+_AUTO_SHARE_115_RUN_LOCK = threading.Lock()
+
+_VIDEO_OR_STRM_EXTS = frozenset({
+    ".strm", ".mkv", ".mp4", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m2ts",
+    ".iso", ".rmvb", ".webm", ".m4v", ".mpg", ".mpeg", ".vob",
+})
+
+_SEASON_DIR_RE = re.compile(
+    r"^(?:season[\s._-]*\d+|s\d{1,2}|specials|extras|featurettes|ova|sp|第[0-9一二三四五六七八九十百]+[季部])$",
+    re.IGNORECASE,
+)
+
+_EPISODE_FILE_RE = re.compile(
+    r"[.\s_-](?:s(\d{1,2})e(\d{1,4})|ep?(\d{1,4}))(?:\b|[.\s_-])",
+    re.IGNORECASE,
+)
+
+_DEFAULT_EMBY_NEW_EVENTS = frozenset({
+    "library.new",
+    "itemadded",
+    "item.added",
+    "media.added",
+    "archive.completed",
+    "organize.completed",
+    "symedia.archive.completed",
+    "symedia.organize.completed",
+})
+
+
+def _app():
+    mod = sys.modules.get("app.app")
+    if mod is None:
+        import app.app as mod
+    return mod
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def _parse_int(value: Any, default: int, *, min_value: int, max_value: int) -> int:
+    try:
+        num = int(str(value).strip()) if isinstance(value, str) else int(value)
+    except Exception:
+        num = default
+    return max(min_value, min(max_value, num))
+
+
+def default_auto_share_115_config() -> dict:
+    return {
+        "enabled": False,
+        "webhook_token": "",
+        "path_map": "",
+        "debounce_seconds": 60,
+        "min_interval_seconds": 60,
+        "max_per_hour": 10,
+        "max_per_day": 40,
+        "share_duration_days": -1,
+        "custom_receive_code": "",
+        "notify_on_movie_upgrade": False,
+        "require_approval": False,
+        "tg_bot_token": "",
+        "tg_share_chat_id": "",
+        "tg_admin_chat_id": "",
+        "risk_pause_minutes": 180,
+        "poll_interval_seconds": 10,
+        "db_path": "",
+    }
+
+
+def normalize_auto_share_115_config(raw: Any) -> dict:
+    base = default_auto_share_115_config()
+    src = raw if isinstance(raw, dict) else {}
+    raw_duration = src.get("share_duration_days", base["share_duration_days"])
+    try:
+        duration_days = int(raw_duration)
+    except Exception:
+        duration_days = -1
+    if duration_days != -1 and duration_days <= 0:
+        duration_days = -1
+    if duration_days > 3650:
+        duration_days = 3650
+
+    recv_code = str(src.get("custom_receive_code") or "").strip()
+    if recv_code and len(recv_code) > 8:
+        recv_code = recv_code[:8]
+
+    return {
+        "enabled": _parse_bool(src.get("enabled"), default=False),
+        "webhook_token": str(src.get("webhook_token") or "").strip(),
+        "path_map": str(src.get("path_map") or "").strip(),
+        "debounce_seconds": _parse_int(src.get("debounce_seconds"), 60, min_value=0, max_value=3600),
+        "min_interval_seconds": _parse_int(src.get("min_interval_seconds"), 60, min_value=10, max_value=3600),
+        "max_per_hour": _parse_int(src.get("max_per_hour"), 10, min_value=1, max_value=200),
+        "max_per_day": _parse_int(src.get("max_per_day"), 40, min_value=1, max_value=500),
+        "share_duration_days": duration_days,
+        "custom_receive_code": recv_code,
+        "notify_on_movie_upgrade": _parse_bool(src.get("notify_on_movie_upgrade"), default=False),
+        "require_approval": _parse_bool(src.get("require_approval"), default=False),
+        "tg_bot_token": str(src.get("tg_bot_token") or "").strip(),
+        "tg_share_chat_id": str(src.get("tg_share_chat_id") or "").strip(),
+        "tg_admin_chat_id": str(src.get("tg_admin_chat_id") or "").strip(),
+        "risk_pause_minutes": _parse_int(src.get("risk_pause_minutes"), 180, min_value=5, max_value=10080),
+        "poll_interval_seconds": _parse_int(src.get("poll_interval_seconds"), 10, min_value=3, max_value=300),
+        "db_path": str(src.get("db_path") or "").strip(),
+    }
+
+
+def mask_auto_share_115_config(cfg: dict) -> dict:
+    norm = normalize_auto_share_115_config(cfg)
+    masked = dict(norm)
+    masked["webhook_token_configured"] = bool(norm["webhook_token"])
+    masked["webhook_token"] = "***" if norm["webhook_token"] else ""
+    masked["tg_bot_token_configured"] = bool(norm["tg_bot_token"])
+    masked["tg_bot_token"] = "***" if norm["tg_bot_token"] else ""
+    return masked
+
+
+def resolve_auto_share_db_path(cfg: dict, config_dir: Optional[str] = None) -> str:
+    custom = str((cfg or {}).get("db_path") or "").strip()
+    if custom:
+        return custom
+    base_dir = config_dir or getattr(_app(), "CONFIG_DIR", os.path.join(os.getcwd(), "config"))
+    return os.path.join(base_dir, "auto_share_115.db")
+
+
+def _resolve_effective_tg_bot_token(config: dict, share_cfg: dict) -> str:
+    direct = str((share_cfg or {}).get("tg_bot_token") or "").strip()
+    if direct:
+        return direct
+    bot_cfg = config.get("bot") if isinstance(config.get("bot"), dict) else {}
+    return (
+        str(bot_cfg.get("token") or "").strip()
+        or str(os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    )
+
+
+def _normalize_posix_path(raw: str) -> str:
+    text = str(raw or "").strip().replace("\\", "/")
+    if not text:
+        return ""
+    norm = posixpath.normpath(text)
+    if not norm.startswith("/"):
+        norm = "/" + norm
+    return norm if norm == "/" else norm.rstrip("/")
+
+
+def parse_path_map(raw_path_map: str) -> List[Tuple[str, str]]:
+    """Parse multi-line or comma-separated ``local_prefix:p115_prefix`` rules.
+
+    Also accepts ``=>`` or ``=`` as separator. Sorted by longest local prefix first.
+    """
+    rules: List[Tuple[str, str]] = []
+    text = str(raw_path_map or "").strip()
+    if not text:
+        return rules
+    for chunk in re.split(r"[\r\n,;]+", text):
+        line = chunk.strip()
+        if not line or line.startswith("#"):
+            continue
+        sep = "=>" if "=>" in line else ("=" if "=" in line else ":")
+        if sep not in line:
+            continue
+        local_raw, remote_raw = line.split(sep, 1)
+        local_prefix = _normalize_posix_path(local_raw)
+        remote_prefix = _normalize_posix_path(remote_raw)
+        if local_prefix and remote_prefix:
+            rules.append((local_prefix, remote_prefix))
+    rules.sort(key=lambda pair: len(pair[0]), reverse=True)
+    return rules
+
+
+def _looks_like_media_file(path: str) -> bool:
+    _, ext = posixpath.splitext(str(path or "").lower())
+    return ext in _VIDEO_OR_STRM_EXTS
+
+
+def _derive_share_dir_path(full_path: str, media_type: str) -> str:
+    """For movies share the movie folder; for series share the show root folder."""
+    norm = _normalize_posix_path(full_path)
+    if not norm or norm == "/":
+        return ""
+    if _looks_like_media_file(norm):
+        norm = _normalize_posix_path(posixpath.dirname(norm))
+    if media_type == "series":
+        parts = [p for p in norm.split("/") if p]
+        while len(parts) > 1 and _SEASON_DIR_RE.match(parts[-1]):
+            parts.pop()
+        return "/" + "/".join(parts)
+    return norm
+
+
+def map_local_path_to_115(
+    local_path: str,
+    media_type: str,
+    path_map_raw: str,
+    *,
+    is_already_115_path: bool = False,
+) -> Tuple[str, str]:
+    """Map an Emby/STRM path into a 115 folder path using whitelist prefix rules.
+
+    Returns ``(p115_dir_path, error_message)``.
+    """
+    norm_input = _normalize_posix_path(local_path)
+    if not norm_input:
+        return "", "缺少媒体路径"
+
+    if is_already_115_path:
+        rules = parse_path_map(path_map_raw)
+        if rules:
+            allowed_remote_prefixes = [remote for _, remote in rules]
+            if not any(
+                norm_input == prefix or norm_input.startswith(prefix + "/")
+                for prefix in allowed_remote_prefixes
+            ):
+                return "", f"115 路径不在允许的分享白名单内: {norm_input}"
+        return _derive_share_dir_path(norm_input, media_type), ""
+
+    rules = parse_path_map(path_map_raw)
+    if not rules:
+        return "", "未配置 path_map（路径映射同时作为分享白名单）"
+
+    for local_prefix, remote_prefix in rules:
+        if norm_input == local_prefix or norm_input.startswith(local_prefix + "/"):
+            suffix = norm_input[len(local_prefix):].lstrip("/")
+            mapped = f"{remote_prefix}/{suffix}".rstrip("/") if suffix else remote_prefix
+            return _derive_share_dir_path(mapped, media_type), ""
+    return "", f"路径未命中任何 path_map 白名单前缀: {norm_input}"
+
+
+def _format_episode_code(season: Any, episode: Any) -> str:
+    try:
+        s_num = int(season)
+    except Exception:
+        s_num = None
+    try:
+        e_num = int(episode)
+    except Exception:
+        e_num = None
+    if s_num is not None and e_num is not None and e_num > 0:
+        return f"S{max(0, s_num):02d}E{e_num:02d}"
+    if e_num is not None and e_num > 0:
+        return f"E{e_num:02d}"
+    return ""
+
+
+def _infer_episode_from_path(path: str) -> str:
+    base = posixpath.basename(str(path or ""))
+    match = _EPISODE_FILE_RE.search(base)
+    if not match:
+        return ""
+    if match.group(1) and match.group(2):
+        return _format_episode_code(match.group(1), match.group(2))
+    if match.group(3):
+        return _format_episode_code(1, match.group(3))
+    return ""
+
+
+def _normalize_media_type(raw_type: Any) -> str:
+    t = str(raw_type or "").strip().lower()
+    if t in ("movie", "film", "电影"):
+        return "movie"
+    if t in ("episode", "season", "series", "tv", "show", "剧集", "电视剧", "动漫", "anime"):
+        return "series"
+    return ""
+
+
+def _build_media_key(media_type: str, tmdb_id: str, target_path: str) -> str:
+    clean_tmdb = str(tmdb_id or "").strip()
+    if clean_tmdb:
+        return f"{media_type}:tmdb:{clean_tmdb}"
+    digest = hashlib.sha1(str(target_path or "").strip().lower().encode("utf-8")).hexdigest()[:16]
+    return f"{media_type}:path:{digest}"
+
+
+def parse_auto_share_webhook_request(req) -> Tuple[Optional[dict], str]:
+    """Parse JSON, form-urlencoded, or Emby multipart/form-data webhook payloads."""
+    raw_body = req.get_data(cache=True)
+    if not raw_body:
+        return None, "请求体为空"
+    if len(raw_body) > 512 * 1024:
+        return None, "Webhook 请求体过大（上限 512KB）"
+
+    content_type = str(req.headers.get("content-type") or "").strip().lower()
+    parsed = None
+
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        for field in ("data", "payload", "json"):
+            val = str(req.form.get(field) or "").strip()
+            if val:
+                try:
+                    parsed = json.loads(val)
+                    break
+                except Exception as exc:
+                    return None, f"{field} 字段不是合法 JSON: {exc}"
+        if parsed is None:
+            parsed = dict(req.form or {})
+    else:
+        parsed = req.get_json(silent=True)
+        if parsed is None:
+            try:
+                parsed = json.loads(raw_body.decode("utf-8", errors="ignore"))
+            except Exception as exc:
+                return None, f"请求体不是合法 JSON: {exc}"
+
+    if not isinstance(parsed, dict):
+        return None, "请求体不是对象 JSON"
+    return parsed, ""
+
+
+def _extract_tmdb_id(payload: dict, item: dict) -> str:
+    for source in (
+        item.get("ProviderIds") if isinstance(item, dict) else None,
+        item.get("providerIds") if isinstance(item, dict) else None,
+        payload.get("ProviderIds") if isinstance(payload, dict) else None,
+        payload.get("provider_ids") if isinstance(payload, dict) else None,
+    ):
+        if isinstance(source, dict):
+            for key in ("Tmdb", "tmdb", "TMDB", "tmdb_id"):
+                val = str(source.get(key) or "").strip()
+                if val:
+                    return val
+    for candidate in (
+        item.get("tmdb_id") if isinstance(item, dict) else "",
+        item.get("tmdbId") if isinstance(item, dict) else "",
+        payload.get("tmdb_id") if isinstance(payload, dict) else "",
+        payload.get("tmdbId") if isinstance(payload, dict) else "",
+        payload.get("Provider_tmdb") if isinstance(payload, dict) else "",
+    ):
+        val = str(candidate or "").strip()
+        if val:
+            return val
+    return ""
+
+
+def parse_media_event(payload: dict, source_hint: str = "auto") -> Tuple[Optional[dict], str]:
+    """Normalize Emby, Jellyfin, or Symedia/generic JSON webhook into a unified event dict.
+
+    Returns ``(event_dict, ignore_or_error_reason)``. When event is ignored cleanly,
+    ``event_dict`` is ``None``.
+    """
+    if not isinstance(payload, dict):
+        return None, "请求体不是字典"
+
+    source = str(source_hint or "auto").strip().lower()
+    if source == "auto":
+        if "NotificationType" in payload or "ItemType" in payload:
+            source = "jellyfin"
+        elif isinstance(payload.get("Item"), dict) or "Event" in payload:
+            source = "emby"
+        else:
+            source = "symedia"
+
+    event_name = str(
+        payload.get("Event")
+        or payload.get("NotificationType")
+        or payload.get("event")
+        or payload.get("type")
+        or ""
+    ).strip()
+    event_lower = event_name.lower()
+
+    if source in ("emby", "jellyfin") and event_lower and event_lower not in _DEFAULT_EMBY_NEW_EVENTS:
+        return None, f"忽略非入库事件: {event_name}"
+    if source == "symedia" and event_lower and event_lower not in _DEFAULT_EMBY_NEW_EVENTS:
+        if "delete" in event_lower or "remove" in event_lower or "play" in event_lower:
+            return None, f"忽略非入库事件: {event_name}"
+
+    item = payload.get("Item") if isinstance(payload.get("Item"), dict) else {}
+
+    raw_type = (
+        item.get("Type")
+        or payload.get("ItemType")
+        or payload.get("media_type")
+        or payload.get("mediaType")
+        or (payload.get("type") if _normalize_media_type(payload.get("type")) else "")
+        or ""
+    )
+    media_type = _normalize_media_type(raw_type)
+    if not media_type:
+        return None, f"不支持或无法识别的媒体类型: {raw_type or '-'}"
+
+    raw_path = str(
+        item.get("Path")
+        or payload.get("path")
+        or payload.get("file_path")
+        or payload.get("dest_path")
+        or payload.get("target_path")
+        or ""
+    ).strip()
+    p115_path = str(payload.get("p115_path") or payload.get("115_path") or "").strip()
+    p115_cid = str(payload.get("p115_cid") or payload.get("cid") or "").strip()
+
+    if not raw_path and not p115_path and not p115_cid:
+        return None, "事件缺少 path / p115_path / p115_cid"
+
+    if media_type == "series":
+        title = str(
+            item.get("SeriesName")
+            or payload.get("SeriesName")
+            or payload.get("series_name")
+            or payload.get("title")
+            or payload.get("name")
+            or item.get("Name")
+            or ""
+        ).strip()
+    else:
+        title = str(
+            item.get("Name")
+            or payload.get("Name")
+            or payload.get("title")
+            or payload.get("name")
+            or ""
+        ).strip()
+
+    if not title:
+        fallback_path = p115_path or raw_path
+        title = posixpath.basename(_derive_share_dir_path(fallback_path, media_type)) or "未命名媒体"
+
+    raw_year = item.get("ProductionYear") or payload.get("Year") or payload.get("year")
+    try:
+        year = int(raw_year) if raw_year not in (None, "", 0, "0") else None
+    except Exception:
+        year = None
+
+    tmdb_id = _extract_tmdb_id(payload, item)
+
+    episodes: List[str] = []
+    if media_type == "series":
+        raw_eps = payload.get("episodes")
+        if isinstance(raw_eps, list):
+            for ep in raw_eps:
+                clean = str(ep or "").strip().upper()
+                if clean and clean not in episodes:
+                    episodes.append(clean)
+        elif isinstance(raw_eps, str) and raw_eps.strip():
+            for ep in re.split(r"[\s,;]+", raw_eps.strip()):
+                clean = ep.upper()
+                if clean and clean not in episodes:
+                    episodes.append(clean)
+        if not episodes:
+            ep_code = _format_episode_code(
+                item.get("ParentIndexNumber") or payload.get("SeasonNumber") or payload.get("season"),
+                item.get("IndexNumber") or payload.get("EpisodeNumber") or payload.get("episode"),
+            ) or _infer_episode_from_path(raw_path or p115_path)
+            if ep_code:
+                episodes.append(ep_code)
+
+    return {
+        "source": source,
+        "event_name": event_name or "manual",
+        "media_type": media_type,
+        "title": title,
+        "year": year,
+        "tmdb_id": tmdb_id,
+        "local_path": raw_path,
+        "p115_path": p115_path,
+        "p115_cid": p115_cid,
+        "episodes": episodes,
+    }, ""
+
+
+def _sort_episodes(episodes: List[str]) -> List[str]:
+    def _key(code: str):
+        m = re.match(r"^S(\d+)E(\d+)$", code, re.IGNORECASE)
+        if m:
+            return (0, int(m.group(1)), int(m.group(2)), code)
+        m2 = re.match(r"^E(\d+)$", code, re.IGNORECASE)
+        if m2:
+            return (1, 0, int(m2.group(1)), code)
+        return (2, 0, 0, code)
+
+    deduped = []
+    seen = set()
+    for ep in episodes or []:
+        clean = str(ep or "").strip().upper()
+        if clean and clean not in seen:
+            seen.add(clean)
+            deduped.append(clean)
+    return sorted(deduped, key=_key)
+
+
+class AutoShareStore:
+    """Thread-safe SQLite store for debounce queue, share dedup, rate limiting, and circuit breaker."""
+
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=15)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_events (
+                        media_key     TEXT PRIMARY KEY,
+                        media_type    TEXT NOT NULL,
+                        title         TEXT NOT NULL,
+                        year          INTEGER,
+                        tmdb_id       TEXT,
+                        target_path   TEXT NOT NULL,
+                        target_cid    TEXT DEFAULT '',
+                        episodes_json TEXT DEFAULT '[]',
+                        source        TEXT DEFAULT '',
+                        first_seen_at INTEGER NOT NULL,
+                        ready_at      INTEGER NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS shares (
+                        media_key    TEXT PRIMARY KEY,
+                        media_type   TEXT NOT NULL,
+                        title        TEXT NOT NULL,
+                        year         INTEGER,
+                        tmdb_id      TEXT,
+                        p115_cid     TEXT NOT NULL,
+                        p115_path    TEXT NOT NULL,
+                        share_code   TEXT DEFAULT '',
+                        share_url    TEXT NOT NULL,
+                        receive_code TEXT DEFAULT '',
+                        last_episode TEXT DEFAULT '',
+                        created_at   INTEGER NOT NULL,
+                        updated_at   INTEGER NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS pending_approvals (
+                        media_key     TEXT PRIMARY KEY,
+                        media_type    TEXT NOT NULL,
+                        title         TEXT NOT NULL,
+                        year          INTEGER,
+                        tmdb_id       TEXT,
+                        target_path   TEXT NOT NULL,
+                        target_cid    TEXT DEFAULT '',
+                        episodes_json TEXT DEFAULT '[]',
+                        created_at    INTEGER NOT NULL,
+                        updated_at    INTEGER NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS share_ops (
+                        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                        media_key  TEXT NOT NULL,
+                        status     TEXT NOT NULL,
+                        detail     TEXT DEFAULT '',
+                        created_at INTEGER NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_share_ops_created_at
+                        ON share_ops(created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS runtime_state (
+                        key   TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    """
+                )
+
+    def get_state(self, key: str, default: str = "") -> str:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute("SELECT value FROM runtime_state WHERE key = ?", (key,)).fetchone()
+                return str(row["value"]) if row else default
+
+    def set_state(self, key: str, value: str) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO runtime_state(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, str(value)),
+                )
+
+    def upsert_pending_event(
+        self,
+        *,
+        media_key: str,
+        media_type: str,
+        title: str,
+        year: Optional[int],
+        tmdb_id: str,
+        target_path: str,
+        target_cid: str,
+        episodes: List[str],
+        source: str,
+        debounce_seconds: int,
+        now_ts: Optional[int] = None,
+    ) -> dict:
+        now = int(now_ts if now_ts is not None else time.time())
+        ready_at = now + max(0, int(debounce_seconds))
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT * FROM pending_events WHERE media_key = ?", (media_key,)
+                ).fetchone()
+                if existing:
+                    try:
+                        prev_eps = json.loads(existing["episodes_json"] or "[]")
+                    except Exception:
+                        prev_eps = []
+                    merged_eps = _sort_episodes(list(prev_eps) + list(episodes or []))
+                    first_seen = int(existing["first_seen_at"])
+                    use_cid = target_cid or str(existing["target_cid"] or "")
+                    use_path = target_path or str(existing["target_path"] or "")
+                    conn.execute(
+                        "UPDATE pending_events SET title=?, year=?, tmdb_id=?, target_path=?, "
+                        "target_cid=?, episodes_json=?, source=?, ready_at=? WHERE media_key=?",
+                        (
+                            title or existing["title"],
+                            year if year is not None else existing["year"],
+                            tmdb_id or existing["tmdb_id"],
+                            use_path,
+                            use_cid,
+                            json.dumps(merged_eps, ensure_ascii=False),
+                            source or existing["source"],
+                            ready_at,
+                            media_key,
+                        ),
+                    )
+                else:
+                    merged_eps = _sort_episodes(list(episodes or []))
+                    first_seen = now
+                    conn.execute(
+                        "INSERT INTO pending_events("
+                        "media_key, media_type, title, year, tmdb_id, target_path, target_cid, "
+                        "episodes_json, source, first_seen_at, ready_at"
+                        ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            media_key,
+                            media_type,
+                            title,
+                            year,
+                            tmdb_id,
+                            target_path,
+                            target_cid,
+                            json.dumps(merged_eps, ensure_ascii=False),
+                            source,
+                            first_seen,
+                            ready_at,
+                        ),
+                    )
+        return {
+            "media_key": media_key,
+            "media_type": media_type,
+            "title": title,
+            "target_path": target_path,
+            "episodes": merged_eps,
+            "first_seen_at": first_seen,
+            "ready_at": ready_at,
+        }
+
+    def list_due_pending_events(self, *, now_ts: Optional[int] = None, force_all: bool = False, limit: int = 20) -> List[dict]:
+        now = int(now_ts if now_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                if force_all:
+                    rows = conn.execute(
+                        "SELECT * FROM pending_events ORDER BY ready_at ASC LIMIT ?", (limit,)
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM pending_events WHERE ready_at <= ? ORDER BY ready_at ASC LIMIT ?",
+                        (now, limit),
+                    ).fetchall()
+        result = []
+        for row in rows:
+            d = dict(row)
+            try:
+                d["episodes"] = _sort_episodes(json.loads(d.get("episodes_json") or "[]"))
+            except Exception:
+                d["episodes"] = []
+            result.append(d)
+        return result
+
+    def delete_pending_event(self, media_key: str) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM pending_events WHERE media_key = ?", (media_key,))
+
+    def get_share(self, media_key: str) -> Optional[dict]:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute("SELECT * FROM shares WHERE media_key = ?", (media_key,)).fetchone()
+                return dict(row) if row else None
+
+    def upsert_share(self, record: dict, now_ts: Optional[int] = None) -> None:
+        now = int(now_ts if now_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT created_at FROM shares WHERE media_key = ?", (record["media_key"],)
+                ).fetchone()
+                created_at = int(existing["created_at"]) if existing else now
+                conn.execute(
+                    "INSERT INTO shares("
+                    "media_key, media_type, title, year, tmdb_id, p115_cid, p115_path, "
+                    "share_code, share_url, receive_code, last_episode, created_at, updated_at"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(media_key) DO UPDATE SET "
+                    "title=excluded.title, year=excluded.year, tmdb_id=excluded.tmdb_id, "
+                    "p115_cid=excluded.p115_cid, p115_path=excluded.p115_path, "
+                    "share_code=excluded.share_code, share_url=excluded.share_url, "
+                    "receive_code=excluded.receive_code, last_episode=excluded.last_episode, "
+                    "updated_at=excluded.updated_at",
+                    (
+                        record["media_key"],
+                        record["media_type"],
+                        record["title"],
+                        record.get("year"),
+                        record.get("tmdb_id") or "",
+                        str(record["p115_cid"]),
+                        record["p115_path"],
+                        record.get("share_code") or "",
+                        record["share_url"],
+                        record.get("receive_code") or "",
+                        record.get("last_episode") or "",
+                        created_at,
+                        now,
+                    ),
+                )
+
+    def update_share_last_episode(self, media_key: str, last_episode: str, now_ts: Optional[int] = None) -> None:
+        now = int(now_ts if now_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE shares SET last_episode=?, updated_at=? WHERE media_key=?",
+                    (last_episode, now, media_key),
+                )
+
+    def upsert_pending_approval(self, event: dict, now_ts: Optional[int] = None) -> None:
+        now = int(now_ts if now_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute(
+                    "SELECT created_at, episodes_json FROM pending_approvals WHERE media_key = ?",
+                    (event["media_key"],),
+                ).fetchone()
+                if existing:
+                    try:
+                        prev_eps = json.loads(existing["episodes_json"] or "[]")
+                    except Exception:
+                        prev_eps = []
+                    merged_eps = _sort_episodes(list(prev_eps) + list(event.get("episodes") or []))
+                    created_at = int(existing["created_at"])
+                else:
+                    merged_eps = _sort_episodes(list(event.get("episodes") or []))
+                    created_at = now
+                conn.execute(
+                    "INSERT INTO pending_approvals("
+                    "media_key, media_type, title, year, tmdb_id, target_path, target_cid, "
+                    "episodes_json, created_at, updated_at"
+                    ") VALUES(?,?,?,?,?,?,?,?,?,?) "
+                    "ON CONFLICT(media_key) DO UPDATE SET "
+                    "title=excluded.title, year=excluded.year, tmdb_id=excluded.tmdb_id, "
+                    "target_path=excluded.target_path, target_cid=excluded.target_cid, "
+                    "episodes_json=excluded.episodes_json, updated_at=excluded.updated_at",
+                    (
+                        event["media_key"],
+                        event["media_type"],
+                        event["title"],
+                        event.get("year"),
+                        event.get("tmdb_id") or "",
+                        event["target_path"],
+                        event.get("target_cid") or "",
+                        json.dumps(merged_eps, ensure_ascii=False),
+                        created_at,
+                        now,
+                    ),
+                )
+
+    def get_pending_approval(self, media_key: str) -> Optional[dict]:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM pending_approvals WHERE media_key = ?", (media_key,)
+                ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["episodes"] = _sort_episodes(json.loads(d.get("episodes_json") or "[]"))
+        except Exception:
+            d["episodes"] = []
+        return d
+
+    def delete_pending_approval(self, media_key: str) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("DELETE FROM pending_approvals WHERE media_key = ?", (media_key,))
+
+    def record_op(self, media_key: str, status: str, detail: str = "", now_ts: Optional[int] = None) -> None:
+        now = int(now_ts if now_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO share_ops(media_key, status, detail, created_at) VALUES(?,?,?,?)",
+                    (media_key, status, str(detail or "")[:1000], now),
+                )
+
+    def check_rate_limit(
+        self,
+        *,
+        min_interval_seconds: int,
+        max_per_hour: int,
+        max_per_day: int,
+        now_ts: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        now = int(now_ts if now_ts is not None else time.time())
+        counted_statuses = ("ok", "risk_control", "failed")
+        placeholders = ",".join("?" for _ in counted_statuses)
+        with self._lock:
+            with self._connect() as conn:
+                last_row = conn.execute(
+                    f"SELECT created_at FROM share_ops WHERE status IN ({placeholders}) "
+                    "ORDER BY created_at DESC LIMIT 1",
+                    counted_statuses,
+                ).fetchone()
+                if last_row:
+                    elapsed = now - int(last_row["created_at"])
+                    if elapsed < int(min_interval_seconds):
+                        return False, f"冷却中（距上次建链 {elapsed}s < {min_interval_seconds}s）"
+                hour_count = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM share_ops WHERE status IN ({placeholders}) AND created_at >= ?",
+                    (*counted_statuses, now - 3600),
+                ).fetchone()["cnt"]
+                if int(hour_count) >= int(max_per_hour):
+                    return False, f"已达每小时上限（{hour_count}/{max_per_hour}）"
+                day_count = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM share_ops WHERE status IN ({placeholders}) AND created_at >= ?",
+                    (*counted_statuses, now - 86400),
+                ).fetchone()["cnt"]
+                if int(day_count) >= int(max_per_day):
+                    return False, f"已达每日上限（{day_count}/{max_per_day}）"
+        return True, ""
+
+    def list_shares(self, limit: int = 50) -> List[dict]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM shares ORDER BY updated_at DESC LIMIT ?", (max(1, min(500, limit)),)
+                ).fetchall()
+                return [dict(r) for r in rows]
+
+    def list_pending_approvals(self, limit: int = 50) -> List[dict]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM pending_approvals ORDER BY updated_at DESC LIMIT ?", (max(1, min(200, limit)),)
+                ).fetchall()
+        out = []
+        for row in rows:
+            d = dict(row)
+            try:
+                d["episodes"] = _sort_episodes(json.loads(d.get("episodes_json") or "[]"))
+            except Exception:
+                d["episodes"] = []
+            out.append(d)
+        return out
+
+    def list_recent_ops(self, limit: int = 30) -> List[dict]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM share_ops ORDER BY created_at DESC LIMIT ?", (max(1, min(200, limit)),)
+                ).fetchall()
+                return [dict(r) for r in rows]
+
+    def get_summary(self, now_ts: Optional[int] = None) -> dict:
+        now = int(now_ts if now_ts is not None else time.time())
+        paused_until_raw = self.get_state("paused_until", "0")
+        try:
+            paused_until = int(float(paused_until_raw or 0))
+        except Exception:
+            paused_until = 0
+        with self._lock:
+            with self._connect() as conn:
+                pending_count = conn.execute("SELECT COUNT(*) AS cnt FROM pending_events").fetchone()["cnt"]
+                approval_count = conn.execute("SELECT COUNT(*) AS cnt FROM pending_approvals").fetchone()["cnt"]
+                shares_count = conn.execute("SELECT COUNT(*) AS cnt FROM shares").fetchone()["cnt"]
+                hour_ops = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM share_ops WHERE status IN ('ok','risk_control','failed') AND created_at >= ?",
+                    (now - 3600,),
+                ).fetchone()["cnt"]
+                day_ops = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM share_ops WHERE status IN ('ok','risk_control','failed') AND created_at >= ?",
+                    (now - 86400,),
+                ).fetchone()["cnt"]
+        return {
+            "paused": paused_until > now,
+            "paused_until": paused_until if paused_until > now else 0,
+            "pause_reason": self.get_state("pause_reason", "") if paused_until > now else "",
+            "last_error": self.get_state("last_error", ""),
+            "last_run_at": self.get_state("last_run_at", ""),
+            "pending_count": int(pending_count),
+            "pending_approval_count": int(approval_count),
+            "shares_count": int(shares_count),
+            "hour_ops": int(hour_ops),
+            "day_ops": int(day_ops),
+        }
+
+
+def _get_115_client_for_config(config: dict):
+    app_mod = _app()
+    cookie = app_mod._get_115_cookie(config)
+    if not cookie:
+        return None, "未配置主 115 Cookie（请在系统设置中配置 115_cookie）"
+    client_cls = getattr(app_mod, "Client115", None)
+    if client_cls is None:
+        return None, "Client115 不可用"
+    cookie_hash = hashlib.sha256(cookie.encode("utf-8")).hexdigest()
+    with _AUTO_SHARE_115_CLIENT_LOCK:
+        cached = _AUTO_SHARE_115_CLIENT_CACHE
+        if cached.get("client") is not None and cached.get("cookie_hash") == cookie_hash:
+            return cached["client"], ""
+        client = client_cls(cookie=cookie)
+        cached["cookie_hash"] = cookie_hash
+        cached["client"] = client
+        return client, ""
+
+
+def send_telegram_html(
+    config: dict,
+    share_cfg: dict,
+    chat_id: str,
+    text_html: str,
+    *,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    token = _resolve_effective_tg_bot_token(config, share_cfg)
+    target_chat = str(chat_id or "").strip()
+    if not token:
+        return False, "未配置 Telegram Bot Token"
+    if not target_chat:
+        return False, "未配置目标 Telegram Chat ID"
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload = {
+        "chat_id": target_chat,
+        "text": text_html,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": False,
+    }
+    sender = post_fn or requests_post
+    try:
+        resp = sender(
+            url,
+            json=payload,
+            timeout=15,
+            config=config,
+            proxy_scope="telegram",
+        )
+        status_code = getattr(resp, "status_code", 0)
+        data = resp.json() if hasattr(resp, "json") else {}
+        if status_code == 200 and isinstance(data, dict) and data.get("ok"):
+            return True, ""
+        desc = (data.get("description") if isinstance(data, dict) else "") or f"HTTP {status_code}"
+        return False, f"Telegram 推送失败: {desc}"
+    except Exception as exc:
+        return False, f"Telegram 推送异常: {exc}"
+
+
+def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_update: bool = False) -> str:
+    title = html.escape(str(event.get("title") or "未命名媒体"))
+    year = event.get("year")
+    year_str = f" ({year})" if year else ""
+    media_label = "🎬 电影" if event.get("media_type") == "movie" else "📺 剧集"
+    header = f"🔄 <b>{media_label}更新</b>" if is_update else f"📦 <b>{media_label}新入库</b>"
+    lines = [header, f"<b>{title}{year_str}</b>"]
+    episodes = event.get("episodes") or []
+    if episodes:
+        ep_text = "、".join(episodes[:12])
+        if len(episodes) > 12:
+            ep_text += f" 等 {len(episodes)} 集"
+        lines.append(f"更新集数：<code>{html.escape(ep_text)}</code>")
+    tmdb_id = str(event.get("tmdb_id") or "").strip()
+    if tmdb_id:
+        lines.append(f"TMDB：<code>{html.escape(tmdb_id)}</code>")
+    lines.append("")
+    lines.append(f"🔗 115 分享：<a href=\"{html.escape(share_url, quote=True)}\">{html.escape(share_url)}</a>")
+    if receive_code:
+        lines.append(f"🔑 提取码：<code>{html.escape(receive_code)}</code>")
+    return "\n".join(lines)
+
+
+def _format_approval_message(event: dict) -> str:
+    title = html.escape(str(event.get("title") or "未命名媒体"))
+    year = event.get("year")
+    year_str = f" ({year})" if year else ""
+    media_label = "电影" if event.get("media_type") == "movie" else "剧集"
+    lines = [
+        f"⏸ <b>待确认 115 分享（{media_label}）</b>",
+        f"<b>{title}{year_str}</b>",
+    ]
+    episodes = event.get("episodes") or []
+    if episodes:
+        lines.append(f"集数：<code>{html.escape('、'.join(episodes[:12]))}</code>")
+    lines.append(f"115 路径：<code>{html.escape(str(event.get('target_path') or event.get('target_cid') or '-'))}</code>")
+    lines.append(f"Key：<code>{html.escape(str(event.get('media_key') or ''))}</code>")
+    lines.append("请调用管理接口 approve / skip 确认后再创建分享。")
+    return "\n".join(lines)
+
+
+def get_store_from_config(config: dict) -> AutoShareStore:
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    return AutoShareStore(resolve_auto_share_db_path(share_cfg))
+
+
+def enqueue_webhook_event(
+    config: dict,
+    payload: dict,
+    *,
+    source_hint: str = "auto",
+    store: Optional[AutoShareStore] = None,
+    now_ts: Optional[int] = None,
+) -> dict:
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    event, err = parse_media_event(payload, source_hint=source_hint)
+    if event is None:
+        return {"success": True, "status": "ignored", "message": err}
+
+    if event.get("p115_path"):
+        target_path, map_err = map_local_path_to_115(
+            event["p115_path"],
+            event["media_type"],
+            share_cfg["path_map"],
+            is_already_115_path=True,
+        )
+    elif event.get("p115_cid"):
+        target_path, map_err = "", ""
+    else:
+        target_path, map_err = map_local_path_to_115(
+            event["local_path"],
+            event["media_type"],
+            share_cfg["path_map"],
+            is_already_115_path=False,
+        )
+    if map_err:
+        return {"success": True, "status": "ignored", "message": map_err}
+
+    media_key = _build_media_key(
+        event["media_type"],
+        event.get("tmdb_id") or "",
+        target_path or event.get("p115_cid") or "",
+    )
+    active_store = store or get_store_from_config(config)
+    queued = active_store.upsert_pending_event(
+        media_key=media_key,
+        media_type=event["media_type"],
+        title=event["title"],
+        year=event.get("year"),
+        tmdb_id=event.get("tmdb_id") or "",
+        target_path=target_path,
+        target_cid=event.get("p115_cid") or "",
+        episodes=event.get("episodes") or [],
+        source=event.get("source") or "",
+        debounce_seconds=share_cfg["debounce_seconds"],
+        now_ts=now_ts,
+    )
+    return {
+        "success": True,
+        "status": "queued",
+        "message": "已加入防抖队列等待处理",
+        "event": queued,
+    }
+
+
+def _trip_risk_breaker(
+    store: AutoShareStore,
+    config: dict,
+    share_cfg: dict,
+    reason: str,
+    *,
+    now_ts: int,
+    send_fn: Callable[..., Tuple[bool, str]],
+) -> None:
+    paused_until = now_ts + share_cfg["risk_pause_minutes"] * 60
+    store.set_state("paused_until", str(paused_until))
+    store.set_state("pause_reason", reason)
+    store.set_state("last_error", reason)
+    admin_chat = share_cfg["tg_admin_chat_id"]
+    if admin_chat:
+        alert_html = (
+            "🚨 <b>115 自动分享已触发熔断暂停</b>\n"
+            f"原因：{html.escape(reason)}\n"
+            f"预计暂停：{share_cfg['risk_pause_minutes']} 分钟（也可调用 /api/auto-share/resume 手动恢复）"
+        )
+        send_fn(config, share_cfg, admin_chat, alert_html)
+
+
+def _create_and_publish_share(
+    *,
+    store: AutoShareStore,
+    config: dict,
+    share_cfg: dict,
+    event: dict,
+    client: Any,
+    now_ts: int,
+    send_fn: Callable[..., Tuple[bool, str]],
+) -> dict:
+    media_key = event["media_key"]
+    cid = str(event.get("target_cid") or "").strip()
+    target_path = str(event.get("target_path") or "").strip()
+
+    allowed, limit_reason = store.check_rate_limit(
+        min_interval_seconds=share_cfg["min_interval_seconds"],
+        max_per_hour=share_cfg["max_per_hour"],
+        max_per_day=share_cfg["max_per_day"],
+        now_ts=now_ts,
+    )
+    if not allowed:
+        return {"status": "rate_limited", "message": limit_reason}
+
+    if not cid:
+        dir_res = client.get_dir_id_by_path(target_path)
+        if not dir_res.get("success"):
+            msg = str(dir_res.get("message") or "获取 115 目录 ID 失败")
+            is_risk = bool(dir_res.get("risk_control"))
+            store.record_op(media_key, "risk_control" if is_risk else "failed", msg, now_ts=now_ts)
+            store.set_state("last_error", msg)
+            if is_risk:
+                _trip_risk_breaker(store, config, share_cfg, msg, now_ts=now_ts, send_fn=send_fn)
+                return {"status": "risk_control", "message": msg}
+            return {"status": "failed", "message": msg}
+        cid = str(dir_res["cid"])
+
+    share_res = client.create_share_link(
+        cid,
+        share_duration=share_cfg["share_duration_days"],
+        receive_code=share_cfg["custom_receive_code"],
+    )
+    if not share_res.get("success"):
+        msg = str(share_res.get("message") or "创建 115 分享失败")
+        is_risk = bool(share_res.get("risk_control"))
+        store.record_op(media_key, "risk_control" if is_risk else "failed", msg, now_ts=now_ts)
+        store.set_state("last_error", msg)
+        if is_risk:
+            _trip_risk_breaker(store, config, share_cfg, msg, now_ts=now_ts, send_fn=send_fn)
+            return {"status": "risk_control", "message": msg}
+        return {"status": "failed", "message": msg}
+
+    share_url = str(share_res["share_url"])
+    receive_code = str(share_res.get("receive_code") or "")
+    share_code = str(share_res.get("share_code") or "")
+    episodes = event.get("episodes") or []
+    last_ep = episodes[-1] if episodes else ""
+
+    store.upsert_share(
+        {
+            "media_key": media_key,
+            "media_type": event["media_type"],
+            "title": event["title"],
+            "year": event.get("year"),
+            "tmdb_id": event.get("tmdb_id") or "",
+            "p115_cid": cid,
+            "p115_path": target_path,
+            "share_code": share_code,
+            "share_url": share_url,
+            "receive_code": receive_code,
+            "last_episode": last_ep,
+        },
+        now_ts=now_ts,
+    )
+    detail_note = share_res.get("warning") or share_url
+    store.record_op(media_key, "ok", detail_note, now_ts=now_ts)
+    store.set_state("last_error", "")
+
+    notify_ok, notify_err = send_fn(
+        config,
+        share_cfg,
+        share_cfg["tg_share_chat_id"],
+        _format_share_message(event, share_url, receive_code, is_update=False),
+    )
+    if not notify_ok and share_cfg["tg_admin_chat_id"]:
+        send_fn(
+            config,
+            share_cfg,
+            share_cfg["tg_admin_chat_id"],
+            f"⚠️ 115 分享已创建但频道推送失败\n标题：{html.escape(event['title'])}\n原因：{html.escape(notify_err)}",
+        )
+    return {
+        "status": "shared",
+        "share_url": share_url,
+        "receive_code": receive_code,
+        "p115_cid": cid,
+        "notify_ok": notify_ok,
+        "notify_error": notify_err,
+        "warning": share_res.get("warning") or "",
+    }
+
+
+def process_due_events_once(
+    config: dict,
+    *,
+    store: Optional[AutoShareStore] = None,
+    client: Any = None,
+    send_fn: Optional[Callable[..., Tuple[bool, str]]] = None,
+    force_all: bool = False,
+    now_ts: Optional[int] = None,
+) -> dict:
+    """Process due events from SQLite debounce queue (single-flight guarded)."""
+    if not _AUTO_SHARE_115_RUN_LOCK.acquire(blocking=False):
+        return {"success": True, "status": "busy", "processed": 0, "results": []}
+    try:
+        share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+        active_store = store or get_store_from_config(config)
+        now = int(now_ts if now_ts is not None else time.time())
+        active_store.set_state("last_run_at", str(now))
+        sender = send_fn or send_telegram_html
+
+        summary = active_store.get_summary(now_ts=now)
+        if summary["paused"]:
+            return {
+                "success": True,
+                "status": "paused",
+                "message": summary["pause_reason"] or "处于熔断暂停状态",
+                "processed": 0,
+                "results": [],
+            }
+
+        due_events = active_store.list_due_pending_events(now_ts=now, force_all=force_all, limit=20)
+        if not due_events:
+            return {"success": True, "status": "idle", "processed": 0, "results": []}
+
+        active_client = client
+        results: List[dict] = []
+        for event in due_events:
+            media_key = event["media_key"]
+            existing = active_store.get_share(media_key)
+            if existing:
+                if event["media_type"] == "movie":
+                    if share_cfg["notify_on_movie_upgrade"] and share_cfg["tg_share_chat_id"]:
+                        sender(
+                            config,
+                            share_cfg,
+                            share_cfg["tg_share_chat_id"],
+                            _format_share_message(
+                                event, existing["share_url"], existing.get("receive_code") or "", is_update=True
+                            ),
+                        )
+                        results.append({"media_key": media_key, "status": "movie_reused_notified"})
+                    else:
+                        results.append({"media_key": media_key, "status": "skipped_duplicate"})
+                    active_store.delete_pending_event(media_key)
+                    continue
+
+                # Series already shared: reuse existing share link and push update reminder.
+                episodes = event.get("episodes") or []
+                last_ep = episodes[-1] if episodes else existing.get("last_episode") or ""
+                active_store.update_share_last_episode(media_key, last_ep, now_ts=now)
+                notify_ok, notify_err = sender(
+                    config,
+                    share_cfg,
+                    share_cfg["tg_share_chat_id"],
+                    _format_share_message(
+                        event, existing["share_url"], existing.get("receive_code") or "", is_update=True
+                    ),
+                )
+                active_store.delete_pending_event(media_key)
+                results.append({
+                    "media_key": media_key,
+                    "status": "series_updated",
+                    "share_url": existing["share_url"],
+                    "notify_ok": notify_ok,
+                    "notify_error": notify_err,
+                })
+                continue
+
+            if share_cfg["require_approval"]:
+                active_store.upsert_pending_approval(event, now_ts=now)
+                active_store.delete_pending_event(media_key)
+                if share_cfg["tg_admin_chat_id"]:
+                    sender(config, share_cfg, share_cfg["tg_admin_chat_id"], _format_approval_message(event))
+                results.append({"media_key": media_key, "status": "awaiting_approval"})
+                continue
+
+            if active_client is None:
+                active_client, client_err = _get_115_client_for_config(config)
+                if active_client is None:
+                    active_store.set_state("last_error", client_err)
+                    results.append({"media_key": media_key, "status": "failed", "message": client_err})
+                    break
+
+            res = _create_and_publish_share(
+                store=active_store,
+                config=config,
+                share_cfg=share_cfg,
+                event=event,
+                client=active_client,
+                now_ts=now,
+                send_fn=sender,
+            )
+            results.append({"media_key": media_key, **res})
+            if res["status"] == "rate_limited":
+                # Keep pending event in queue for next cycle and stop looping.
+                break
+            if res["status"] == "risk_control":
+                # Keep pending event so user can resume later after resolving risk control.
+                break
+            if res["status"] == "shared":
+                active_store.delete_pending_event(media_key)
+            elif res["status"] == "failed":
+                # Remove permanently failing item from hot loop to avoid burning quota;
+                # operators can inspect share_ops and re-trigger via webhook.
+                active_store.delete_pending_event(media_key)
+
+        return {"success": True, "status": "ok", "processed": len(results), "results": results}
+    finally:
+        _AUTO_SHARE_115_RUN_LOCK.release()
+
+
+def approve_pending_share(
+    config: dict,
+    media_key: str,
+    *,
+    store: Optional[AutoShareStore] = None,
+    client: Any = None,
+    send_fn: Optional[Callable[..., Tuple[bool, str]]] = None,
+    now_ts: Optional[int] = None,
+) -> dict:
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    active_store = store or get_store_from_config(config)
+    now = int(now_ts if now_ts is not None else time.time())
+    pending = active_store.get_pending_approval(media_key)
+    if not pending:
+        return {"success": False, "status": "not_found", "message": f"未找到待确认记录: {media_key}"}
+
+    active_client = client
+    if active_client is None:
+        active_client, client_err = _get_115_client_for_config(config)
+        if active_client is None:
+            return {"success": False, "status": "failed", "message": client_err}
+
+    res = _create_and_publish_share(
+        store=active_store,
+        config=config,
+        share_cfg=share_cfg,
+        event=pending,
+        client=active_client,
+        now_ts=now,
+        send_fn=send_fn or send_telegram_html,
+    )
+    if res["status"] == "shared":
+        active_store.delete_pending_approval(media_key)
+        return {"success": True, **res}
+    return {"success": False, **res}
+
+
+def skip_pending_share(
+    config: dict,
+    media_key: str,
+    *,
+    store: Optional[AutoShareStore] = None,
+    now_ts: Optional[int] = None,
+) -> dict:
+    active_store = store or get_store_from_config(config)
+    pending = active_store.get_pending_approval(media_key)
+    if not pending:
+        return {"success": False, "status": "not_found", "message": f"未找到待确认记录: {media_key}"}
+    active_store.delete_pending_approval(media_key)
+    active_store.record_op(media_key, "approved_skip", "人工跳过分享", now_ts=now_ts)
+    return {"success": True, "status": "skipped", "media_key": media_key}
+
+
+def pause_auto_share(config: dict, minutes: int = 180, reason: str = "手动暂停", *, store: Optional[AutoShareStore] = None) -> dict:
+    active_store = store or get_store_from_config(config)
+    mins = max(1, min(10080, int(minutes or 180)))
+    paused_until = int(time.time()) + mins * 60
+    active_store.set_state("paused_until", str(paused_until))
+    active_store.set_state("pause_reason", reason)
+    return {"success": True, "paused_until": paused_until, "pause_reason": reason}
+
+
+def resume_auto_share(config: dict, *, store: Optional[AutoShareStore] = None) -> dict:
+    active_store = store or get_store_from_config(config)
+    active_store.set_state("paused_until", "0")
+    active_store.set_state("pause_reason", "")
+    return {"success": True, "paused": False}
+
+
+def get_auto_share_status(config: dict, *, store: Optional[AutoShareStore] = None) -> dict:
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    active_store = store or get_store_from_config(config)
+    summary = active_store.get_summary()
+    return {
+        "success": True,
+        "config": mask_auto_share_115_config(share_cfg),
+        "runtime": summary,
+        "has_115_cookie": bool(_app()._get_115_cookie(config)),
+        "has_tg_bot_token": bool(_resolve_effective_tg_bot_token(config, share_cfg)),
+        "pending_approvals": active_store.list_pending_approvals(limit=20),
+        "recent_shares": active_store.list_shares(limit=20),
+        "recent_ops": active_store.list_recent_ops(limit=20),
+    }
+
+
+def send_auto_share_test_message(
+    config: dict,
+    *,
+    target: str = "admin",
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> dict:
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    chat_id = share_cfg["tg_share_chat_id"] if target == "share" else (share_cfg["tg_admin_chat_id"] or share_cfg["tg_share_chat_id"])
+    ok, err = send_telegram_html(
+        config,
+        share_cfg,
+        chat_id,
+        "✅ <b>tg-file-monitor 115 自动分享测试消息</b>\n通知通道连接正常。",
+        post_fn=post_fn,
+    )
+    if ok:
+        return {"success": True, "message": "测试消息已发送", "target": target, "chat_id": chat_id}
+    return {"success": False, "message": err, "target": target, "chat_id": chat_id}
+
+
+def _auto_share_115_scheduler_loop() -> None:
+    while not _AUTO_SHARE_115_STOP_EVENT.is_set():
+        poll_seconds = 10
+        try:
+            config = _app().load_config()
+            share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+            poll_seconds = share_cfg["poll_interval_seconds"]
+            if share_cfg["enabled"]:
+                process_due_events_once(config)
+        except Exception as exc:
+            try:
+                _app().app.logger.warning("[AutoShare115] 后台轮询异常: %s", exc)
+            except Exception:
+                pass
+        _AUTO_SHARE_115_STOP_EVENT.wait(timeout=max(3, poll_seconds))
+
+
+def start_auto_share_115_scheduler() -> Optional[threading.Thread]:
+    global _AUTO_SHARE_115_THREAD
+    with _AUTO_SHARE_115_THREAD_LOCK:
+        if _AUTO_SHARE_115_THREAD is not None and _AUTO_SHARE_115_THREAD.is_alive():
+            return _AUTO_SHARE_115_THREAD
+        _AUTO_SHARE_115_STOP_EVENT.clear()
+        _AUTO_SHARE_115_THREAD = threading.Thread(
+            target=_auto_share_115_scheduler_loop,
+            name="auto-share-115-scheduler",
+            daemon=True,
+        )
+        _AUTO_SHARE_115_THREAD.start()
+        return _AUTO_SHARE_115_THREAD
+
+
+__all__ = [
+    "AutoShareStore",
+    "_AUTO_SHARE_115_STOP_EVENT",
+    "approve_pending_share",
+    "default_auto_share_115_config",
+    "enqueue_webhook_event",
+    "get_auto_share_status",
+    "map_local_path_to_115",
+    "mask_auto_share_115_config",
+    "normalize_auto_share_115_config",
+    "parse_auto_share_webhook_request",
+    "parse_media_event",
+    "parse_path_map",
+    "pause_auto_share",
+    "process_due_events_once",
+    "resume_auto_share",
+    "send_auto_share_test_message",
+    "send_telegram_html",
+    "skip_pending_share",
+    "start_auto_share_115_scheduler",
+]

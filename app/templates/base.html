@@ -92,6 +92,10 @@
                 href="{{ url_for('playback_proxy_page') }}">
                 <i class="bi bi-play-btn nav-icon--success"></i>播放代理
             </a>
+            <a class="nav-link {% if request.endpoint == 'auto_share_page' %}active{% endif %}"
+                href="{{ url_for('auto_share_page') }}">
+                <i class="bi bi-share-fill nav-icon--info"></i>自动发布资源
+            </a>
 
             <div class="sidebar-section-label mt-2">运行状态</div>
             <a class="nav-link {% if request.endpoint in ['logs', 'emby_manage_log', 'monitor_log', 'file_monitor_log', 'drama_calendar_log', 'transfer_log', 'relay_bridge_log'] %}active{% endif %}"

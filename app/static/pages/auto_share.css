@@ -1,0 +1,176 @@
+/* auto_share.html 页面样式（复用 ui-tokens.css，支持浅/深色及三套皮肤） */
+
+#asApp {
+    max-width: 1480px;
+    margin: 0 auto;
+}
+
+#asApp .as-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    flex-wrap: wrap;
+    padding: .68rem 1rem;
+    margin-bottom: 1rem;
+    border-radius: var(--ui-radius-lg, 1rem);
+    background: var(--ui-surface, var(--bs-body-bg));
+    border: 1px solid var(--ui-border-strong, var(--bs-border-color));
+    box-shadow: var(--ui-shadow-sm, 0 3px 12px -4px rgba(15, 23, 42, .08));
+}
+
+#asApp .as-brand {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+    min-width: 0;
+}
+
+#asApp .as-title-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--ui-primary-gradient, linear-gradient(135deg, #38bdf8 0%, #6366f1 100%));
+    color: #fff;
+    font-size: 1rem;
+    flex-shrink: 0;
+}
+
+#asApp .as-title-text {
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--ui-ink, var(--bs-body-color));
+}
+
+#asApp .as-subtitle {
+    font-size: .74rem;
+    color: var(--ui-muted, var(--bs-secondary-color));
+    line-height: 1.25;
+}
+
+#asApp .as-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+}
+
+#asApp .as-master-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .28rem .7rem .28rem .55rem;
+    border-radius: 999px;
+    background: var(--ui-surface-soft, var(--bs-tertiary-bg));
+    border: 1px solid var(--ui-border-strong, var(--bs-border-color));
+}
+
+#asApp .as-master-switch .form-check-input {
+    margin-top: 0;
+}
+
+#asApp .as-card {
+    border-radius: var(--ui-radius-lg, 1rem);
+    background: var(--ui-surface, var(--bs-body-bg));
+    border: 1px solid var(--ui-border-strong, var(--bs-border-color));
+    box-shadow: var(--ui-shadow-sm, 0 2px 10px -4px rgba(15, 23, 42, .06));
+    overflow: hidden;
+}
+
+#asApp .as-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    flex-wrap: wrap;
+    padding: .65rem 1rem;
+    border-bottom: 1px solid var(--ui-border, var(--bs-border-color));
+    background: var(--ui-surface-soft, var(--bs-tertiary-bg));
+}
+
+#asApp .as-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    font-size: .9rem;
+    font-weight: 600;
+    color: var(--ui-ink, var(--bs-body-color));
+}
+
+#asApp .as-card-body {
+    padding: .9rem 1rem;
+}
+
+#asApp .as-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: .65rem;
+}
+
+#asApp .as-kpi {
+    padding: .65rem .8rem;
+    border-radius: var(--ui-radius-md, .75rem);
+    background: var(--ui-surface-soft, var(--bs-tertiary-bg));
+    border: 1px solid var(--ui-border, var(--bs-border-color));
+}
+
+#asApp .as-kpi-label {
+    font-size: .72rem;
+    color: var(--ui-muted, var(--bs-secondary-color));
+    margin-bottom: .15rem;
+}
+
+#asApp .as-kpi-value {
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--ui-ink, var(--bs-body-color));
+}
+
+#asApp .as-banner {
+    padding: .5rem .75rem;
+    border-radius: var(--ui-radius-md, .6rem);
+    font-size: .82rem;
+}
+
+#asApp .as-banner--warn {
+    background: rgba(245, 158, 11, .14);
+    border: 1px solid rgba(245, 158, 11, .35);
+    color: var(--ui-ink, var(--bs-body-color));
+}
+
+#asApp .as-banner--err {
+    background: rgba(239, 68, 68, .12);
+    border: 1px solid rgba(239, 68, 68, .35);
+    color: var(--ui-ink, var(--bs-body-color));
+}
+
+#asApp .as-tabs .nav-link {
+    padding: .28rem .75rem;
+    font-size: .82rem;
+    border-radius: 999px;
+}
+
+#asApp .as-table th {
+    font-size: .76rem;
+    color: var(--ui-muted, var(--bs-secondary-color));
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+#asApp .as-table td {
+    font-size: .82rem;
+    vertical-align: middle;
+}
+
+#asApp .as-share-link {
+    max-width: 300px;
+    display: inline-block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+}

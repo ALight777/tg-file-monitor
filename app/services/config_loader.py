@@ -90,6 +90,7 @@ def _build_default_config(app_mod) -> dict:
         "115_secondary_cookie": "",
         "115_secondary_target_cid": "",
         "playback_proxy": app_mod._default_playback_proxy_config(),
+        "auto_share_115": app_mod._default_auto_share_115_config(),
         "115_cid_aliases": {},
         "115_target_cid": "",
         "115_auto_cleanup_enabled": False,
@@ -666,6 +667,7 @@ def load_config_uncached(app_mod) -> dict:
             if "trace_media_detection" not in config:
                 config["trace_media_detection"] = False
             config["avdb"] = app_mod.normalize_avdb_config(config.get("avdb"))
+            config["auto_share_115"] = app_mod._normalize_auto_share_115_config(config.get("auto_share_115"))
             _normalize_huangguo_fields(config, app_mod)
             _normalize_risk_and_drama_fields(config, default_config, app_mod)
         except json.JSONDecodeError:

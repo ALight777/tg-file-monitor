@@ -1,0 +1,306 @@
+{% extends "base.html" %}
+{% block title %}自动发布资源 · 115 自动分享{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/auto_share.css', v=version) }}">
+{% endblock %}
+{% block content %}
+<div class="container-fluid py-2 px-2 px-md-3" id="asApp"
+     data-status-url="{{ url_for('api_auto_share_status') }}"
+     data-config-url="{{ url_for('api_auto_share_config') }}"
+     data-pause-url="{{ url_for('api_auto_share_pause') }}"
+     data-resume-url="{{ url_for('api_auto_share_resume') }}"
+     data-run-url="{{ url_for('api_auto_share_run_now') }}"
+     data-test-url="{{ url_for('api_auto_share_test_notify') }}">
+
+    <!-- 顶部命令栏 -->
+    <div class="as-topbar">
+        <div class="as-brand">
+            <span class="as-title-icon"><i class="bi bi-share-fill"></i></span>
+            <div class="min-w-0">
+                <div class="as-title-text">自动发布资源</div>
+                <div class="as-subtitle text-truncate">接收 Emby / Symedia 整理完成事件 · 115 自动创建分享 · 剧集复用链接 · TG 频道发布</div>
+            </div>
+        </div>
+        <div class="as-topbar-actions">
+            <div class="as-master-switch form-check form-switch m-0">
+                <input class="form-check-input ms-0" type="checkbox" id="asEnabled">
+                <label class="form-check-label" for="asEnabled">启用自动分享</label>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="asBtnRefresh" title="刷新状态">
+                <i class="bi bi-arrow-clockwise"></i><span class="d-none d-sm-inline ms-1">刷新</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-warning" id="asBtnTogglePause" title="暂停或恢复自动建链">
+                <i class="bi bi-pause-circle"></i><span class="d-none d-sm-inline ms-1" id="asBtnTogglePauseText">暂停</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary" id="asBtnRunNow" title="立即处理队列中已到期的任务">
+                <i class="bi bi-play-circle"></i><span class="d-none d-sm-inline ms-1">执行队列</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-primary px-3" id="asBtnSave">
+                <i class="bi bi-save me-1"></i>保存配置
+            </button>
+        </div>
+    </div>
+
+    <!-- 消息提示区 -->
+    <div id="asAlert" class="alert d-none py-2 px-3 mb-3" role="alert"></div>
+
+    <!-- 运行总览 -->
+    <div class="as-card mb-3">
+        <div class="as-card-head">
+            <span class="as-card-title"><i class="bi bi-activity"></i>运行总览</span>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <span id="asBadgeState" class="badge bg-secondary">加载中</span>
+                <span id="asBadge115" class="badge bg-secondary">115 Cookie</span>
+                <span id="asBadgeTg" class="badge bg-secondary">TG Bot</span>
+            </div>
+        </div>
+        <div class="as-card-body">
+            <div class="as-kpi-grid">
+                <div class="as-kpi">
+                    <div class="as-kpi-label">防抖队列</div>
+                    <div class="as-kpi-value" id="asKpiPending">0</div>
+                </div>
+                <div class="as-kpi">
+                    <div class="as-kpi-label">待人工确认</div>
+                    <div class="as-kpi-value" id="asKpiApprovals">0</div>
+                </div>
+                <div class="as-kpi">
+                    <div class="as-kpi-label">已记录分享</div>
+                    <div class="as-kpi-value" id="asKpiShares">0</div>
+                </div>
+                <div class="as-kpi">
+                    <div class="as-kpi-label">近 1 小时建链</div>
+                    <div class="as-kpi-value" id="asKpiHour">0 / 10</div>
+                </div>
+                <div class="as-kpi">
+                    <div class="as-kpi-label">近 24 小时建链</div>
+                    <div class="as-kpi-value" id="asKpiDay">0 / 40</div>
+                </div>
+            </div>
+            <div id="asPauseBanner" class="as-banner as-banner--warn d-none mt-3"></div>
+            <div id="asErrorBanner" class="as-banner as-banner--err d-none mt-2"></div>
+        </div>
+    </div>
+
+    <!-- 配置表单双栏 -->
+    <div class="row g-3 mb-3">
+        <!-- 左栏：Webhook 与路径映射 -->
+        <div class="col-lg-6">
+            <div class="as-card h-100">
+                <div class="as-card-head">
+                    <span class="as-card-title"><i class="bi bi-link-45deg"></i>Webhook 接入与路径白名单</span>
+                </div>
+                <div class="as-card-body">
+                    <div class="mb-3">
+                        <label class="form-label form-label-sm fw-semibold" for="asWebhookToken">Webhook Token 密钥</label>
+                        <div class="input-group input-group-sm">
+                            <input type="text" class="form-control font-monospace" id="asWebhookToken" autocomplete="off"
+                                   placeholder="留空则保持已保存的密钥">
+                            <button type="button" class="btn btn-outline-secondary" id="asBtnGenToken" title="随机生成密钥">
+                                <i class="bi bi-shuffle me-1"></i>生成
+                            </button>
+                        </div>
+                        <div class="form-text">支持通过 URL 参数 <code>?token=...</code> 或请求头 <code>X-Webhook-Token</code> 传入。</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label form-label-sm fw-semibold">Emby Webhook 地址（勾选 <code>library.new</code>）</label>
+                        <div class="input-group input-group-sm">
+                            <input type="text" class="form-control font-monospace" id="asEmbyWebhookUrl" readonly>
+                            <button type="button" class="btn btn-outline-secondary as-copy-btn" data-copy-target="asEmbyWebhookUrl">
+                                <i class="bi bi-clipboard"></i>
+                            </button>
+                        </div>
+                        <div class="form-text">Request Content Type 选择 <code>multipart/form-data</code> 或 <code>application/json</code>。</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label class="form-label form-label-sm fw-semibold">Symedia / 通用 JSON 地址</label>
+                        <div class="input-group input-group-sm">
+                            <input type="text" class="form-control font-monospace" id="asSymediaWebhookUrl" readonly>
+                            <button type="button" class="btn btn-outline-secondary as-copy-btn" data-copy-target="asSymediaWebhookUrl">
+                                <i class="bi bi-clipboard"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="form-label form-label-sm fw-semibold" for="asPathMap">路径映射与分享白名单（每行一条）</label>
+                        <textarea class="form-control form-control-sm font-monospace" id="asPathMap" rows="4"
+                                  placeholder="/media/电影:/媒体库/电影&#10;/media/剧集:/媒体库/剧集"></textarea>
+                        <div class="form-text">
+                            格式：<code>Emby/STRM前缀:115网盘前缀</code>。未命中的目录会自动忽略；剧集会自动剥离 <code>Season XX</code>，整部剧共用一个分享链接。
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 右栏：115 限频与 TG 通知 -->
+        <div class="col-lg-6">
+            <div class="as-card h-100">
+                <div class="as-card-head">
+                    <span class="as-card-title"><i class="bi bi-shield-check"></i>防风控策略与 Telegram 发布</span>
+                </div>
+                <div class="as-card-body">
+                    <div class="row g-2 mb-3">
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asDebounce">防抖秒数</label>
+                            <input type="number" class="form-control form-control-sm" id="asDebounce" min="0" max="3600">
+                        </div>
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asMinInterval">最小间隔秒数</label>
+                            <input type="number" class="form-control form-control-sm" id="asMinInterval" min="10" max="3600">
+                        </div>
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asPollInterval">轮询秒数</label>
+                            <input type="number" class="form-control form-control-sm" id="asPollInterval" min="3" max="300">
+                        </div>
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asMaxHour">每小时上限</label>
+                            <input type="number" class="form-control form-control-sm" id="asMaxHour" min="1" max="200">
+                        </div>
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asMaxDay">每日上限</label>
+                            <input type="number" class="form-control form-control-sm" id="asMaxDay" min="1" max="500">
+                        </div>
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asRiskPause">风控熔断(分)</label>
+                            <input type="number" class="form-control form-control-sm" id="asRiskPause" min="5" max="10080">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label form-label-sm" for="asDuration">分享天数（-1 为长期）</label>
+                            <input type="number" class="form-control form-control-sm" id="asDuration" min="-1" max="3650">
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label form-label-sm" for="asRecvCode">自定义提取码（可选）</label>
+                            <input type="text" class="form-control form-control-sm font-monospace" id="asRecvCode" maxlength="8" placeholder="留空使用 115 默认">
+                        </div>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-3 mb-3">
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="asRequireApproval">
+                            <label class="form-check-label small" for="asRequireApproval">先人工确认后再建链</label>
+                        </div>
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="asNotifyUpgrade">
+                            <label class="form-check-label small" for="asNotifyUpgrade">电影重复/洗版时仍提醒</label>
+                        </div>
+                    </div>
+
+                    <hr class="my-2">
+
+                    <div class="row g-2">
+                        <div class="col-sm-6">
+                            <label class="form-label form-label-sm fw-semibold" for="asShareChatId">分享频道 / 群 Chat ID</label>
+                            <div class="input-group input-group-sm">
+                                <input type="text" class="form-control font-monospace" id="asShareChatId" placeholder="-100xxxxxxxxxx">
+                                <button type="button" class="btn btn-outline-secondary as-test-btn" data-target="share">测试</button>
+                            </div>
+                        </div>
+                        <div class="col-sm-6">
+                            <label class="form-label form-label-sm fw-semibold" for="asAdminChatId">管理告警 Chat ID</label>
+                            <div class="input-group input-group-sm">
+                                <input type="text" class="form-control font-monospace" id="asAdminChatId" placeholder="你的个人 TG ID">
+                                <button type="button" class="btn btn-outline-secondary as-test-btn" data-target="admin">测试</button>
+                            </div>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label form-label-sm" for="asTgBotToken">自定义 TG Bot Token（可选）</label>
+                            <input type="text" class="form-control form-control-sm font-monospace" id="asTgBotToken" autocomplete="off"
+                                   placeholder="留空自动复用主配置 bot.token / TELEGRAM_BOT_TOKEN">
+                        </div>
+                    </div>
+                    <div class="form-text mt-2">
+                        115 Cookie 直接复用系统主配置，无需在此重复填写；代理沿用系统 <code>telegram</code> 代理设置。
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 待确认队列 / 已分享记录 / 操作日志 -->
+    <div class="as-card">
+        <div class="as-card-head">
+            <ul class="nav nav-pills as-tabs" id="asTabs" role="tablist">
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link active" data-bs-toggle="pill" data-bs-target="#asPaneApprovals" type="button" role="tab">
+                        待确认 <span class="badge bg-warning text-dark ms-1" id="asTabApprovalCount">0</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" data-bs-toggle="pill" data-bs-target="#asPaneShares" type="button" role="tab">
+                        已分享记录 <span class="badge bg-secondary ms-1" id="asTabShareCount">0</span>
+                    </button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" data-bs-toggle="pill" data-bs-target="#asPaneOps" type="button" role="tab">
+                        操作与风控日志
+                    </button>
+                </li>
+            </ul>
+        </div>
+        <div class="as-card-body tab-content">
+            <div class="tab-pane fade show active" id="asPaneApprovals" role="tabpanel">
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0 as-table">
+                        <thead>
+                            <tr>
+                                <th>媒体</th>
+                                <th>集数</th>
+                                <th>115 路径 / CID</th>
+                                <th>更新时间</th>
+                                <th class="text-end">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="asApprovalsBody">
+                            <tr><td colspan="5" class="text-center text-muted py-3">暂无待确认项</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="tab-pane fade" id="asPaneShares" role="tabpanel">
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0 as-table">
+                        <thead>
+                            <tr>
+                                <th>媒体</th>
+                                <th>类型</th>
+                                <th>最近集数</th>
+                                <th>115 分享链接</th>
+                                <th>提取码</th>
+                                <th>更新时间</th>
+                            </tr>
+                        </thead>
+                        <tbody id="asSharesBody">
+                            <tr><td colspan="6" class="text-center text-muted py-3">暂无分享记录</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="tab-pane fade" id="asPaneOps" role="tabpanel">
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0 as-table">
+                        <thead>
+                            <tr>
+                                <th>时间</th>
+                                <th>状态</th>
+                                <th>Media Key</th>
+                                <th>详情</th>
+                            </tr>
+                        </thead>
+                        <tbody id="asOpsBody">
+                            <tr><td colspan="4" class="text-center text-muted py-3">暂无操作记录</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</div>
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ url_for('static', filename='pages/auto_share.js', v=version) }}"></script>
+{% endblock %}
