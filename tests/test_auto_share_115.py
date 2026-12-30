@@ -583,3 +583,40 @@ def test_rich_card_formatting_and_send_photo_fallback():
     assert ok is True and err == ""
     assert called[0][0].endswith("/sendPhoto")
     assert "photo" in called[0][1]["files"]
+
+
+def test_series_episode_range_and_enrichment():
+    assert svc._format_episode_ranges([(1, 1), (1, 2), (1, 3), (1, 5)]) == "S01E01-S01E03、S01E05（共 4 集）"
+    assert svc._format_episode_ranges([(1, 2)]) == "S01E02"
+
+    ep_resp = MagicMock()
+    ep_resp.status_code = 200
+    ep_resp.json.return_value = {
+        "Items": [
+            {
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "MediaSources": [{"Size": 2 * 1024**3, "MediaStreams": [{"Type": "Video", "Width": 3840, "Codec": "hevc", "VideoRangeType": "HDR10"}, {"Type": "Audio", "Codec": "eac3", "Channels": 2}]}],
+            },
+            {
+                "ParentIndexNumber": 1,
+                "IndexNumber": 2,
+                "MediaSources": [{"Size": 3 * 1024**3, "MediaStreams": [{"Type": "Video", "Width": 3840, "Codec": "hevc", "VideoRangeType": "HDR10"}, {"Type": "Audio", "Codec": "eac3", "Channels": 2}]}],
+            },
+        ]
+    }
+    config = {"drama_calendar": {"emby_gap_fill": {"base_url": "http://127.0.0.1:8096", "api_key": "k"}}}
+    summary = svc._fetch_series_episode_summary(config, "series-1", get_fn=lambda *a, **kw: ep_resp)
+    assert summary["episode_summary"] == "S01E01-S01E02（共 2 集）"
+    assert summary["last_episode"] == "S01E02"
+    assert summary["file_count"] == 2
+    assert summary["size_text"] == "5.00 GiB"
+    assert "4K" in summary["specs"] and "EAC3 2.0" in summary["specs"]
+
+    msg = svc._format_share_message(
+        {"media_type": "series", "title": "士兵荣耀", "year": 2026, "tmdb_id": "282894", "episodes": [], "meta": summary},
+        "https://115cdn.com/s/test",
+        "",
+    )
+    assert "已收录：S01E01-S01E02（共 2 集）" in msg
+    assert "<blockquote>" in msg and "5.00 GiB" in msg

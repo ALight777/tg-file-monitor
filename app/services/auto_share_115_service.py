@@ -1123,6 +1123,132 @@ def _extract_rich_metadata(raw_item: dict, target_path: str, media_type: str) ->
     return meta
 
 
+
+
+def _format_episode_ranges(ep_pairs: List[Tuple[int, int]]) -> str:
+    if not ep_pairs:
+        return ""
+    by_season: Dict[int, List[int]] = {}
+    for s_num, e_num in sorted(set(ep_pairs)):
+        by_season.setdefault(s_num, []).append(e_num)
+    parts: List[str] = []
+    total = 0
+    for s_num in sorted(by_season.keys()):
+        nums = sorted(by_season[s_num])
+        total += len(nums)
+        # Compress consecutive runs: 1,2,3,5 -> S01E01-S01E03、S01E05
+        runs: List[str] = []
+        start = prev = nums[0]
+        for n in nums[1:]:
+            if n == prev + 1:
+                prev = n
+            else:
+                runs.append(
+                    f"S{s_num:02d}E{start:02d}-S{s_num:02d}E{prev:02d}" if prev > start else f"S{s_num:02d}E{start:02d}"
+                )
+                start = prev = n
+        runs.append(
+            f"S{s_num:02d}E{start:02d}-S{s_num:02d}E{prev:02d}" if prev > start else f"S{s_num:02d}E{start:02d}"
+        )
+        parts.extend(runs)
+    range_str = "、".join(parts[:6])
+    if len(parts) > 6:
+        range_str += " 等"
+    if total > 1:
+        return f"{range_str}（共 {total} 集）"
+    return range_str
+
+
+def _fetch_series_episode_summary(
+    config: dict,
+    series_item_id: str,
+    *,
+    get_fn: Optional[Callable[..., Any]] = None,
+) -> dict:
+    clean_id = str(series_item_id or "").strip()
+    if not clean_id:
+        return {}
+    base_url, api_key = _resolve_emby_connection(config)
+    if not base_url or not api_key:
+        return {}
+    fetcher = get_fn or requests_get
+    try:
+        resp = fetcher(
+            f"{base_url}/emby/Items",
+            params={
+                "ParentId": clean_id,
+                "IncludeItemTypes": "Episode",
+                "Recursive": "true",
+                "Fields": "MediaSources,MediaStreams",
+                "Limit": "500",
+                "api_key": api_key,
+            },
+            timeout=12,
+            config=config,
+            proxy_scope="service",
+        )
+        if getattr(resp, "status_code", 0) != 200:
+            return {}
+        items = (resp.json() or {}).get("Items") or []
+    except Exception:
+        return {}
+
+    pairs: List[Tuple[int, int]] = []
+    special_pairs: List[Tuple[int, int]] = []
+    total_size = 0
+    file_count = 0
+    latest_spec = ""
+    latest_ep_key = (-1, -1)
+    for ep in items:
+        if not isinstance(ep, dict):
+            continue
+        file_count += 1
+        sources = ep.get("MediaSources")
+        if isinstance(sources, list) and sources and isinstance(sources[0], dict):
+            try:
+                total_size += int(sources[0].get("Size") or 0)
+            except Exception:
+                pass
+        try:
+            s_num = int(ep.get("ParentIndexNumber") if ep.get("ParentIndexNumber") is not None else 1)
+        except Exception:
+            s_num = 1
+        try:
+            e_num = int(ep.get("IndexNumber") or 0)
+        except Exception:
+            e_num = 0
+        if e_num > 0:
+            if s_num == 0:
+                special_pairs.append((0, e_num))
+            else:
+                pairs.append((s_num, e_num))
+        ep_key = (s_num, e_num)
+        spec = _build_specs_line(ep)
+        if spec and ep_key >= latest_ep_key:
+            latest_ep_key = ep_key
+            latest_spec = spec
+
+    use_pairs = pairs if pairs else special_pairs
+    summary_text = _format_episode_ranges(use_pairs)
+    last_ep = ""
+    if use_pairs:
+        s_last, e_last = sorted(set(use_pairs))[-1]
+        last_ep = f"S{s_last:02d}E{e_last:02d}"
+    result: dict = {}
+    if summary_text:
+        result["episode_summary"] = summary_text
+    if last_ep:
+        result["last_episode"] = last_ep
+    if file_count > 0:
+        result["file_count"] = file_count
+    size_str = _human_size(total_size)
+    if size_str:
+        result["size_text"] = size_str
+    if latest_spec:
+        result["specs"] = latest_spec
+    return result
+
+
 def _enrich_event_metadata_from_emby(
     config: dict,
     event: dict,
@@ -1210,6 +1336,21 @@ def _enrich_event_metadata_from_emby(
             found_tmdb = _extract_tmdb_id({}, raw_item)
             if found_tmdb:
                 enriched["tmdb_id"] = found_tmdb
+
+    if media_type == "series":
+        series_lookup = str(meta.get("poster_item_id") or enriched.get("series_id") or lookup_id or "").strip()
+        if series_lookup and (not enriched.get("episodes") or not meta.get("specs") or not meta.get("size_text")):
+            ep_info = _fetch_series_episode_summary(config, series_lookup, get_fn=fetcher)
+            if ep_info:
+                if ep_info.get("episode_summary") and not meta.get("episode_summary"):
+                    meta["episode_summary"] = ep_info["episode_summary"]
+                if ep_info.get("last_episode") and not meta.get("last_episode"):
+                    meta["last_episode"] = ep_info["last_episode"]
+                if ep_info.get("specs") and not meta.get("specs"):
+                    meta["specs"] = ep_info["specs"]
+                if ep_info.get("size_text") and not meta.get("size_text"):
+                    meta["size_text"] = ep_info["size_text"]
+                    meta["file_count"] = ep_info.get("file_count") or 1
 
     enriched["meta"] = meta
     return enriched
@@ -1318,6 +1459,9 @@ def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_
             ep_text += f" 等 {len(episodes)} 集"
         prefix = "更新至 " if is_update else ""
         head_lines.append(f"{prefix}{html.escape(ep_text)}")
+    elif meta.get("episode_summary"):
+        prefix = "已收录：" if not is_update else "更新至："
+        head_lines.append(f"{prefix}{html.escape(str(meta["episode_summary"]))}")
 
     quote_lines: List[str] = []
     if meta.get("specs"):
