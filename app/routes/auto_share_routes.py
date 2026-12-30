@@ -141,6 +141,29 @@ def register_auto_share_routes(flask_app, app_mod) -> None:
         res = svc.skip_pending_share(config, media_key)
         return jsonify(res), (200 if res.get("success") else 404)
 
+    @flask_app.route("/api/auto-share/emby-search", methods=["GET"])
+    @app_mod.login_required
+    def api_auto_share_emby_search():
+        config = app_mod.load_config()
+        q = (request.args.get("q") or "").strip()
+        try:
+            limit = int(request.args.get("limit") or 20)
+        except Exception:
+            limit = 20
+        res = svc.search_emby_media_for_share(config, q, limit=limit)
+        return jsonify(res), (200 if res.get("success") else 400)
+
+    @flask_app.route("/api/auto-share/manual-share", methods=["POST"])
+    @app_mod.login_required
+    def api_auto_share_manual_share():
+        config = app_mod.load_config()
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"success": False, "message": "请求体必须为 JSON 对象"}), 400
+        res = svc.manual_share_media(config, body)
+        code = 200 if res.get("success") else (429 if res.get("status") in ("rate_limited", "paused", "risk_control") else 400)
+        return jsonify(res), code
+
     @flask_app.route("/api/auto-share/test-notify", methods=["POST"])
     @app_mod.login_required
     def api_auto_share_test_notify():

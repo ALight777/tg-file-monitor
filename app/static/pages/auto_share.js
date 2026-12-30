@@ -9,6 +9,8 @@
         resume: root.dataset.resumeUrl || '/api/auto-share/resume',
         runNow: root.dataset.runUrl || '/api/auto-share/run-now',
         test: root.dataset.testUrl || '/api/auto-share/test-notify',
+        embySearch: root.dataset.embySearchUrl || '/api/auto-share/emby-search',
+        manualShare: root.dataset.manualShareUrl || '/api/auto-share/manual-share',
     };
 
     const els = {
@@ -52,6 +54,14 @@
         approvalsBody: document.getElementById('asApprovalsBody'),
         sharesBody: document.getElementById('asSharesBody'),
         opsBody: document.getElementById('asOpsBody'),
+        searchInput: document.getElementById('asSearchInput'),
+        btnSearchEmby: document.getElementById('asBtnSearchEmby'),
+        searchBody: document.getElementById('asSearchBody'),
+        manualType: document.getElementById('asManualType'),
+        manualTitle: document.getElementById('asManualTitle'),
+        manualPath: document.getElementById('asManualPath'),
+        manualCid: document.getElementById('asManualCid'),
+        btnManualDirect: document.getElementById('asBtnManualDirect'),
     };
 
     let currentPaused = false;
@@ -59,7 +69,7 @@
 
     function showAlert(msg, kind = 'success') {
         if (!els.alert) return;
-        els.alert.className = `alert alert-${kind} py-2 px-3 mb-3`;
+        els.alert.className = `as-toast alert alert-${kind} py-2 px-3 mb-0 shadow`;
         els.alert.textContent = msg;
         if (alertTimer) clearTimeout(alertTimer);
         alertTimer = setTimeout(() => els.alert.classList.add('d-none'), 4500);
@@ -395,6 +405,143 @@
             btn.disabled = false;
         }
     });
+
+
+    let lastSearchItems = [];
+
+    function renderSearchResults(items) {
+        lastSearchItems = items || [];
+        if (!els.searchBody) return;
+        if (!lastSearchItems.length) {
+            els.searchBody.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-3">未找到匹配的 Emby 电影或剧集</td></tr>';
+            return;
+        }
+        els.searchBody.innerHTML = lastSearchItems.map((item, idx) => {
+            const label = item.media_type === 'movie' ? '电影' : '剧集';
+            const yearStr = item.year ? ` (${item.year})` : '';
+            const tmdbBadge = item.tmdb_id ? ` <span class="badge bg-light text-dark border font-monospace">TMDB ${escapeHtml(item.tmdb_id)}</span>` : '';
+            const pathHtml = item.in_whitelist
+                ? `<span class="font-monospace small text-break">${escapeHtml(item.target_path || '')}</span>`
+                : `<span class="small text-danger">${escapeHtml(item.map_error || '不在白名单内')}</span><div class="font-monospace small text-muted text-break">${escapeHtml(item.local_path || '')}</div>`;
+            const statusHtml = item.already_shared
+                ? `<span class="badge bg-success">已分享</span>${item.share_url ? ` <a class="small ms-1" href="${escapeHtml(item.share_url)}" target="_blank" rel="noopener">查看</a>` : ''}`
+                : `<span class="badge bg-secondary">未分享</span>`;
+            const btnHtml = !item.in_whitelist
+                ? `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" disabled>不在白名单</button>`
+                : (item.already_shared
+                    ? `<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 as-manual-item-btn" data-idx="${idx}">重发原链接</button>`
+                    : `<button type="button" class="btn btn-sm btn-success py-0 px-2 as-manual-item-btn" data-idx="${idx}">创建并分享</button>`);
+            return `
+                <tr>
+                    <td><span class="badge bg-info text-dark me-1">${label}</span>${escapeHtml(item.title || '')}${escapeHtml(yearStr)}${tmdbBadge}</td>
+                    <td>${pathHtml}</td>
+                    <td>${statusHtml}</td>
+                    <td class="text-end text-nowrap">${btnHtml}</td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    async function searchEmby() {
+        const q = (els.searchInput.value || '').trim();
+        if (!q) {
+            showAlert('请输入片名或剧名关键词', 'warning');
+            return;
+        }
+        els.btnSearchEmby.disabled = true;
+        try {
+            const resp = await fetch(`${URLS.embySearch}?q=${encodeURIComponent(q)}&limit=20`, { credentials: 'same-origin' });
+            const data = await resp.json();
+            if (!resp.ok || !data.success) throw new Error(data.message || '搜索失败');
+            renderSearchResults(data.items || []);
+            showAlert(`找到 ${(data.items || []).length} 条匹配结果`, 'info');
+        } catch (err) {
+            showAlert(`搜索失败：${err.message}`, 'danger');
+        } finally {
+            els.btnSearchEmby.disabled = false;
+        }
+    }
+
+    if (els.btnSearchEmby) {
+        els.btnSearchEmby.addEventListener('click', searchEmby);
+    }
+    if (els.searchInput) {
+        els.searchInput.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+                ev.preventDefault();
+                searchEmby();
+            }
+        });
+    }
+    if (els.searchBody) {
+        els.searchBody.addEventListener('click', async (ev) => {
+            const btn = ev.target.closest('.as-manual-item-btn');
+            if (!btn) return;
+            const item = lastSearchItems[Number(btn.dataset.idx)];
+            if (!item) return;
+            btn.disabled = true;
+            const origText = btn.textContent;
+            btn.textContent = '处理中...';
+            try {
+                const resp = await fetch(URLS.manualShare, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        media_key: item.media_key,
+                        media_type: item.media_type,
+                        title: item.title,
+                        year: item.year,
+                        tmdb_id: item.tmdb_id,
+                        local_path: item.local_path,
+                        resend_if_exists: true,
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.success) throw new Error(data.message || '分享失败');
+                showAlert(data.message || '操作成功', 'success');
+                await fetchStatus();
+                await searchEmby();
+            } catch (err) {
+                showAlert(`分享失败：${err.message}`, 'danger');
+                btn.disabled = false;
+                btn.textContent = origText;
+            }
+        });
+    }
+    if (els.btnManualDirect) {
+        els.btnManualDirect.addEventListener('click', async () => {
+            const p115Path = (els.manualPath.value || '').trim();
+            const p115Cid = (els.manualCid.value || '').trim();
+            if (!p115Path && !p115Cid) {
+                showAlert('请填写 115 路径或目录 CID', 'warning');
+                return;
+            }
+            els.btnManualDirect.disabled = true;
+            try {
+                const resp = await fetch(URLS.manualShare, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        media_type: els.manualType.value || 'series',
+                        title: (els.manualTitle.value || '').trim(),
+                        p115_path: p115Path,
+                        p115_cid: p115Cid,
+                        resend_if_exists: true,
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.success) throw new Error(data.message || '分享失败');
+                showAlert(data.message || '操作成功', 'success');
+                await fetchStatus();
+            } catch (err) {
+                showAlert(`分享失败：${err.message}`, 'danger');
+            } finally {
+                els.btnManualDirect.disabled = false;
+            }
+        });
+    }
 
     fetchStatus();
 })();

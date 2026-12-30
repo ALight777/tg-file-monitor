@@ -10,7 +10,9 @@
      data-pause-url="{{ url_for('api_auto_share_pause') }}"
      data-resume-url="{{ url_for('api_auto_share_resume') }}"
      data-run-url="{{ url_for('api_auto_share_run_now') }}"
-     data-test-url="{{ url_for('api_auto_share_test_notify') }}">
+     data-test-url="{{ url_for('api_auto_share_test_notify') }}"
+     data-emby-search-url="{{ url_for('api_auto_share_emby_search') }}"
+     data-manual-share-url="{{ url_for('api_auto_share_manual_share') }}">
 
     <!-- 顶部命令栏 -->
     <div class="as-topbar">
@@ -42,7 +44,7 @@
     </div>
 
     <!-- 消息提示区 -->
-    <div id="asAlert" class="alert d-none py-2 px-3 mb-3" role="alert"></div>
+    <div id="asAlert" class="as-toast alert d-none py-2 px-3 mb-0 shadow" role="alert"></div>
 
     <!-- 运行总览 -->
     <div class="as-card mb-3">
@@ -217,6 +219,68 @@
                     </div>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <!-- 手动指定分享 -->
+    <div class="as-card mb-3">
+        <div class="as-card-head">
+            <span class="as-card-title"><i class="bi bi-send-check"></i>手动指定分享</span>
+            <span class="text-muted small">已入库老片可直接搜片分享；已分享过的剧集一键重发原链接，不重复建链</span>
+        </div>
+        <div class="as-card-body">
+            <div class="input-group input-group-sm mb-2">
+                <span class="input-group-text"><i class="bi bi-search"></i></span>
+                <input type="search" class="form-control" id="asSearchInput" placeholder="输入 Emby 片名或剧名关键词，回车搜索">
+                <button type="button" class="btn btn-primary px-3" id="asBtnSearchEmby">
+                    <i class="bi bi-search me-1"></i>搜索 Emby
+                </button>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm align-middle mb-0 as-table">
+                    <thead>
+                        <tr>
+                            <th>媒体</th>
+                            <th>115 目标目录</th>
+                            <th>状态</th>
+                            <th class="text-end">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="asSearchBody">
+                        <tr><td colspan="4" class="text-center text-muted py-3">输入片名或剧名搜索 Emby 后即可一键分享</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <details class="as-manual-details mt-3">
+                <summary class="small fw-semibold text-muted">直接填写 115 路径或目录 CID 分享（未扫进 Emby 时使用）</summary>
+                <div class="row g-2 mt-2 align-items-end">
+                    <div class="col-6 col-md-2">
+                        <label class="form-label form-label-sm" for="asManualType">类型</label>
+                        <select class="form-select form-select-sm" id="asManualType">
+                            <option value="series">剧集</option>
+                            <option value="movie">电影</option>
+                        </select>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <label class="form-label form-label-sm" for="asManualTitle">标题（可选）</label>
+                        <input type="text" class="form-control form-control-sm" id="asManualTitle" placeholder="留空取目录名">
+                    </div>
+                    <div class="col-12 col-md-3">
+                        <label class="form-label form-label-sm" for="asManualPath">115 路径（如 /电视剧/某剧）</label>
+                        <input type="text" class="form-control form-control-sm font-monospace" id="asManualPath" placeholder="/电影/xxx">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <label class="form-label form-label-sm" for="asManualCid">或 115 目录 CID</label>
+                        <input type="text" class="form-control form-control-sm font-monospace" id="asManualCid" placeholder="纯数字 cid">
+                    </div>
+                    <div class="col-6 col-md-2">
+                        <button type="button" class="btn btn-sm btn-success w-100" id="asBtnManualDirect">
+                            <i class="bi bi-share me-1"></i>立即分享
+                        </button>
+                    </div>
+                </div>
+            </details>
         </div>
     </div>
 

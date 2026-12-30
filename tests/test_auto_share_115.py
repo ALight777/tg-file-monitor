@@ -392,4 +392,134 @@ def test_auto_share_page_renders_with_sidebar_link():
     assert 'id="asApp"' in html_text
     assert "auto_share.js" in html_text
     assert "auto_share.css" in html_text
+    assert "手动指定分享" in html_text
+    assert "asSearchInput" in html_text
 
+
+
+def test_search_emby_and_manual_share_create_and_resend(tmp_path):
+    store = svc.AutoShareStore(str(tmp_path / "manual.db"))
+    config = {
+        "drama_calendar": {
+            "emby_gap_fill": {
+                "base_url": "http://127.0.0.1:8096",
+                "api_key": "emby-key",
+            }
+        },
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电视剧:/电视剧\n/media/电影:/电影",
+            "debounce_seconds": 60,
+            "min_interval_seconds": 10,
+            "tg_bot_token": "tok",
+            "tg_share_chat_id": "-1001",
+            "db_path": str(tmp_path / "manual.db"),
+        },
+    }
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {
+        "Items": [
+            {
+                "Id": "11",
+                "Type": "Series",
+                "Name": "三体",
+                "ProductionYear": 2023,
+                "Path": "/media/电视剧/国产剧/三体 (2023) {tmdb-114410}",
+                "ProviderIds": {"Tmdb": "114410"},
+            },
+            {
+                "Id": "12",
+                "Type": "Movie",
+                "Name": "私密影片",
+                "ProductionYear": 2024,
+                "Path": "/media/av/secret/a.mkv",
+                "ProviderIds": {},
+            },
+        ]
+    }
+    search_res = svc.search_emby_media_for_share(
+        config, "三体", store=store, get_fn=lambda *a, **kw: fake_resp
+    )
+    assert search_res["success"] is True
+    assert len(search_res["items"]) == 2
+    assert search_res["items"][0]["in_whitelist"] is True
+    assert search_res["items"][0]["target_path"] == "/电视剧/国产剧/三体 (2023) {tmdb-114410}"
+    assert search_res["items"][0]["already_shared"] is False
+    assert search_res["items"][1]["in_whitelist"] is False
+
+    sent = []
+
+    def fake_send(_cfg, _share_cfg, chat_id, text_html):
+        sent.append((chat_id, text_html))
+        return True, ""
+
+    fake_client = MagicMock()
+    fake_client.get_dir_id_by_path.return_value = {"success": True, "cid": "8888", "path": "/电视剧/国产剧/三体 (2023) {tmdb-114410}"}
+    fake_client.create_share_link.return_value = {
+        "success": True,
+        "share_code": "manualcode",
+        "share_url": "https://115cdn.com/s/manualcode?password=abcd",
+        "receive_code": "abcd",
+    }
+
+    # First manual share creates 115 link & posts to TG immediately (bypasses debounce & require_approval).
+    first = svc.manual_share_media(
+        config,
+        {
+            "media_type": "series",
+            "title": "三体",
+            "year": 2023,
+            "tmdb_id": "114410",
+            "local_path": "/media/电视剧/国产剧/三体 (2023) {tmdb-114410}",
+        },
+        store=store,
+        client=fake_client,
+        send_fn=fake_send,
+        now_ts=3000,
+    )
+    assert first["success"] is True
+    assert first["status"] == "shared"
+    assert fake_client.create_share_link.call_count == 1
+    assert len(sent) == 1
+
+    # Search now reflects already_shared=True.
+    search_after = svc.search_emby_media_for_share(
+        config, "三体", store=store, get_fn=lambda *a, **kw: fake_resp
+    )
+    assert search_after["items"][0]["already_shared"] is True
+    assert search_after["items"][0]["share_url"] == "https://115cdn.com/s/manualcode?password=abcd"
+
+    # Second manual share resends existing link WITHOUT calling create_share_link!
+    resent = svc.manual_share_media(
+        config,
+        {
+            "media_key": "series:tmdb:114410",
+            "media_type": "series",
+            "title": "三体",
+            "local_path": "/media/电视剧/国产剧/三体 (2023) {tmdb-114410}",
+            "resend_if_exists": True,
+        },
+        store=store,
+        client=fake_client,
+        send_fn=fake_send,
+        now_ts=3005,
+    )
+    assert resent["success"] is True
+    assert resent["status"] == "resent"
+    assert fake_client.create_share_link.call_count == 1
+    assert len(sent) == 2
+
+    # When paused by risk breaker, new manual create is blocked (resend still allowed).
+    svc.pause_auto_share(config, minutes=60, reason="风控测试", store=store)
+    blocked = svc.manual_share_media(
+        config,
+        {"media_type": "movie", "title": "新片", "p115_cid": "99999"},
+        store=store,
+        client=fake_client,
+        send_fn=fake_send,
+        now_ts=3010,
+    )
+    assert blocked["success"] is False
+    assert blocked["status"] == "paused"

@@ -174,3 +174,17 @@
     white-space: nowrap;
     vertical-align: bottom;
 }
+
+#asApp .as-toast {
+    position: fixed;
+    right: 1.25rem;
+    bottom: 1.25rem;
+    z-index: 1090;
+    max-width: min(440px, calc(100vw - 2rem));
+    word-break: break-word;
+}
+
+#asApp .as-manual-details summary {
+    cursor: pointer;
+    user-select: none;
+}

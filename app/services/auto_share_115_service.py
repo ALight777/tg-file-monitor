@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.proxy_helpers import requests_post
+from app.proxy_helpers import requests_get, requests_post
 
 
 _AUTO_SHARE_115_STOP_EVENT = threading.Event()
@@ -1492,6 +1492,242 @@ def start_auto_share_115_scheduler() -> Optional[threading.Thread]:
         return _AUTO_SHARE_115_THREAD
 
 
+
+
+def _resolve_emby_connection(config: dict) -> Tuple[str, str]:
+    drama_cfg = (config or {}).get("drama_calendar") if isinstance((config or {}).get("drama_calendar"), dict) else {}
+    egf = drama_cfg.get("emby_gap_fill") if isinstance(drama_cfg.get("emby_gap_fill"), dict) else {}
+    base_url = str(egf.get("base_url") or egf.get("emby_url") or egf.get("server_url") or "").strip().rstrip("/")
+    api_key = str(egf.get("api_key") or egf.get("emby_api_key") or "").strip()
+    return base_url, api_key
+
+
+def search_emby_media_for_share(
+    config: dict,
+    query: str,
+    *,
+    limit: int = 20,
+    store: Optional[AutoShareStore] = None,
+    get_fn: Optional[Callable[..., Any]] = None,
+) -> dict:
+    """Search Emby Movies/Series for manual 115 sharing, enriched with whitelist and share status."""
+    keyword = str(query or "").strip()
+    if not keyword:
+        return {"success": False, "message": "请输入片名或剧名关键词", "items": []}
+
+    base_url, api_key = _resolve_emby_connection(config)
+    if not base_url or not api_key:
+        return {"success": False, "message": "尚未在 Emby 管理中配置 base_url / api_key", "items": []}
+
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    active_store = store or get_store_from_config(config)
+    safe_limit = max(1, min(50, int(limit or 20)))
+
+    url = f"{base_url}/emby/Items"
+    params = {
+        "SearchTerm": keyword,
+        "IncludeItemTypes": "Movie,Series",
+        "Recursive": "true",
+        "Fields": "Path,ProviderIds,ProductionYear",
+        "Limit": str(safe_limit),
+        "api_key": api_key,
+    }
+    fetcher = get_fn or requests_get
+    try:
+        resp = fetcher(url, params=params, timeout=15, config=config, proxy_scope="service")
+        status_code = getattr(resp, "status_code", 0)
+        if status_code != 200:
+            return {"success": False, "message": f"Emby 搜索失败: HTTP {status_code}", "items": []}
+        data = resp.json() if hasattr(resp, "json") else {}
+    except Exception as exc:
+        return {"success": False, "message": f"Emby 搜索异常: {exc}", "items": []}
+
+    raw_items = data.get("Items") if isinstance(data, dict) else []
+    results: List[dict] = []
+    for raw in raw_items or []:
+        if not isinstance(raw, dict):
+            continue
+        media_type = _normalize_media_type(raw.get("Type"))
+        if not media_type:
+            continue
+        local_path = str(raw.get("Path") or "").strip()
+        tmdb_id = _extract_tmdb_id({}, raw)
+        title = str(raw.get("Name") or "").strip() or posixpath.basename(local_path) or "未命名媒体"
+        raw_year = raw.get("ProductionYear")
+        try:
+            year = int(raw_year) if raw_year not in (None, "", 0, "0") else None
+        except Exception:
+            year = None
+
+        target_path, map_err = map_local_path_to_115(
+            local_path,
+            media_type,
+            share_cfg["path_map"],
+            is_already_115_path=False,
+        )
+        media_key = _build_media_key(media_type, tmdb_id, target_path or local_path)
+        existing = active_store.get_share(media_key)
+        results.append({
+            "item_id": str(raw.get("Id") or "").strip(),
+            "media_key": media_key,
+            "media_type": media_type,
+            "title": title,
+            "year": year,
+            "tmdb_id": tmdb_id,
+            "local_path": local_path,
+            "target_path": target_path,
+            "in_whitelist": not bool(map_err),
+            "map_error": map_err,
+            "already_shared": bool(existing),
+            "share_url": str(existing.get("share_url") or "") if existing else "",
+            "receive_code": str(existing.get("receive_code") or "") if existing else "",
+            "last_episode": str(existing.get("last_episode") or "") if existing else "",
+        })
+    return {"success": True, "items": results, "total": len(results)}
+
+
+def manual_share_media(
+    config: dict,
+    payload: dict,
+    *,
+    store: Optional[AutoShareStore] = None,
+    client: Any = None,
+    send_fn: Optional[Callable[..., Tuple[bool, str]]] = None,
+    now_ts: Optional[int] = None,
+) -> dict:
+    """Manually create (or resend existing) 115 share link and push to TG share channel."""
+    src = payload if isinstance(payload, dict) else {}
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    active_store = store or get_store_from_config(config)
+    now = int(now_ts if now_ts is not None else time.time())
+    sender = send_fn or send_telegram_html
+
+    media_type = _normalize_media_type(src.get("media_type") or src.get("type") or "series") or "series"
+    title = str(src.get("title") or src.get("name") or "").strip()
+    tmdb_id = str(src.get("tmdb_id") or "").strip()
+    raw_year = src.get("year")
+    try:
+        year = int(raw_year) if raw_year not in (None, "", 0, "0") else None
+    except Exception:
+        year = None
+
+    local_path = str(src.get("local_path") or "").strip()
+    p115_path = str(src.get("p115_path") or "").strip()
+    p115_cid = str(src.get("p115_cid") or src.get("cid") or "").strip()
+    episodes: List[str] = []
+    raw_eps = src.get("episodes")
+    if isinstance(raw_eps, list):
+        episodes = _sort_episodes([str(e) for e in raw_eps if str(e).strip()])
+    elif isinstance(raw_eps, str) and raw_eps.strip():
+        episodes = _sort_episodes(re.split(r"[\s,;]+", raw_eps.strip()))
+
+    if p115_cid:
+        target_path = _derive_share_dir_path(p115_path, media_type) if p115_path else ""
+        map_err = ""
+    elif p115_path:
+        target_path, map_err = map_local_path_to_115(
+            p115_path,
+            media_type,
+            share_cfg["path_map"],
+            is_already_115_path=True,
+        )
+    elif local_path:
+        target_path, map_err = map_local_path_to_115(
+            local_path,
+            media_type,
+            share_cfg["path_map"],
+            is_already_115_path=False,
+        )
+    else:
+        return {"success": False, "status": "bad_request", "message": "缺少媒体路径或 115 目录 CID"}
+
+    if map_err:
+        return {"success": False, "status": "blocked", "message": map_err}
+
+    if not title:
+        title = posixpath.basename(target_path) if target_path else f"115-{p115_cid}"
+
+    media_key = str(src.get("media_key") or "").strip() or _build_media_key(
+        media_type, tmdb_id, target_path or p115_cid
+    )
+    event = {
+        "media_key": media_key,
+        "media_type": media_type,
+        "title": title,
+        "year": year,
+        "tmdb_id": tmdb_id,
+        "target_path": target_path,
+        "target_cid": p115_cid,
+        "episodes": episodes,
+    }
+
+    resend_if_exists = _parse_bool(src.get("resend_if_exists"), default=True)
+    existing = active_store.get_share(media_key)
+    if existing and resend_if_exists:
+        notify_ok, notify_err = sender(
+            config,
+            share_cfg,
+            share_cfg["tg_share_chat_id"],
+            _format_share_message(
+                event,
+                existing["share_url"],
+                existing.get("receive_code") or "",
+                is_update=bool(episodes),
+            ),
+        )
+        if not notify_ok:
+            return {
+                "success": False,
+                "status": "notify_failed",
+                "message": notify_err or "重发原链接到 TG 频道失败",
+                "share_url": existing["share_url"],
+                "receive_code": existing.get("receive_code") or "",
+            }
+        return {
+            "success": True,
+            "status": "resent",
+            "message": "已复用原有分享链接并重发到 TG 频道",
+            "media_key": media_key,
+            "share_url": existing["share_url"],
+            "receive_code": existing.get("receive_code") or "",
+            "notify_ok": True,
+        }
+
+    summary = active_store.get_summary(now_ts=now)
+    if summary["paused"]:
+        return {
+            "success": False,
+            "status": "paused",
+            "message": f"当前处于熔断/暂停状态：{summary["pause_reason"] or "请先恢复后再试"}",
+        }
+
+    active_client = client
+    if active_client is None:
+        active_client, client_err = _get_115_client_for_config(config)
+        if active_client is None:
+            return {"success": False, "status": "failed", "message": client_err}
+
+    res = _create_and_publish_share(
+        store=active_store,
+        config=config,
+        share_cfg=share_cfg,
+        event=event,
+        client=active_client,
+        now_ts=now,
+        send_fn=sender,
+    )
+    if res["status"] == "shared":
+        active_store.delete_pending_event(media_key)
+        active_store.delete_pending_approval(media_key)
+        return {
+            "success": True,
+            "media_key": media_key,
+            "message": "已创建 115 分享并推送到 TG 频道" if res.get("notify_ok") else f"已创建 115 分享，但 TG 推送失败: {res.get("notify_error")}",
+            **res,
+        }
+    return {"success": False, "media_key": media_key, **res}
+
+
 __all__ = [
     "AutoShareStore",
     "_AUTO_SHARE_115_STOP_EVENT",
@@ -1499,6 +1735,7 @@ __all__ = [
     "default_auto_share_115_config",
     "enqueue_webhook_event",
     "get_auto_share_status",
+    "manual_share_media",
     "map_local_path_to_115",
     "mask_auto_share_115_config",
     "normalize_auto_share_115_config",
@@ -1508,6 +1745,7 @@ __all__ = [
     "pause_auto_share",
     "process_due_events_once",
     "resume_auto_share",
+    "search_emby_media_for_share",
     "send_auto_share_test_message",
     "send_telegram_html",
     "skip_pending_share",
