@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.00",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.00",
+    "changes": [
+      "自动发布资源新增 Emby 定时增量轮询（解决 Emby 刷新不触发 library.new 的问题）"
+    ]
+  },
+  {
     "version": "0.13.99",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.99",
